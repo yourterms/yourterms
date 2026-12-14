@@ -319,6 +319,7 @@ function useThreadSearch(
   const [status, setStatus] = useState<"searching" | MessageKey | null>(null);
   // Each search takes a number; a reply to an older one is dropped.
   const asked = useRef(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: searches again with each Ready (`readies`), keeping what it shows meanwhile
   useEffect(() => {
     const ask = ++asked.current;
     setFound((shown) => (shown?.query === query ? shown : null));
@@ -395,13 +396,13 @@ function optionsOf(
       )
       .map((row) => ({ kind: "agent", id: `${list}-a-${row.agent.id}`, row })),
     threads: threads.flatMap((thread): Option[] => {
-      const agent = byId.get(thread.agentId ?? "");
+      const agent = byId.get(thread.agentId);
       return agent
         ? [{ kind: "thread", id: `${list}-t-${thread.id}`, thread, agent }]
         : [];
     }),
     messages: (messages?.matches ?? []).flatMap((match): Option[] => {
-      const agent = byId.get(match.agentId ?? "");
+      const agent = byId.get(match.agentId);
       return agent && !deleted[match.itemId]
         ? [
             {

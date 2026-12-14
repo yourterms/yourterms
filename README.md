@@ -50,4 +50,4 @@ We are not accepting outside pull requests yet. Issues and Discussions are welco
 
 ## For developers and their agents
 
-Most of the work here is done by AI agents. [AGENTS.md](AGENTS.md) holds the rules every agent follows, [docs/](docs/README.md) how this repository works, and [docs/layout.md](docs/layout.md) what each folder holds. Every change reaches `main` through a pull request that passes the one required check, `ci-ok` (green only when every check passes), and is reviewed by a fresh `pr-reviewer` agent against [docs/reviewing.md](docs/reviewing.md).
+Most of the work here is done by AI agents. [AGENTS.md](AGENTS.md) holds the rules every agent follows, [docs/](docs/README.md) how this repository works, and [docs/layout.md](docs/layout.md) what each folder holds. Every change reaches `main` through a pull request that passes the one required check, `ci-ok` (green only when every check and test of the [fast tier](docs/testing.md#tiers-and-time-limits) passes), and is reviewed by a fresh `pr-reviewer` agent against [docs/reviewing.md](docs/reviewing.md).

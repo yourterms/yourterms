@@ -2,6 +2,7 @@ import { type PDFDocumentProxy, TextLayer } from "pdfjs-dist";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Spinner } from "../icons.tsx";
 import { t } from "../messages.ts";
+import { useStable } from "../useStable.ts";
 import {
   clearFindMarks,
   FindBar,
@@ -150,11 +151,11 @@ function Pages({
     bottom += size.height * scale + GAP;
   }
 
-  const goTo = (number: number) => {
+  const goTo = useStable((number: number) => {
     const top = offsets[number - 1];
     if (top === undefined || !scroller.current) return;
     scroller.current.scrollTop = top - GAP;
-  };
+  });
 
   // Which pages are near the view, to draw, and which one is current.
   const onScroll = () => {
@@ -168,6 +169,7 @@ function Pages({
     );
     setPage(view.current);
   };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: measures the pages in view again as their sizes, the zoom or the view's width change
   useEffect(onScroll, [sizes, scale, width]);
 
   // The point at the middle of the view stays there as the zoom changes.
@@ -213,9 +215,14 @@ function Pages({
     };
   }, [query, doc, pages]);
   const current = find ? matches[find.current] : undefined;
+  // Each match chosen, also a new query's first one at the page and place of the one before, is
+  // centred by its page once that page is drawn (`PdfPage`); a page not drawn is gone to first, so
+  // it draws, and one drawn is left to centre it, as going to its top would move the match away.
+  const drawn = useRef(near);
+  drawn.current = near;
   useEffect(() => {
-    if (current) goTo(current.page);
-  }, [current?.page, current?.index]);
+    if (current && !drawn.current.has(current.page)) goTo(current.page);
+  }, [current, goTo]);
 
   keys.current = (event) => {
     if (findKey(event)) return true;
@@ -259,6 +266,7 @@ function Pages({
           >
             {sizes?.map((size, i) => (
               <PdfPage
+                // biome-ignore lint/suspicious/noArrayIndexKey: page `i + 1` of the document is always the same page
                 key={i}
                 doc={doc}
                 number={i + 1}
@@ -377,6 +385,7 @@ function PdfPage({
   }, [doc, number, scale, drawn]);
 
   // Find's marks on this page, once its text layer is there, beside the other pages' marks.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: marks again as the query or the current match changes, not as `find` is made anew each render
   useEffect(() => {
     const layer = text.current;
     if (!ready || !layer || !find || find.query === "") return;
@@ -459,6 +468,7 @@ function Thumbnails({
     >
       {sizes.map((size, i) => (
         <Thumbnail
+          // biome-ignore lint/suspicious/noArrayIndexKey: page `i + 1` of the document is always the same page
           key={i}
           doc={doc}
           number={i + 1}

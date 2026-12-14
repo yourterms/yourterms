@@ -1234,7 +1234,7 @@ test("a delivery a wake turn claimed but never sent, its runner killed, reaches 
       thread: { ...thread, activeTurnId: "wake", openCards: 0 },
     });
     store.append(threadId, { type: "turn/started", turn });
-    store.saveTurnContext("wake", "");
+    store.saveTurnContext("wake");
     claimDeliveries(store, threadId, "wake", {
       atStart: true,
       room: 100_000,

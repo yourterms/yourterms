@@ -1,7 +1,7 @@
 // Routines, as Grok Bot's: an instruction the agent runs on a schedule. The agent saves one with
 // its tools, in any turn, since approvals and the hourly caps, not who started the turn, keep a
 // routine safe; each run posts one summary message to the agent's chat, so the chat stays a list of
-// results, and works in a thread on it (`startRun`, runner.ts). The scheduler keeps one timer, set
+// results, and works in a thread on it (`startRun`, turns.ts). The scheduler keeps one timer, set
 // for the soonest next run of all routines (`routines_due`), so its work does not grow with the
 // routines or their history. A time the host was off at, or that came while the routine's run
 // before was still going, is missed and not run late, so the member decides whether it is still
@@ -81,7 +81,7 @@ export type RoutineInput = Pick<
 > & { id?: string };
 
 /**
- * What a routine's run needs from the runner (runner.ts): its message in the chat and its thread,
+ * What a routine's run needs from the runner (`routineRuns` in turns.ts): its message in the chat and its thread,
  * started in one transaction with `commit`'s writes.
  */
 export type StartRun = (
@@ -231,47 +231,14 @@ export function routineLife({
   /** The runs this host stopped at their hour, whose hour is then no longer a time to stop them. */
   const timedOut = new Set<string>();
 
-  /** Why the routine cannot start a run now, past an hourly cap; null while it can. */
-  function capOf(routineId: string, now = clock.now()): string | null {
-    if (
-      store.startsSince(routineId, now - HOUR_MS, caps.perRoutine) >=
-      caps.perRoutine
-    )
-      return `Not run: this routine reached its limit of ${caps.perRoutine} runs an hour`;
-    if (store.startsSince(null, now - HOUR_MS, caps.all) >= caps.all)
-      return `Not run: the routines reached their limit of ${caps.all} runs an hour together`;
-    return null;
-  }
-
-  /**
-   * The routine as clients get it, marked while an hourly cap refuses its runs and while a run of
-   * it waits on a card, which holds it.
-   */
-  function routineOf(routineId: string): Routine | undefined {
-    const routine = store.routine(routineId);
-    return (
-      routine && {
-        ...routine,
-        ...(capOf(routineId) !== null && { capped: true as const }),
-        ...(store.routineWaiting(routineId) && { waiting: true as const }),
-      }
-    );
-  }
-
-  /** Tells every client the routine changed, with `runs` when they are what changed. */
-  function notify(routineId: string, ...runs: RoutineRun[]): void {
-    const routine = routineOf(routineId);
-    if (routine === undefined) return;
-    if (runs.length === 0)
-      notifyAll({ method: "routine/updated", params: { routine } });
-    for (const run of runs)
-      notifyAll({ method: "routine/updated", params: { routine, run } });
-  }
-
-  /** The routine moved to its next time after `after`, in its own time zone. */
-  const movedPast = (routine: Routine, after: number): Routine => ({
-    ...routine,
-    nextRunAt: nextTime(routine.schedule, routine.timeZone, after),
+  const view = routineView({ store, clock, caps, notifyAll });
+  const { capOf, routineOf, notify } = view;
+  const { refused, turnEnded, reconcile } = runOutcomes({
+    store,
+    postSummary,
+    notifyAll,
+    timedOut,
+    view,
   });
 
   /**
@@ -428,23 +395,6 @@ export function routineLife({
     });
   }
 
-  const missedRun = (
-    routine: Routine,
-    at: number,
-    missed: NonNullable<RoutineRun["missed"]> = "off",
-    until?: number,
-  ): RoutineRun => ({
-    id: randomUUID(),
-    routineId: routine.id,
-    at,
-    ...(until !== undefined && { until }),
-    status: "missed",
-    missed,
-    result: null,
-    threadId: null,
-    message: null,
-  });
-
   /**
    * Records every time from the routine's next one up to `now` as missed and moves it past `now`,
    * in one transaction, in at most `room` lines: a line each for the newest, and when there were
@@ -480,6 +430,259 @@ export function routineLife({
     notify(routine.id, ...lines);
   }
 
+  /**
+   * Starts a run now, counted for the hourly caps in its own transaction, with `moved`, the routine
+   * past this time; past the caps, or when a scheduled run cannot start, it is refused.
+   */
+  function run(
+    routine: Routine,
+    at: number,
+    manual: RoutineRun["manual"],
+    moved?: Routine,
+    missed?: RoutineRun,
+  ): RoutineRun {
+    const now = clock.now();
+    const cap = capOf(routine.id, now);
+    if (cap !== null)
+      return refused(routine, at, cap, { manual, capped: true, moved });
+    const begun = { id: randomUUID(), routineId: routine.id, at };
+    try {
+      const started = startRun(
+        routine,
+        { ...begun, ...(manual !== undefined && { manual }) },
+        () => {
+          store.recordStart(routine.id, now, now - HOUR_MS);
+          if (moved !== undefined) store.saveRoutine(moved);
+          // A missed time run with Run now names its run, and is not run again from its line.
+          if (missed !== undefined)
+            store.saveRun({ ...missed, rerun: begun.id });
+        },
+      );
+      if (missed !== undefined)
+        notify(routine.id, { ...missed, rerun: begun.id });
+      notify(routine.id, started);
+      // The timer also watches the run's hour, when no routine is due sooner.
+      arm();
+      return started;
+    } catch (error) {
+      // Test and Run now tell the member at once; a scheduled run says so in the chat.
+      if (manual !== undefined || !(error instanceof RequestError)) throw error;
+      return refused(routine, at, error.message, { moved });
+    }
+  }
+
+  /** The routine `routineId`, or `not_found`. */
+  function requireRoutine(routineId: string): Routine {
+    const routine = routineOf(routineId);
+    if (routine === undefined)
+      throw new RequestError("not_found", "That routine no longer exists.");
+    return routine;
+  }
+
+  /**
+   * The routine resumed, moved to its next time from now; refused, saying how to repair it, when its
+   * stored schedule no longer reads, such as after a croner update.
+   */
+  function resumed(routine: Routine): Routine {
+    try {
+      return movedPast(routine, clock.now());
+    } catch {
+      throw new RequestError("invalid_params", UNREADABLE);
+    }
+  }
+
+  /** The agent's routines as clients get them (`routineOf`). */
+  const list = (agentId: string): Routine[] =>
+    store.routines(agentId).map((routine) => routineOf(routine.id) ?? routine);
+
+  /** Deletes the routine and its history, and tells every client. */
+  function remove(routineId: string): Routine {
+    const routine = requireRoutine(routineId);
+    store.transaction(() => store.deleteRoutine(routineId));
+    arm();
+    notifyAll({
+      method: "routine/deleted",
+      params: { agentId: routine.agentId, routineId },
+    });
+    return routine;
+  }
+
+  return {
+    /**
+     * Ends the runs a host before this one left running, gives each time that passed while no host
+     * ran its "didn't run" line, then sets the timer. Call once lost turns are settled.
+     */
+    start(): void {
+      stopped = false;
+      startedAt = clock.now();
+      reconcile();
+      due();
+    },
+    close(): void {
+      stopped = true;
+      cancel();
+    },
+    turnEnded,
+    list,
+    runs: (routineId: string) => {
+      requireRoutine(routineId);
+      return store.runs(routineId);
+    },
+    /** Pause or Resume: a resumed routine waits for its next time, as a new one does. */
+    pause(routineId: string, paused: boolean): Routine {
+      const routine = requireRoutine(routineId);
+      const changed = paused
+        ? { ...routine, paused, nextRunAt: null }
+        : resumed({ ...routine, paused });
+      store.transaction(() => store.saveRoutine(changed));
+      arm();
+      notify(routineId);
+      return requireRoutine(routineId);
+    },
+    /**
+     * The routine's next three times, for the agent to check against the member's words: from its
+     * next time, or while it has none, such as while paused, from now, as it would run once
+     * resumed; why not when its schedule does not read.
+     */
+    upcoming(routine: Routine): number[] | string {
+      try {
+        return nextTimes(
+          routine.schedule,
+          routine.timeZone,
+          routine.nextRunAt === null ? clock.now() : routine.nextRunAt - 1,
+          3,
+        );
+      } catch (error) {
+        return errorText(error);
+      }
+    },
+    /** Test and Run now: a real run now, as Grok Bot's, one at a time, always shown in the chat. */
+    runNow(routineId: string, missedRunId?: string): RoutineRun {
+      const routine = requireRoutine(routineId);
+      const missed = runNowMissed(store, routineId, missedRunId);
+      return run(
+        routine,
+        clock.now(),
+        missed === undefined ? "test" : "runNow",
+        undefined,
+        missed,
+      );
+    },
+    /** Delete; refused while a run runs, whose message the run's end still writes. */
+    remove(routineId: string): Routine {
+      if (store.routineRunning(routineId))
+        throw new RequestError("thread_busy", STILL_RUNNING);
+      return remove(routineId);
+    },
+    /**
+     * Creates or changes the agent's routine (`save_routine`); an error the agent can fix comes
+     * back as a string. A new or changed routine runs in the host's time zone now and waits for its
+     * next time (Grok Bot's rule).
+     */
+    save(agentId: string, input: RoutineInput): Routine | string {
+      const routine = savedRoutine(
+        store,
+        agentId,
+        input,
+        timeZone,
+        clock.now(),
+      );
+      if (typeof routine === "string") return routine;
+      store.transaction(() => store.saveRoutine(routine));
+      arm();
+      notify(routine.id);
+      return requireRoutine(routine.id);
+    },
+    /**
+     * `delete_routine`: the agent's own routine deleted; undefined when it has none with that ID,
+     * or why not.
+     */
+    removeOwned(
+      agentId: string,
+      routineId: string,
+    ): Routine | string | undefined {
+      if (store.routine(routineId)?.agentId !== agentId) return undefined;
+      if (store.routineRunning(routineId)) return STILL_RUNNING;
+      return remove(routineId);
+    },
+  };
+}
+
+export type Routines = ReturnType<typeof routineLife>;
+
+/**
+ * How clients see a routine: marked while an hourly cap refuses its runs or a run of it waits on a
+ * card, and told each time it changes.
+ */
+function routineView({
+  store,
+  clock,
+  caps,
+  notifyAll,
+}: {
+  store: Store;
+  clock: Clock;
+  caps: RoutineCaps;
+  notifyAll: (notification: RunnerNotification) => void;
+}) {
+  /** Why the routine cannot start a run now, past an hourly cap; null while it can. */
+  function capOf(routineId: string, now = clock.now()): string | null {
+    if (
+      store.startsSince(routineId, now - HOUR_MS, caps.perRoutine) >=
+      caps.perRoutine
+    )
+      return `Not run: this routine reached its limit of ${caps.perRoutine} runs an hour`;
+    if (store.startsSince(null, now - HOUR_MS, caps.all) >= caps.all)
+      return `Not run: the routines reached their limit of ${caps.all} runs an hour together`;
+    return null;
+  }
+
+  /**
+   * The routine as clients get it, marked while an hourly cap refuses its runs and while a run of
+   * it waits on a card, which holds it.
+   */
+  function routineOf(routineId: string): Routine | undefined {
+    const routine = store.routine(routineId);
+    return (
+      routine && {
+        ...routine,
+        ...(capOf(routineId) !== null && { capped: true as const }),
+        ...(store.routineWaiting(routineId) && { waiting: true as const }),
+      }
+    );
+  }
+
+  /** Tells every client the routine changed, with `runs` when they are what changed. */
+  function notify(routineId: string, ...runs: RoutineRun[]): void {
+    const routine = routineOf(routineId);
+    if (routine === undefined) return;
+    if (runs.length === 0)
+      notifyAll({ method: "routine/updated", params: { routine } });
+    for (const run of runs)
+      notifyAll({ method: "routine/updated", params: { routine, run } });
+  }
+
+  return { capOf, routineOf, notify };
+}
+
+/**
+ * How a routine's runs end: one that could not start, recorded failed, and one whose turn ended,
+ * its line and its summary message taking the turn's outcome. `timedOut` holds the runs the
+ * scheduler stopped at their hour.
+ */
+function runOutcomes({
+  store,
+  postSummary,
+  notifyAll,
+  timedOut,
+  view: { routineOf, notify },
+}: {
+  store: Store;
+  postSummary: PostSummary;
+  notifyAll: (notification: RunnerNotification) => void;
+  timedOut: Set<string>;
+  view: ReturnType<typeof routineView>;
+}) {
   /**
    * A run that did not start, with why, recorded failed with `moved`, the routine past this time,
    * in one transaction. A scheduled one while the routine's failures run in a row (`Store.streak`; missed
@@ -541,47 +744,6 @@ export function routineLife({
     });
     notify(routine.id, run);
     return run;
-  }
-
-  /**
-   * Starts a run now, counted for the hourly caps in its own transaction, with `moved`, the routine
-   * past this time; past the caps, or when a scheduled run cannot start, it is refused.
-   */
-  function run(
-    routine: Routine,
-    at: number,
-    manual: RoutineRun["manual"],
-    moved?: Routine,
-    missed?: RoutineRun,
-  ): RoutineRun {
-    const now = clock.now();
-    const cap = capOf(routine.id, now);
-    if (cap !== null)
-      return refused(routine, at, cap, { manual, capped: true, moved });
-    const begun = { id: randomUUID(), routineId: routine.id, at };
-    try {
-      const started = startRun(
-        routine,
-        { ...begun, ...(manual !== undefined && { manual }) },
-        () => {
-          store.recordStart(routine.id, now, now - HOUR_MS);
-          if (moved !== undefined) store.saveRoutine(moved);
-          // A missed time run with Run now names its run, and is not run again from its line.
-          if (missed !== undefined)
-            store.saveRun({ ...missed, rerun: begun.id });
-        },
-      );
-      if (missed !== undefined)
-        notify(routine.id, { ...missed, rerun: begun.id });
-      notify(routine.id, started);
-      // The timer also watches the run's hour, when no routine is due sooner.
-      arm();
-      return started;
-    } catch (error) {
-      // Test and Run now tell the member at once; a scheduled run says so in the chat.
-      if (manual !== undefined || !(error instanceof RequestError)) throw error;
-      return refused(routine, at, error.message, { moved });
-    }
   }
 
   /**
@@ -710,7 +872,7 @@ export function routineLife({
         threadId: thread.id,
         ...(thread.run?.manual !== undefined && { manual: thread.run.manual }),
       },
-      thread.agentId ?? "",
+      thread.agentId,
       text,
     );
   }
@@ -720,8 +882,7 @@ export function routineLife({
     thread: Thread,
     itemId: string | undefined,
   ): MessageRef | undefined {
-    const chatId =
-      thread.agentId === null ? undefined : store.agent(thread.agentId)?.chatId;
+    const chatId = store.agent(thread.agentId)?.chatId;
     return itemId === undefined || chatId === undefined
       ? undefined
       : { threadId: chatId, itemId };
@@ -767,42 +928,6 @@ export function routineLife({
     });
   }
 
-  /** The routine `routineId`, or `not_found`. */
-  function requireRoutine(routineId: string): Routine {
-    const routine = routineOf(routineId);
-    if (routine === undefined)
-      throw new RequestError("not_found", "That routine no longer exists.");
-    return routine;
-  }
-
-  /**
-   * The routine resumed, moved to its next time from now; refused, saying how to repair it, when its
-   * stored schedule no longer reads, such as after a croner update.
-   */
-  function resumed(routine: Routine): Routine {
-    try {
-      return movedPast(routine, clock.now());
-    } catch {
-      throw new RequestError("invalid_params", UNREADABLE);
-    }
-  }
-
-  /** The agent's routines as clients get them (`routineOf`). */
-  const list = (agentId: string): Routine[] =>
-    store.routines(agentId).map((routine) => routineOf(routine.id) ?? routine);
-
-  /** Deletes the routine and its history, and tells every client. */
-  function remove(routineId: string): Routine {
-    const routine = requireRoutine(routineId);
-    store.transaction(() => store.deleteRoutine(routineId));
-    arm();
-    notifyAll({
-      method: "routine/deleted",
-      params: { agentId: routine.agentId, routineId },
-    });
-    return routine;
-  }
-
   /**
    * Ends each run a host before this one left running: its first turn ended, but the process
    * stopped before the run took its result, or the turn is gone.
@@ -825,152 +950,109 @@ export function routineLife({
     }
   }
 
-  return {
-    /**
-     * Ends the runs a host before this one left running, gives each time that passed while no host
-     * ran its "didn't run" line, then sets the timer. Call once lost turns are settled.
-     */
-    start(): void {
-      stopped = false;
-      startedAt = clock.now();
-      reconcile();
-      due();
-    },
-    close(): void {
-      stopped = true;
-      cancel();
-    },
-    turnEnded,
-    list,
-    runs: (routineId: string) => {
-      requireRoutine(routineId);
-      return store.runs(routineId);
-    },
-    /** Pause or Resume: a resumed routine waits for its next time, as a new one does. */
-    pause(routineId: string, paused: boolean): Routine {
-      const routine = requireRoutine(routineId);
-      const changed = paused
-        ? { ...routine, paused, nextRunAt: null }
-        : resumed({ ...routine, paused });
-      store.transaction(() => store.saveRoutine(changed));
-      arm();
-      notify(routineId);
-      return requireRoutine(routineId);
-    },
-    /**
-     * The routine's next three times, for the agent to check against the member's words: from its
-     * next time, or while it has none, such as while paused, from now, as it would run once
-     * resumed; why not when its schedule does not read.
-     */
-    upcoming(routine: Routine): number[] | string {
-      try {
-        return nextTimes(
-          routine.schedule,
-          routine.timeZone,
-          routine.nextRunAt === null ? clock.now() : routine.nextRunAt - 1,
-          3,
-        );
-      } catch (error) {
-        return errorText(error);
-      }
-    },
-    /** Test and Run now: a real run now, as Grok Bot's, one at a time, always shown in the chat. */
-    runNow(routineId: string, missedRunId?: string): RoutineRun {
-      const routine = requireRoutine(routineId);
-      const missed =
-        missedRunId === undefined ? undefined : store.runById(missedRunId);
-      if (
-        missedRunId !== undefined &&
-        (missed?.routineId !== routineId ||
-          missed.status !== "missed" ||
-          missed.rerun !== undefined)
-      )
-        throw new RequestError(
-          "not_found",
-          "That time is no longer one to run now.",
-        );
-      if (store.routineRunning(routineId))
-        throw new RequestError(
-          "thread_busy",
-          "A run of this routine is still going. Wait for it to finish, then try again.",
-        );
-      if (store.routineWaiting(routineId))
-        throw new RequestError("thread_busy", STILL_WAITING);
-      return run(
-        routine,
-        clock.now(),
-        missed === undefined ? "test" : "runNow",
-        undefined,
-        missed,
-      );
-    },
-    /** Delete; refused while a run runs, whose message the run's end still writes. */
-    remove(routineId: string): Routine {
-      if (store.routineRunning(routineId))
-        throw new RequestError("thread_busy", STILL_RUNNING);
-      return remove(routineId);
-    },
-    /**
-     * Creates or changes the agent's routine (`save_routine`); an error the agent can fix comes
-     * back as a string. A new or changed routine runs in the host's time zone now and waits for its
-     * next time (Grok Bot's rule).
-     */
-    save(agentId: string, input: RoutineInput): Routine | string {
-      const now = clock.now();
-      const before =
-        input.id === undefined ? undefined : store.routine(input.id);
-      if (input.id !== undefined && before?.agentId !== agentId)
-        return "You have no routine with that ID; list_routines lists yours.";
-      const fields = {
-        name: input.name.trim(),
-        instruction: input.instruction.trim(),
-        when: input.when.trim(),
-        schedule: input.schedule.trim().replace(/\s+/g, " "),
-        report: input.report,
-      };
-      const others = store
-        .routines(agentId)
-        .filter((other) => other.id !== input.id);
-      const problem = problemOf(
-        fields,
-        others,
-        before === undefined,
-        timeZone,
-        now,
-      );
-      if (problem !== null) return problem;
-      const paused = before?.paused ?? false;
-      const routine: Routine = {
-        id: before?.id ?? randomUUID(),
-        agentId,
-        ...fields,
-        timeZone,
-        paused,
-        createdAt: before?.createdAt ?? now,
-        nextRunAt: paused ? null : nextTime(fields.schedule, timeZone, now),
-        lastRun: null,
-      };
-      store.transaction(() => store.saveRoutine(routine));
-      arm();
-      notify(routine.id);
-      return requireRoutine(routine.id);
-    },
-    /**
-     * `delete_routine`: the agent's own routine deleted; undefined when it has none with that ID,
-     * or why not.
-     */
-    removeOwned(
-      agentId: string,
-      routineId: string,
-    ): Routine | string | undefined {
-      if (store.routine(routineId)?.agentId !== agentId) return undefined;
-      if (store.routineRunning(routineId)) return STILL_RUNNING;
-      return remove(routineId);
-    },
-  };
+  return { refused, turnEnded, reconcile };
 }
 
-export type Routines = ReturnType<typeof routineLife>;
+/** The routine moved to its next time after `after`, in its own time zone. */
+const movedPast = (routine: Routine, after: number): Routine => ({
+  ...routine,
+  nextRunAt: nextTime(routine.schedule, routine.timeZone, after),
+});
+
+/** A line of the routine's history for its time `at` missed, standing for those up to `until`. */
+const missedRun = (
+  routine: Routine,
+  at: number,
+  missed: NonNullable<RoutineRun["missed"]> = "off",
+  until?: number,
+): RoutineRun => ({
+  id: randomUUID(),
+  routineId: routine.id,
+  at,
+  ...(until !== undefined && { until }),
+  status: "missed",
+  missed,
+  result: null,
+  threadId: null,
+  message: null,
+});
+
+/**
+ * The missed time a Run now runs (`missedRunId`), or none for a Test; throws when the routine
+ * cannot run now: that time is no longer one to run, or a run of it still goes or waits on a card.
+ */
+function runNowMissed(
+  store: Store,
+  routineId: string,
+  missedRunId: string | undefined,
+): RoutineRun | undefined {
+  const missed =
+    missedRunId === undefined ? undefined : store.runById(missedRunId);
+  if (
+    missedRunId !== undefined &&
+    (missed?.routineId !== routineId ||
+      missed.status !== "missed" ||
+      missed.rerun !== undefined)
+  )
+    throw new RequestError(
+      "not_found",
+      "That time is no longer one to run now.",
+    );
+  if (store.routineRunning(routineId))
+    throw new RequestError(
+      "thread_busy",
+      "A run of this routine is still going. Wait for it to finish, then try again.",
+    );
+  if (store.routineWaiting(routineId))
+    throw new RequestError("thread_busy", STILL_WAITING);
+  return missed;
+}
+
+/**
+ * The agent's routine as `save_routine` saves it, new or changed, in the time zone `timeZone` and
+ * waiting for its next time after `now`; an error the agent can fix as a string.
+ */
+function savedRoutine(
+  store: Store,
+  agentId: string,
+  input: RoutineInput,
+  timeZone: string,
+  now: number,
+): Routine | string {
+  const before = input.id === undefined ? undefined : store.routine(input.id);
+  if (input.id !== undefined && before?.agentId !== agentId)
+    return "You have no routine with that ID; list_routines lists yours.";
+  const fields = {
+    name: input.name.trim(),
+    instruction: input.instruction.trim(),
+    when: input.when.trim(),
+    schedule: input.schedule.trim().replace(/\s+/g, " "),
+    report: input.report,
+  };
+  const others = store
+    .routines(agentId)
+    .filter((other) => other.id !== input.id);
+  const problem = problemOf(
+    fields,
+    others,
+    before === undefined,
+    timeZone,
+    now,
+  );
+  if (problem !== null) return problem;
+  const paused = before?.paused ?? false;
+  const routine: Routine = {
+    id: before?.id ?? randomUUID(),
+    agentId,
+    ...fields,
+    timeZone,
+    paused,
+    createdAt: before?.createdAt ?? now,
+    nextRunAt: paused ? null : nextTime(fields.schedule, timeZone, now),
+    lastRun: null,
+  };
+  return routine;
+}
 
 /**
  * Why the routine `fields` cannot be saved beside the agent's `others`, for the model to fix; null

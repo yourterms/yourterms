@@ -116,7 +116,6 @@ const status = {
   runnerId: "r1",
   processId: "p1",
   modelReady: true,
-  mode: "host",
 };
 
 function startLink() {

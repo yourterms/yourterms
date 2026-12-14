@@ -2,7 +2,7 @@
 // through the protocol with a scripted model and windows small enough to fill in a few messages.
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync, type SQLInputValue, StatementSync } from "node:sqlite";
+import { type SQLInputValue, StatementSync } from "node:sqlite";
 import {
   errorCodes,
   type Item,
@@ -22,7 +22,7 @@ import {
 import { config } from "./config.ts";
 import type { ConfiguredModel } from "./counting.ts";
 import { Client, manualClock, NOW } from "./fixtures/client.ts";
-import { home, setModel, useHost } from "./fixtures/host.ts";
+import { home, sendInThread, setModel, useHost } from "./fixtures/host.ts";
 import {
   messages,
   type ScriptedCall,
@@ -332,13 +332,14 @@ describe("overflow", () => {
 
 /**
  * A small window for the tests, with a 2,000-token output cap: its limit is 26,182 − 13,091 ÷ 6 −
- * 8,000 = 16,000 tokens, and a summary keeps whole rounds up to a quarter of it, 4,000. Its step
- * allowance, 13,091 characters, is the longest message it takes.
+ * 8,000 = 16,000 tokens, of which the host's prompt and tools take about 6,900, and a summary keeps
+ * whole rounds up to a quarter of it, 4,000. Its step allowance, 13,091 characters, is the longest
+ * message it takes.
  */
 const SMALL = { contextWindow: 28_182, maxTokens: 2_000 };
 /**
- * A host's prompt and tools take about 4,100 tokens: a limit of 34,910 − 17,455 ÷ 6 − 8,000 =
- * 24,000, keeping rounds up to 6,000. Its step allowance is 17,455 characters, which is also the
+ * A window with more room beside the host's prompt and tools: a limit of 34,910 − 17,455 ÷ 6 −
+ * 8,000 = 24,000, keeping rounds up to 6,000. Its step allowance is 17,455 characters, which is also the
  * longest message it takes.
  */
 const HOST: typeof SMALL = { contextWindow: 37_910, maxTokens: 3_000 };
@@ -353,19 +354,17 @@ const LONG: typeof SMALL = { contextWindow: 103_000, maxTokens: 3_000 };
 const big = (character: string, tokens: number) => character.repeat(tokens * 4);
 
 /**
- * A runner whose model `scripted` has the window `budget` and whose model `large` a window that
- * never fills, on a host's plain-process computers when `host` is set.
+ * A host on plain-process computers whose model `scripted` has the window `budget` and whose model
+ * `large` a window that never fills; the test's chat is its first agent's.
  */
 async function start(
   model: MockLanguageModelV4,
   {
     budget = SMALL,
-    host = false,
     entry = {},
     clock = manualClock(),
   }: {
     budget?: typeof SMALL;
-    host?: boolean;
     /** Numbers of the scripted model's entry other than the window. */
     entry?: Partial<ConfiguredModel>;
     clock?: ReturnType<typeof manualClock>;
@@ -385,37 +384,16 @@ async function start(
       testModel("large", "Large", 10_000_000),
     ],
     clock,
-    ...(!host && { local: true }),
   });
   const client = await Client.connect(runner.socketPath);
-  const agent = host
-    ? (await client.request("agent/list", {})).agents[0]
-    : undefined;
-  const agentId = agent?.id;
-  // On a host the agent's chat, on a local runner the chat its first message starts.
-  let threadId = agent?.chatId;
-  if (threadId !== undefined)
-    await client.request("thread/subscribe", { threadId, afterSeq: null });
-  /**
-   * Sends a message in the test's chat on `modelId`, the first one starting it: the agent's model
-   * on a host, the chat's own on a local runner.
-   */
+  const [agent] = (await client.request("agent/list", {})).agents;
+  if (agent === undefined) throw new Error("the host made no first agent");
+  const { id: agentId, chatId: threadId } = agent;
+  await client.request("thread/subscribe", { threadId, afterSeq: null });
+  /** Sends a message in the test's chat, with the agent on `modelId`. */
   const send = async (text: string, modelId = "scripted") => {
     const submissionId = crypto.randomUUID();
-    if (threadId === undefined) {
-      const sent = await client.request("thread/start", {
-        submissionId,
-        projectId: null,
-        modelId,
-        text,
-      });
-      threadId = sent.threadId;
-      await client.request("thread/subscribe", { threadId, afterSeq: null });
-      return sent.turnId;
-    }
-    if (agentId === undefined)
-      await client.request("thread/update", { threadId, modelId });
-    else await setModel(client, agentId, modelId);
+    await setModel(client, agentId, modelId);
     const sent = await client.request("turn/start", {
       submissionId,
       threadId,
@@ -443,7 +421,7 @@ async function start(
     send,
     ended,
     thread,
-    threadId: () => threadId as string,
+    threadId: () => threadId,
   };
 }
 
@@ -458,6 +436,16 @@ async function reply(
   call.finish("stop", usage);
   return call;
 }
+
+/** The characters of the request's tool definitions, as the runner counts what it sends. */
+const definitionsSize = (call: ScriptedCall) =>
+  JSON.stringify(
+    Object.entries(call.definitions).map(([name, definition]) => ({
+      name,
+      description: definition.description,
+      parameters: definition.inputSchema,
+    })),
+  ).length;
 
 /** The request's messages after its system messages at the start. */
 function chat(call: ScriptedCall): [string, string][] {
@@ -516,13 +504,6 @@ const checkpoint = (
     ...(kept ? [prompts.kept] : []),
   ].join("\n\n");
 
-/** Drops every stored header's meter, as storage step 46 did, with no runner on the home. */
-function withoutMeters(): void {
-  const db = new DatabaseSync(join(home, "runner.db"));
-  db.exec(`UPDATE threads SET thread = json_remove(thread, '$.context')`);
-  db.close();
-}
-
 /** Writes a file into the agent's workspace. */
 const workspaceFile = (
   agentId: string | undefined,
@@ -580,7 +561,8 @@ describe("the summary", () => {
     const summary = await nextCall();
     expect(isSummaryRequest(summary)).toBe(true);
     // The newest round is always kept; the second message would pass the 4,000 kept tokens, so it
-    // is summarised with the rest. The summary has the output cap and no tools.
+    // is summarised with the rest. The summary has the output cap, and the tools the chat's calls
+    // send, so its request matches theirs in the provider's cache.
     expect(prefix(summary)).toEqual(prefix(firstCall));
     expect(chat(summary)).toEqual([
       ["user", big("1", 3000)],
@@ -589,7 +571,8 @@ describe("the summary", () => {
       ["user", prompts.compact],
     ]);
     expect(summary.maxOutputTokens).toBe(2_000);
-    expect(summary.tools).toEqual([]);
+    expect(summary.tools?.length).toBeGreaterThan(0);
+    expect(summary.tools).toEqual(firstCall.tools);
     const running = await client.event(
       ({ event }) =>
         event.type === "item/started" && event.item.type === "compaction",
@@ -615,8 +598,9 @@ describe("the summary", () => {
       "agentMessage",
     ]);
     expect(lines(turn)[0]?.status).toBe("completed");
-    // The meter fell with the summary, which it now counts.
-    expect(thread().context?.tokens).toBeLessThan(8_000);
+    // The meter fell with the summary, which it now counts: the prefix and tools, about 6,900
+    // tokens, the checkpoint and the 3,000-token round kept.
+    expect(thread().context?.tokens).toBeLessThan(11_000);
 
     // The next turn starts from the same compaction.
     await send("And now?");
@@ -777,7 +761,11 @@ describe("the summary", () => {
   test("when the summary request leaves exchanges out, the checkpoint itself says which span the summary does not cover and where it reads back from", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const { model, nextCall } = scriptedModel();
-    const { send, ended } = await start(model);
+    // A limit of 31,637 − 15,818 ÷ 6 − 8,000 = 21,000 tokens, which the host's prompt and tools,
+    // about 6,900, and four messages stay below.
+    const { send, ended } = await start(model, {
+      budget: { contextWindow: 33_637, maxTokens: 2_000 },
+    });
     const first = await send(big("1", 3250));
     await reply(nextCall, "One.");
     const firstId = (await ended(first)).items[0]?.id;
@@ -802,8 +790,10 @@ describe("the summary", () => {
       }),
     );
     const second = await nextCall();
+    // The request's characters: its messages' and its tool definitions' as sent.
     const size = (call: ScriptedCall) =>
-      messages(call).reduce((sum, [, text]) => sum + text.length, 0);
+      messages(call).reduce((sum, [, text]) => sum + text.length, 0) +
+      definitionsSize(call);
     expect(size(second)).toBeLessThanOrEqual((size(refused) * 2) / 3);
     expect(chat(second)[0]?.[1]).toContain(
       `<conversation_left_out from="2026-11-26, Thursday" to="2026-11-26, Thursday" first_item_id="${firstId}">`,
@@ -886,7 +876,8 @@ describe("Compact", () => {
     await reply(nextCall, "Two.");
     await ended(second);
     const before = thread().context;
-    expect(before?.tokens).toBeLessThan(8_000);
+    // Below the limit of 16,000, where nothing compacts on its own.
+    expect(before?.tokens).toBeLessThan(16_000);
 
     const { turnId } = await client.request("thread/compact", {
       threadId: threadId(),
@@ -999,15 +990,12 @@ describe("Compact", () => {
   // A summary keeps the member's latest message whole, so the runner says so instead of cutting it.
   test("after a switch to a model that reads less at once than the latest message holds, Compact is refused until a newer message", async () => {
     const { model, nextCall } = scriptedModel();
-    const { client, send, ended, threadId } = await start(model);
+    const { client, send, ended, threadId, agentId } = await start(model);
     // More than the 13,091 characters the scripted model reads at once.
     const first = await send("x".repeat(20_000), "large");
     await reply(nextCall, "One.");
     await ended(first);
-    await client.request("thread/update", {
-      threadId: threadId(),
-      modelId: "scripted",
-    });
+    await setModel(client, agentId, "scripted");
     await expect(
       client.request("thread/compact", { threadId: threadId() }),
     ).rejects.toMatchObject({ code: errorCodes.text_too_long });
@@ -1053,8 +1041,9 @@ describe("Compact", () => {
 });
 
 /**
- * A chat of three long messages above the 8,000 tokens from which SMALL's chat is summarised after
- * a pause, and below its limit; a summary keeps the last two rounds.
+ * A chat of three long messages that, with the host's prompt and tools of about 6,900 tokens, is
+ * above the 8,000 tokens from which SMALL's chat is summarised after a pause, and below its limit;
+ * a summary keeps the last two rounds.
  */
 async function longChat(
   send: (text: string) => Promise<string>,
@@ -1113,7 +1102,7 @@ async function chatWithThread({
   model,
   nextCall,
 }: ReturnType<typeof scriptedModel>) {
-  const started = await start(model, { budget: HOST, host: true });
+  const started = await start(model, { budget: HOST });
   const { client, send, ended, threadId, agentId } = started;
   await longChat(send, nextCall, ended);
   const short = await send("Short.");
@@ -1121,7 +1110,6 @@ async function chatWithThread({
   const [message] = (await ended(short)).items;
   const thread = await client.request("thread/start", {
     submissionId: crypto.randomUUID(),
-    projectId: null,
     agentId: String(agentId),
     text: "In a thread.",
     parent: { threadId: threadId(), itemId: String(message?.id) },
@@ -1146,8 +1134,9 @@ describe("the summary after a pause", () => {
     clock.advance(IDLE_MS);
     const summary = await nextCall();
     expect(chat(summary)).toEqual(SUMMARISED);
-    // The meter falls with the summary; the chat shows no line, as no turn holds it.
-    const stored = meterFalls(client, before / 2);
+    // The meter falls with the summary, by most of the 6,000 tokens it covers; the chat shows no
+    // line, as no turn holds it.
+    const stored = meterFalls(client, before - 5_000);
     summary.text(headed("The user sent three long messages."));
     summary.finish();
     await stored;
@@ -1200,25 +1189,11 @@ describe("the summary after a pause", () => {
     expect(chat(after).slice(0, whole.length)).toEqual(whole);
   });
 
-  test("a model switch during the summary drops it", async () => {
-    const { model, nextCall } = scriptedModel();
-    const { client, send, ended, clock, threadId } = await start(model);
-    await longChat(send, nextCall, ended);
-    clock.advance(IDLE_MS);
-    const summary = await nextCall();
-    await client.request("thread/update", {
-      threadId: threadId(),
-      modelId: "large",
-    });
-    expect(summary.aborted()).toBe(true);
-  });
-
-  // On a host the model is the agent's, so its change reaches the chat's summary too.
-  test("on a host, a change of the agent's model during the summary drops it", async () => {
+  // The model is the agent's, so its change reaches the chat's summary too.
+  test("a change of the agent's model during the summary drops it", async () => {
     const { model, nextCall } = scriptedModel();
     const { client, send, ended, clock, agentId } = await start(model, {
       budget: HOST,
-      host: true,
     });
     await longChat(send, nextCall, ended);
     clock.advance(IDLE_MS);
@@ -1230,67 +1205,28 @@ describe("the summary after a pause", () => {
     expect(summary.aborted()).toBe(true);
   });
 
-  // A chat from before the connector bridge, whose prefix has no connector list, would send the
-  // bridge's tools with its old prefix, so its pause is left to its next turn, which moves it to the
-  // bridge.
-  test("on a host, a chat from before the connector bridge is not summarised after a pause, and its next turn moves it to the bridge", async () => {
-    const { model, nextCall } = scriptedModel();
-    const before = await start(model, { budget: HOST, host: true });
-    await longChat(before.send, nextCall, before.ended);
-    await before.client.close();
-    await before.runner.close();
-    // As a runner before the bridge stored it: no connector list after the skills list.
-    const db = new DatabaseSync(join(home, "runner.db"));
-    const { thread_id, instructions } = db
-      .prepare("SELECT thread_id, instructions FROM prefixes")
-      .get() as { thread_id: string; instructions: string };
-    const old = (JSON.parse(instructions) as { content: string }[]).map(
-      (message) => ({
-        ...message,
-        content: message.content.replace(
-          /\n\nCurrent connector tools[\s\S]*<\/outside_content>$/,
-          "",
-        ),
-      }),
-    );
-    db.prepare("UPDATE prefixes SET instructions = ? WHERE thread_id = ?").run(
-      JSON.stringify(old),
-      thread_id,
-    );
-    db.prepare("DELETE FROM prefix_connectors").run();
-    db.close();
-
-    const after = await start(model, {
-      budget: HOST,
-      host: true,
-      clock: before.clock,
-    });
-    after.clock.advance(IDLE_MS);
-    await after.send("And now?");
-    const next = await nextCall();
-    expect(isSummaryRequest(next)).toBe(false);
-    expect(JSON.stringify(next.prompt)).toContain("Current connector tools");
-    next.text("Four.");
-    next.finish();
-  });
-
+  // A window whose half, 22,583 of a limit of 58,000 − 29,000 ÷ 6 − 8,000 = 45,166 tokens, holds
+  // the host's prompt and tools, about 6,900 tokens, and two messages too long for the 11,291 kept.
   test("a chat below the threshold is not summarised, though a summary would have something to replace", async () => {
     const { model, nextCall } = scriptedModel();
-    const { send, ended, thread, clock } = await start(model);
-    await send(big("1", 2500));
+    const { send, ended, thread, clock } = await start(model, {
+      budget: { contextWindow: 60_000, maxTokens: 2_000 },
+    });
+    await send(big("1", 6000));
     await reply(nextCall, "One.");
-    const last = await send(big("2", 2500));
+    const last = await send(big("2", 6000));
     await reply(nextCall, "Two.");
     await ended(last);
-    // The first message lies before the 4,000 tokens kept, and the chat is below 8,000.
-    expect(thread().context?.tokens).toBeLessThan(8_000);
+    // The first message lies before the 11,291 tokens kept, and the chat is below half the limit.
+    expect(thread().context?.limit).toBe(45_166);
+    expect(thread().context?.tokens).toBeLessThan(22_583);
     clock.advance(IDLE_MS);
     await send("Back.");
     const next = await reply(nextCall, "Welcome back.");
     expect(chat(next)).toEqual([
-      ["user", big("1", 2500)],
+      ["user", big("1", 6000)],
       ["assistant", "One."],
-      ["user", big("2", 2500)],
+      ["user", big("2", 6000)],
       ["assistant", "Two."],
       ["user", "Back."],
     ]);
@@ -1320,7 +1256,8 @@ describe("the summary after a pause", () => {
     halfway.advance(IDLE_MS / 2);
     const summary = await nextCall();
     expect(chat(summary)).toEqual(SUMMARISED);
-    const stored = meterFalls(again.client, 8_000);
+    // Below the 15,400 or so before it: the summary replaced 6,000 tokens.
+    const stored = meterFalls(again.client, 11_000);
     summary.text(headed("Three long messages."));
     summary.finish();
     await stored;
@@ -1352,7 +1289,6 @@ describe("the summary after a pause", () => {
     later.advance(2 * IDLE_MS);
     await start(model, {
       budget: HOST,
-      host: true,
       clock: later,
     });
     later.advance(0);
@@ -1421,7 +1357,8 @@ describe("the summary after a pause", () => {
 describe("the meter", () => {
   test("shows the provider's count of the latest call with its reply against the limit; a model switch counts it again for the new model in the background", async () => {
     const { model, nextCall } = scriptedModel();
-    const { client, send, ended, thread, threadId } = await start(model);
+    const { client, send, ended, thread, threadId, agentId } =
+      await start(model);
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     // More than the summary keeps with the next message, so there is something to summarise.
     const first = await send(big("1", 3000));
@@ -1445,20 +1382,14 @@ describe("the meter", () => {
       reply: 2_000,
       output: 2_000,
     });
-    await client.request("thread/update", {
-      threadId: threadId(),
-      modelId: "large",
-    });
+    await setModel(client, agentId, "large");
     // The count was for the other model, so the change drops it, and it is counted for this one
     // in the background: the whole request's estimate, the 3,000-token message and the prefix.
     const large = await client.until(() => thread().context);
     expect(large).toMatchObject({ window: 10_000_000 });
     expect(large.tokens).toBeGreaterThan(3_000);
     expect(large.tokens).toBeLessThan(13_000);
-    await client.request("thread/update", {
-      threadId: threadId(),
-      modelId: "scripted",
-    });
+    await setModel(client, agentId, "scripted");
     // Back on the model that made the call, its count is the start again, as after the call.
     expect((await client.until(() => thread().context)).tokens).toBe(13_001);
     // 13,000 plus the 3,200 tokens added pass the limit, so the next turn is summarised; the
@@ -1467,40 +1398,40 @@ describe("the meter", () => {
     expect(isSummaryRequest(await nextCall())).toBe(true);
   });
 
-  test("a chat stored without its meter, as storage step 46 left it, has it counted after a client subscribes, in the order of its events", async () => {
+  // A model change drops the meter, which is counted again only for a thread a client shows.
+  test("a chat whose model changed while no client showed it has its meter counted after a client subscribes, in the order of its events", async () => {
     const { model, nextCall } = scriptedModel();
-    const { runner, client, send, ended, thread, threadId } =
+    const { client, send, ended, thread, threadId, agentId } =
       await start(model);
     const first = await send(big("1", 3000));
     await reply(nextCall, "Hey.", { input: 13_000, output: 100 });
     await ended(first);
     const meter = thread().context;
     const head = Math.max(...client.events.map(({ seq }) => seq));
-    await client.close();
-    await runner.close();
-    withoutMeters();
-
-    const again = await start(scriptedModel().model);
-    const [stored] = (
-      await again.client.request("thread/list", { archived: false })
-    ).threads;
+    await client.request("thread/unsubscribe", { threadId: threadId() });
+    // Away and back: each change is an event of the chat without its meter.
+    await setModel(client, agentId, "large");
+    await setModel(client, agentId, "scripted");
+    const [stored] = (await client.request("thread/list", { archived: false }))
+      .threads;
     expect(stored?.context).toBeUndefined();
     // A cursor ahead of the thread is refused, the count not having moved it.
     await expect(
-      again.client.request("thread/subscribe", {
+      client.request("thread/subscribe", {
         threadId: threadId(),
-        afterSeq: head + 1,
+        afterSeq: head + 3,
       }),
     ).rejects.toMatchObject({ code: errorCodes.invalid_params });
     // A replay answers first, without the meter, which then comes as the thread's next event.
-    const { snapshot } = await again.client.request("thread/subscribe", {
+    const seen = client.wire.length;
+    const { snapshot } = await client.request("thread/subscribe", {
       threadId: threadId(),
-      afterSeq: head - 2,
+      afterSeq: head,
     });
     expect(snapshot).toBeNull();
-    const counted = await again.client.event(
+    const counted = await client.event(
       ({ event, seq }) =>
-        seq > head &&
+        seq > head + 2 &&
         event.type === "thread/updated" &&
         event.thread.context !== undefined,
     );
@@ -1508,24 +1439,26 @@ describe("the meter", () => {
     expect(
       counted.event.type === "thread/updated" && counted.event.thread.context,
     ).toEqual(meter);
-    const seqs = again.client.wire.flatMap(({ method, params }) =>
-      method === "thread/event" ? [params.seq] : [],
-    );
-    expect(seqs).toEqual([head - 1, head, head + 1]);
-    expect(counted.seq).toBe(head + 1);
+    const seqs = client.wire
+      .slice(seen)
+      .flatMap(({ method, params }) =>
+        method === "thread/event" ? [params.seq] : [],
+      );
+    expect(seqs).toEqual([head + 1, head + 2, head + 3]);
+    expect(counted.seq).toBe(head + 3);
     // Stored, so the list has it too.
     expect(
-      (await again.client.request("thread/list", { archived: false }))
-        .threads[0]?.context,
+      (await client.request("thread/list", { archived: false })).threads[0]
+        ?.context,
     ).toEqual(meter);
   });
 
   test("a meter counted without a model call keeps the provider's count of a step whose request carried continuation data", async () => {
     const entry = { continuation: "bound" } as const;
     const { model, nextCall } = scriptedModel();
-    const { runner, client, send, ended, thread, agentId } = await start(
+    const { client, send, ended, thread, threadId, agentId } = await start(
       model,
-      { host: true, entry },
+      { entry },
     );
     workspaceFile(agentId, "notes.txt", "Notes.");
     const turn = await send("Read the notes.");
@@ -1541,13 +1474,27 @@ describe("the meter", () => {
     await ended(turn);
     const meter = thread().context;
     expect(meter?.tokens).toBe(13_002);
-    await client.close();
-    await runner.close();
-    withoutMeters();
+    // Away and back while no client shows the chat drops its meter.
+    await client.request("thread/unsubscribe", { threadId: threadId() });
+    await setModel(client, agentId, "large");
+    await setModel(client, agentId, "scripted");
+    const seen = client.events.length;
 
     // The chat's subscription asks for the count, which keeps the provider's 13,000.
-    const again = await start(scriptedModel().model, { host: true, entry });
-    const counted = await again.client.until(() => again.thread()?.context);
+    await client.request("thread/subscribe", {
+      threadId: threadId(),
+      afterSeq: null,
+    });
+    const counted = await client.until(
+      () =>
+        client.events
+          .slice(seen)
+          .flatMap(({ event }) =>
+            event.type === "thread/updated" && event.thread.context
+              ? [event.thread.context]
+              : [],
+          )[0],
+    );
     // The reply's few tokens may round one apart, counted after the call or with what came since.
     expect(counted.tokens).toBeGreaterThanOrEqual(13_001);
     expect(counted.tokens).toBeLessThanOrEqual(13_002);
@@ -1555,7 +1502,8 @@ describe("the meter", () => {
 
   test("a meter is counted from settled state: a model switch while a reply streams waits for the turn's end, the stopped reply whole", async () => {
     const { model, nextCall } = scriptedModel();
-    const { client, send, ended, thread, threadId } = await start(model);
+    const { client, send, ended, thread, threadId, agentId } =
+      await start(model);
     const first = await send(big("1", 3000));
     await reply(nextCall, "Hi.", { input: 13_000, output: 100 });
     await ended(first);
@@ -1563,10 +1511,7 @@ describe("the meter", () => {
     const call = await nextCall();
     call.text("a".repeat(400));
     await client.delta(({ delta }) => delta.startsWith("a"));
-    await client.request("thread/update", {
-      threadId: threadId(),
-      modelId: "large",
-    });
+    await setModel(client, agentId, "large");
     call.text("b".repeat(40_000));
     await client.delta(({ delta }) => delta.startsWith("b"));
     await client.request("turn/interrupt", { threadId: threadId(), turnId });
@@ -1577,18 +1522,34 @@ describe("the meter", () => {
     expect(counted.tokens).toBeGreaterThan(13_100);
   });
 
+  // The model is the agent's, so an archived thread on a message moves with it.
   test("a shown thread archived, moved to another model and restored has its meter counted for the new model", async () => {
     const { model, nextCall } = scriptedModel();
-    const { client, send, ended, thread, threadId } = await start(model);
+    const { client, send, ended, agentId } = await start(model);
     const first = await send("Hello.");
-    await reply(nextCall, "Hi.", { input: 13_000, output: 100 });
+    await reply(nextCall, "Hi.");
     await ended(first);
-    const id = threadId();
+    const { threadId: id, turnId } = await sendInThread(
+      client,
+      agentId,
+      first,
+      "More.",
+    );
+    await reply(nextCall, "Hi.", { input: 13_000, output: 100 });
+    await ended(turnId);
+    const header = () =>
+      client.events
+        .flatMap(({ event }) =>
+          event.type === "thread/updated" && event.thread.id === id
+            ? [event.thread]
+            : [],
+        )
+        .at(-1);
     await client.request("thread/update", { threadId: id, archived: true });
-    await client.request("thread/update", { threadId: id, modelId: "large" });
+    await setModel(client, agentId, "large");
     await client.request("thread/update", { threadId: id, archived: false });
     const counted = await client.until(() =>
-      thread().context?.window === 10_000_000 ? thread() : undefined,
+      header()?.context?.window === 10_000_000 ? header() : undefined,
     );
     expect(counted.archived).toBe(false);
   });
@@ -1613,9 +1574,7 @@ describe("the meter", () => {
 describe("an agent's compaction threshold", () => {
   test("a chat compacts at its agent's compactAt below the limit, and setting it writes only the agent", async () => {
     const { model, nextCall } = scriptedModel();
-    const { client, send, ended, thread, agentId } = await start(model, {
-      host: true,
-    });
+    const { client, send, ended, thread, agentId } = await start(model, {});
     const id = agentId as string;
     // Messages larger than half of the 15,000 tokens a summary keeps, so it has one to summarise.
     const first = await send(big("1", 9000), "large");
@@ -1664,12 +1623,13 @@ describe("behind OpenRouter's size check", () => {
   test("the chat compacts at the character limit when it comes before the token limit, and the meter shows the character share", async () => {
     const { model, nextCall } = scriptedModel();
     // Text of 8 characters a token stays below the limit of 16,000 tokens; the character limit of
-    // 100,000 less a reserve of 4 × (13,091 ÷ 6 + 8,000) compacts from 59,273 characters.
+    // 122,727 less a reserve of 4 × (13,091 ÷ 6 + 8,000) compacts from 82,000 characters, of which
+    // the host's prompt and tools take about 27,700.
     const { send, ended, thread } = await start(model, {
       // Densest text at 24/7 characters a token keeps the reserve at a sixth of S.
       entry: {
         ratios: { chat: 8, tool: 8, densest: 24 / 7 },
-        characterLimit: 100_000,
+        characterLimit: 122_727,
       },
     });
     // Messages within the step allowance of 13,091 characters.
@@ -1682,8 +1642,8 @@ describe("behind OpenRouter's size check", () => {
     const fourth = await send("4".repeat(12_000));
     expect(isSummaryRequest(await reply(nextCall, "Four."))).toBe(false);
     await ended(fourth);
-    // About 54,000 of the 59,273 characters: the meter shows that share, not the tokens' share of
-    // the token limit (under half), so it reads 100% where the chat compacts.
+    // About 75,800 of the 82,000 characters: the meter shows that share, not the tokens' share of
+    // the token limit (under 60%), so it reads 100% where the chat compacts.
     const context = thread().context;
     const share = (context?.tokens ?? 0) / (context?.limit ?? 1);
     expect(share).toBeGreaterThan(0.85);
@@ -1753,20 +1713,12 @@ describe("on a host", () => {
     // reads the definitions' characters and a few tokens more.
     const { send, ended, thread } = await start(model, {
       budget: { contextWindow: 1_000_000, maxTokens: 3_000 },
-      host: true,
       entry: { ratios: { chat: 1_000_000, tool: 1, densest: 1 } },
     });
     const turn = await send("Go.");
     const call = await reply(nextCall, "Done.");
     await ended(turn);
-    const sent = JSON.stringify(
-      Object.entries(call.definitions).map(([name, definition]) => ({
-        name,
-        description: definition.description,
-        parameters: definition.inputSchema,
-      })),
-    );
-    const beyond = (thread().context?.tokens ?? 0) - sent.length;
+    const beyond = (thread().context?.tokens ?? 0) - definitionsSize(call);
     expect(beyond).toBeGreaterThanOrEqual(0);
     expect(beyond).toBeLessThan(50);
   });
@@ -1780,7 +1732,7 @@ describe("on a host", () => {
       const { model, nextCall } = scriptedModel();
       const { runner, client, send, ended, agentId, clock } = await start(
         model,
-        { budget: HOST, host: true },
+        { budget: HOST },
       );
       for (const name of ["a", "b", "c", "d", "e", "f", "g"])
         workspaceFile(agentId, `${name}.txt`, name.repeat(2400));
@@ -1831,7 +1783,7 @@ describe("on a host", () => {
     const { model, nextCall } = scriptedModel();
     const { client, send, ended, agentId, clock, threadId } = await start(
       model,
-      { budget: HOST, host: true },
+      { budget: HOST },
     );
     for (const name of ["a", "b", "c", "d", "e", "f"])
       workspaceFile(agentId, `${name}.txt`, name.repeat(2400));
@@ -1881,7 +1833,6 @@ describe("on a host", () => {
     const { model, nextCall } = scriptedModel();
     const { send, ended, agentId } = await start(model, {
       budget: LONG,
-      host: true,
     });
     workspaceFile(agentId, "a.txt", "a".repeat(12_000));
     workspaceFile(agentId, "b.txt", "b".repeat(12_000));
@@ -1931,7 +1882,6 @@ describe("on a host", () => {
     const { model, nextCall } = scriptedModel();
     const { client, send, ended, agentId, threadId } = await start(model, {
       budget: HOST,
-      host: true,
     });
     workspaceFile(agentId, "a.txt", "a".repeat(12_000));
     workspaceFile(agentId, "b.txt", "b".repeat(12_000));
@@ -1990,7 +1940,6 @@ describe("on a host", () => {
     const { model, nextCall } = scriptedModel();
     const { client, send, ended, agentId, threadId } = await start(model, {
       budget: HOST,
-      host: true,
     });
     workspaceFile(agentId, "a.txt", "a".repeat(12_000));
     workspaceFile(agentId, "b.txt", "b".repeat(12_000));
@@ -2036,7 +1985,6 @@ describe("on a host", () => {
     const { model, nextCall } = scriptedModel();
     const { client, send, ended, agentId, threadId } = await start(model, {
       budget: HOST,
-      host: true,
     });
     workspaceFile(agentId, "b.txt", "b".repeat(12_000));
     const stopped = await send(big("1", 4000));
@@ -2068,7 +2016,6 @@ describe("on a host", () => {
     const { model, nextCall } = scriptedModel();
     const { client, send, ended, agentId, threadId } = await start(model, {
       budget: HOST,
-      host: true,
     });
     workspaceFile(agentId, "a.txt", "a".repeat(12_000));
     workspaceFile(agentId, "b.txt", "b".repeat(12_000));
@@ -2117,7 +2064,6 @@ describe("on a host", () => {
     const { model, nextCall } = scriptedModel();
     const { client, send, ended, agentId, threadId } = await start(model, {
       budget: HOST,
-      host: true,
     });
     workspaceFile(agentId, "a.txt", "a".repeat(12_000));
     workspaceFile(agentId, "b.txt", "b".repeat(12_000));
@@ -2162,7 +2108,6 @@ describe("on a host", () => {
     const { model, nextCall } = scriptedModel();
     const { client, send, ended, agentId, threadId } = await start(model, {
       budget: HOST,
-      host: true,
     });
     await send(big("1", 4000));
     await reply(nextCall, "One.");
@@ -2200,7 +2145,6 @@ describe("on a host", () => {
     const { model, nextCall } = scriptedModel();
     const { client, send, ended, agentId, threadId } = await start(model, {
       budget: HOST,
-      host: true,
     });
     workspaceFile(agentId, "a.txt", "a".repeat(12_000));
     workspaceFile(agentId, "b.txt", "b".repeat(12_000));
@@ -2257,7 +2201,6 @@ describe("on a host", () => {
     const { model, nextCall } = scriptedModel();
     const { send, ended, agentId } = await start(model, {
       budget: HOST,
-      host: true,
     });
     workspaceFile(agentId, "a.txt", `quince ${"a".repeat(9000)}`);
     workspaceFile(agentId, "b.txt", "b".repeat(9000));
@@ -2297,7 +2240,6 @@ describe("on a host", () => {
     const { model, nextCall } = scriptedModel();
     const { client, send, ended, agentId, threadId } = await start(model, {
       budget: HOST,
-      host: true,
     });
     workspaceFile(agentId, "a.txt", "a".repeat(8000));
     const asking = await send(big("1", 4000));
@@ -2360,7 +2302,6 @@ describe("on a host", () => {
     const { model, nextCall } = scriptedModel();
     const { send, agentId } = await start(model, {
       budget: HOST,
-      host: true,
     });
     // A PNG of 30 × 30 pixels: 900 tokens by the test model's image rule.
     const png = Buffer.alloc(33);
@@ -2395,7 +2336,6 @@ describe("on a host", () => {
     const { model, nextCall } = scriptedModel();
     const { client, send, ended, agentId, threadId } = await start(model, {
       budget: HOST,
-      host: true,
     });
     const skill =
       "---\nname: invoices\ndescription: Checks invoices.\n---\nCheck each total.\n";
@@ -2481,7 +2421,6 @@ describe("on a host", () => {
     const { model, nextCall } = scriptedModel();
     const { send, ended } = await start(model, {
       budget: HOST,
-      host: true,
     });
     await send(big("1", 4000));
     await reply(nextCall, "One.");
@@ -2513,7 +2452,6 @@ describe("on a host", () => {
     const { model, nextCall } = scriptedModel();
     const { client, send, ended, agentId } = await start(model, {
       budget: HOST,
-      host: true,
     });
     // At this window the step allowance is 17,455 characters, less than a page of 30,000.
     workspaceFile(agentId, "line.txt", "x".repeat(20_000));
@@ -2552,7 +2490,6 @@ describe("on a host", () => {
     const { model, nextCall } = scriptedModel();
     const { send, ended, agentId } = await start(model, {
       budget: HOST,
-      host: true,
     });
     workspaceFile(agentId, "long.txt", "x".repeat(12_000));
     await send(big("1", 2000));
@@ -2584,7 +2521,6 @@ describe("on a host", () => {
     const { model, nextCall } = scriptedModel();
     const { send, ended, agentId } = await start(model, {
       budget: HOST,
-      host: true,
     });
     workspaceFile(agentId, "long.txt", "x".repeat(12_000));
     const turnId = await send("Keep going.");
@@ -2614,7 +2550,6 @@ describe("on a host", () => {
     const { model, nextCall } = scriptedModel();
     const { client, send, ended, agentId, clock } = await start(model, {
       budget: HOST,
-      host: true,
     });
     await client.request("memory/write", {
       agentId: String(agentId),
@@ -2664,7 +2599,6 @@ describe("on a host", () => {
     const { model, nextCall } = scriptedModel();
     const { runner, client, send, threadId } = await start(model, {
       budget: HOST,
-      host: true,
     });
     const french =
       'Help the user in the language they chose in the app: "French".';
@@ -2707,7 +2641,6 @@ describe("on a host", () => {
     const { model, nextCall } = scriptedModel();
     const { send, ended } = await start(model, {
       budget: HOST,
-      host: true,
     });
     await send(big("1", 4000));
     await reply(nextCall, "One.");

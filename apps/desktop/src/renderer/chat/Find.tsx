@@ -79,6 +79,7 @@ export function useMessageSearch({
   const asked = useRef(0);
   const first = useStable((page: Found) => onFound?.(page));
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: asks again as a thread is deleted (`gone`) and with each Ready (`readies`)
   useEffect(() => {
     const ask = ++asked.current;
     // Asked again for the same query, the matches stay until the answer replaces them.

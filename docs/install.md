@@ -4,16 +4,17 @@ What a machine needs to work in this repository, how to set up a clone, and how 
 
 ## Tools
 
-Node.js, pnpm and Rust have one version each, pinned in their standard files, so every machine and CI run the same one; once installed, they follow their pin. `just` is pinned for CI only, and git, Python and `gh` need only the minimum in the table.
+Node.js, pnpm and Rust have one version each, pinned in their standard files, so every machine and CI run the same one; once installed, they follow their pin. `just` and cargo-deny are pinned for CI only, and git, Python and `gh` need only the minimum in the table.
 
 | Tool | Version | Install |
 |---|---|---|
 | git | any recent | your system's package manager; on Windows, [Git for Windows](https://gitforwindows.org), which brings Git Bash |
 | Python 3 | 3.12 or later (CI runs 3.12) | your system's, or Homebrew's on macOS, whose own is older; on Windows the [python.org installer](https://www.python.org/downloads/windows/) with "Add python.exe to PATH". Repository scripts use the standard library only |
-| just | pinned in `tool:` of the install step in `.github/workflows/ci.yml` | `brew install just`, `winget install Casey.Just`, or `cargo install just --locked --version <that version>` |
+| just | pinned in `tool:` of the install steps in `.github/workflows/` | `brew install just`, `winget install Casey.Just`, or `cargo install just --locked --version <that version>` |
 | Node.js | pinned in `.nvmrc` | a version manager that reads `.nvmrc`, such as `nvm install` or `fnm install` in the repository (fnm also runs on Windows) |
 | pnpm | pinned in `packageManager` in `package.json` | `npm install -g pnpm`; inside the repository pnpm switches itself to the pinned version |
 | Rust, with rustfmt and clippy | pinned in `rust-toolchain.toml` | rustup from [rustup.rs](https://rustup.rs); the first `cargo` command in the repository installs the pinned toolchain |
+| cargo-deny | pinned in `tool:` of the install step in `.github/workflows/ci.yml` | `cargo install cargo-deny --locked --version <that version>`; needed only for the [Rust checks](code-style.md#rust) |
 | GitHub CLI (`gh`) | any recent | your system's package manager or [its releases](https://github.com/cli/cli/releases) |
 
 Node.js follows the Node.js line that the current stable Electron bundles, so the tools and the desktop app run on the same Node.js.
@@ -35,15 +36,17 @@ mkdir -p "$h/config" "$h/secrets" && chmod 700 "$h" "$h/config" "$h/secrets"
 
 ## Each clone
 
-`just test` includes the desktop app's end-to-end flows, so on Linux first do the one-time [Linux steps](#linux) the machine needs; on macOS there are none. From the repository root, once per clone or worktree:
+From the repository root, once per clone or worktree:
 
 ```sh
 just setup                        # git hooks, then the generated agent files
 pnpm install --frozen-lockfile    # TypeScript tools exactly as locked
-just check && just test           # the checks and tests CI runs
+just check && just test           # the checks and tests CI runs on every pull request
 ```
 
-CI also scans the git history with Betterleaks and, once a `Cargo.toml` exists, runs `cargo deny` ([the workflow](../.github/workflows/ci.yml)).
+The desktop app's end-to-end flows run with `just e2e` ([tiers](testing.md#tiers-and-time-limits)); on Linux they need the one-time [Linux steps](#linux) first, and on macOS nothing more.
+
+CI also scans the git history with Betterleaks ([the workflow](../.github/workflows/ci.yml)).
 
 Run `pnpm install --frozen-lockfile` again after a pull that changes `pnpm-lock.yaml`.
 
@@ -55,7 +58,7 @@ Signing in is the developer's own step, because each sign-in is interactive and 
 
 `just desktop` starts the app in `apps/desktop` ([how it is built](../apps/desktop/README.md)) on this worktree's agent host after `just up`, else on the host address the app saved; it needs no model key, because the key stays with the host. `just desktop-debug` packages a debug build and starts it ([the debug build](../apps/desktop/README.md#the-debug-build)). macOS and Windows need nothing more; what Linux needs depends on the host ([Linux](#linux)).
 
-**The first build needs the network.** pnpm installs no Electron binary, because install scripts stay blocked. The first command in a clone that runs or packages the app (`just desktop`, `just e2e`, or `just test`, which runs `just e2e`) downloads Electron's release for the pinned version (about 100 MB) into Electron's download cache (`~/.cache/electron` on Linux, `~/Library/Caches/electron` on macOS) and unpacks it into `node_modules`; a clone on a machine whose cache already holds that version only unpacks it. After that, `just test` runs offline.
+**The first build needs the network.** pnpm installs no Electron binary, because install scripts stay blocked. The first command in a clone that runs or packages the app (`just desktop`, `just desktop-debug` or `just e2e`) downloads Electron's release for the pinned version (about 100 MB) into Electron's download cache (`~/.cache/electron` on Linux, `~/Library/Caches/electron` on macOS) and unpacks it into `node_modules`; a clone on a machine whose cache already holds that version only unpacks it. After that, `just e2e` runs offline.
 
 ### Linux
 
@@ -93,7 +96,7 @@ A host without the restriction needs neither profile.
 
 Do not start the app with `--no-sandbox` instead, because that turns off the renderer sandbox the app's security rests on.
 
-**Linux** needs Xvfb, because the end-to-end flows in `just test` open each app on a virtual screen of its own, with or without a display; install it once per machine with `sudo apt install -y xvfb`. macOS needs nothing for this.
+**Linux** needs Xvfb, because the end-to-end flows (`just e2e`) open each app on a virtual screen of its own, with or without a display; install it once per machine with `sudo apt install -y xvfb`. macOS needs nothing for this.
 
 ### Trying the app over VNC
 
@@ -164,7 +167,7 @@ Not a setup step: only when creating an agent fails because Docker finds no free
 
 ## A laptop on the agent host
 
-A Windows or macOS laptop runs the desktop app from a checkout and connects to a stack on the Linux machine over a private network both are on, a LAN or a tailnet; it needs no Docker and no secrets, because the model key stays on the host. Once per laptop: install the [tools](#tools) (on Windows used from Git Bash, as [above](#windows); Rust and `gh` are not needed for the app), join that network (for a tailnet, install Tailscale and sign it in yourself, because that is a sign-in to your account), and set up the clone with `just setup` and `pnpm install --frozen-lockfile` as in [each clone](#each-clone). To fetch branches that are not pushed, add the development machine's clone as a remote once, over SSH: `git remote add dev <machine>:<path of its clone>`. Then, for each branch to try:
+A Windows or macOS laptop runs the desktop app from a checkout and connects to a stack on the Linux machine over a private network both are on, a LAN or a tailnet; it needs no Docker and no secrets, because the model key stays on the host. Once per laptop: install the [tools](#tools) (on Windows used from Git Bash, as [above](#windows); Rust and cargo-deny serve only the [Rust checks](code-style.md#rust), and `gh` is not needed for the app), join that network (for a tailnet, install Tailscale and sign it in yourself, because that is a sign-in to your account), and set up the clone with `just setup` and `pnpm install --frozen-lockfile` as in [each clone](#each-clone). To fetch branches that are not pushed, add the development machine's clone as a remote once, over SSH: `git remote add dev <machine>:<path of its clone>`. Then, for each branch to try:
 
 1. On the Linux machine, with `YOURTERMS_HOST_INTERFACE` set as [its address](#its-address) says, in the branch's worktree: `just up`, and wait for its line `host listening on <address>:<port>, …`. Check that it names the private address, else the host answers on loopback only; the port is the stack's. Leave it running, and use another terminal for anything else on that machine.
 2. On the laptop, get the branch from `<remote>`, `origin` after a push or `dev` without one. When the laptop has no local branch of that name yet: `git fetch <remote> <branch> && git switch --track <remote>/<branch>`. When it has one, such as `main` in a fresh clone, and to bring in new commits later: `git switch <branch> && git pull --ff-only`. Then `pnpm install --frozen-lockfile`.
@@ -183,12 +186,12 @@ Every version is exact, and a new release must be at least 7 days old before it 
 
 | What | Where | How |
 |---|---|---|
-| GitHub Actions | commit SHAs in `.github/workflows/ci.yml` | Dependabot weekly |
+| GitHub Actions | commit SHAs in `.github/workflows/` | Dependabot weekly |
 | Node.js | `.nvmrc` | the newest patch of the Node.js line that the current stable Electron bundles ([releases.electronjs.org](https://releases.electronjs.org)); `.nvmrc` holds only the version |
 | pnpm | `packageManager` in `package.json` | the version and its sha512 in hex: `pnpm view pnpm@<version> dist.integrity \| cut -d- -f2- \| base64 -d \| od -An -v -tx1 \| tr -d ' \n'` |
 | Rust | `rust-toolchain.toml` | a newer stable release in `channel` |
-| just, cargo-deny | `tool:` of the install step in `ci.yml` | the action checks each download against its own checksum list |
+| just, cargo-deny | `tool:` of the install steps in `.github/workflows/` (cargo-deny only in `ci.yml`) | the action checks each download against its own checksum list |
 | Betterleaks | `BETTERLEAKS_VERSION` and `BETTERLEAKS_SHA256` in `ci.yml` | the sha256 from the release's `checksums.txt`, cross-checked against the asset digest (`gh api repos/betterleaks/betterleaks/releases/tags/v<version>`) |
-| gVisor in CI | `GVISOR_VERSION` and `GVISOR_SHA512` in `ci.yml` | a dated release from `https://storage.googleapis.com/gvisor/releases/release/<version>/x86_64/`, and the sha512 from `gvisor.tar.zstd.sha512` beside it; the agent host takes gVisor's current release from apt |
+| gVisor in CI | `GVISOR_VERSION` and `GVISOR_SHA512` in `full.yml` | a dated release from `https://storage.googleapis.com/gvisor/releases/release/<version>/x86_64/`, and the sha512 from `gvisor.tar.zstd.sha512` beside it; the agent host takes gVisor's current release from apt |
 | The agent image's base | `FROM` in `apps/runner/agent-image/Dockerfile` | a dated `debian:trixie-<date>-slim` tag with its digest (`docker pull` prints it); the packages come from Debian's archive at build time |
 

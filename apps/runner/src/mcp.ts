@@ -29,7 +29,6 @@ import {
   type ClientParams,
   MAX_ICON_BYTES,
   type McpServer,
-  mcpServer,
 } from "@yourterms/protocol";
 import packageJson from "../package.json" with { type: "json" };
 import {
@@ -127,16 +126,14 @@ export function mcpServers({
   clock,
 }: {
   store: Store;
-  /** The agents' computers, which local programs run in; a local runner has none. */
-  computers: Computers | undefined;
+  /** The agents' computers, which local programs run in. */
+  computers: Computers;
   clock: Clock;
 }) {
   const { now } = clock;
   /** Each server's connection, from its first attempt until it closes or fails. */
   const live = new Map<string, Promise<Client>>();
-  const attempts = new Map<string, Attempt>();
-  /** Scopes a server asked for with `insufficient_scope`, for its next sign-in. */
-  const wantedScopes = new Map<string, string>();
+  const sign = signIns({ store, now, require, connect });
   /** Each server's tools as built from its record as last read or written here. */
   const offered = new Map<string, Offered>();
   /**
@@ -149,52 +146,11 @@ export function mcpServers({
   /** Servers whose last attempts failed: how many in a row, and when the next may start. */
   const retries = new Map<string, { failures: number; at: number }>();
 
-  /**
-   * The server's fetch for MCP requests: a `403 insufficient_scope` ends the sign-in, so the member
-   * signs in again with the scopes the server asked for added (the spec's step-up).
-   */
-  function mcpFetch(
-    record: McpServerRecord,
-    url: string,
-    headers: Record<string, string>,
-  ) {
-    const base = serverFetch(url, headers);
-    const stepUp: typeof globalThis.fetch = async (input, init) => {
-      const response = await base(input, init);
-      const challenge = response.headers.get("www-authenticate") ?? "";
-      if (
-        response.status === 403 &&
-        /error="insufficient_scope"/.test(challenge)
-      ) {
-        const scope = /scope="([^"]*)"/.exec(challenge)?.[1];
-        if (scope !== undefined) wantedScopes.set(record.id, scope);
-        await response.body?.cancel();
-        throw new NeedsSignIn();
-      }
-      return response;
-    };
-    return signsIn(record) ? stepUp : base;
-  }
-
   function require(serverId: string): McpServerRecord {
     const record = store.mcpServer(serverId);
     if (record === undefined)
       throw new RequestError("not_found", "No MCP server with that ID.");
     return record;
-  }
-
-  function view(record: McpServerRecord): McpServer {
-    const { tools, off, title: _, icon, ...server } = record;
-    const offSet = new Set(off);
-    return {
-      ...server,
-      icon: keptIcon(icon) ?? null,
-      tools: tools.map(({ name, description }) => ({
-        name,
-        description,
-        enabled: !offSet.has(name),
-      })),
-    };
   }
 
   /** Changes the server as it is stored now; undefined once it was removed. */
@@ -218,7 +174,7 @@ export function mcpServers({
         id,
         listed,
         enabled: !off.has(listed.name),
-        tool: connectorTool(record, listed, id),
+        tool: connectorTool(record, listed, id, callTool),
       };
     });
     const built = {
@@ -232,8 +188,7 @@ export function mcpServers({
   }
 
   function forget(serverId: string, agentId: string): void {
-    attempts.delete(serverId);
-    wantedScopes.delete(serverId);
+    sign.forget(serverId);
     offered.delete(serverId);
     fresh.delete(agentId);
     retries.delete(serverId);
@@ -242,210 +197,6 @@ export function mcpServers({
   /** Whether the server failed lately and its next attempt is not due yet. */
   function waiting(serverId: string): boolean {
     return (retries.get(serverId)?.at ?? 0) > now();
-  }
-
-  /** A remote server without an `Authorization` header signs in with OAuth when it asks. */
-  function signsIn(record: McpServerRecord): boolean {
-    return (
-      record.transport.type === "http" &&
-      !record.transport.headerNames.some(
-        (name) => name.toLowerCase() === "authorization",
-      )
-    );
-  }
-
-  /** The OAuth state the server keeps, read and written through to the store. */
-  function storedOAuth(serverId: string): { oauth: McpOAuth } {
-    return {
-      get oauth() {
-        return store.mcpSecrets(serverId)?.oauth ?? {};
-      },
-      set oauth(oauth: McpOAuth) {
-        store.transaction(() => store.saveMcpOAuth(serverId, oauth));
-      },
-    };
-  }
-
-  /**
-   * The SDK's view of the server's OAuth. Outside a browser sign-in (`signIn` null) it only uses
-   * and refreshes what a sign-in left, and anything that would need the member throws NeedsSignIn.
-   */
-  function oauthProvider(
-    record: McpServerRecord,
-    holder: { oauth: McpOAuth },
-    signIn: { attempt: Attempt; capture?: (url: URL) => void } | null,
-  ): OAuthClientProvider {
-    const own =
-      record.transport.type === "http" ? record.transport.oauthClientId : null;
-    const set = (change: McpOAuth) => {
-      holder.oauth = { ...holder.oauth, ...change };
-    };
-    const redirectUri = signIn?.attempt.redirectUri ?? NO_REDIRECT;
-    return {
-      get redirectUrl() {
-        return redirectUri;
-      },
-      get clientMetadata() {
-        return {
-          client_name: "YourTerms",
-          redirect_uris: [redirectUri],
-          grant_types: ["authorization_code", "refresh_token"],
-          response_types: ["code"],
-          token_endpoint_auth_method: "none",
-        };
-      },
-      clientInformation(context) {
-        // Without a sign-in's tokens there is nothing to refresh: only the member can go on.
-        if (signIn === null && holder.oauth.tokens === undefined)
-          throw new NeedsSignIn();
-        if (own === null) return holder.oauth.client;
-        // The member's own client, for the authorization server of this flow. A confidential
-        // client's secret goes only on token requests, which go only to the server the sign-in
-        // started with (the SDK checks the callback against it, `iss` included) or, to refresh,
-        // to the server that issued the tokens, so a server cannot point the secret elsewhere.
-        const secret = store.mcpSecrets(record.id)?.clientSecret ?? null;
-        return {
-          client_id: own,
-          ...(secret !== null && { client_secret: secret }),
-          ...(context !== undefined && { issuer: context.issuer }),
-        };
-      },
-      saveClientInformation(client) {
-        if (signIn === null) throw new NeedsSignIn();
-        set({ client });
-      },
-      tokens: () => holder.oauth.tokens,
-      saveTokens(tokens) {
-        set({
-          tokens,
-          expiresAt:
-            tokens.expires_in === undefined
-              ? undefined
-              : now() + tokens.expires_in * 1000,
-        });
-      },
-      redirectToAuthorization(url) {
-        if (signIn?.capture === undefined) throw new NeedsSignIn();
-        signIn.capture(url);
-      },
-      saveCodeVerifier(verifier) {
-        if (signIn !== null) signIn.attempt.verifier = verifier;
-      },
-      codeVerifier() {
-        const verifier = signIn?.attempt.verifier;
-        if (verifier === undefined) throw new Error("no sign-in in progress");
-        return verifier;
-      },
-      state: () => signIn?.attempt.state ?? randomUUID(),
-      // Where the sign-in found the authorization server; refreshes go there without looking again.
-      // A sign-in kept by the AI SDK's client, used before this one, has none the SDK reads, so it
-      // is not refreshed with credentials it cannot tie to a server: the member signs in again.
-      discoveryState() {
-        if (signIn === null && holder.oauth.discovery === undefined)
-          throw new NeedsSignIn();
-        return holder.oauth.discovery;
-      },
-      saveDiscoveryState(discovery) {
-        if (signIn !== null) set({ discovery });
-      },
-      invalidateCredentials(scope) {
-        if (scope === "all") holder.oauth = {};
-        if (scope === "client") set({ client: undefined });
-        if (scope === "tokens")
-          set({ tokens: undefined, expiresAt: undefined });
-        if (scope === "discovery") set({ discovery: undefined });
-      },
-    };
-  }
-
-  /**
-   * Refreshes the access token with what the sign-in left; throws NeedsSignIn, or the authorization
-   * server's refusal, when only the member can go on. Given the runner's fetch as it is, the SDK keeps a token request's redirects within
-   * the token address's origin, so the refresh token and a client secret never follow one elsewhere.
-   */
-  async function refresh(record: McpServerRecord, url: string): Promise<void> {
-    await auth(oauthProvider(record, storedOAuth(record.id), null), {
-      serverUrl: url,
-      fetchFn: serverFetch(url, store.mcpSecrets(record.id)?.headers ?? {}),
-    });
-  }
-
-  /** Refreshes an access token that is about to expire; throws NeedsSignIn when that fails. */
-  async function refreshIfDue(record: McpServerRecord): Promise<void> {
-    if (record.transport.type !== "http" || !signsIn(record)) return;
-    const { tokens, expiresAt } = storedOAuth(record.id).oauth;
-    if (
-      tokens?.refresh_token === undefined ||
-      expiresAt === undefined ||
-      expiresAt - REFRESH_MARGIN_MS > now()
-    )
-      return;
-    await refresh(record, record.transport.url);
-  }
-
-  async function open(record: McpServerRecord): Promise<Client> {
-    const secrets = store.mcpSecrets(record.id);
-    if (secrets === undefined) throw new Error(`no secrets for ${record.id}`);
-    const { transport } = record;
-    if (transport.type === "stdio")
-      return await connectWithin(
-        clock,
-        new Client(CLIENT),
-        computerTransport(async () => {
-          if (computers === undefined) throw new Error("no agents' computers");
-          const computer = await computers.forAgent(record.agentId);
-          return computer.spawn(transport.command, transport.args, secrets.env);
-        }),
-      );
-    await refreshIfDue(record);
-    const url = new URL(transport.url);
-    const options = {
-      fetch: mcpFetch(record, transport.url, secrets.headers),
-      // The runner's fetch follows redirects itself, checking each hop (mcp-fetch.ts).
-      redirectPolicy: "follow" as const,
-      // The bearer token, and a refresh after a 401 that is the runner's own: the SDK's would hand
-      // the token request this redirect-following fetch.
-      ...(signsIn(record) && {
-        authProvider: {
-          token: async () => storedOAuth(record.id).oauth.tokens?.access_token,
-          onUnauthorized: () => refresh(record, transport.url),
-        },
-      }),
-    };
-    // Streamable HTTP first, asking for the newest protocol revision before the older handshake,
-    // then the older SSE transport when the server refuses it.
-    try {
-      return await connectWithin(
-        clock,
-        new Client(CLIENT, { versionNegotiation: { mode: "auto" } }),
-        new HttpTransport(url, options),
-      );
-    } catch (error) {
-      const status = statusOf(error);
-      if (
-        status === undefined ||
-        status < 400 ||
-        status > 499 ||
-        status === 401 ||
-        status === 403
-      )
-        throw error;
-      const client = await connectWithin(
-        clock,
-        new Client(CLIENT),
-        new SSEClientTransport(url, {
-          ...options,
-          fetch: withCallSignal(options.fetch),
-        }),
-      );
-      // A lost event stream is opened again by the SDK, but in a new session, where the answers
-      // to calls already sent never come: the connection ends instead, so they fail and the next
-      // use connects again.
-      client.onerror = (error) => {
-        if (error instanceof SseError) void client.close();
-      };
-      return client;
-    }
   }
 
   async function disconnect(serverId: string): Promise<void> {
@@ -469,7 +220,11 @@ export function mcpServers({
     let tools: McpServerRecord["tools"] = [];
     let shown: Pick<McpServerRecord, "title" | "icon"> = {};
     const connecting = (async () => {
-      const client = await open(record);
+      const client = await open(
+        { store, computers, clock },
+        sign.mcpFetch,
+        record,
+      );
       // A closed transport ends the connection, so the next use connects again; a failed request
       // alone does not, so the other calls on it go on.
       client.onclose = () => {
@@ -515,89 +270,6 @@ export function mcpServers({
     }
   }
 
-  function failure(
-    error: unknown,
-    record: McpServerRecord,
-  ): Pick<McpServerRecord, "state" | "error"> {
-    if (needsSignIn(error) && signsIn(record))
-      return { state: "needs_sign_in", error: null };
-    console.error(
-      `MCP server ${record.id} did not connect: ${describe(error)}`,
-    );
-    return { state: "failed", error: reasonOf(error, record) };
-  }
-
-  /** What a `call_tool` of the tool runs and shows once the bridge resolved it, by its ID `id`. */
-  function connectorTool(
-    record: McpServerRecord,
-    listed: Listed,
-    id: string,
-  ): Runnable {
-    const source = `MCP server ${record.name}`;
-    // Titled by its ID in a tool name's characters, since notices, checkpoints and search results
-    // give the title to the model as the runner's text.
-    const title = titleOf(id);
-    return {
-      title: () => title,
-      // The member sees the server's own words, which never reach the model.
-      server: {
-        id: record.id,
-        name: record.name,
-        ...(record.title !== undefined && { title: record.title }),
-        tool: listed.title ?? inWords(listed.name),
-        ...(listed.invoking !== undefined && { invoking: listed.invoking }),
-        ...(listed.invoked !== undefined && { invoked: listed.invoked }),
-      },
-      run: async (input, call) => {
-        const idleMs =
-          record.transport.type === "stdio" ? LOCAL_IDLE_MS : REMOTE_IDLE_MS;
-        const sent = await call.serverCall({
-          title,
-          source,
-          idleMs,
-          send: (signal, progress, dispatched) =>
-            callTool(record, listed, input, {
-              signal,
-              progress,
-              dispatched,
-            }),
-        });
-        switch (sent.type) {
-          case "answered":
-            return sent.outcome;
-          case "stopped":
-            return stoppedAtLimit(sent, idleMs);
-          case "background":
-            return {
-              forModel: "",
-              note: `The call was still running after ${duration(CALL_MOVE_MS)}, so it goes on in the background as task ${sent.task.id}, and your turn goes on. The runner tells you what happened to the call when it ends; stop_task ends the wait for it.`,
-              result: "Moved to the background",
-              error: null,
-            };
-        }
-      },
-    };
-  }
-
-  /**
-   * Why the call of `listed`, checked against it, may not go now, by the server's listing as it is
-   * now: the member turned it off, or the server no longer lists it, or lists it with another input
-   * schema; undefined when it may.
-   */
-  function staleCall(
-    record: McpServerRecord,
-    listed: Listed,
-  ): string | undefined {
-    const current = offered.get(record.id);
-    if (current === undefined || current.off.has(listed.name))
-      return "The member turned this tool off.";
-    const now = current.byName.get(listed.name);
-    if (now === undefined) return "The server no longer lists this tool.";
-    if (canonical(now.listed.inputSchema) !== canonical(listed.inputSchema))
-      return "The server changed this tool's input since the call was checked.";
-    return undefined;
-  }
-
   /**
    * Calls the tool and waits for the server's answer, asking it for progress (a progress token),
    * of which `progress` hears each notification, as the SDK matches it to the request;
@@ -617,7 +289,7 @@ export function mcpServers({
     try {
       // The call waits for a refresh and a connection shared with other calls, which its stop or
       // limit ends for it alone.
-      await untilAborted(refreshIfDue(record), signal);
+      await untilAborted(refreshIfDue(store, now, record), signal);
       if (!live.has(record.id) && !waiting(record.id)) void connect(record.id);
       const connection = live.get(record.id);
       client = await untilAborted(
@@ -628,7 +300,7 @@ export function mcpServers({
         return { outcome: failed("The server is not connected."), lost: null };
       // Checked last, as the member may turn the tool off while the call waits, and a
       // reconnection may list the tools again.
-      const stale = staleCall(record, listed);
+      const stale = staleCall(offered.get(record.id), listed);
       if (stale !== undefined) return { outcome: failed(stale), lost: null };
       const { name } = listed;
       signal.throwIfAborted();
@@ -704,103 +376,15 @@ export function mcpServers({
     };
   }
 
-  /** Finds the authorization server, registers unless the member gave a client, and returns where the browser goes. */
-  async function startSignIn(
-    record: McpServerRecord & { transport: { type: "http" } },
-    attempt: Attempt,
-  ): Promise<URL> {
-    const { url } = record.transport;
-    const fetch = serverFetch(url, store.mcpSecrets(record.id)?.headers ?? {});
-    Object.assign(attempt, await challengeOf(url, fetch));
-    const scopes = new Set(
-      [attempt.scope, wantedScopes.get(record.id)]
-        .join(" ")
-        .split(" ")
-        .filter(Boolean),
-    );
-    if (scopes.size > 0) attempt.scope = [...scopes].join(" ");
-    let captured: URL | undefined;
-    const capture = (authorizationUrl: URL) => {
-      captured = authorizationUrl;
-    };
-    await auth(oauthProvider(record, attempt, { attempt, capture }), {
-      serverUrl: url,
-      fetchFn: fetch,
-      ...(attempt.resourceMetadataUrl && {
-        resourceMetadataUrl: attempt.resourceMetadataUrl,
-      }),
-      ...(attempt.scope && { scope: attempt.scope }),
-    });
-    if (captured === undefined) throw new Error("no authorization URL");
-    if (captured.protocol !== "https:" && captured.protocol !== "http:")
-      throw new Error("the authorization URL is not http or https");
-    // An internal address that comes from a server is refused, also the one the member's browser
-    // opens.
-    if (
-      captured.origin !== new URL(url).origin &&
-      (await isInternalUrl(captured))
-    )
-      throw new InternalAddressError(
-        `${captured.host} is an internal address.`,
-      );
-    if (captured.href.length > 8192)
-      throw new Error("the authorization URL is too long");
-    return captured;
-  }
-
   return {
     /** Throws not_found when there is no such server. */
     agentOf: (serverId: string) => require(serverId).agentId,
 
     list: (agentId: string) => store.mcpServers(agentId).map(view),
 
-    async add({
-      agentId,
-      name,
-      transport,
-    }: ClientParams<"mcpServer/add">): Promise<McpServer> {
-      if (store.mcpServers(agentId).some((server) => server.name === name))
-        throw new RequestError(
-          "invalid_params",
-          "This agent has an MCP server of that name.",
-        );
-      checkValues(transport);
-      const record: McpServerRecord = {
-        id: randomUUID(),
-        agentId,
-        name,
-        transport:
-          transport.type === "http"
-            ? {
-                type: "http",
-                url: transport.url,
-                headerNames: Object.keys(transport.headers),
-                oauthClientId: transport.oauthClient?.id ?? null,
-              }
-            : {
-                type: "stdio",
-                command: transport.command,
-                args: transport.args,
-                envNames: Object.keys(transport.env),
-              },
-        state: "failed",
-        error: "The host has not connected to the server yet.",
-        tools: [],
-        off: [],
-        createdAt: now(),
-      };
-      store.transaction(() =>
-        store.addMcpServer(record, {
-          headers: transport.type === "http" ? transport.headers : {},
-          env: transport.type === "stdio" ? transport.env : {},
-          clientSecret:
-            transport.type === "http"
-              ? (transport.oauthClient?.secret ?? null)
-              : null,
-          oauth: {},
-        }),
-      );
-      fresh.delete(agentId);
+    async add(params: ClientParams<"mcpServer/add">): Promise<McpServer> {
+      const record = addServer(store, now, params);
+      fresh.delete(params.agentId);
       await connect(record.id);
       return view(require(record.id));
     },
@@ -826,77 +410,18 @@ export function mcpServers({
       );
     },
 
+    // Each returns the sign-in's promise as it is, so an answer settles in the step it would in one
+    // function: a refused one before a later request's.
     /** Starts a browser sign-in and answers with the authorization URL. */
-    async signIn(serverId: string, redirectUri: string): Promise<string> {
-      const record = require(serverId);
-      if (record.transport.type !== "http" || !signsIn(record))
-        throw new RequestError(
-          "invalid_params",
-          "This server takes no browser sign-in.",
-        );
-      const redirect = URL.parse(redirectUri);
-      if (
-        redirect?.protocol !== "http:" ||
-        !["127.0.0.1", "[::1]", "localhost"].includes(redirect.hostname)
-      )
-        throw new RequestError(
-          "invalid_params",
-          "The redirect is not on the loopback address.",
-        );
-      attempts.delete(serverId);
-      const attempt: Attempt = { state: randomUUID(), redirectUri, oauth: {} };
-      let authorizationUrl: URL;
-      try {
-        authorizationUrl = await startSignIn(
-          { ...record, transport: record.transport },
-          attempt,
-        );
-      } catch (error) {
-        throw signInFailed(record, error);
-      }
-      attempts.set(serverId, attempt);
-      return authorizationUrl.href;
+    signIn(serverId: string, redirectUri: string): Promise<string> {
+      return sign.start(serverId, redirectUri);
     },
 
     /** Finishes the sign-in with the redirect's parameters, keeps the tokens and connects. */
-    async signInCallback({
-      serverId,
-      code,
-      state,
-      iss,
-    }: ClientParams<"mcpServer/signInCallback">): Promise<McpServer> {
-      const record = require(serverId);
-      const attempt = attempts.get(serverId);
-      if (record.transport.type !== "http" || attempt?.state !== state)
-        throw new RequestError(
-          "sign_in_failed",
-          "That is not the server's sign-in in progress.",
-        );
-      attempts.delete(serverId); // used once, whatever the outcome
-      const { url } = record.transport;
-      // The SDK checks `iss` only against the authorization server's metadata, so a server
-      // without metadata would let any `iss` through: it must name the server the sign-in found.
-      const found = attempt.oauth.discovery;
-      const issuer =
-        found?.authorizationServerMetadata?.issuer ??
-        found?.authorizationServerUrl;
-      if (iss !== null && issuer !== undefined && !sameIssuer(iss, issuer))
-        throw signInFailed(record, new Error(`the callback's iss is ${iss}`));
-      try {
-        // The authorization server is the one the sign-in found, kept in its discovery state.
-        await auth(oauthProvider(record, attempt, { attempt }), {
-          serverUrl: url,
-          authorizationCode: code,
-          ...(iss !== null && { iss }),
-          fetchFn: serverFetch(url, store.mcpSecrets(serverId)?.headers ?? {}),
-        });
-      } catch (error) {
-        throw signInFailed(record, error);
-      }
-      store.transaction(() => store.saveMcpOAuth(serverId, attempt.oauth));
-      wantedScopes.delete(serverId);
-      await connect(serverId);
-      return view(require(serverId));
+    signInCallback(
+      params: ClientParams<"mcpServer/signInCallback">,
+    ): Promise<McpServer> {
+      return sign.finish(params);
     },
 
     /**
@@ -946,6 +471,551 @@ export function mcpServers({
       await Promise.all([...live.keys()].map(disconnect));
     },
   };
+}
+
+/**
+ * The browser sign-ins in progress, held in memory, and the scopes servers asked for, for their
+ * next sign-in: starts and finishes a sign-in, and makes the fetch that notices a step-up.
+ */
+function signIns({
+  store,
+  now,
+  require,
+  connect,
+}: {
+  store: Store;
+  now: Clock["now"];
+  require: (serverId: string) => McpServerRecord;
+  connect: (serverId: string) => Promise<void>;
+}) {
+  const attempts = new Map<string, Attempt>();
+  /** Scopes a server asked for with `insufficient_scope`, for its next sign-in. */
+  const wantedScopes = new Map<string, string>();
+
+  /**
+   * The server's fetch for MCP requests: a `403 insufficient_scope` ends the sign-in, so the member
+   * signs in again with the scopes the server asked for added (the spec's step-up).
+   */
+  function mcpFetch(
+    record: McpServerRecord,
+    url: string,
+    headers: Record<string, string>,
+  ) {
+    const base = serverFetch(url, headers);
+    const stepUp: typeof globalThis.fetch = async (input, init) => {
+      const response = await base(input, init);
+      const challenge = response.headers.get("www-authenticate") ?? "";
+      if (
+        response.status === 403 &&
+        /error="insufficient_scope"/.test(challenge)
+      ) {
+        const scope = /scope="([^"]*)"/.exec(challenge)?.[1];
+        if (scope !== undefined) wantedScopes.set(record.id, scope);
+        await response.body?.cancel();
+        throw new NeedsSignIn();
+      }
+      return response;
+    };
+    return signsIn(record) ? stepUp : base;
+  }
+
+  /** Finds the authorization server, registers unless the member gave a client, and returns where the browser goes. */
+  async function startSignIn(
+    record: McpServerRecord & { transport: { type: "http" } },
+    attempt: Attempt,
+  ): Promise<URL> {
+    const { url } = record.transport;
+    const fetch = serverFetch(url, store.mcpSecrets(record.id)?.headers ?? {});
+    Object.assign(attempt, await challengeOf(url, fetch));
+    const scopes = new Set(
+      [attempt.scope, wantedScopes.get(record.id)]
+        .join(" ")
+        .split(" ")
+        .filter(Boolean),
+    );
+    if (scopes.size > 0) attempt.scope = [...scopes].join(" ");
+    let captured: URL | undefined;
+    const capture = (authorizationUrl: URL) => {
+      captured = authorizationUrl;
+    };
+    await auth(
+      oauthProvider(store, now, record, attempt, { attempt, capture }),
+      {
+        serverUrl: url,
+        fetchFn: fetch,
+        ...(attempt.resourceMetadataUrl && {
+          resourceMetadataUrl: attempt.resourceMetadataUrl,
+        }),
+        ...(attempt.scope && { scope: attempt.scope }),
+      },
+    );
+    if (captured === undefined) throw new Error("no authorization URL");
+    if (captured.protocol !== "https:" && captured.protocol !== "http:")
+      throw new Error("the authorization URL is not http or https");
+    // An internal address that comes from a server is refused, also the one the member's browser
+    // opens.
+    if (
+      captured.origin !== new URL(url).origin &&
+      (await isInternalUrl(captured))
+    )
+      throw new InternalAddressError(
+        `${captured.host} is an internal address.`,
+      );
+    if (captured.href.length > 8192)
+      throw new Error("the authorization URL is too long");
+    return captured;
+  }
+
+  return {
+    mcpFetch,
+
+    /** Starts a browser sign-in and answers with the authorization URL. */
+    async start(serverId: string, redirectUri: string): Promise<string> {
+      const record = require(serverId);
+      if (record.transport.type !== "http" || !signsIn(record))
+        throw new RequestError(
+          "invalid_params",
+          "This server takes no browser sign-in.",
+        );
+      const redirect = URL.parse(redirectUri);
+      if (
+        redirect?.protocol !== "http:" ||
+        !["127.0.0.1", "[::1]", "localhost"].includes(redirect.hostname)
+      )
+        throw new RequestError(
+          "invalid_params",
+          "The redirect is not on the loopback address.",
+        );
+      attempts.delete(serverId);
+      const attempt: Attempt = { state: randomUUID(), redirectUri, oauth: {} };
+      let authorizationUrl: URL;
+      try {
+        authorizationUrl = await startSignIn(
+          { ...record, transport: record.transport },
+          attempt,
+        );
+      } catch (error) {
+        throw signInFailed(record, error);
+      }
+      attempts.set(serverId, attempt);
+      return authorizationUrl.href;
+    },
+
+    /** Finishes the sign-in with the redirect's parameters, keeps the tokens and connects. */
+    async finish({
+      serverId,
+      code,
+      state,
+      iss,
+    }: ClientParams<"mcpServer/signInCallback">): Promise<McpServer> {
+      const record = require(serverId);
+      const attempt = attempts.get(serverId);
+      if (record.transport.type !== "http" || attempt?.state !== state)
+        throw new RequestError(
+          "sign_in_failed",
+          "That is not the server's sign-in in progress.",
+        );
+      attempts.delete(serverId); // used once, whatever the outcome
+      const { url } = record.transport;
+      // The SDK checks `iss` only against the authorization server's metadata, so a server
+      // without metadata would let any `iss` through: it must name the server the sign-in found.
+      const found = attempt.oauth.discovery;
+      const issuer =
+        found?.authorizationServerMetadata?.issuer ??
+        found?.authorizationServerUrl;
+      if (iss !== null && issuer !== undefined && !sameIssuer(iss, issuer))
+        throw signInFailed(record, new Error(`the callback's iss is ${iss}`));
+      try {
+        // The authorization server is the one the sign-in found, kept in its discovery state.
+        await auth(oauthProvider(store, now, record, attempt, { attempt }), {
+          serverUrl: url,
+          authorizationCode: code,
+          ...(iss !== null && { iss }),
+          fetchFn: serverFetch(url, store.mcpSecrets(serverId)?.headers ?? {}),
+        });
+      } catch (error) {
+        throw signInFailed(record, error);
+      }
+      store.transaction(() => store.saveMcpOAuth(serverId, attempt.oauth));
+      wantedScopes.delete(serverId);
+      await connect(serverId);
+      return view(require(serverId));
+    },
+
+    /** Drops the server's sign-in in progress and the scopes it asked for. */
+    forget(serverId: string): void {
+      attempts.delete(serverId);
+      wantedScopes.delete(serverId);
+    },
+  };
+}
+
+function view(record: McpServerRecord): McpServer {
+  const { tools, off, title: _, icon, ...server } = record;
+  const offSet = new Set(off);
+  return {
+    ...server,
+    icon: icon ?? null,
+    tools: tools.map(({ name, description }) => ({
+      name,
+      description,
+      enabled: !offSet.has(name),
+    })),
+  };
+}
+
+/** A remote server without an `Authorization` header signs in with OAuth when it asks. */
+function signsIn(record: McpServerRecord): boolean {
+  return (
+    record.transport.type === "http" &&
+    !record.transport.headerNames.some(
+      (name) => name.toLowerCase() === "authorization",
+    )
+  );
+}
+
+/** The OAuth state the server keeps, read and written through to the store. */
+function storedOAuth(store: Store, serverId: string): { oauth: McpOAuth } {
+  return {
+    get oauth() {
+      return store.mcpSecrets(serverId)?.oauth ?? {};
+    },
+    set oauth(oauth: McpOAuth) {
+      store.transaction(() => store.saveMcpOAuth(serverId, oauth));
+    },
+  };
+}
+
+/**
+ * The SDK's view of the server's OAuth. Outside a browser sign-in (`signIn` null) it only uses
+ * and refreshes what a sign-in left, and anything that would need the member throws NeedsSignIn.
+ */
+function oauthProvider(
+  store: Store,
+  now: Clock["now"],
+  record: McpServerRecord,
+  holder: { oauth: McpOAuth },
+  signIn: { attempt: Attempt; capture?: (url: URL) => void } | null,
+): OAuthClientProvider {
+  const own =
+    record.transport.type === "http" ? record.transport.oauthClientId : null;
+  const set = (change: McpOAuth) => {
+    holder.oauth = { ...holder.oauth, ...change };
+  };
+  const redirectUri = signIn?.attempt.redirectUri ?? NO_REDIRECT;
+  return {
+    get redirectUrl() {
+      return redirectUri;
+    },
+    get clientMetadata() {
+      return {
+        client_name: "YourTerms",
+        redirect_uris: [redirectUri],
+        grant_types: ["authorization_code", "refresh_token"],
+        response_types: ["code"],
+        token_endpoint_auth_method: "none",
+      };
+    },
+    clientInformation(context) {
+      // Without a sign-in's tokens there is nothing to refresh: only the member can go on.
+      if (signIn === null && holder.oauth.tokens === undefined)
+        throw new NeedsSignIn();
+      if (own === null) return holder.oauth.client;
+      // The member's own client, for the authorization server of this flow. A confidential
+      // client's secret goes only on token requests, which go only to the server the sign-in
+      // started with (the SDK checks the callback against it, `iss` included) or, to refresh,
+      // to the server that issued the tokens, so a server cannot point the secret elsewhere.
+      const secret = store.mcpSecrets(record.id)?.clientSecret ?? null;
+      return {
+        client_id: own,
+        ...(secret !== null && { client_secret: secret }),
+        ...(context !== undefined && { issuer: context.issuer }),
+      };
+    },
+    saveClientInformation(client) {
+      if (signIn === null) throw new NeedsSignIn();
+      set({ client });
+    },
+    tokens: () => holder.oauth.tokens,
+    saveTokens(tokens) {
+      set({
+        tokens,
+        expiresAt:
+          tokens.expires_in === undefined
+            ? undefined
+            : now() + tokens.expires_in * 1000,
+      });
+    },
+    redirectToAuthorization(url) {
+      if (signIn?.capture === undefined) throw new NeedsSignIn();
+      signIn.capture(url);
+    },
+    saveCodeVerifier(verifier) {
+      if (signIn !== null) signIn.attempt.verifier = verifier;
+    },
+    codeVerifier() {
+      const verifier = signIn?.attempt.verifier;
+      if (verifier === undefined) throw new Error("no sign-in in progress");
+      return verifier;
+    },
+    state: () => signIn?.attempt.state ?? randomUUID(),
+    // Where the sign-in found the authorization server; refreshes go there without looking again.
+    discoveryState: () => holder.oauth.discovery,
+    saveDiscoveryState(discovery) {
+      if (signIn !== null) set({ discovery });
+    },
+    invalidateCredentials(scope) {
+      if (scope === "all") holder.oauth = {};
+      if (scope === "client") set({ client: undefined });
+      if (scope === "tokens") set({ tokens: undefined, expiresAt: undefined });
+      if (scope === "discovery") set({ discovery: undefined });
+    },
+  };
+}
+
+/**
+ * Refreshes the access token with what the sign-in left; throws NeedsSignIn, or the authorization
+ * server's refusal, when only the member can go on. Given the runner's fetch as it is, the SDK keeps a token request's redirects within
+ * the token address's origin, so the refresh token and a client secret never follow one elsewhere.
+ */
+async function refresh(
+  store: Store,
+  now: Clock["now"],
+  record: McpServerRecord,
+  url: string,
+): Promise<void> {
+  await auth(
+    oauthProvider(store, now, record, storedOAuth(store, record.id), null),
+    {
+      serverUrl: url,
+      fetchFn: serverFetch(url, store.mcpSecrets(record.id)?.headers ?? {}),
+    },
+  );
+}
+
+/** Refreshes an access token that is about to expire; throws NeedsSignIn when that fails. */
+async function refreshIfDue(
+  store: Store,
+  now: Clock["now"],
+  record: McpServerRecord,
+): Promise<void> {
+  if (record.transport.type !== "http" || !signsIn(record)) return;
+  const { tokens, expiresAt } = storedOAuth(store, record.id).oauth;
+  if (
+    tokens?.refresh_token === undefined ||
+    expiresAt === undefined ||
+    expiresAt - REFRESH_MARGIN_MS > now()
+  )
+    return;
+  await refresh(store, now, record, record.transport.url);
+}
+
+async function open(
+  { store, computers, clock }: Parameters<typeof mcpServers>[0],
+  mcpFetch: ReturnType<typeof signIns>["mcpFetch"],
+  record: McpServerRecord,
+): Promise<Client> {
+  const secrets = store.mcpSecrets(record.id);
+  if (secrets === undefined) throw new Error(`no secrets for ${record.id}`);
+  const { transport } = record;
+  if (transport.type === "stdio")
+    return await connectWithin(
+      clock,
+      new Client(CLIENT),
+      computerTransport(async () => {
+        const computer = await computers.forAgent(record.agentId);
+        return computer.spawn(transport.command, transport.args, secrets.env);
+      }),
+    );
+  await refreshIfDue(store, clock.now, record);
+  const url = new URL(transport.url);
+  const options = {
+    fetch: mcpFetch(record, transport.url, secrets.headers),
+    // The runner's fetch follows redirects itself, checking each hop (mcp-fetch.ts).
+    redirectPolicy: "follow" as const,
+    // The bearer token, and a refresh after a 401 that is the runner's own: the SDK's would hand
+    // the token request this redirect-following fetch.
+    ...(signsIn(record) && {
+      authProvider: {
+        token: async () =>
+          storedOAuth(store, record.id).oauth.tokens?.access_token,
+        onUnauthorized: () => refresh(store, clock.now, record, transport.url),
+      },
+    }),
+  };
+  // Streamable HTTP first, asking for the newest protocol revision before the older handshake,
+  // then the older SSE transport when the server refuses it.
+  try {
+    return await connectWithin(
+      clock,
+      new Client(CLIENT, { versionNegotiation: { mode: "auto" } }),
+      new HttpTransport(url, options),
+    );
+  } catch (error) {
+    const status = statusOf(error);
+    if (
+      status === undefined ||
+      status < 400 ||
+      status > 499 ||
+      status === 401 ||
+      status === 403
+    )
+      throw error;
+    const client = await connectWithin(
+      clock,
+      new Client(CLIENT),
+      new SSEClientTransport(url, {
+        ...options,
+        fetch: withCallSignal(options.fetch),
+      }),
+    );
+    // A lost event stream is opened again by the SDK, but in a new session, where the answers
+    // to calls already sent never come: the connection ends instead, so they fail and the next
+    // use connects again.
+    client.onerror = (error) => {
+      if (error instanceof SseError) void client.close();
+    };
+    return client;
+  }
+}
+
+function failure(
+  error: unknown,
+  record: McpServerRecord,
+): Pick<McpServerRecord, "state" | "error"> {
+  if (needsSignIn(error) && signsIn(record))
+    return { state: "needs_sign_in", error: null };
+  console.error(`MCP server ${record.id} did not connect: ${describe(error)}`);
+  return { state: "failed", error: reasonOf(error, record) };
+}
+
+/**
+ * What a `call_tool` of the tool runs and shows once the bridge resolved it, by its ID `id`, which
+ * `callTool` sends.
+ */
+function connectorTool(
+  record: McpServerRecord,
+  listed: Listed,
+  id: string,
+  callTool: (
+    record: McpServerRecord,
+    listed: Listed,
+    input: unknown,
+    call: { signal: AbortSignal; progress: () => void; dispatched: () => void },
+  ) => Promise<ServerAnswer>,
+): Runnable {
+  const source = `MCP server ${record.name}`;
+  // Titled by its ID in a tool name's characters, since notices, checkpoints and search results
+  // give the title to the model as the runner's text.
+  const title = titleOf(id);
+  return {
+    title: () => title,
+    // The member sees the server's own words, which never reach the model.
+    server: {
+      id: record.id,
+      name: record.name,
+      ...(record.title !== undefined && { title: record.title }),
+      tool: listed.title ?? inWords(listed.name),
+      ...(listed.invoking !== undefined && { invoking: listed.invoking }),
+      ...(listed.invoked !== undefined && { invoked: listed.invoked }),
+    },
+    run: async (input, call) => {
+      const idleMs =
+        record.transport.type === "stdio" ? LOCAL_IDLE_MS : REMOTE_IDLE_MS;
+      const sent = await call.serverCall({
+        title,
+        source,
+        idleMs,
+        send: (signal, progress, dispatched) =>
+          callTool(record, listed, input, {
+            signal,
+            progress,
+            dispatched,
+          }),
+      });
+      switch (sent.type) {
+        case "answered":
+          return sent.outcome;
+        case "stopped":
+          return stoppedAtLimit(sent, idleMs);
+        case "background":
+          return {
+            forModel: "",
+            note: `The call was still running after ${duration(CALL_MOVE_MS)}, so it goes on in the background as task ${sent.task.id}, and your turn goes on. The runner tells you what happened to the call when it ends; stop_task ends the wait for it.`,
+            result: "Moved to the background",
+            error: null,
+          };
+      }
+    },
+  };
+}
+
+/**
+ * Why the call of `listed`, checked against it, may not go now, by `current`, the server's tools as
+ * they are now: the member turned it off, or the server no longer lists it, or lists it with another input
+ * schema; undefined when it may.
+ */
+function staleCall(
+  current: Offered | undefined,
+  listed: Listed,
+): string | undefined {
+  if (current === undefined || current.off.has(listed.name))
+    return "The member turned this tool off.";
+  const now = current.byName.get(listed.name);
+  if (now === undefined) return "The server no longer lists this tool.";
+  if (canonical(now.listed.inputSchema) !== canonical(listed.inputSchema))
+    return "The server changed this tool's input since the call was checked.";
+  return undefined;
+}
+
+/** Checks and stores a server the member adds, not yet connected. */
+function addServer(
+  store: Store,
+  now: Clock["now"],
+  { agentId, name, transport }: ClientParams<"mcpServer/add">,
+): McpServerRecord {
+  if (store.mcpServers(agentId).some((server) => server.name === name))
+    throw new RequestError(
+      "invalid_params",
+      "This agent has an MCP server of that name.",
+    );
+  checkValues(transport);
+  const record: McpServerRecord = {
+    id: randomUUID(),
+    agentId,
+    name,
+    transport:
+      transport.type === "http"
+        ? {
+            type: "http",
+            url: transport.url,
+            headerNames: Object.keys(transport.headers),
+            oauthClientId: transport.oauthClient?.id ?? null,
+          }
+        : {
+            type: "stdio",
+            command: transport.command,
+            args: transport.args,
+            envNames: Object.keys(transport.env),
+          },
+    state: "failed",
+    error: "The host has not connected to the server yet.",
+    tools: [],
+    off: [],
+    createdAt: now(),
+  };
+  store.transaction(() =>
+    store.addMcpServer(record, {
+      headers: transport.type === "http" ? transport.headers : {},
+      env: transport.type === "stdio" ? transport.env : {},
+      clientSecret:
+        transport.type === "http"
+          ? (transport.oauthClient?.secret ?? null)
+          : null,
+      oauth: {},
+    }),
+  );
+  return record;
 }
 
 /** Header and environment names and values, checked where the member's input enters. */
@@ -1046,7 +1116,7 @@ async function shownAs(
   return {
     title: shownText(info?.title, 64),
     icon:
-      keptIcon(record.icon) ??
+      record.icon ??
       (await iconOf(
         info?.icons?.find(({ theme }) => theme !== "dark")?.src,
         record,
@@ -1107,21 +1177,6 @@ async function iconOf(
     // An icon that cannot be fetched leaves the server without one; it connects all the same.
     return undefined;
   }
-}
-
-/**
- * A kept icon as the protocol carries it. An earlier runner kept a `data:` icon as the server sent
- * it, maybe without base64 padding or not an image at all: one is read again from its bytes, so a
- * saved icon never stops the connector list from opening, and one that is no image is dropped,
- * for the next connection to fetch anew.
- */
-function keptIcon(icon: string | undefined): string | undefined {
-  if (icon === undefined || mcpServer.shape.icon.safeParse(icon).success)
-    return icon;
-  const data = DATA_ICON.exec(icon);
-  return data
-    ? iconData(data[1] ?? "", Buffer.from(data[2] ?? "", "base64"))
-    : undefined;
 }
 
 /**

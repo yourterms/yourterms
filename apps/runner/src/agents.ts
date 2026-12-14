@@ -28,6 +28,119 @@ function colorAt(index: number): AgentColor {
   return colors[index % colors.length] as AgentColor;
 }
 
+/**
+ * The primary rule: while an agent that is not archived exists, exactly one such agent is
+ * the primary, never hidden, and the oldest of them becomes it when none is, as the first agent
+ * made and one restored when every other is archived; an archived agent is never the primary.
+ * The primary cannot be archived, hidden or deleted, so it moves only by `primary: true`. The
+ * host applies it in the transaction of each change; returns the agents it changed, for
+ * `notifyAgent`.
+ */
+function settlePrimary(store: Store): string[] {
+  const agents = store.agents();
+  const open = agents.filter((agent) => !agent.archived);
+  const chosen = open.find((agent) => agent.primary) ?? open[0];
+  const changed: string[] = [];
+  for (const agent of agents) {
+    const primary = agent.id === chosen?.id;
+    const hidden = agent.hidden && !primary;
+    if (agent.primary === primary && agent.hidden === hidden) continue;
+    store.saveAgent({ ...agent, primary, hidden });
+    changed.push(agent.id);
+  }
+  return changed;
+}
+
+/** Checks a thread's `archived` change; returns the agent whose chat it is, if it is one. */
+function checkArchive(
+  store: Store,
+  current: Thread,
+  archived: boolean | undefined,
+): string | undefined {
+  const agent = store.agent(current.agentId);
+  const ofAgent = agent !== undefined && agent.chatId === current.id;
+  if (agent?.archived && archived === false && !ofAgent)
+    throw new RequestError(
+      "thread_archived",
+      "The agent is archived. Restore the agent first, then try again.",
+    );
+  if (archived === true && current.activeTurnId !== null)
+    throw new RequestError("thread_busy", "The thread is still answering.");
+  return ofAgent ? agent.id : undefined;
+}
+
+/**
+ * The agent `agentId` becomes the primary: the one before it no longer is. In a transaction;
+ * returns the agents it changed.
+ */
+function takePrimary(store: Store, agentId: string): string[] {
+  const before = store
+    .agents()
+    .filter((other) => other.primary && other.id !== agentId);
+  for (const other of before) store.saveAgent({ ...other, primary: false });
+  return before.map(({ id }) => id);
+}
+
+/**
+ * Refuses a change that would hide or archive the primary agent, or make an archived agent
+ * primary; one that makes a hidden agent primary shows it (`settlePrimary`).
+ */
+function checkPrimary(current: Agent, change: Partial<Agent>): void {
+  if (change.hidden === true && (change.primary ?? current.primary))
+    throw new RequestError(
+      "primary_agent",
+      "This is the primary agent. Make another agent primary first, then hide this one.",
+    );
+  if (!(change.archived ?? current.archived)) return;
+  if (current.primary)
+    throw new RequestError(
+      "primary_agent",
+      "This is the primary agent. Make another agent primary first, then archive this one.",
+    );
+  if (change.primary)
+    throw new RequestError(
+      "primary_agent",
+      "The agent is archived. Restore the agent first, then make it primary.",
+    );
+}
+
+/** An archive whose stops the computer could not all confirm, undone, as the member's method fails. */
+function notArchived(): never {
+  throw new RequestError(
+    "internal_error",
+    "Nothing was archived: the stop of a background task could not be confirmed. Try again.",
+  );
+}
+
+/** Stores the agent's empty chat, made `at`, on its model; call inside a transaction. */
+function saveChat(store: Store, agent: Agent, at = agent.createdAt): void {
+  const thread = newThread(
+    {
+      id: agent.chatId,
+      title: agent.name,
+      agentId: agent.id,
+      modelId: agent.modelId,
+      archived: agent.archived,
+      parent: null,
+    },
+    at,
+  );
+  store.append(thread.id, { type: "thread/updated", thread });
+}
+
+/** An agent's name as given, without spaces around it, checked against its limit. */
+export function agentName(name: string): string {
+  const trimmed = name.trim();
+  const count = [...graphemes.segment(trimmed)].length;
+  if (count === 0 || count > AGENT_NAME_GRAPHEMES) {
+    throw new RequestError(
+      "invalid_params",
+      `An agent's name has 1 to ${AGENT_NAME_GRAPHEMES} characters.`,
+    );
+  }
+  return trimmed;
+}
+
 export function agentLife({
   store,
   clock,
@@ -48,7 +161,7 @@ export function agentLife({
 }: {
   store: Store;
   clock: Clock;
-  host: HostOptions | undefined;
+  host: HostOptions;
   tasks: Tasks;
   mcp: ReturnType<typeof mcpServers>;
   pauses: Pauses;
@@ -62,7 +175,7 @@ export function agentLife({
   notifyActivity: () => void;
   /** Wakes an idle agent in the thread for what waits there. */
   wake: (threadId: string) => void;
-  /** The thread on `modelId`, its meter to be counted for it (`withModel` in runner.ts). */
+  /** The thread on `modelId`, its meter to be counted for it (`withModel` in background-work.ts). */
   withModel: (thread: Thread, modelId: string) => Thread;
   stopAndSettle: (
     going: string[],
@@ -74,29 +187,6 @@ export function agentLife({
   threadsDeleted: (threadIds: string[]) => void;
 }) {
   /**
-   * The primary rule: while an agent that is not archived exists, exactly one such agent is
-   * the primary, never hidden, and the oldest of them becomes it when none is, as the first agent
-   * made and one restored when every other is archived; an archived agent is never the primary.
-   * The primary cannot be archived, hidden or deleted, so it moves only by `primary: true`. The
-   * host applies it as it starts, to agents stored before the rule, and in the transaction of each
-   * change; returns the agents it changed, for `notifyAgent`.
-   */
-  function settlePrimary(): string[] {
-    const agents = store.agents();
-    const open = agents.filter((agent) => !agent.archived);
-    const chosen = open.find((agent) => agent.primary) ?? open[0];
-    const changed: string[] = [];
-    for (const agent of agents) {
-      const primary = agent.id === chosen?.id;
-      const hidden = agent.hidden && !primary;
-      if (agent.primary === primary && agent.hidden === hidden) continue;
-      store.saveAgent({ ...agent, primary, hidden });
-      changed.push(agent.id);
-    }
-    return changed;
-  }
-
-  /**
    * Checks a thread's `archived` change, then `check`s the rest, then makes the change: an agent's
    * chat is archived or restored with its agent (`saveAgent`), and the other threads of an archived
    * agent stay archived. Archiving then stops the thread's background tasks, whose notices wait
@@ -107,30 +197,12 @@ export function agentLife({
     archived: boolean | undefined,
     check: () => void,
   ): Promise<void> {
-    const chatOf = checkArchive(current, archived);
+    const chatOf = checkArchive(store, current, archived);
     check();
     if (archived === undefined || archived === current.archived) return;
     if (chatOf !== undefined) return saveAgent(chatOf, { archived });
     saveThread({ ...current, archived });
     if (archived) await stopArchived([current.id]);
-  }
-
-  /** Checks a thread's `archived` change; returns the agent whose chat it is, if it is one. */
-  function checkArchive(
-    current: Thread,
-    archived: boolean | undefined,
-  ): string | undefined {
-    const agent =
-      current.agentId === null ? undefined : store.agent(current.agentId);
-    const ofAgent = agent !== undefined && agent.chatId === current.id;
-    if (agent?.archived && archived === false && !ofAgent)
-      throw new RequestError(
-        "thread_archived",
-        "The agent is archived. Restore the agent first, then try again.",
-      );
-    if (archived === true && current.activeTurnId !== null)
-      throw new RequestError("thread_busy", "The thread is still answering.");
-    return ofAgent ? agent.id : undefined;
   }
 
   /**
@@ -157,18 +229,6 @@ export function agentLife({
     if (agentId !== undefined) notifyAgent(agentId);
     for (const id of threadIds) wake(id);
     notArchived();
-  }
-
-  /**
-   * The agent `agentId` becomes the primary: the one before it no longer is. In a transaction;
-   * returns the agents it changed.
-   */
-  function takePrimary(agentId: string): string[] {
-    const before = store
-      .agents()
-      .filter((other) => other.primary && other.id !== agentId);
-    for (const other of before) store.saveAgent({ ...other, primary: false });
-    return before.map(({ id }) => id);
   }
 
   /**
@@ -220,40 +280,17 @@ export function agentLife({
     store.transaction(() => {
       const latest = requireAgent(agentId);
       const before =
-        change.primary && !latest.primary ? takePrimary(agentId) : [];
+        change.primary && !latest.primary ? takePrimary(store, agentId) : [];
       store.saveAgent({ ...latest, ...change });
       if (!archived)
         for (const thread of threads)
           store.append(thread.id, { type: "thread/updated", thread });
       if (change.modelId !== undefined && change.modelId !== latest.modelId)
         moveThreads(agentId, change.modelId);
-      primaries = [...before, ...settlePrimary()];
+      primaries = [...before, ...settlePrimary(store)];
     });
     for (const id of new Set([agentId, ...primaries])) notifyAgent(id);
     for (const thread of threads) wake(thread.id);
-  }
-
-  /**
-   * Refuses a change that would hide or archive the primary agent, or make an archived agent
-   * primary; one that makes a hidden agent primary shows it (`settlePrimary`).
-   */
-  function checkPrimary(current: Agent, change: Partial<Agent>): void {
-    if (change.hidden === true && (change.primary ?? current.primary))
-      throw new RequestError(
-        "primary_agent",
-        "This is the primary agent. Make another agent primary first, then hide this one.",
-      );
-    if (!(change.archived ?? current.archived)) return;
-    if (current.primary)
-      throw new RequestError(
-        "primary_agent",
-        "This is the primary agent. Make another agent primary first, then archive this one.",
-      );
-    if (change.primary)
-      throw new RequestError(
-        "primary_agent",
-        "The agent is archived. Restore the agent first, then make it primary.",
-      );
   }
 
   /**
@@ -277,35 +314,10 @@ export function agentLife({
   }
 
   /**
-   * Archive requests of one agent's threads (or of a thread without an agent, by its ID), one at a
-   * time, so a second never answers while the first still waits for its stops.
+   * Archive requests of one agent's threads, one at a time, so a second never answers while the
+   * first still waits for its stops.
    */
   const archivingInTurn = keyedQueue();
-
-  /** An archive whose stops the computer could not all confirm, undone, as the member's method fails. */
-  function notArchived(): never {
-    throw new RequestError(
-      "internal_error",
-      "Nothing was archived: the stop of a background task could not be confirmed. Try again.",
-    );
-  }
-
-  /** Stores the agent's empty chat, made `at`, on its model; call inside a transaction. */
-  function saveChat(agent: Agent, at = agent.createdAt): void {
-    const thread = newThread(
-      {
-        id: agent.chatId,
-        title: agent.name,
-        projectId: null,
-        agentId: agent.id,
-        modelId: agent.modelId,
-        archived: agent.archived,
-        parent: null,
-      },
-      at,
-    );
-    store.append(thread.id, { type: "thread/updated", thread });
-  }
 
   /**
    * Creates an agent with its chat once its computer exists: when the computer cannot be made,
@@ -351,10 +363,10 @@ export function agentLife({
       createdAt: clock.now(),
     };
     try {
-      await host?.computers.forAgent(agent.id);
+      await host.computers.forAgent(agent.id);
     } catch (error) {
       console.error(`computer not created for ${agent.id}:`, error);
-      await host?.computers
+      await host.computers
         .remove(agent.id)
         .catch((error: unknown) =>
           console.error(`computer not removed for ${agent.id}:`, error),
@@ -367,8 +379,8 @@ export function agentLife({
     let primaries: string[] = [];
     store.transaction(() => {
       store.saveAgent(agent);
-      saveChat(agent);
-      primaries = settlePrimary();
+      saveChat(store, agent);
+      primaries = settlePrimary(store);
     });
     for (const id of new Set([agent.id, ...primaries])) notifyAgent(id);
     return store.agent(agent.id) ?? agent;
@@ -392,26 +404,14 @@ export function agentLife({
   function turnEnded(threadId: string, turnId: string): void {
     const agentId = store.thread(threadId)?.agentId;
     const turn = store.turnHeader(turnId)?.turn;
-    if (agentId == null || (turn !== undefined && "silent" in turn)) return;
+    if (agentId === undefined || (turn !== undefined && "silent" in turn))
+      return;
     const agent = store.agent(agentId);
     if (agent === undefined || deleting.has(agentId)) return;
     const failed =
       agent.failed || (agent.chatId === threadId && turn?.status === "failed");
     if (!agent.unread || failed !== agent.failed)
       updateAgent(agentId, { unread: true, failed });
-  }
-
-  /** An agent's name as given, without spaces around it, checked against its limit. */
-  function agentName(name: string): string {
-    const trimmed = name.trim();
-    const count = [...graphemes.segment(trimmed)].length;
-    if (count === 0 || count > AGENT_NAME_GRAPHEMES) {
-      throw new RequestError(
-        "invalid_params",
-        `An agent's name has 1 to ${AGENT_NAME_GRAPHEMES} characters.`,
-      );
-    }
-    return trimmed;
   }
 
   /**
@@ -454,7 +454,7 @@ export function agentLife({
         store.deleteThread(id);
       }
       store.saveAgent(changed);
-      saveChat(changed, clock.now());
+      saveChat(store, changed, clock.now());
       return changed;
     });
     threadsDeleted(threads);
@@ -486,7 +486,7 @@ export function agentLife({
       "The agent's computer could not be removed.",
       async () => {
         await mcp.removeAgent(agentId);
-        await host?.computers.remove(agentId);
+        await host.computers.remove(agentId);
       },
     );
     store.transaction(() => store.deleteAgent(agentId));
@@ -496,10 +496,6 @@ export function agentLife({
     return {};
   }
 
-  // Agents stored before the primary rule, or by an older runner, follow it before any client
-  // reads them.
-  if (host !== undefined) store.transaction(() => settlePrimary());
-
   return {
     archiveThread,
     saveAgent,
@@ -508,7 +504,6 @@ export function agentLife({
     createAgent,
     updateAgent,
     turnEnded,
-    agentName,
     resetChat,
     deleteAgent,
   };

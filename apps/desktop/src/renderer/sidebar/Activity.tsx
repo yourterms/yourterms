@@ -10,7 +10,7 @@ import {
 } from "../icons.tsx";
 import { ListRow, rowFill } from "../ListRow.tsx";
 import { type MessageKey, t } from "../messages.ts";
-import type { ActivityState } from "../runner/store.ts";
+import type { ActivityState } from "../runner/activity.ts";
 
 export type ActivityProps = {
   activity: ActivityState;

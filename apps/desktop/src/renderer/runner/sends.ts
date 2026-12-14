@@ -1,14 +1,13 @@
 // What the member sends from the window: messages, with the journal that keeps the ones the runner
-// has not confirmed, Stop, answers to cards, and the changes to follow-ups and tasks; and what the
-// window shows of them. Part of the runner store (store.ts), which gives it the state.
+// has not confirmed (journal.ts), Stop (stops.ts), answers to cards, and the changes to follow-ups
+// and tasks (answers.ts); and what the window shows of them. Part of the runner store (store.ts),
+// which gives it the state.
 import {
-  type ClientMethod,
   type ClientParams,
   errorCodes,
   type FollowUpItem,
   type ForwardedMessage,
   MAX_ATTACHMENTS,
-  MAX_REQUEST_PAGE,
   type QuestionAnswer,
   type RequestAnswer,
   type Thread,
@@ -16,9 +15,12 @@ import {
   type ThreadSnapshot,
   type Turn,
 } from "@yourterms/protocol";
-import type { RunnerBridge, RunnerReply } from "../../preload/bridge.ts";
-import { type MessageKey, requestErrorKey, t } from "../messages.ts";
+import type { RunnerBridge } from "../../preload/bridge.ts";
+import { type MessageKey, t } from "../messages.ts";
 import type { SentFile } from "../viewer/store.ts";
+import { createAnswers } from "./answers.ts";
+import { createJournal } from "./journal.ts";
+import { createStops } from "./stops.ts";
 import type { RunnerState } from "./store.ts";
 
 /**
@@ -146,15 +148,6 @@ export type CardDraft =
 /** The name of the file a message too long for the model goes in (`sendAsFile`). */
 const LONG_MESSAGE_FILE = "message.txt";
 
-/** Why a request that changes something did not: refused, not sent, or unanswered. */
-export function failure(
-  reply: Exclude<RunnerReply<ClientMethod>, { outcome: "result" }>,
-): MessageKey {
-  if (reply.outcome === "error")
-    return requestErrorKey(reply.error.code, "change");
-  return reply.outcome === "notSent" ? "host.notConnected" : "host.noAnswer";
-}
-
 /**
  * The store's sends, on its state: `get` reads it and `update` changes it. `newId` makes submission
  * IDs; `storage` (the window's `localStorage`) keeps the sends the runner has not confirmed, so they
@@ -167,46 +160,11 @@ export function createSends(
   get: () => RunnerState,
   update: (change: Partial<RunnerState>) => void,
 ) {
-  // The journal of sends: per chat, and per runner store, the latest send the runner has not
-  // confirmed, with its frozen request, saved before it leaves.
-  const journalKey = (runnerId: string) => `submissions:${runnerId}`;
-
-  // Throws when the window's storage refuses the write, such as when it is full.
-  function saveJournal(submissions: Record<string, Submission>): void {
-    // Sends begin once the runner has answered, so its ID is known.
-    const key = journalKey(get().runnerId ?? "");
-    const journal = Object.values(submissions).filter(
-      ({ status }) => status.state !== "accepted",
-    );
-    if (journal.length === 0) storage.removeItem(key);
-    else storage.setItem(key, JSON.stringify(journal));
-  }
-
-  // A send already on its way goes on when its change does not fit: the journal keeps its last
-  // saved state, which a restart reads as an unanswered send to check.
-  function setSubmissions(submissions: Record<string, Submission>): void {
-    const kept = released(submissions);
-    update({ submissions: kept });
-    try {
-      saveJournal(kept);
-    } catch {}
-  }
-
-  // After a restart nothing is sent by itself: a send that was on its way is unanswered, and
-  // settles once its turn shows up, by Retry delivery, or by a Stop that withdraws it.
-  function savedSubmissions(runnerId: string): Record<string, Submission> {
-    const saved: Submission[] = JSON.parse(
-      storage.getItem(journalKey(runnerId)) ?? "[]",
-    );
-    return Object.fromEntries(
-      saved.map((submission) => [
-        submission.id,
-        submission.status.state === "sending"
-          ? { ...submission, status: { state: "uncertain" } }
-          : submission,
-      ]),
-    );
-  }
+  const { saveJournal, setSubmissions, savedSubmissions } = createJournal(
+    storage,
+    get,
+    update,
+  );
 
   function changeSubmission(id: string, change: Partial<Submission>): void {
     const submission = get().submissions[id];
@@ -219,15 +177,6 @@ export function createSends(
 
   function setStatus(id: string, status: SubmissionStatus): void {
     changeSubmission(id, { status });
-  }
-
-  // A Stop whose answer was lost is sent again: stopping an ended turn changes nothing, and a
-  // repeated Stop of a submission finds the same fence or the same turn.
-  function resendStops(): void {
-    for (const [turnId, threadId] of Object.entries(get().stopping))
-      void sendStop(threadId, turnId);
-    for (const submission of Object.values(get().submissions))
-      if (submission.stopping) void sendWithdrawal(submission.id);
   }
 
   // A follow-up's send is accepted by its item in a snapshot, waiting or long settled: in a loaded
@@ -260,172 +209,6 @@ export function createSends(
       });
   }
 
-  // Send now, Withdraw, Remove or Edit of a follow-up; resolves why it did not happen, or null.
-  // The item shows what did from its `item/updated`.
-  async function changeFollowUp(
-    sent: Promise<
-      RunnerReply<"followUp/steer" | "followUp/withdraw" | "followUp/return">
-    >,
-  ): Promise<MessageKey | null> {
-    const reply = await sent;
-    if (reply.outcome === "result") return null;
-    return reply.outcome === "error" &&
-      reply.error.code === errorCodes.not_waiting
-      ? "followUp.gone"
-      : failure(reply);
-  }
-
-  // Once the request shows answered, closed or withdrawn, the card shows it from the item, and its
-  // draft goes with it.
-  function settleAnswer(requestId: string): void {
-    const { answers, cardDrafts } = get();
-    if (!(requestId in answers) && !(requestId in cardDrafts)) return;
-    const { [requestId]: _answer, ...otherAnswers } = answers;
-    const { [requestId]: _draft, ...otherDrafts } = cardDrafts;
-    update({ answers: otherAnswers, cardDrafts: otherDrafts });
-  }
-
-  function setCardDraft(requestId: string, draft: CardDraft | null): void {
-    const { [requestId]: _old, ...others } = get().cardDrafts;
-    update({
-      cardDrafts: draft === null ? others : { ...others, [requestId]: draft },
-    });
-  }
-
-  // Only the first answer or close of a request counts, so a repeat after a lost reply cannot
-  // answer twice, and the runner refuses it with `request_closed`. With `answer` null the member
-  // closes the request unanswered.
-  async function answerRequest(
-    threadId: string,
-    requestId: string,
-    answer: RequestAnswer | null,
-  ): Promise<void> {
-    const sending: AnswerState = { state: "sending", answer };
-    update({ answers: { ...get().answers, [requestId]: sending } });
-    const reply =
-      answer === null
-        ? await bridge.request("request/close", { threadId, requestId })
-        : await bridge.request("request/answer", {
-            threadId,
-            requestId,
-            answer,
-          });
-    // Accepted: `item/updated` settles it in a thread the window follows; in one it does not, no
-    // event comes, so it settles now. A reply after that changes nothing.
-    if (reply.outcome === "result") {
-      if (!(threadId in get().open)) settleAnswer(requestId);
-      return;
-    }
-    if (get().answers[requestId] !== sending) return;
-    const error =
-      reply.outcome === "error" &&
-      reply.error.code === errorCodes.request_closed
-        ? "request.closed"
-        : failure(reply);
-    update({
-      answers: {
-        ...get().answers,
-        [requestId]: { state: "failed", answer, error },
-      },
-    });
-  }
-
-  // Close all: the requests of the threads Waiting for you lists close unanswered, those still open,
-  // a page's worth per call. The cards show it from their items; the reason it did not
-  // happen is the caller's to show.
-  async function closeAllRequests(
-    requests: { threadId: string; requestId: string }[],
-  ): Promise<MessageKey | null> {
-    for (let at = 0; at < requests.length; at += MAX_REQUEST_PAGE) {
-      const reply = await bridge.request("request/closeAll", {
-        requests: requests.slice(at, at + MAX_REQUEST_PAGE),
-      });
-      if (reply.outcome !== "result") return failure(reply);
-    }
-    for (const { requestId } of requests) settleAnswer(requestId);
-    return null;
-  }
-
-  // The open cards of the threads Close all lists (`request/list`), a page after `after`.
-  async function listRequests(threadIds: string[], after: number | null) {
-    const reply = await bridge.request("request/list", {
-      threadIds,
-      ...(after !== null && { after }),
-    });
-    return reply.outcome === "result" ? reply.result : failure(reply);
-  }
-
-  // Stops one background task of the thread, or with `taskId` null all of them (Stop all); its line
-  // shows it stopped from its item. The reason it did not happen is the caller's to show.
-  async function stopTasks(
-    threadId: string,
-    taskId: string | null,
-  ): Promise<MessageKey | null> {
-    const reply =
-      taskId === null
-        ? await bridge.request("task/stopAll", { threadId })
-        : await bridge.request("task/stop", { threadId, taskId });
-    return reply.outcome === "result" ? null : failure(reply);
-  }
-
-  // A Stop is settled once its thread no longer runs that turn.
-  function settleStops(thread: Thread): void {
-    const ended = Object.entries(get().stopping).filter(
-      ([turnId, threadId]) =>
-        threadId === thread.id && thread.activeTurnId !== turnId,
-    );
-    if (ended.length === 0) return;
-    const stopping = { ...get().stopping };
-    for (const [turnId] of ended) delete stopping[turnId];
-    update({ stopping });
-  }
-
-  // The turns the member stopped in this window, kept for the session, so a message whose files
-  // were still uploading when its reply was stopped stays in the draft, wherever the window went.
-  const stopped = new Set<string>();
-
-  function stop(threadId: string, turnId: string): void {
-    stopped.add(turnId);
-    if (get().stopping[turnId]) return;
-    update({ stopping: { ...get().stopping, [turnId]: threadId } });
-    void sendStop(threadId, turnId);
-  }
-
-  async function sendStop(threadId: string, turnId: string): Promise<void> {
-    const reply = await bridge.request("turn/interrupt", { threadId, turnId });
-    // Not sent, or refused: the turn goes on and Stop is offered again. A lost answer keeps
-    // Stopping…, and the next Ready sends it again.
-    if (reply.outcome === "notSent" || reply.outcome === "error") {
-      const stopping = { ...get().stopping };
-      delete stopping[turnId];
-      update({ stopping });
-    }
-  }
-
-  async function sendWithdrawal(id: string): Promise<void> {
-    const reply = await bridge.request("turn/interrupt", { submissionId: id });
-    // A lost answer keeps Stopping…, and the next Ready sends it again.
-    if (reply.outcome === "noReply") return;
-    // Not sent, or refused: Stop is offered again.
-    if (reply.outcome !== "result") {
-      changeSubmission(id, { stopping: false });
-      return;
-    }
-    if (reply.result.outcome === "withdrawn") {
-      changeSubmission(id, { stopping: false, status: { state: "withdrawn" } });
-      return;
-    }
-    // The runner had accepted it, and is stopping its turn: a Stop of that turn from here on.
-    const { threadId, turnId } = reply.result;
-    stopped.add(turnId);
-    changeSubmission(id, { stopping: false });
-    accept(id, threadId, turnId);
-    update({ stopping: { ...get().stopping, [turnId]: threadId } });
-    // The turn may have ended before the Stop reached it.
-    const thread = threadOf(threadId);
-    if (thread) settleStops(thread);
-  }
-
   // The thread as the window knows it: open, or in the list (an idle thread on a message is only
   // in the list while it was busy).
   function threadOf(threadId: string): Thread | undefined {
@@ -434,6 +217,13 @@ export function createSends(
       open[threadId]?.thread ?? threads.find((other) => other.id === threadId)
     );
   }
+
+  const answers = createAnswers(bridge, get, update);
+  const stops = createStops(bridge, get, update, {
+    changeSubmission,
+    accept,
+    threadOf,
+  });
 
   function accept(id: string, threadId: string, turnId: string): void {
     // Starting… until the open thread shows the turn. A thread opened later has it on its first
@@ -632,8 +422,8 @@ export function createSends(
   // it, an answer by its request's change, a follow-up's send by its item.
   function settleEvent(threadId: string, event: ThreadEvent): void {
     if (event.type === "turn/started") settleSends(threadId, [event.turn]);
-    if (event.type === "thread/updated") settleStops(event.thread);
-    if (event.type === "item/updated") settleAnswer(event.item.id);
+    if (event.type === "thread/updated") stops.settleStops(event.thread);
+    if (event.type === "item/updated") answers.settleAnswer(event.item.id);
     if (event.type === "item/completed" && event.item.type === "followUp")
       settleFollowUp(threadId, event.turnId, event.item);
   }
@@ -643,17 +433,19 @@ export function createSends(
     settleSends(snapshot.thread.id, snapshot.turns);
     settleFollowUps(snapshot);
     settleStarting(snapshot.thread.id);
-    settleStops(snapshot.thread);
+    stops.settleStops(snapshot.thread);
   }
 
   return {
     savedSubmissions,
-    resendStops,
+    resendStops: stops.resendStops,
     settleEvent,
     settleSnapshot,
     settleSends,
-    settleStops,
+    settleStops: stops.settleStops,
     actions: {
+      ...answers.actions,
+      ...stops.actions,
       /**
        * Sends a message to a chat; returns its submission ID. Throws when the window could not save
        * it, and then nothing was sent. With `turnId`, the turn the member saw running, the runner
@@ -705,80 +497,12 @@ export function createSends(
         const { [id]: _, ...rest } = get().submissions;
         setSubmissions(rest);
       },
-      /** Send now: a waiting queued message joins the running turn `turnId` at its next step. */
-      steerFollowUp: (threadId: string, itemId: string, turnId: string) =>
-        changeFollowUp(
-          bridge.request("followUp/steer", { threadId, itemId, turnId }),
-        ),
-      /** Withdraws a waiting or returned follow-up, for Withdraw and Remove; resolves as `steerFollowUp`. */
-      withdrawFollowUp: (threadId: string, itemId: string) =>
-        changeFollowUp(
-          bridge.request("followUp/withdraw", { threadId, itemId }),
-        ),
-      /**
-       * Edit: the follow-up is not sent and is offered back, for the window to copy into the draft;
-       * resolves as `steerFollowUp`.
-       */
-      returnFollowUp: (threadId: string, itemId: string) =>
-        changeFollowUp(bridge.request("followUp/return", { threadId, itemId })),
-      /**
-       * Whether the member stopped the turn in this window, also when the open chat has changed since,
-       * or an open thread shows it stopped.
-       */
-      stoppedByMember(turnId: string): boolean {
-        const turn = Object.values(get().open)
-          .flatMap(({ turns }) => turns)
-          .find(({ id }) => id === turnId);
-        return (
-          stopped.has(turnId) ||
-          (turn?.status === "interrupted" && turn.reason === "user_cancelled")
-        );
-      },
       /** Repeats a submission that is `notSent` or `uncertain`, with the same ID and payload. */
       retryDelivery(submissionId: string): void {
         const status = get().submissions[submissionId]?.status.state;
         if (status === "notSent" || status === "uncertain")
           void deliver(submissionId);
       },
-      /** Stop. The turn is in `stopping` until its thread shows it ended. */
-      stop,
-      /**
-       * Stop of a send whose turn is not known yet. The submission is `stopping` until the runner
-       * says where it landed: `withdrawn` (the text goes back to the draft), or its turn is stopped.
-       */
-      stopSubmission(submissionId: string): void {
-        const submission = get().submissions[submissionId];
-        if (!submission || submission.stopping) return;
-        const { status } = submission;
-        if (status.state === "accepted") {
-          stop(status.threadId, status.turnId);
-        } else if (status.state === "sending" || status.state === "uncertain") {
-          changeSubmission(submissionId, { stopping: true });
-          void sendWithdrawal(submissionId);
-        }
-      },
-      /**
-       * Answers one of the thread's open requests, or with `answer` null closes it unanswered; the
-       * request is in `answers` until it shows settled, or there with the reason when the answer or
-       * close did not reach the host or was refused.
-       */
-      answerRequest(
-        threadId: string,
-        requestId: string,
-        answer: RequestAnswer | null,
-      ) {
-        void answerRequest(threadId, requestId, answer);
-      },
-      /** Close all: closes the requests given that are still open; resolves with why it did not, or null. */
-      closeAllRequests,
-      /** Keeps what the member put into an open card, or with null lets it go. */
-      setCardDraft,
-      listRequests,
-      /**
-       * Stops one background task of the thread, or every one with `taskId` null (Stop all); resolves
-       * with why it did not, or null.
-       */
-      stopTasks,
     },
   };
 }
@@ -802,21 +526,6 @@ function utf8Base64(text: string): string {
   return btoa(binary);
 }
 
-// Once the window shows a send's turn, it is settled and goes, by its own ID, so the window keeps
-// no frozen text it will not show again. Every other send stays, with its ID and payload for Retry,
-// until it settles or the member sends again in its chat (`submit`).
-function released(
-  submissions: Record<string, Submission>,
-): Record<string, Submission> {
-  const kept = Object.entries(submissions).filter(
-    ([, { status }]) => !(status.state === "accepted" && !status.starting),
-  );
-  return kept.length === Object.keys(submissions).length
-    ? submissions
-    : Object.fromEntries(kept);
-}
-
-/** Where the latest message of a chat stands while its turn is not yet in the transcript. */
 export type PendingSend = {
   submissionId: string;
   text: string;

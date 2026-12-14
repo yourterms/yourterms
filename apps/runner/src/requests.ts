@@ -4,7 +4,7 @@
 // definition (tools.ts); the loop opens it with `openCard`, and the call returns at once with the
 // card's ID. The member's answer or close, and the agent's withdrawal, settle it with `settleCard`;
 // an answer or a close also stores a delivery, which reaches the agent as a user message in the
-// turn that claims it with `claimDeliveries` (runner.ts and loop.ts).
+// turn that claims it with `claimDeliveries` (turns.ts, sends.ts and loop.ts).
 import {
   type CardQuestion,
   type ErrorCode,

@@ -29,7 +29,7 @@ import {
 import { Virtualizer, type VirtualizerHandle } from "virtua";
 import type { AgentMenuTab } from "../agent/AgentMenu.tsx";
 import type { Attachment } from "../attachments.ts";
-import { type Connection, connectionLabel } from "../connection.ts";
+import type { Connection } from "../connection.ts";
 import { ArrowDownIcon, RestoreIcon, RoutineIcon, Spinner } from "../icons.tsx";
 import { quietLine } from "../look.ts";
 import {
@@ -42,19 +42,15 @@ import {
 } from "../Message.tsx";
 import { type MessageKey, requestErrorKey, t } from "../messages.ts";
 import { Problem } from "../Problem.tsx";
-import type { OpenThread } from "../runner/projection.ts";
+import { type OpenThread, shownTurn } from "../runner/projection.ts";
 import type { CardDraft, PendingSend, Submission } from "../runner/sends.ts";
 import type { AgentChange } from "../sidebar/AgentRow.tsx";
 import { useStable } from "../useStable.ts";
 import type { SentFile } from "../viewer/store.ts";
-import {
-  Composer,
-  type ComposerAction,
-  type SlashCommand,
-  type SlashMenu,
-} from "./Composer.tsx";
+import { Composer, type SlashCommand, type SlashMenu } from "./Composer.tsx";
 import { type Compaction, ContextPanel } from "./ContextPanel.tsx";
 import { CopyButton } from "./CopyButton.tsx";
+import { composerState, runningTurn } from "./composerState.ts";
 import type { FileRead } from "./Files.tsx";
 import { FindBar, type FindBarState } from "./Find.tsx";
 import { FollowUps } from "./FollowUps.tsx";
@@ -62,7 +58,6 @@ import type { ForwardFrom } from "./Forward.tsx";
 import {
   dayLabel,
   firstShownAt,
-  fromElsewhere,
   layoutOf,
   placeReviews,
   repliesDay,
@@ -243,6 +238,8 @@ export type ChatPaneProps = {
   onReadFile: (fileId: string) => Promise<FileRead>;
   /** The thread's turns, oldest first; null while the thread loads. */
   turns: Turn[] | null;
+  /** The turns as text streams into them, which their rows show (`OpenThread.streamed`). */
+  streamed: OpenThread["streamed"];
   /** The thread's live items, such as an open card, wherever their turn lies. */
   live: OpenThread["live"];
   /** The runner has turns before `turns`, which Load earlier messages fetches. */
@@ -448,6 +445,8 @@ function TabPage(
         />
       ) : (
         <BackgroundPage
+          // A page per thread: a reply place that gets its thread reads that thread's work afresh.
+          key={thread?.id}
           running={thread?.runningTasks ?? 0}
           ready={props.connection === "ready"}
           revision={props.live
@@ -502,7 +501,7 @@ function MessagesPanel(
   const [rowMemory] = useState(() => new Map<string, unknown>());
   // The tail's `show`, which the search's jump uses and the tail is made after it.
   const placeAt = useRef((_at: Range | Element) => {});
-  const { jump, view, shownTurns, earlier, jumpRoom } = useSearch(
+  const { jump, view, shownTurns, streamed, earlier, jumpRoom } = useSearch(
     props,
     content,
     (at) => placeAt.current(at),
@@ -527,14 +526,7 @@ function MessagesPanel(
   const { transcriptLabel } = regionOf(props);
   const cards = openCards(props.live);
   useRequestedCard(props, cards);
-  // The last card answered from inside the box takes the box with it: focus goes to the message box.
-  const anyCard = cards.length > 0;
-  const hadCard = useRef(anyCard);
-  useEffect(() => {
-    if (hadCard.current && !anyCard && document.activeElement === document.body)
-      editor.current?.focus();
-    hadCard.current = anyCard;
-  }, [anyCard, editor]);
+  useFocusAfterCards(cards.length > 0, editor);
 
   // A send goes back to the latest turns and to the chat's end, where its reply begins;
   // Start a thread goes back too, its message joining the chat's end.
@@ -645,6 +637,7 @@ function MessagesPanel(
   const row = rowsOf({
     head,
     turns: turnRows,
+    streamed,
     pending: sending,
     pendingRow: (sending) => (
       <PendingGroup
@@ -692,18 +685,10 @@ function MessagesPanel(
     fresh,
   });
   placeAt.current = tail.show;
-  // A send made elsewhere to this conversation, as a forward to it, goes back to its latest turns
-  // and its end, as one from its composer does (`landAtEnd`).
-  const land = useRef(() => {});
-  land.current = () => {
+  useLanding(threadId, () => {
     jump.leave();
     tail.land();
-  };
-  useEffect(
-    () =>
-      threadId === null ? undefined : onLanding(threadId, () => land.current()),
-    [threadId],
-  );
+  });
   const kept = useKeptRows(scroller, rows, jump.target?.turnId);
   const onRowKey = useRowKeys(scroller, list, rows.keys.length);
   const prepended = usePrepended(turnRows);
@@ -868,6 +853,35 @@ function MessagesPanel(
         </div>
       </div>
     </div>
+  );
+}
+
+/** The last card answered from inside the box takes the box with it: focus goes to the message box. */
+function useFocusAfterCards(
+  anyCard: boolean,
+  editor: RefObject<HTMLTextAreaElement | null>,
+) {
+  const hadCard = useRef(anyCard);
+  useEffect(() => {
+    if (hadCard.current && !anyCard && document.activeElement === document.body)
+      editor.current?.focus();
+    hadCard.current = anyCard;
+  }, [anyCard, editor]);
+}
+
+/**
+ * A send made elsewhere to the conversation `threadId`, as a forward to it, goes back to its latest
+ * turns and its end, as one from its composer does (`landAtEnd`): `land`, as of the latest render.
+ */
+function useLanding(threadId: string | null, land: () => void) {
+  const latest = useRef(land);
+  latest.current = land;
+  useEffect(
+    () =>
+      threadId === null
+        ? undefined
+        : onLanding(threadId, () => latest.current()),
+    [threadId],
   );
 }
 
@@ -1280,18 +1294,6 @@ function openCards(live: OpenThread["live"]): RequestItem[] {
 }
 
 /**
- * The turn running in the conversation, while its transcript shows it running. A turn that holds a
- * message a thread sent to the chat, or one that started a thread, runs no model call: its
- * start and end arrive together, and it never counts as the agent working.
- */
-function runningTurn({ thread, turns }: ChatPaneProps): Turn | undefined {
-  const turn = turns?.[runningIndex(turns, thread)];
-  const [first] = turn?.items ?? [];
-  const elsewhere = first?.type === "userMessage" && fromElsewhere(first);
-  return turn?.status === "inProgress" && !elsewhere ? turn : undefined;
-}
-
-/**
  * The status the chat shows (`live`) and its newest row while nothing in it can be read yet
  * (`fresh`): for the latest turns only, not for a match's page of older ones in their place.
  */
@@ -1329,85 +1331,6 @@ function freshRow(pending: PendingSend | null, turns: Turn[]): string | null {
     : null;
 }
 
-/**
- * Where the running turn is among `turns`: the thread's `activeTurnId`, looked for from the end,
- * where it is, so a message shared to the chat during the reply, a turn after it, does not take its
- * place; else the latest turn. -1 for none.
- */
-function runningIndex(turns: Turn[] | null, thread: Thread | null): number {
-  if (turns === null) return -1;
-  const active = thread?.activeTurnId;
-  const at = active ? turns.findLastIndex(({ id }) => id === active) : -1;
-  return at === -1 ? turns.length - 1 : at;
-}
-
-// What the status row and the composer's action show: "{Agent} is working…" from the send until
-// the turn ends, in one phrase, as Slack's assistant status, so the words do not change while the
-// send is accepted and the turn starts; Stopping… once Stop is pressed (Stop pending while the
-// runner is away), Confirming send… while an unanswered send is checked; and why Send is
-// unavailable.
-function composerState(props: ChatPaneProps) {
-  const { pending, stopping } = props;
-  const active = runningTurn(props) !== undefined;
-  // Stop stays offered as long as it can reach the send by its submission, also once the
-  // runner's answer to it was lost.
-  // A message on its way to start a thread is no turn of the chat's: nothing to stop or wait for.
-  const sending =
-    pending?.startsThread !== true &&
-    (pending?.state === "sending" ||
-      pending?.state === "starting" ||
-      pending?.stoppable === true);
-  const action: ComposerAction = stopping
-    ? "stopping"
-    : active || sending
-      ? "stop"
-      : "send";
-  return {
-    status: statusLabel(props, active),
-    action,
-    // A message sent while the saved chat's reply runs joins it or waits for it.
-    followUp: action === "stop" && active && props.thread !== null,
-    blockedReason: blockedReason(props),
-  };
-}
-
-function statusLabel(
-  { stopping, connection, pending }: ChatPaneProps,
-  active: boolean,
-): MessageKey | null {
-  if (stopping)
-    return connection === "ready" ? "turn.stopping" : "turn.stopPending";
-  const sending =
-    pending?.startsThread !== true &&
-    (pending?.state === "sending" || pending?.state === "starting");
-  if (active || sending) return "turn.agentWorking";
-  return pending?.state === "checking" ? "send.checking" : null;
-}
-
-function blockedReason({
-  connection,
-  modelReady,
-  models,
-  syncing,
-  turns,
-  pending,
-  agent,
-  newMessage,
-}: ChatPaneProps): MessageKey | null {
-  if (connection !== "ready") return connectionLabel[connection];
-  if (newMessage?.choosing) return "newMessage.choosing";
-  if (newMessage && !newMessage.selected) return "newMessage.noRecipient";
-  if (agent.sendingFiles) return "attach.waiting";
-  if (agent.attachments.some((chip) => chip.state === "failed"))
-    return "attach.removeFailed";
-  if (!modelReady)
-    return models === null ? "model.loading" : "runner.modelNotReady";
-  if (syncing) return turns === null ? "chat.loading" : "chat.restoring";
-  if (pending?.state === "checking" || pending?.state === "unconfirmed")
-    return "composer.unconfirmed";
-  return null;
-}
-
 // A search match in the transcript (`find.request`), and while one far back shows, its page in
 // place of the latest turns, with its own earlier pages.
 function useSearch(
@@ -1428,6 +1351,7 @@ function useSearch(
   // shows at a time. The one that shows it takes the request, so coming back to the chat does
   // not show it again; a request to let go is taken by both at once.
   const shown = props.thread?.id;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a request is taken as it or the thread shown changes, not as `jump` and `onTaken` are made anew each render
   useEffect(() => {
     if (request === null) return;
     const { target } = request;
@@ -1440,6 +1364,8 @@ function useSearch(
     jump,
     view,
     shownTurns: view?.turns ?? props.turns,
+    // A match's page shows its turns as it read them.
+    streamed: view === null ? props.streamed : {},
     /**
      * Room under the transcript's content on a match's page, which may be too short to scroll, so
      * the floating Jump to latest never covers the match.
@@ -1883,6 +1809,7 @@ function shownRows(
 function rowsOf({
   head,
   turns,
+  streamed,
   pending,
   pendingRow,
   layout,
@@ -1892,6 +1819,7 @@ function rowsOf({
 }: {
   head: ReactElement[];
   turns: Turn[];
+  streamed: OpenThread["streamed"];
   pending: PendingSend | null;
   pendingRow: (pending: PendingSend) => ReactElement;
   layout: { day: string | null; grouped: boolean }[];
@@ -1909,8 +1837,9 @@ function rowsOf({
   const { earlier, ...shared } = props;
   return (key: string, index: number): ReactElement => {
     const at = index - head.length;
-    const turn = turns[at];
-    if (!turn) return head[index] ?? pendingRow(pending as PendingSend);
+    const laid = turns[at];
+    if (!laid) return head[index] ?? pendingRow(pending as PendingSend);
+    const turn = shownTurn(streamed, laid);
     return (
       <TurnRow
         key={key}

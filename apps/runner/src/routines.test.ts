@@ -1372,7 +1372,7 @@ describe("routines", () => {
         first.chatId,
         [{ role: "system", content: older }, ...rest],
         store.prefixModel(first.chatId) ?? "",
-        store.prefixConnectors(first.chatId),
+        store.prefixConnectors(first.chatId) ?? "",
       ),
     );
     store.close();

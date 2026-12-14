@@ -13,7 +13,7 @@ export PYTHONUTF8 := "1"
 # This worktree's stack (`just up`): its name, on every Docker object it owns, and its data folder.
 stack := replace_regex(lowercase(file_name(justfile_directory())), '[^a-z0-9_.-]+', '-') + "-" + replace_regex(sha256(justfile_directory()), '^(.{6}).*$', '$1')
 stack_dir := justfile_directory() / ".local" / "stack"
-# The model keys `just runner` and `just up` pass when set, each as VARIABLE=secret; any one is enough (apps/runner/README.md#configuration).
+# The model keys `just up` passes when set, each as VARIABLE=secret; any one is enough (apps/runner/README.md#configuration).
 model_keys := "CLIPROXY_API_KEY=cliproxy/api_key OPENROUTER_API_KEY=openrouter/api_key ANTHROPIC_API_KEY=anthropic/api_key OPENAI_API_KEY=openai/api_key GOOGLE_API_KEY=google/api_key MISTRAL_API_KEY=mistral/api_key"
 
 default:
@@ -34,7 +34,7 @@ sync:
 context-check *checkouts:
     {{ python }} {{ quote(justfile_directory() / "scripts/context-check.py") }} "$@"
 
-# Run the doc checks, then lint and type checks (Rust ones when Cargo.toml exists); run before finishing a task that changed files.
+# Run the doc checks, then lint and type checks (Rust's, with cargo deny, when Cargo.toml exists); run before finishing a task that changed files.
 check:
     #!/usr/bin/env bash
     set -uo pipefail
@@ -51,13 +51,17 @@ check:
     if [ -f Cargo.toml ]; then
         echo "==> cargo fmt --check"
         cargo fmt --all --check || failed=1
+        # Lint levels sit here, not in Cargo.toml, so every crate gets them without opting in (docs/code-style.md#rust).
         echo "==> cargo clippy"
-        cargo clippy --workspace --all-targets --locked -- -D warnings || failed=1
+        cargo clippy --workspace --all-targets --locked -- -D warnings -W clippy::pedantic \
+            -F clippy::too_many_lines -D clippy::allow_attributes -D clippy::allow_attributes_without_reason || failed=1
+        echo "==> cargo deny"
+        cargo deny --locked check || failed=1
     fi
     if [ "$failed" -ne 0 ]; then echo "check: FAILED"; exit 1; fi
     echo "check: all passed"
 
-# Run every test: unittest for test_*.py, Vitest, cargo test when Cargo.toml exists, then the end-to-end flows.
+# Run the fast tier's tests: unittest for test_*.py, Vitest, and cargo test when Cargo.toml exists (`just e2e` and `just test-containers` run the slow ones, docs/testing.md).
 test:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -72,8 +76,6 @@ test:
         echo "==> cargo test"
         cargo test --workspace --locked
     fi
-    echo "==> just e2e"
-    just e2e
 
 # Run the container tests on real agent computers under gVisor, on a stack of their own (Linux with Docker and gVisor, docs/testing.md).
 test-containers:
@@ -82,15 +84,15 @@ test-containers:
     stack="test-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
     trap 'just remove-stack "$stack"' EXIT
     just agent-image "$stack"
-    YOURTERMS_TEST_STACK="$stack" pnpm exec vitest run --testTimeout 300000 --hookTimeout 300000 apps/runner/src/computer.containers.test.ts
+    YOURTERMS_TEST_STACK="$stack" pnpm exec vitest run --testTimeout 60000 --hookTimeout 60000 apps/runner/src/computer.containers.test.ts
 
 # Build the agent's computer image as yourterms-agent:<stack> (apps/runner/agent-image); the stack defaults to this worktree's (`just up`).
 agent-image stack=stack:
     docker build -t {{ quote("yourterms-agent:" + stack) }} --label {{ quote("yourterms.stack=" + stack) }} apps/runner/agent-image
 
-# Build the desktop app and run its end-to-end flows (apps/desktop/e2e), each on a virtual screen of its own on Linux; on Linux the clone's worktrees take turns (scripts/e2e-lock.py).
-e2e:
-    {{ python }} scripts/e2e-lock.py sh -c 'pnpm --filter @yourterms/desktop run package >/dev/null && cd apps/desktop && pnpm exec playwright test -c e2e'
+# Build the desktop app and run its end-to-end flows (apps/desktop/e2e), or the flow files named, each on a virtual screen of its own on Linux; on Linux the clone's worktrees take turns (scripts/e2e-lock.py).
+e2e *args:
+    {{ python }} scripts/e2e-lock.py sh -c 'pnpm --filter @yourterms/desktop run package >/dev/null && cd apps/desktop && pnpm exec playwright test -c e2e "$@"' e2e {{ args }}
 
 # Format TypeScript and the rest with Biome, and Rust with rustfmt when Cargo.toml exists.
 fmt:
@@ -163,12 +165,6 @@ desktop-vnc:
             string:org.freedesktop.portal.FileChooser string:version 2>/dev/null | awk "/uint32/ {print \$NF}")
         [ "${version:-0}" -ge 3 ] || echo "$0" >&2
         exec just desktop' "$warning"
-
-# Start the runner in the foreground for development, with the model keys that are set in the secret store (apps/runner/README.md).
-runner: pinned-node
-    #!/usr/bin/env bash
-    set -euo pipefail
-    exec just with-model-keys pnpm --filter @yourterms/runner start
 
 # Start this worktree's agent host in the foreground with the model keys that are set, restarting it on save. Linux only (apps/runner/README.md#the-stack).
 up: pinned-node

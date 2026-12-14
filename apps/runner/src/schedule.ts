@@ -1,6 +1,5 @@
-// A routine's schedule read with croner: its next times and, for storage step 53, a next time saved
-// under croner's earlier daylight-saving rule chosen again. Apart from routines.ts, which the store
-// would otherwise import back, as the store's own function for that step needs it.
+// A routine's schedule read with croner: its next time, and its next few for the agent to check
+// (routines.ts).
 import { Cron } from "croner";
 
 // A list or range of hours counts as fixed times, not an interval, so a time an autumn change
@@ -24,26 +23,6 @@ export function nextTime(
   after: number,
 ): number | null {
   return cronOf(schedule, timeZone).nextRun(new Date(after))?.getTime() ?? null;
-}
-
-/**
- * A next time saved before lists and ranges of hours counted as fixed times, chosen again at `now`
- * (storage step 53): when still ahead, the first time after `now`, which is after the routine's
- * last save or resume; one already passed stays, as the start's rule takes it. Unchanged when the
- * schedule does not read: the scheduler fails that routine, saying so.
- */
-export function reconciledNext(
-  schedule: string,
-  timeZone: string,
-  nextAt: number,
-  now: number,
-): number | null {
-  if (nextAt <= now) return nextAt;
-  try {
-    return nextTime(schedule, timeZone, now);
-  } catch {
-    return nextAt;
-  }
 }
 
 /** The schedule's next `count` times after `after` in `timeZone`, for the agent to check. */

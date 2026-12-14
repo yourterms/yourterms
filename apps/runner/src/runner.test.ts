@@ -5,7 +5,6 @@ import { once } from "node:events";
 import { chmodSync, readdirSync, statSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import {
   encodeMessage,
   errorCodes,
@@ -22,7 +21,6 @@ import { config, configuredModels } from "./config.ts";
 import { Client, manualClock, NOW } from "./fixtures/client.ts";
 import { home, useHost } from "./fixtures/host.ts";
 import { localComputers } from "./fixtures/local-computers.ts";
-import { startModelServer } from "./fixtures/model-server.ts";
 import { scriptedModel, testModel } from "./fixtures/scripted-model.ts";
 import { runnerSocketPath } from "./paths.ts";
 import { loadPrompts, NO_TOOL_RESULT } from "./prompt.ts";
@@ -34,7 +32,7 @@ const runners = useHost("runner-test");
 /** The prompt texts the runner sends. */
 const prompts = loadPrompts(config.promptSlots);
 
-/** A local runner that stops after a minute with no client and no turn. */
+/** A host that stops after a minute with no client and no turn. */
 function start(model: MockLanguageModelV4, clock = manualClock()) {
   return runners.launch(model, {
     models: [
@@ -43,15 +41,31 @@ function start(model: MockLanguageModelV4, clock = manualClock()) {
     ],
     idleTimeoutMs: 60_000,
     clock,
-    local: true,
   });
 }
 
-function firstMessage(text = "Hello") {
+/** The chat of the host's primary agent, its first. */
+async function chatOf(client: Client): Promise<string> {
+  const { agents } = await client.request("agent/list", {});
+  const agent = agents.find(({ primary }) => primary);
+  if (agent === undefined) throw new Error("no primary agent");
+  return agent.chatId;
+}
+
+/** A message to the primary agent's chat. */
+async function firstMessage(client: Client, text = "Hello") {
+  return nextMessage(await chatOf(client), text);
+}
+
+/** A new thread's first message, as Start a thread sends it into the primary agent's chat. */
+async function threadStart(client: Client, text = "Hello") {
+  const { agents } = await client.request("agent/list", {});
+  const agent = agents.find(({ primary }) => primary);
+  if (agent === undefined) throw new Error("no primary agent");
   return {
     submissionId: crypto.randomUUID(),
-    projectId: null,
-    modelId: "scripted",
+    agentId: agent.id,
+    chat: agent.chatId,
     text,
   };
 }
@@ -78,8 +92,8 @@ describe("runner", () => {
     expect(statSync(home).mode & 0o777).toBe(0o700);
 
     const { threadId, turnId } = await client.request(
-      "thread/start",
-      firstMessage("Hi there"),
+      "turn/start",
+      await firstMessage(client, "Hi there"),
     );
     const { snapshot } = await client.request("thread/subscribe", {
       threadId,
@@ -128,25 +142,18 @@ describe("runner", () => {
     const { threads } = await client.request("thread/list", {
       archived: false,
     });
-    expect(threads).toMatchObject([
-      { id: threadId, title: "Hi there", activeTurnId: null },
-    ]);
+    expect(threads).toMatchObject([{ id: threadId, activeTurnId: null }]);
   });
 
-  test("sends the base prompt, project instructions and date before the chat, and appends a new day", async () => {
+  test("sends the base prompt, the agent's memory and skills and the date before the chat, and appends a new day", async () => {
     const { model, nextCall } = scriptedModel();
     const time = manualClock();
     const runner = await start(model, time);
     const client = await Client.connect(runner.socketPath);
-    const { project } = await client.request("project/create", {
-      name: "Annual accounts",
-      folders: [home],
-      instructions: "Answer in Dutch.",
-    });
-    const { threadId, turnId } = await client.request("thread/start", {
-      ...firstMessage("Hi"),
-      projectId: project.id,
-    });
+    const { threadId, turnId } = await client.request(
+      "turn/start",
+      await firstMessage(client, "Hi"),
+    );
     await client.request("thread/subscribe", { threadId, afterSeq: null });
     const first = await nextCall();
     first.text("Hallo");
@@ -163,11 +170,11 @@ describe("runner", () => {
     second.finish();
     await client.turnCompleted(next.turnId);
 
-    const [base, projectPart, environment, ...chat] = first.prompt;
+    const [base, agentPart, environment, ...chat] = first.prompt;
     expect(base?.role).toBe("system");
-    expect(projectPart).toEqual({
+    expect(agentPart).toMatchObject({
       role: "system",
-      content: `${prompts.project}\n\nAnswer in Dutch.`,
+      content: expect.stringContaining("Current memory:"),
     });
     expect(environment).toMatchObject({
       role: "system",
@@ -192,16 +199,15 @@ describe("runner", () => {
     const runner = await start(model);
     const client = await Client.connect(runner.socketPath);
     const other = await Client.connect(runner.socketPath);
-    /** The messages a turn's request starts with; a new chat when `threadId` is absent. */
+    /** The messages a turn's request starts with; a new agent's chat when `threadId` is absent. */
     async function turn(by: Client, threadId?: string) {
-      const sent =
-        threadId === undefined
-          ? await by.request("thread/start", firstMessage("Hi"))
-          : await by.request("turn/start", {
-              submissionId: crypto.randomUUID(),
-              threadId,
-              text: "And now?",
-            });
+      const chat =
+        threadId ??
+        (await by.request("agent/create", { name: "Chat" })).agent.chatId;
+      const sent = await by.request(
+        "turn/start",
+        nextMessage(chat, threadId === undefined ? "Hi" : "And now?"),
+      );
       await by.request("thread/subscribe", {
         threadId: sent.threadId,
         afterSeq: null,
@@ -213,11 +219,11 @@ describe("runner", () => {
     }
     const base = (prompt: { content: unknown }[]) => String(prompt[0]?.content);
     const part = (language: string) =>
-      `\n\n## Language\n\nHelp the user in the language they chose in the app: "${language}".`;
+      `\n\n## Language\n\nHelp the user in the language they chose in the app: "${language}".\n\n${prompts.computer}`;
 
     const auto = await turn(client);
     expect(base(auto.prompt)).toBe(
-      `${prompts.base}\n\n## Language\n\nHelp the user in the language that seems most helpful to them.`,
+      `${prompts.base}\n\n## Language\n\nHelp the user in the language that seems most helpful to them.\n\n${prompts.computer}`,
     );
 
     expect(
@@ -253,7 +259,10 @@ describe("runner", () => {
     const { model, nextCall } = scriptedModel();
     const before = await start(model);
     const first = await Client.connect(before.socketPath);
-    const sent = await first.request("thread/start", firstMessage("Hi"));
+    const sent = await first.request(
+      "turn/start",
+      await firstMessage(first, "Hi"),
+    );
     await first.request("thread/subscribe", {
       threadId: sent.threadId,
       afterSeq: null,
@@ -273,6 +282,7 @@ describe("runner", () => {
         sent.threadId,
         [{ role: "system", content: "An older base prompt." }, ...rest],
         "scripted",
+        store.prefixConnectors(sent.threadId) ?? "",
       ),
     );
     store.close();
@@ -290,99 +300,10 @@ describe("runner", () => {
     });
     const call = await nextCall();
     expect(String(call.prompt[0]?.content)).toBe(
-      `${prompts.base}\n\n## Language\n\nHelp the user in the language that seems most helpful to them.`,
+      `${prompts.base}\n\n## Language\n\nHelp the user in the language that seems most helpful to them.\n\n${prompts.computer}`,
     );
     call.finish();
     await client.turnCompleted(next.turnId);
-  });
-
-  // The start of a chat's requests never changes, so it stays cached with every provider; a change
-  // is appended where it happened.
-  test("a chat moved to another project, or whose project's instructions change, keeps its first instructions and gets each change appended", async () => {
-    const { model, nextCall } = scriptedModel();
-    const runner = await start(model);
-    const client = await Client.connect(runner.socketPath);
-    const { project: dutch } = await client.request("project/create", {
-      name: "Dutch clients",
-      folders: [home],
-      instructions: "Answer in Dutch.",
-    });
-    const { project: french } = await client.request("project/create", {
-      name: "French clients",
-      folders: [home],
-      instructions: "Answer in French.",
-    });
-    const { threadId, turnId } = await client.request("thread/start", {
-      ...firstMessage("Hi"),
-      projectId: dutch.id,
-    });
-    await client.request("thread/subscribe", { threadId, afterSeq: null });
-    const first = await nextCall();
-    first.text("Hallo");
-    first.finish();
-    await client.turnCompleted(turnId);
-
-    await client.request("thread/update", { threadId, projectId: french.id });
-    const moved = await client.request(
-      "turn/start",
-      nextMessage(threadId, "Still there?"),
-    );
-    const second = await nextCall();
-    second.finish();
-    await client.turnCompleted(moved.turnId);
-
-    await client.request("project/update", {
-      projectId: french.id,
-      instructions: "Answer in French, briefly.",
-    });
-    const changed = await client.request(
-      "turn/start",
-      nextMessage(threadId, "And now?"),
-    );
-    const third = await nextCall();
-    third.finish();
-    await client.turnCompleted(changed.turnId);
-
-    await client.request("thread/update", { threadId, projectId: null });
-    const left = await client.request(
-      "turn/start",
-      nextMessage(threadId, "And without a project?"),
-    );
-    const fourth = await nextCall();
-    fourth.finish();
-    await client.turnCompleted(left.turnId);
-
-    expect(first.prompt[1]).toEqual({
-      role: "system",
-      content: `${prompts.project}\n\nAnswer in Dutch.`,
-    });
-    expect(second.prompt.slice(0, 3)).toEqual(first.prompt.slice(0, 3));
-    expect(second.prompt.slice(3)).toMatchObject([
-      { role: "user", content: [{ type: "text", text: "Hi" }] },
-      { role: "assistant", content: [{ type: "text", text: "Hallo" }] },
-      {
-        role: "system",
-        content: `${prompts.projectChanged}\n\nAnswer in French.`,
-      },
-      { role: "user", content: [{ type: "text", text: "Still there?" }] },
-    ]);
-    // Each request is the one before it with the new part appended.
-    expect(third.prompt.slice(0, second.prompt.length)).toEqual(second.prompt);
-    expect(third.prompt.slice(second.prompt.length)).toMatchObject([
-      {
-        role: "system",
-        content: `${prompts.projectChanged}\n\nAnswer in French, briefly.`,
-      },
-      { role: "user", content: [{ type: "text", text: "And now?" }] },
-    ]);
-    expect(fourth.prompt.slice(0, third.prompt.length)).toEqual(third.prompt);
-    expect(fourth.prompt.slice(third.prompt.length)).toMatchObject([
-      { role: "system", content: prompts.projectCleared },
-      {
-        role: "user",
-        content: [{ type: "text", text: "And without a project?" }],
-      },
-    ]);
   });
 
   test("a client catching up after seq N gets exactly the events it missed, then live ones", async () => {
@@ -390,8 +311,8 @@ describe("runner", () => {
     const runner = await start(model);
     const watcher = await Client.connect(runner.socketPath); // stays subscribed throughout
     const { threadId, turnId } = await watcher.request(
-      "thread/start",
-      firstMessage(),
+      "turn/start",
+      await firstMessage(watcher),
     );
     await watcher.request("thread/subscribe", { threadId, afterSeq: null });
     const call = await nextCall();
@@ -453,7 +374,10 @@ describe("runner", () => {
     const { model, nextCall } = scriptedModel();
     const runner = await start(model);
     const watcher = await Client.connect(runner.socketPath);
-    const { threadId } = await watcher.request("thread/start", firstMessage());
+    const { threadId } = await watcher.request(
+      "turn/start",
+      await firstMessage(watcher),
+    );
     await watcher.request("thread/subscribe", { threadId, afterSeq: null });
     const call = await nextCall();
     call.text("Hel");
@@ -484,14 +408,19 @@ describe("runner", () => {
     const { model, nextCall } = scriptedModel();
     const runner = await start(model);
     const watcher = await Client.connect(runner.socketPath);
+    // The chat's events so far, from its agent's creation.
+    const opened = await watcher.request("thread/subscribe", {
+      threadId: await chatOf(watcher),
+      afterSeq: null,
+    });
+    const at = opened.snapshot?.asOfSeq ?? 0;
     const { threadId, turnId } = await watcher.request(
-      "thread/start",
-      firstMessage(),
+      "turn/start",
+      await firstMessage(watcher),
     );
-    await watcher.request("thread/subscribe", { threadId, afterSeq: null });
     const call = await nextCall();
-    // thread/updated and turn/started are 1 and 2; 1,001 items, text and reasoning in turn, start
-    // and end from 3 to 2003, and the last is still open.
+    // thread/updated and turn/started are at + 1 and at + 2; 1,001 items, text and reasoning in
+    // turn, start and end from at + 3 to at + 2003, and the last is still open.
     for (let index = 0; index <= 1000; index++)
       if (index % 2 === 0) call.text("a");
       else call.reasoning("b");
@@ -500,14 +429,14 @@ describe("runner", () => {
 
     const near = await Client.connect(runner.socketPath);
     expect(
-      await near.request("thread/subscribe", { threadId, afterSeq: 3 }),
-    ).toEqual({ snapshot: null, lastSeq: 2003 });
+      await near.request("thread/subscribe", { threadId, afterSeq: at + 3 }),
+    ).toEqual({ snapshot: null, lastSeq: at + 2003 });
     const far = await Client.connect(runner.socketPath);
     const { snapshot } = await far.request("thread/subscribe", {
       threadId,
-      afterSeq: 2,
+      afterSeq: at + 2,
     });
-    expect(snapshot?.asOfSeq).toBe(2003);
+    expect(snapshot?.asOfSeq).toBe(at + 2003);
     expect(snapshot?.turns).toMatchObject([{ id: turnId }]);
     expect(snapshot?.turns[0]?.items.length).toBe(1002);
     expect(snapshot?.turns[0]?.items.at(-1)).toMatchObject({ text: "aa" });
@@ -516,7 +445,7 @@ describe("runner", () => {
     call.finish();
     await far.turnCompleted(turnId);
     expect(far.wire[0]?.method).toBe("thread/delta");
-    expect(Math.min(...seqs(far.events))).toBe(2004);
+    expect(Math.min(...seqs(far.events))).toBe(at + 2004);
   });
 
   test("a client whose missed events pass 4 MiB gets a fresh snapshot, however few they are", async () => {
@@ -524,8 +453,8 @@ describe("runner", () => {
     const runner = await start(model);
     const client = await Client.connect(runner.socketPath);
     const { threadId, turnId } = await client.request(
-      "thread/start",
-      firstMessage(),
+      "turn/start",
+      await firstMessage(client),
     );
     await client.request("thread/subscribe", { threadId, afterSeq: null });
     const call = await nextCall();
@@ -563,8 +492,8 @@ describe("runner", () => {
     // a page holds. A member's message is at most the step allowance, so the reply is.
     const text = "\u0001".repeat(MAX_TEXT_LENGTH);
     const { threadId, turnId: firstId } = await client.request(
-      "thread/start",
-      firstMessage(),
+      "turn/start",
+      await firstMessage(client),
     );
     await client.request("thread/subscribe", { threadId, afterSeq: null });
     const answer = async () => {
@@ -616,8 +545,8 @@ describe("runner", () => {
     // Each snapshot of this chat is about 6 MB on the wire, as in the test above.
     const text = "\u0001".repeat(MAX_TEXT_LENGTH);
     const { threadId, turnId } = await client.request(
-      "thread/start",
-      firstMessage(),
+      "turn/start",
+      await firstMessage(client),
     );
     await client.request("thread/subscribe", { threadId, afterSeq: null });
     const call = await nextCall();
@@ -625,8 +554,9 @@ describe("runner", () => {
     call.finish();
     await client.turnCompleted(turnId);
 
-    // Asks for more snapshots than four of the longest lines hold, without reading, then for a
-    // project, which every client hears once the runner has answered all of them.
+    // Asks for more snapshots than four of the longest lines hold, without reading, then for an
+    // agent's new name, which every client hears once the runner has answered all of them.
+    const [agent] = (await client.request("agent/list", {})).agents;
     const asked = Math.ceil((4 * MAX_LINE_BYTES) / (6 * MAX_TEXT_LENGTH)) + 2;
     const stalled = connect(runner.socketPath);
     await new Promise((resolve) => stalled.once("connect", resolve));
@@ -643,11 +573,13 @@ describe("runner", () => {
         encodeMessage({
           jsonrpc: "2.0",
           id: asked,
-          method: "project/create",
-          params: { name: "Barrier", folders: [home], instructions: "" },
+          method: "agent/update",
+          params: { agentId: agent?.id, name: "Barrier" },
         }),
     );
-    await client.until(() => client.projects[0]);
+    await client.until(() =>
+      client.agents.find(({ name }) => name === "Barrier"),
+    );
 
     const splitter = new LineSplitter();
     let answered = 0;
@@ -671,25 +603,46 @@ describe("runner", () => {
   });
 
   // The model reads a member's message whole, so a longer one is to be attached as a file.
-  test("a message longer than the model's step allowance is refused, on a new chat and in one", async () => {
+  test("a message longer than the model's step allowance is refused, in a new thread, in the chat and in a thread with turns", async () => {
     const { model, nextCall } = scriptedModel();
     const runner = await start(model);
     const client = await Client.connect(runner.socketPath);
     // The model's step allowance is 100,000 characters.
     await expect(
-      client.request("thread/start", firstMessage("a".repeat(100_001))),
+      client.request(
+        "thread/start",
+        await threadStart(client, "a".repeat(100_001)),
+      ),
     ).rejects.toMatchObject({ code: errorCodes.text_too_long });
-    expect(
-      (await client.request("thread/list", { archived: false })).threads,
-    ).toEqual([]);
+    await expect(
+      client.request(
+        "turn/start",
+        await firstMessage(client, "a".repeat(100_001)),
+      ),
+    ).rejects.toMatchObject({ code: errorCodes.text_too_long });
+    const { snapshot: untouched } = await client.request("thread/subscribe", {
+      threadId: await chatOf(client),
+      afterSeq: null,
+    });
+    expect(untouched?.turns).toEqual([]);
     const { threadId, turnId } = await client.request(
       "thread/start",
-      firstMessage("a".repeat(100_000)),
+      await threadStart(client, "a".repeat(100_000)),
     );
     await client.request("thread/subscribe", { threadId, afterSeq: null });
     const call = await nextCall();
-    expect(call.prompt.at(-1)).toMatchObject({
-      content: [{ type: "text", text: "a".repeat(100_000) }],
+    // The model reads the whole message, which is also kept as a file in the agent's computer;
+    // the thread's notice follows it.
+    expect(call.prompt.at(-2)).toMatchObject({
+      role: "user",
+      content: [
+        {
+          type: "text",
+          text: expect.stringMatching(
+            /^a{100000}\n\n\(This message is also saved as a file/,
+          ),
+        },
+      ],
     });
     call.finish();
     await client.turnCompleted(turnId);
@@ -702,9 +655,12 @@ describe("runner", () => {
     const { model, nextCall } = scriptedModel();
     const runner = await start(model);
     const client = await Client.connect(runner.socketPath);
-    const first = firstMessage();
+    const first = await threadStart(client);
     const started = await client.request("thread/start", first);
     expect(await client.request("thread/start", first)).toEqual(started);
+    await expect(
+      client.request("thread/start", { ...first, text: "Other" }),
+    ).rejects.toMatchObject({ code: errorCodes.submission_conflict });
     await client.request("thread/subscribe", {
       threadId: started.threadId,
       afterSeq: null,
@@ -715,7 +671,6 @@ describe("runner", () => {
     const followUp = {
       submissionId: crypto.randomUUID(),
       threadId: started.threadId,
-      modelId: "scripted",
       text: "More",
     };
     const accepted = await client.request("turn/start", followUp);
@@ -729,9 +684,17 @@ describe("runner", () => {
     (await nextCall()).finish();
     await client.turnCompleted(accepted.turnId);
 
-    expect(
-      (await client.request("thread/list", { archived: false })).threads,
-    ).toHaveLength(1);
+    // One thread, whose message went to the chat once.
+    const { threads } = await client.request("thread/onChat", {
+      chatId: first.chat,
+      after: null,
+    });
+    expect(threads.map(({ id }) => id)).toEqual([started.threadId]);
+    const { snapshot: chat } = await client.request("thread/subscribe", {
+      threadId: first.chat,
+      afterSeq: null,
+    });
+    expect(chat?.turns).toHaveLength(1);
     const { snapshot } = await client.request("thread/subscribe", {
       threadId: started.threadId,
       afterSeq: null,
@@ -747,8 +710,8 @@ describe("runner", () => {
     const runner = await start(model);
     const client = await Client.connect(runner.socketPath);
     const { threadId, turnId } = await client.request(
-      "thread/start",
-      firstMessage(),
+      "turn/start",
+      await firstMessage(client),
     );
     await client.request("thread/subscribe", { threadId, afterSeq: null });
     (await nextCall()).text("Partial");
@@ -781,8 +744,8 @@ describe("runner", () => {
     const runner = await start(model);
     const client = await Client.connect(runner.socketPath);
     const { threadId, turnId } = await client.request(
-      "thread/start",
-      firstMessage(),
+      "turn/start",
+      await firstMessage(client),
     );
     await client.request("thread/subscribe", { threadId, afterSeq: null });
     // Not while a turn runs.
@@ -832,78 +795,13 @@ describe("runner", () => {
     ]);
   });
 
-  // Runners before protocol 41 saved a Resume turn with `resumed: true`, which the protocol no
-  // longer takes; it reads as `stopped`, so the chat still opens and its request
-  // keeps the resume notice.
-  test("a Resume turn saved as resumed: true reads as stopped in the snapshot, a page, a replay and the request", async () => {
-    const { model, nextCall } = scriptedModel();
-    const first = await start(model);
-    const client = await Client.connect(first.socketPath);
-    const { threadId, turnId } = await client.request(
-      "thread/start",
-      firstMessage(),
-    );
-    await client.request("thread/subscribe", { threadId, afterSeq: null });
-    (await nextCall()).text("Partial");
-    await client.delta();
-    await client.request("turn/interrupt", { threadId, turnId });
-    await client.turnCompleted(turnId);
-    const resumed = await client.request("turn/resume", { threadId });
-    const going = await nextCall();
-    going.text(" and the rest.");
-    going.finish();
-    await client.turnCompleted(resumed.turnId);
-    await client.close();
-    await first.close();
-    const db = new DatabaseSync(join(home, "runner.db"));
-    db.exec(`UPDATE turns SET turn = json_set(turn, '$.resumed', json('true'))
-      WHERE turn ->> '$.resumed' IS NOT NULL`);
-    db.exec(`UPDATE events SET event = json_set(event, '$.turn.resumed', json('true'))
-      WHERE event ->> '$.turn.resumed' IS NOT NULL`);
-    db.close();
-
-    const runner = await start(model);
-    const after = await Client.connect(runner.socketPath);
-    const { snapshot } = await after.request("thread/subscribe", {
-      threadId,
-      afterSeq: null,
-    });
-    expect(snapshot?.turns.at(-1)).toMatchObject({
-      id: resumed.turnId,
-      resumed: "stopped",
-    });
-    const page = await after.request("thread/turns", {
-      threadId,
-      through: resumed.turnId,
-    });
-    expect(page.turns.at(-1)).toMatchObject({ resumed: "stopped" });
-    const log = await Client.connect(runner.socketPath);
-    await log.request("thread/subscribe", { threadId, afterSeq: 0 });
-    const replayed = await log.event(
-      ({ event }) =>
-        event.type === "turn/completed" && event.turn.id === resumed.turnId,
-    );
-    expect(replayed.event).toMatchObject({ turn: { resumed: "stopped" } });
-    const next = await after.request(
-      "turn/start",
-      nextMessage(threadId, "Thanks."),
-    );
-    const call = await nextCall();
-    expect(JSON.stringify(call.prompt)).toContain(
-      JSON.stringify(prompts.resume).slice(1, -1),
-    );
-    call.text("You're welcome.");
-    call.finish();
-    await after.turnCompleted(next.turnId);
-  });
-
   test("a message sent while an empty Send's turn runs is answered after it, as any message sent during a reply", async () => {
     const { model, nextCall } = scriptedModel();
     const runner = await start(model);
     const client = await Client.connect(runner.socketPath);
     const { threadId, turnId } = await client.request(
-      "thread/start",
-      firstMessage(),
+      "turn/start",
+      await firstMessage(client),
     );
     await client.request("thread/subscribe", { threadId, afterSeq: null });
     const first = await nextCall();
@@ -935,8 +833,8 @@ describe("runner", () => {
     const runner = await start(model);
     const client = await Client.connect(runner.socketPath);
     const { threadId, turnId } = await client.request(
-      "thread/start",
-      firstMessage(),
+      "turn/start",
+      await firstMessage(client),
     );
     await client.request("thread/subscribe", { threadId, afterSeq: null });
     const call = await nextCall();
@@ -958,8 +856,8 @@ describe("runner", () => {
     const runner = await start(model);
     const client = await Client.connect(runner.socketPath);
     const { threadId, turnId } = await client.request(
-      "thread/start",
-      firstMessage(),
+      "turn/start",
+      await firstMessage(client),
     );
     await client.request("thread/subscribe", { threadId, afterSeq: null });
     (await nextCall()).finish("content-filter");
@@ -991,8 +889,8 @@ describe("runner", () => {
     const runner = await start(model);
     const client = await Client.connect(runner.socketPath);
     const { threadId, turnId } = await client.request(
-      "thread/start",
-      firstMessage(),
+      "turn/start",
+      await firstMessage(client),
     );
     const call = await nextCall();
     call.text("Short.");
@@ -1026,7 +924,7 @@ describe("runner", () => {
     const { model } = scriptedModel();
     const runner = await start(model);
     const client = await Client.connect(runner.socketPath);
-    const first = firstMessage();
+    const first = await threadStart(client);
 
     expect(
       await client.request("turn/interrupt", {
@@ -1050,17 +948,19 @@ describe("runner", () => {
         submissionId: first.submissionId,
       }),
     ).toEqual({ outcome: "withdrawn" });
-    expect(
-      (await late.request("thread/list", { archived: false })).threads,
-    ).toEqual([]);
     expect(late.events).toEqual([]);
+    const { snapshot } = await late.request("thread/subscribe", {
+      threadId: first.chat,
+      afterSeq: null,
+    });
+    expect(snapshot?.turns).toEqual([]);
   });
 
   test("a Stop by submission that arrives after the runner accepted it stops that exact turn", async () => {
     const { model } = scriptedModel();
     const runner = await start(model);
     const client = await Client.connect(runner.socketPath);
-    const first = firstMessage();
+    const first = await threadStart(client);
 
     // Sent back to back, as by a client that has no answer to its send yet.
     const [started, stopped] = await Promise.all([
@@ -1069,8 +969,10 @@ describe("runner", () => {
     ]);
     expect(stopped).toEqual({ outcome: "stopping", ...started });
     await client.event(
-      ({ event }) =>
-        event.type === "thread/updated" && event.thread.activeTurnId === null,
+      ({ threadId, event }) =>
+        threadId === started.threadId &&
+        event.type === "thread/updated" &&
+        event.thread.activeTurnId === null,
     );
     const { snapshot } = await client.request("thread/subscribe", {
       threadId: started.threadId,
@@ -1082,49 +984,34 @@ describe("runner", () => {
     ]);
   });
 
-  test("a project created or updated by one client reaches every other client", async () => {
-    const runner = await start(scriptedModel().model);
-    const creator = await Client.connect(runner.socketPath);
-    const other = await Client.connect(runner.socketPath);
-
-    const { project } = await creator.request("project/create", {
-      name: "Annual accounts",
-      folders: [home],
-      instructions: "",
-    });
-    const { project: updated } = await creator.request("project/update", {
-      projectId: project.id,
-      instructions: "Answer in Dutch.",
-    });
-    await other.request("runner/status", {}); // answered after every earlier notification
-
-    expect(updated).toEqual({ ...project, instructions: "Answer in Dutch." });
-    expect(other.projects).toEqual([project, updated]);
-    expect((await other.request("project/list", {})).projects).toEqual([
-      updated,
-    ]);
-  });
-
-  test("a thread's chosen model is kept across a runner restart", async () => {
+  test("an agent's chosen model, and its chat's with it, is kept across a runner restart", async () => {
     const { model, nextCall } = scriptedModel();
     const runner = await start(model);
     const client = await Client.connect(runner.socketPath);
-    const { threadId } = await client.request("thread/start", firstMessage());
+    const { threadId } = await client.request(
+      "turn/start",
+      await firstMessage(client),
+    );
     (await nextCall()).finish();
     await client.event(
       ({ event }) =>
         event.type === "thread/updated" && event.thread.activeTurnId === null,
     );
 
-    await client.request("thread/update", { threadId, modelId: "other" });
+    const [agent] = (await client.request("agent/list", {})).agents;
+    const agentId = agent?.id ?? "";
+    await client.request("agent/update", { agentId, modelId: "other" });
     await expect(
-      client.request("thread/update", { threadId, modelId: "missing" }),
+      client.request("agent/update", { agentId, modelId: "missing" }),
     ).rejects.toMatchObject({ code: errorCodes.model_unavailable });
     await client.close();
     await runner.close();
 
     const next = await start(model);
     const after = await Client.connect(next.socketPath);
+    expect((await after.request("agent/list", {})).agents).toMatchObject([
+      { id: agentId, modelId: "other" },
+    ]);
     expect(
       (await after.request("thread/list", { archived: false })).threads,
     ).toMatchObject([{ id: threadId, modelId: "other" }]);
@@ -1157,18 +1044,27 @@ describe("runner", () => {
   ])("the first title: %s", async (_, text, title) => {
     const runner = await start(scriptedModel().model);
     const client = await Client.connect(runner.socketPath);
+    const [agent] = (await client.request("agent/list", {})).agents;
 
-    await client.request("thread/start", firstMessage(text));
+    // Start a thread: the thread's first message is its own.
+    const { threadId } = await client.request("thread/start", {
+      submissionId: crypto.randomUUID(),
+      agentId: agent?.id ?? "",
+      chat: agent?.chatId ?? "",
+      text,
+    });
 
-    expect(
-      (await client.request("thread/list", { archived: false })).threads,
-    ).toMatchObject([{ title }]);
+    const { snapshot } = await client.request("thread/subscribe", {
+      threadId,
+      afterSeq: null,
+    });
+    expect(snapshot?.thread.title).toBe(title);
   });
 
   test("a turn whose runner was killed ends process_lost on restart, without the text it had streamed", async () => {
     const child = spawn(
       process.execPath,
-      [join(import.meta.dirname, "fixtures", "held-runner.ts"), home],
+      [join(import.meta.dirname, "fixtures", "held-host.ts"), home, "reply"],
       {
         stdio: ["pipe", "pipe", "inherit"],
       },
@@ -1177,8 +1073,8 @@ describe("runner", () => {
     const before = await Client.connect(runnerSocketPath(home));
     const { runnerId } = await before.request("runner/status", {});
     const { threadId, turnId } = await before.request(
-      "thread/start",
-      firstMessage(),
+      "turn/start",
+      await firstMessage(before),
     );
     await before.request("thread/subscribe", { threadId, afterSeq: null });
     child.stdin.write("reply\n");
@@ -1214,73 +1110,13 @@ describe("runner", () => {
     ).toEqual(Array.from({ length: replayed.seq }, (_, index) => index + 1));
   });
 
-  // An update, a shutdown or Ctrl-C keeps the half-written reply, so the member can go on, and
-  // marks the turn as a lost process's, since the member did not stop it. In the desktop's
-  // mode, with its client attached, which once armed the idle stop again.
-  test("SIGTERM stops a running turn, keeping the text it streamed, ends it as a lost process's, and the runner exits", async () => {
-    const server = await startModelServer();
-    server.msPerWord = 50;
-    const child = spawn(
-      process.execPath,
-      [join(import.meta.dirname, "main.ts"), "--background"],
-      {
-        env: {
-          PATH: process.env.PATH,
-          YOURTERMS_RUNNER_HOME: home,
-          CLIPROXY_API_KEY: "test",
-          YOURTERMS_MODEL_BASE_URL: server.url,
-        },
-        stdio: ["ignore", "pipe", "inherit"],
-      },
-    );
-    let output = "";
-    child.stdout.on("data", (chunk) => {
-      output += chunk;
-    });
-    await once(child.stdout, "data"); // listening
-    const before = await Client.connect(runnerSocketPath(home));
-    const { defaultModelId } = await before.request("model/list", {});
-    const { threadId, turnId } = await before.request("thread/start", {
-      ...firstMessage(),
-      modelId: defaultModelId ?? "",
-    });
-    await before.request("thread/subscribe", { threadId, afterSeq: null });
-    const first = await before.delta();
-    child.kill("SIGTERM");
-    expect((await once(child, "exit"))[0]).toBe(0);
-    expect(output).toContain(`runner ${child.pid} stopped: SIGTERM`);
-    await server.close();
-
-    const runner = await start(scriptedModel().model);
-    const after = await Client.connect(runner.socketPath);
-    const { snapshot } = await after.request("thread/subscribe", {
-      threadId,
-      afterSeq: null,
-    });
-    expect(snapshot?.turns).toMatchObject([
-      {
-        id: turnId,
-        status: "interrupted",
-        reason: "process_lost",
-        // What streamed until the turn stopped, which began with the first delta.
-        items: [
-          { type: "userMessage" },
-          {
-            type: "agentMessage",
-            text: expect.stringMatching(new RegExp(`^${first.delta}`)),
-          },
-        ],
-      },
-    ]);
-  });
-
   test("closing a runner mid-turn ends the turn as a lost process's, keeping its text, before the database closes", async () => {
     const { model, nextCall } = scriptedModel();
     const runner = await start(model);
     const client = await Client.connect(runner.socketPath);
     const { threadId, turnId } = await client.request(
-      "thread/start",
-      firstMessage(),
+      "turn/start",
+      await firstMessage(client),
     );
     await client.request("thread/subscribe", { threadId, afterSeq: null });
     (await nextCall()).text("Partial");
@@ -1315,8 +1151,8 @@ describe("runner", () => {
     const runner = await start(model, time);
     const client = await Client.connect(runner.socketPath);
     const { threadId, turnId } = await client.request(
-      "thread/start",
-      firstMessage(),
+      "turn/start",
+      await firstMessage(client),
     );
     const call = await nextCall();
     await client.close();
@@ -1353,8 +1189,8 @@ describe("runner", () => {
     const runner = await start(model);
     const client = await Client.connect(runner.socketPath);
     const { threadId, turnId } = await client.request(
-      "thread/start",
-      firstMessage(),
+      "turn/start",
+      await firstMessage(client),
     );
     // Every client hears thread/updated, so this works whether or not the turn ended before a subscribe.
     await client.event(
@@ -1401,8 +1237,7 @@ test("model/list names each model's provider and published window, and model/set
       startsHidden: true,
     },
   ];
-  const launch = () =>
-    runners.launch(scriptedModel().model, { models, local: true });
+  const launch = () => runners.launch(scriptedModel().model, { models });
   const runner = await launch();
   const client = await Client.connect(runner.socketPath);
   const other = await Client.connect(runner.socketPath);
@@ -1619,8 +1454,8 @@ describe("model calls", () => {
     const runner = await start(model, time);
     const client = await Client.connect(runner.socketPath);
     const { threadId, turnId } = await client.request(
-      "thread/start",
-      firstMessage(),
+      "turn/start",
+      await firstMessage(client),
     );
     await client.request("thread/subscribe", { threadId, afterSeq: null });
     /** Moves the clock by `ms` once a timer for it is set. */
@@ -1722,8 +1557,8 @@ describe("model calls", () => {
     const runner = await start(model, time);
     const client = await Client.connect(runner.socketPath);
     const { threadId, turnId } = await client.request(
-      "thread/start",
-      firstMessage(),
+      "turn/start",
+      await firstMessage(client),
     );
     await client.request("thread/subscribe", { threadId, afterSeq: null });
     const call = await nextCall();
@@ -1796,8 +1631,7 @@ describe("host", () => {
 
   /** A message starting a thread of the agent, which runs on the agent's model. */
   function agentMessage(agentId: string, text: string) {
-    const { modelId: _, ...message } = firstMessage(text);
-    return { ...message, agentId };
+    return { submissionId: crypto.randomUUID(), agentId, text };
   }
 
   /**
@@ -2496,36 +2330,30 @@ describe("host", () => {
     ).toEqual([first.id]);
   });
 
-  test("a host answers only its own methods, and a local runner only its own", async () => {
+  test("a host refuses a method it does not have, and a thread that hangs on no message of its agent's chat", async () => {
     const { model } = scriptedModel();
     const runner = await startHost(model);
-    const host = await Client.connect(runner.socketPath);
-    expect(await host.request("runner/status", {})).toMatchObject({
-      mode: "host",
+    const client = await Client.connect(runner.socketPath);
+    // A client of an older protocol may ask for a method this host no longer has.
+    const socket = connect(runner.socketPath);
+    await once(socket, "connect");
+    socket.write(
+      encodeMessage({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "project/list",
+        params: {},
+      }),
+    );
+    const [line] = new LineSplitter().push((await once(socket, "data"))[0]);
+    socket.destroy();
+    expect(JSON.parse(String(line))).toMatchObject({
+      id: 1,
+      error: { code: errorCodes.method_not_found },
     });
-    await expect(host.request("project/list", {})).rejects.toMatchObject({
-      code: errorCodes.method_not_found,
-    });
+    const [agent] = (await client.request("agent/list", {})).agents;
     await expect(
-      host.request("thread/start", firstMessage()),
-    ).rejects.toMatchObject({ code: errorCodes.invalid_params });
-    await runner.close();
-
-    const local = await start(model);
-    const client = await Client.connect(local.socketPath);
-    expect(await client.request("runner/status", {})).toMatchObject({
-      mode: "local",
-    });
-    await expect(client.request("agent/list", {})).rejects.toMatchObject({
-      code: errorCodes.method_not_found,
-    });
-    await expect(
-      client.request("thread/start", { ...firstMessage(), agentId: "a1" }),
-    ).rejects.toMatchObject({ code: errorCodes.invalid_params });
-    // A local thread has no agent, so it names its own model.
-    const { modelId: _, ...withoutModel } = firstMessage();
-    await expect(
-      client.request("thread/start", withoutModel),
+      client.request("thread/start", agentMessage(agent?.id ?? "", "Hi")),
     ).rejects.toMatchObject({ code: errorCodes.invalid_params });
   });
 

@@ -968,7 +968,6 @@ describe("background review", () => {
     await expect(
       client.request("thread/start", {
         submissionId: crypto.randomUUID(),
-        projectId: null,
         agentId,
         text: "Why that skill?",
         parent: { threadId, itemId: String(lines[1]?.id) },
@@ -976,7 +975,6 @@ describe("background review", () => {
     ).rejects.toMatchObject({ code: errorCodes.invalid_params });
     const thread = await client.request("thread/start", {
       submissionId: crypto.randomUUID(),
-      projectId: null,
       agentId,
       text: "Why that skill?",
       parent: { threadId, itemId: String(lines[0]?.id) },

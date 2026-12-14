@@ -7,6 +7,7 @@ import {
   type ForwardedMessage,
   type RequestItem,
   type RunnerNotification,
+  type Thread,
   type ThreadEvent,
   type ThreadSnapshot,
   type Turn,
@@ -18,7 +19,7 @@ import type {
   RunnerReply,
 } from "../../preload/bridge.ts";
 import { threadMessage } from "../chat/slashPicker.ts";
-import type { OpenThread } from "./projection.ts";
+import { type OpenThread, shownTurn } from "./projection.ts";
 import {
   pendingSend,
   replyPlace,
@@ -89,7 +90,6 @@ function fakeRunner(storage = memoryStorage()) {
           runnerId,
           processId: "p1",
           modelReady,
-          mode: "host",
         },
       }),
     lose: () =>
@@ -139,8 +139,7 @@ const snapshot: ThreadSnapshot = {
   thread: {
     id: "t1",
     title: "Hello",
-    projectId: null,
-    agentId: null,
+    agentId: "a1",
     modelId: "m1",
     pinned: false,
     archived: false,
@@ -221,8 +220,11 @@ async function openThread(opened = snapshot, storage = memoryStorage()) {
   return runner;
 }
 
+/** The reply's text as the window shows it, streamed text included. */
 function replyText(runner: ReturnType<typeof fakeRunner>): string | undefined {
-  const item = runner.store.getState().open.t1?.turns[0]?.items[1];
+  const open = runner.store.getState().open.t1;
+  const turn = open?.turns[0];
+  const item = turn && shownTurn(open.streamed, turn).items[1];
   return item?.type === "agentMessage" ? item.text : undefined;
 }
 
@@ -610,7 +612,6 @@ test("once a chat shows a send's turn, the window lets go of it, keeps the chat'
 test("Start a thread's message shows in its chat while on its way as no turn of the chat's, and the chat's record of it settles the send, also with the answer lost", async () => {
   const runner = await openThread(idleSnapshot);
   const id = runner.store.startThread({
-    projectId: null,
     agentId: "a1",
     text: "Compare the vans",
     chat: "t1",
@@ -650,7 +651,6 @@ test("Start a thread's message shows in its chat while on its way as no turn of 
 
   // Here the answer, and the chat's record after it starts nothing again.
   const next = runner.store.startThread({
-    projectId: null,
     agentId: "a1",
     text: "Compare the movers",
     chat: "t1",
@@ -695,7 +695,6 @@ test("Start a thread too long for the model goes as a file led by its first line
   const long = `    Compare the vans\n${"    Long notes.\n".repeat(20)}`;
 
   runner.store.startThread({
-    projectId: null,
     agentId: "a1",
     text: long,
     chat: "t1",
@@ -861,7 +860,6 @@ test("a thread's first reply without an answer comes back after a restart at its
   const before = fakeRunner(storage);
   before.ready();
   const id = before.store.startThread({
-    projectId: null,
     agentId: "a1",
     text: "Make it shorter",
     parent: { threadId: "chat-a1", itemId: "i2" },
@@ -1458,6 +1456,41 @@ test("past the budget for chats left, the one left longest ago opens with a fres
     { threadId: "t2", afterSeq: 6 },
     { threadId: "t1", afterSeq: null },
   ]);
+});
+
+// Code review: a chat left mid-reply kept the text streamed since its last event beside its turns,
+// and the budget counted the turns alone, so the chats left held more than 32 MiB.
+test("a chat left mid-reply counts the text streamed into it against the budget for chats left", async () => {
+  const budget = 32 * 1024 * 1024;
+  const settled = (text: string): Turn => ({
+    ...turn,
+    id: "u0",
+    status: "completed",
+    completedAt: 2,
+    items: [{ type: "agentMessage", id: "i0", text }],
+  });
+  const running = (text: string): Turn => ({
+    ...turn,
+    items: [
+      { type: "userMessage", id: "i1", text: "Hello" },
+      { type: "agentMessage", id: "i2", text },
+    ],
+  });
+  // With its first character the reply fits 1,000 under the budget; 3,000 more pass it.
+  const overhead = JSON.stringify([settled(""), running("a")]).length;
+  const runner = await openThread({
+    ...snapshot,
+    turns: [settled("x".repeat(budget - 1000 - overhead)), running("")],
+  });
+  runner.delta(0, "a");
+  runner.delta(1, "b".repeat(3000));
+
+  runner.store.openThread("t2");
+  runner.store.openThread("t1");
+  expect(runner.sent("thread/subscribe").at(-1)?.params).toEqual({
+    threadId: "t1",
+    afterSeq: null,
+  });
 });
 
 test("a deleted chat leaves the list and closes", async () => {
@@ -2780,9 +2813,10 @@ test("a thread on a message stays in the thread list while busy and leaves it on
   threadUpdated(runner, child("c1", { runningTasks: 1 }));
   threadUpdated(runner, child("c2", { openCards: 1 }));
   threadUpdated(runner, child("c3"));
-  expect(listed()).toEqual(["c1", "c2"]);
+  // The open chat is listed from its snapshot.
+  expect(listed()).toEqual(["t1", "c1", "c2"]);
   threadUpdated(runner, child("c1"), 2);
-  expect(listed()).toEqual(["c2"]);
+  expect(listed()).toEqual(["t1", "c2"]);
 
   // An agent's deletion closes its idle thread open in the pane too, which the list lacks.
   runner.store.openThread("c3", "t1");
@@ -2965,3 +2999,527 @@ test("a turn's end heard live is kept for the read, and one a replay after a los
   runner.emit(7, completed("u3"));
   expect(runner.store.getState().endedLive).toEqual({ t1: "u3" });
 });
+
+// Practices review: the chat's line, the Activity rows and the copies of a thread's message took a
+// thread event before its sequence was checked, so a duplicate, or an event past a gap, rewrote
+// them while the thread's own projection kept the last state.
+test("a duplicate or an event past a gap changes no copy of what it carries until it applies: the chat's line, Activity rows and a thread's message", async () => {
+  const runner = await openThread({
+    ...idleSnapshot,
+    threads: [
+      child("c1", { title: "Reply", parent: { threadId: "t1", itemId: "i2" } }),
+    ],
+  });
+  runner.sent("activity/list")[0]?.answer({
+    outcome: "result",
+    result: {
+      activities: [{ ...activityRow(5, "c1"), thread: "Reply" }],
+      next: null,
+      unread: 1,
+    },
+  });
+  runner.store.openThread("c1", "t1");
+  const hi = { type: "agentMessage" as const, id: "i2", text: "Hi" };
+  runner
+    .sent("thread/subscribe")
+    .at(-1)
+    ?.answer({
+      outcome: "result",
+      result: {
+        snapshot: {
+          ...idleSnapshot,
+          thread: child("c1", {
+            title: "Reply",
+            parent: { threadId: "t1", itemId: "i2" },
+          }),
+          asOfSeq: 7,
+          parent: hi,
+        },
+      },
+    });
+  await settle();
+  const state = () => runner.store.getState();
+  const titles = () => ({
+    open: state().open.c1?.thread?.title,
+    line: state().open.t1?.threads.find(({ id }) => id === "c1")?.title,
+    activity: state().activity.rows[0]?.thread,
+  });
+  const titled = (title: string) =>
+    child("c1", { title, parent: { threadId: "t1", itemId: "i2" } });
+  const each = (title: string) => ({
+    open: title,
+    line: title,
+    activity: title,
+  });
+
+  threadUpdated(runner, titled("New"), 8);
+  expect(titles()).toEqual(each("New"));
+  // A replay of an event already applied, then one past a gap.
+  threadUpdated(runner, titled("Reply"), 7);
+  expect(titles()).toEqual(each("New"));
+  threadUpdated(runner, titled("Gap"), 10);
+  expect(titles()).toEqual(each("New"));
+  expect(state().open.c1?.syncing).toBe(true);
+
+  // The same for the chat's message the thread hangs on.
+  const edited = (text: string): ThreadEvent => ({
+    type: "item/updated",
+    turnId: "u1",
+    item: { ...hi, text },
+  });
+  runner.emit(7, edited("Edited"));
+  expect(state().open.c1?.parent).toEqual({ ...hi, text: "Edited" });
+  runner.emit(7, edited("Again"));
+  runner.emit(9, edited("Gap"));
+  expect(state().open.c1?.parent).toEqual({ ...hi, text: "Edited" });
+
+  // The thread's catch-up applies the events it held back, to every copy.
+  runner
+    .sent("thread/subscribe")
+    .findLast(
+      ({ params }) => (params as { threadId: string }).threadId === "c1",
+    )
+    ?.answer({ outcome: "result", result: { snapshot: null, lastSeq: 10 } });
+  await settle();
+  threadUpdated(runner, titled("Nine"), 9);
+  threadUpdated(runner, titled("Gap"), 10);
+  expect(titles()).toEqual(each("Gap"));
+  expect(state().open.c1?.syncing).toBe(false);
+});
+
+// Practices review: whether the window follows a chat live, catches up after a reconnect or opens
+// it afresh, it shows the same chat for the same history. A thread started on a message the chat
+// holds, by another app while the window was away, changes no event of the chat's, so a catch-up
+// that replayed nothing never read it and its message showed no line until the chat opened afresh.
+test("live, a catch-up after a reconnect and a fresh open show the same chat for the same events, a thread started meanwhile on its message included", async () => {
+  const reaction = { itemId: "i1", emoji: "👍", agentId: "a1", at: 3 };
+  const started = child("c1", { parent: { threadId: "t1", itemId: "i2" } });
+  const replied = { ...started, replies: 1, lastActivityAt: 4 };
+  const renamed = { ...idleSnapshot.thread, title: "Moving" };
+  const chatEvents: [number, ThreadEvent][] = [
+    [7, { type: "reaction/added", turnId: "u1", reaction }],
+    [8, { type: "thread/updated", thread: renamed }],
+  ];
+  // What the chat holds after them, written out on its own, so two routes wrong the same way fail.
+  const expected = {
+    thread: renamed,
+    turns: [{ ...(idleSnapshot.turns[0] as Turn), reactions: [reaction] }],
+    live: [],
+    earlier: null,
+    threads: [replied],
+    parent: null,
+    lastSeq: 8,
+    syncing: false,
+  };
+  const shown = (open: OpenThread | undefined) => ({
+    thread: open?.thread,
+    turns: open?.turns,
+    live: open?.live,
+    earlier: open?.earlier,
+    threads: open?.threads,
+    parent: open?.parent,
+    lastSeq: open?.lastSeq,
+    syncing: open?.syncing,
+  });
+
+  // Live: the window hears each event as it happens.
+  const live = await openThread(idleSnapshot);
+  threadUpdated(live, started, 1);
+  threadUpdated(live, replied, 2);
+  for (const [seq, event] of chatEvents) live.emit(seq, event);
+  expect(shown(live.store.getState().open.t1)).toEqual(expected);
+
+  // Catch-up: the window was away for all of it, and the chat replays its own events.
+  const away = await openThread(idleSnapshot);
+  away.lose();
+  away.ready();
+  away
+    .sent("thread/subscribe")
+    .at(-1)
+    ?.answer({ outcome: "result", result: { snapshot: null, lastSeq: 8 } });
+  await settle();
+  for (const [seq, event] of chatEvents) away.emit(seq, event);
+  away
+    .sent("thread/onChat")
+    .at(-1)
+    ?.answer({ outcome: "result", result: { threads: [replied], next: null } });
+  await settle();
+  expect(shown(away.store.getState().open.t1)).toEqual(expected);
+
+  // The same with nothing of the chat's own to replay: the thread on its message still comes.
+  const quiet = await openThread(idleSnapshot);
+  quiet.lose();
+  quiet.ready();
+  quiet
+    .sent("thread/subscribe")
+    .at(-1)
+    ?.answer({ outcome: "result", result: { snapshot: null, lastSeq: 6 } });
+  await settle();
+  quiet
+    .sent("thread/onChat")
+    .at(-1)
+    ?.answer({ outcome: "result", result: { threads: [replied], next: null } });
+  await settle();
+  expect(shown(quiet.store.getState().open.t1)).toEqual({
+    ...expected,
+    thread: idleSnapshot.thread,
+    turns: idleSnapshot.turns,
+    lastSeq: 6,
+  });
+
+  // Fresh: the snapshot the runner gives after the same events.
+  const fresh = await openThread({
+    ...idleSnapshot,
+    thread: renamed,
+    turns: expected.turns,
+    asOfSeq: 8,
+    threads: [replied],
+  });
+  expect(shown(fresh.store.getState().open.t1)).toEqual(expected);
+});
+
+// Code review: a child thread reopened from the cache took a snapshot past the replay limit, which
+// stood for a rename the window had held back past a gap; the pane showed the new title while the
+// chat's line and the Activity row kept the old one.
+test("a snapshot reaches every copy its events would have: the chat's line, Activity rows, the header's listeners and the threads on its messages", async () => {
+  const hi = { type: "agentMessage" as const, id: "i2", text: "Hi" };
+  const titled = (title: string) =>
+    child("c1", { title, parent: { threadId: "t1", itemId: "i2" } });
+  const runner = await openThread({
+    ...idleSnapshot,
+    threads: [titled("Before")],
+  });
+  runner.sent("activity/list")[0]?.answer({
+    outcome: "result",
+    result: {
+      activities: [{ ...activityRow(5, "c1"), thread: "Before" }],
+      next: null,
+      unread: 1,
+    },
+  });
+  const childSnapshot = (title: string, asOfSeq: number) => ({
+    outcome: "result" as const,
+    result: {
+      snapshot: { ...idleSnapshot, thread: titled(title), asOfSeq, parent: hi },
+    },
+  });
+  runner.store.openThread("c1", "t1");
+  runner.sent("thread/subscribe").at(-1)?.answer(childSnapshot("Before", 7));
+  await settle();
+  runner.store.closeThread("c1");
+  const heard: string[] = [];
+  runner.store.onHeader(({ title }) => heard.push(title));
+
+  // Opened again from the cache, at seq 7: the rename comes past a gap, then the snapshot.
+  runner.store.openThread("c1", "t1");
+  threadUpdated(runner, titled("After"), 2009);
+  runner.sent("thread/subscribe").at(-1)?.answer(childSnapshot("After", 2009));
+  await settle();
+  const state = () => runner.store.getState();
+  expect({
+    open: state().open.c1?.thread?.title,
+    line: state().open.t1?.threads[0]?.title,
+    activity: state().activity.rows[0]?.thread,
+    heard,
+  }).toEqual({
+    open: "After",
+    line: "After",
+    activity: "After",
+    heard: ["After"],
+  });
+
+  // The chat's own snapshot, as after a catch-up too long to replay, reaches the thread on its
+  // message.
+  runner.lose();
+  runner.ready();
+  const edited = { ...hi, text: "Edited" };
+  runner
+    .sent("thread/subscribe")
+    .find(
+      ({ params }) =>
+        (params as { threadId: string }).threadId === "t1" &&
+        (params as { afterSeq: number | null }).afterSeq === 6,
+    )
+    ?.answer({
+      outcome: "result",
+      result: {
+        snapshot: {
+          ...idleSnapshot,
+          turns: [{ ...(idleSnapshot.turns[0] as Turn), items: [edited] }],
+          asOfSeq: 2100,
+        },
+      },
+    });
+  await settle();
+  expect(state().open.c1?.parent).toEqual(edited);
+});
+
+// Code review: a catch-up read only the first page of the chat's threads, so of 51 threads started
+// on its messages while the window was away the oldest showed no line; cycle 2: stopping at a thread
+// the window held missed them too after a read cut off, or a header read again before the chat
+// opened. A catch-up reads every page.
+const messages = Array.from({ length: 52 }, (_, i) => `m${i}`);
+const onMessage = (itemId: string, lastActivityAt: number) =>
+  child(`c-${itemId}`, { parent: { threadId: "t1", itemId }, lastActivityAt });
+const heldChild = onMessage("m0", 1);
+// 51 threads started while away, newest first.
+const startedAway = messages.slice(1).map((id, i) => onMessage(id, 100 - i));
+const chatOfMessages = {
+  ...idleSnapshot,
+  turns: [
+    {
+      ...(idleSnapshot.turns[0] as Turn),
+      items: messages.map((id) => ({
+        type: "agentMessage" as const,
+        id,
+        text: id,
+      })),
+    },
+  ],
+  threads: [heldChild],
+};
+
+/** The chat's catch-up after a reconnect, with nothing to replay; `reopen` opens it again first. */
+async function catchUp(
+  runner: ReturnType<typeof fakeRunner>,
+  pages: { threads: Thread[]; next: string | null }[],
+  pageReply: (page: number) => "result" | "noReply" = () => "result",
+) {
+  runner
+    .sent("thread/subscribe")
+    .findLast(
+      ({ params }) => (params as { threadId: string }).threadId === "t1",
+    )
+    ?.answer({ outcome: "result", result: { snapshot: null, lastSeq: 6 } });
+  await settle();
+  for (const [page, result] of pages.entries()) {
+    const outcome = pageReply(page);
+    runner
+      .sent("thread/onChat")
+      .at(-1)
+      ?.answer(
+        outcome === "result" ? { outcome, result } : { outcome: "noReply" },
+      );
+    await settle();
+  }
+}
+
+const fullPages = [
+  { threads: startedAway.slice(0, 50), next: "51 c-m50" },
+  { threads: [...startedAway.slice(50), heldChild], next: null },
+];
+
+test.each([
+  {
+    away: "with nothing in between",
+    run: async (runner: ReturnType<typeof fakeRunner>) => {
+      runner.lose();
+      runner.ready();
+      await catchUp(runner, fullPages);
+    },
+  },
+  {
+    away: "after a catch-up cut off before its last page",
+    run: async (runner: ReturnType<typeof fakeRunner>) => {
+      runner.lose();
+      runner.ready();
+      await catchUp(runner, fullPages, (page) =>
+        page === 1 ? "noReply" : "result",
+      );
+      runner.lose();
+      runner.ready();
+      await catchUp(runner, fullPages);
+    },
+  },
+  {
+    away: "with a header of the chat's thread read again before the chat opened",
+    run: async (runner: ReturnType<typeof fakeRunner>) => {
+      const newest = onMessage("m0", 200);
+      runner.store.openThread("t2");
+      runner.lose();
+      runner.ready();
+      runner
+        .sent("thread/headers")
+        .at(-1)
+        ?.answer({ outcome: "result", result: { threads: [newest] } });
+      await settle();
+      runner.store.openThread("t1");
+      await catchUp(runner, [
+        { threads: [newest, ...startedAway.slice(0, 49)], next: "52 c-m49" },
+        { threads: startedAway.slice(49), next: null },
+      ]);
+    },
+  },
+])(
+  "a catch-up reads every page of the chat's threads, $away",
+  async ({ run }) => {
+    const runner = await openThread(chatOfMessages);
+    await run(runner);
+    expect(runner.sent("thread/onChat").at(-1)?.params).toMatchObject({
+      after: expect.any(String),
+    });
+    expect(
+      runner.store
+        .getState()
+        .open.t1?.threads.map(({ id }) => id)
+        .toSorted(),
+    ).toEqual([heldChild, ...startedAway].map(({ id }) => id).toSorted());
+  },
+);
+
+// Code review, cycle 2: the pane closed before the snapshot of a child reopened from the cache
+// came, so the rename it stood for, held back past a gap, reached neither the chat's line nor the
+// Activity row.
+test("a snapshot that comes after its thread closed still reaches the chat's line, Activity rows and the header's listeners", async () => {
+  const titled = (title: string) =>
+    child("c1", { title, parent: { threadId: "t1", itemId: "i2" } });
+  const runner = await openThread({
+    ...idleSnapshot,
+    threads: [titled("Before")],
+  });
+  runner.sent("activity/list")[0]?.answer({
+    outcome: "result",
+    result: {
+      activities: [{ ...activityRow(5, "c1"), thread: "Before" }],
+      next: null,
+      unread: 1,
+    },
+  });
+  const childSnapshot = (title: string, asOfSeq: number) => ({
+    outcome: "result" as const,
+    result: { snapshot: { ...idleSnapshot, thread: titled(title), asOfSeq } },
+  });
+  runner.store.openThread("c1", "t1");
+  runner.sent("thread/subscribe").at(-1)?.answer(childSnapshot("Before", 7));
+  await settle();
+  runner.store.closeThread("c1");
+  threadUpdated(runner, titled("Before"), 2008);
+  const heard: string[] = [];
+  runner.store.onHeader(({ title }) => heard.push(title));
+
+  // Opened again from the cache at seq 7: the rename comes past a gap; the pane closes; then the
+  // snapshot.
+  runner.store.openThread("c1", "t1");
+  threadUpdated(runner, titled("After"), 2009);
+  runner.store.closeThread("c1");
+  runner.sent("thread/subscribe").at(-1)?.answer(childSnapshot("After", 2009));
+  await settle();
+  const state = runner.store.getState();
+  expect({
+    open: state.open.c1,
+    line: state.open.t1?.threads[0]?.title,
+    activity: state.activity.rows[0]?.thread,
+    heard,
+  }).toEqual({
+    open: undefined,
+    line: "After",
+    activity: "After",
+    heard: ["After"],
+  });
+});
+
+// Code review, cycle 2: the same for the thread list, with the child's last card closed: the list
+// kept it busy, waiting on the member.
+test("a snapshot that comes after its thread closed takes the thread off the thread list once idle", async () => {
+  const waiting = child("c1", { openCards: 1, openQuestions: 1 });
+  const answered = child("c1");
+  const runner = await openThread({ ...idleSnapshot, threads: [waiting] });
+  runner.sent("thread/list")[0]?.answer({
+    outcome: "result",
+    result: { threads: [idleSnapshot.thread, waiting] },
+  });
+  await settle();
+  const snapshotOf = (thread: typeof waiting, asOfSeq: number) => ({
+    outcome: "result" as const,
+    result: { snapshot: { ...idleSnapshot, thread, asOfSeq } },
+  });
+  runner.store.openThread("c1", "t1");
+  runner.sent("thread/subscribe").at(-1)?.answer(snapshotOf(waiting, 7));
+  await settle();
+  runner.store.closeThread("c1");
+  expect(runner.store.getState().threads.map(({ id }) => id)).toContain("c1");
+
+  runner.store.openThread("c1", "t1");
+  threadUpdated(runner, answered, 2009);
+  runner.store.closeThread("c1");
+  runner.sent("thread/subscribe").at(-1)?.answer(snapshotOf(answered, 2009));
+  await settle();
+
+  expect(runner.store.getState().threads.map(({ id }) => id)).not.toContain(
+    "c1",
+  );
+});
+
+// Final review: a catch-up's pages of a chat's threads moved the chat's lines one thread at a
+// time, each a pass over the lines and a change the window heard, so reopening a chat with 5,000
+// threads made 5,000 changes. Each page now changes the chat's lines once.
+test.each([100, 1000])(
+  "a catch-up's pages of %i threads change the chat's lines once a page",
+  async (count) => {
+    const items = Array.from({ length: count }, (_, i) => `m${i}`);
+    const held = items.map((itemId, i) =>
+      child(`c-${itemId}`, {
+        parent: { threadId: "t1", itemId },
+        lastActivityAt: count - i,
+      }),
+    );
+    const runner = await openThread({
+      ...idleSnapshot,
+      turns: [
+        {
+          ...(idleSnapshot.turns[0] as Turn),
+          items: items.map((id) => ({
+            type: "agentMessage" as const,
+            id,
+            text: id,
+          })),
+        },
+      ],
+      threads: held,
+    });
+    runner.lose();
+    runner.ready();
+    // The same threads again, a full page with a cursor, the last page without.
+    const pages = Array.from({ length: count / 50 + 1 }, (_, page) => ({
+      threads: held.slice(page * 50, page * 50 + 50),
+      next: page < count / 50 ? `${page}` : null,
+    }));
+    let changes = 0;
+    runner.store.subscribe(() => changes++);
+    await catchUp(runner, pages);
+
+    expect(runner.sent("thread/onChat")).toHaveLength(pages.length);
+    expect(changes).toBeLessThanOrEqual(pages.length + 1);
+    expect(runner.store.getState().open.t1?.threads).toEqual(held);
+  },
+);
+
+// Final review, cycle 2: a live header of a thread the chat's lines held read every loaded message
+// before it found the thread held, so a model change's 500 headers took half a second. A thread
+// the lines hold reads no message.
+test.each([100, 5000])(
+  "a live header of a thread the chat's lines hold reads none of the chat's %i loaded messages",
+  async (count) => {
+    let reads = 0;
+    const items = Array.from({ length: count }, (_, i) => ({
+      type: "agentMessage" as const,
+      get id() {
+        reads++;
+        return `m${i}`;
+      },
+      text: "Hi",
+    }));
+    const held = child("c1", { parent: { threadId: "t1", itemId: "m0" } });
+    const runner = await openThread({
+      ...idleSnapshot,
+      turns: [{ ...(idleSnapshot.turns[0] as Turn), items }],
+      threads: [held],
+    });
+    reads = 0;
+    threadUpdated(runner, { ...held, title: "New model" }, 2);
+    expect(reads).toBe(0);
+    expect(runner.store.getState().open.t1?.threads[0]?.title).toBe(
+      "New model",
+    );
+  },
+);

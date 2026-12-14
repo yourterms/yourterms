@@ -256,16 +256,6 @@ function AgentsView({
   const paneHeading = useRef<HTMLHeadingElement>(null);
   const paneEditor = useRef<HTMLTextAreaElement>(null);
   const [chosenId, setChosenId] = useState<string | null>(null);
-  // New message: closed, open on the primary agent, open on an agent chosen in its To: field, or
-  // open with its chip removed; and whether the member is choosing there now, which holds Send.
-  const [composing, setComposing] = useState<
-    "primary" | "chosen" | "none" | null
-  >(null);
-  const [choosing, setChoosing] = useState(false);
-  // Search across agents is open, where focus was when it opened, and the match it last opened.
-  const [searching, setSearching] = useState(false);
-  const opener = useRef<Element | null>(null);
-  const [jumpRequest, setJumpRequest] = useState<JumpRequest | null>(null);
   // The list's rows, worked out once per change of the agents or the thread list (not for a
   // streamed reply), for the sidebar, the primary agent and New message's recipients.
   const rows = useMemo(() => arrange(agents, threads), [agents, threads]);
@@ -292,16 +282,324 @@ function AgentsView({
   useEffect(() => {
     if (threadId !== null) store.openThread(threadId, paneThreadId);
     if (paneThreadId !== null) store.openThread(paneThreadId, threadId);
-  }, [store, threadId, paneThreadId]);
+  }, [threadId, paneThreadId]);
 
-  // The host counts an agent read when the member shows it, which also acknowledges a failed turn,
-  // and when a turn the window showed running ends (`readNow`), in the chat or the thread beside
-  // it; a mark the window did not see come stays.
-  const seen = useRef<Seen>({ agentId: null, running: [], ended: false });
   // A turn counts as seen ending only in a conversation that shows: the chat on its Messages tab,
   // unless the thread pane covers it, and the thread in the pane (code review: a chat reply that
   // ended behind Threads read the agent).
   const chatCovered = narrow && shownPane !== null;
+  const setMessagesShown = useReads(store, state, {
+    ready,
+    agent,
+    thread,
+    threadId,
+    paneThreadId,
+    chatCovered,
+  });
+  // The rail's choice, the Activity list's scroll and the row last opened outlive the narrow
+  // window's drawer, which unmounts the list as it closes.
+  const [view, setView] = useState<View>("agents");
+  const activityScroll = useRef(0);
+  const [openedRow, setOpenedRow] = useState<number | null>(null);
+
+  // Shows the agent's chat: every way there (a row, New message, a search result, an Activity row)
+  // closes the thread pane first, which in a narrow window would cover it, and closes New message,
+  // which New message and its To: field open again after it.
+  function show(agentId: string) {
+    setChosenId(agentId);
+    panes.close();
+    setComposing(null);
+  }
+  const { jumpTo, findParts, findBar } = useJumps(store, state, {
+    agents,
+    agent,
+    panes,
+  });
+
+  // The sidebar is memoized, so a streaming reply, which re-renders this view every frame,
+  // leaves it alone: its callbacks keep their identity (`useStable`) and reach the shell's
+  // current `nav` through this ref, which the sidebar's render sets.
+  const sidebarNav = useRef<Nav | undefined>(undefined);
+  // New message goes to any agent that is not archived, hidden ones too.
+  const recipients = useMemo(
+    () => recipientList.map((row) => row.agent),
+    [recipientList],
+  );
+  const { composing, setComposing, newMessage, chatDraftId, toLine } =
+    useNewMessage({
+      agents,
+      rows,
+      agent,
+      threadId,
+      recipients,
+      runnerId,
+      show,
+      editor,
+    });
+  const newAgent = useNewAgent(
+    agents,
+    ready,
+    async (looks) => {
+      const created = await store.createAgent(looks);
+      if (typeof created === "string") return created;
+      show(created.id);
+      return null;
+    },
+    editor,
+  );
+  const settings = useSettings({
+    language,
+    onLanguage,
+    agents: whenListed(state.agents, recipientList),
+    models: state.models,
+    modelsVerified: state.modelsVerified,
+    onUpdateAgent: store.updateAgent,
+    onSetModelsShown: store.setModelsShown,
+    connection,
+    address,
+    onSaveAddress,
+    onReconnect: store.reconnect,
+  });
+  // The application menu's commands; File › New agent… waits as New agent does.
+  useEffect(
+    () => window.appMenu.setItem("newAgent", { enabled: ready }),
+    [ready],
+  );
+  useMenuCommands({
+    newMessage: () => newMessage(sidebarNav.current),
+    newAgent: () => newAgent.open(),
+    settings: () => settings.open(),
+  });
+  const sidebarHandlers = {
+    onNewMessage: useStable(() => newMessage(sidebarNav.current)),
+    onSelectAgent: useStable((agentId: string) => {
+      // Choosing the agent already shown opens it again, which acknowledges a failure.
+      if (agentId === agent?.id && agent.failed) store.openAgent(agentId);
+      show(agentId);
+      setOpenedRow(null);
+      sidebarNav.current?.dismiss(() => heading.current?.focus());
+    }),
+    onNewAgent: useStable(() => newAgent.open()),
+    onUpdateAgent: store.updateAgent,
+    // A row opens its chat at the reply, card or work it names, or its thread in the pane beside
+    // the chat there (as a search match does), and reads it, also when that conversation already
+    // shows; focus goes to the conversation it opened.
+    onOpenActivity: useStable((row: Activity) => {
+      show(row.agentId);
+      setOpenedRow(row.id);
+      const inChat =
+        agents.find(({ id }) => id === row.agentId)?.chatId === row.threadId;
+      jumpTo(
+        {
+          threadId: row.threadId,
+          turnId: row.turnId,
+          itemId: row.itemId,
+          words: [],
+          wash: true,
+        },
+        row.agentId,
+      );
+      // A thread the pane has yet to load is read once its header is in (`visible`), so its New
+      // line comes first.
+      if (inChat || syncedHeader(state.open[row.threadId]))
+        store.readActivity(row.threadId);
+      sidebarNav.current?.dismiss(() =>
+        (inChat ? heading : paneHeading).current?.focus(),
+      );
+    }),
+    onReadAllActivity: useStable(() => store.readActivity(null)),
+    onMoreActivity: store.loadMoreActivity,
+  };
+  // Forward message… and Share file…: once sent, the window shows the chat it went to, as Slack
+  // opens the destination, with focus in its message box; View message opens a card's original.
+  const forwarding = useForwarding(store, recipients, agents, {
+    onSent: (agentId) => {
+      viewer.close();
+      show(agentId);
+    },
+    // Once the dialog has let go of focus, so its trap cannot take it back.
+    onFocusSent: () => editor.current?.focus(),
+    onView: (card) => {
+      show(card.agent.id);
+      jumpTo(
+        {
+          threadId: card.threadId,
+          turnId: card.turnId,
+          itemId: card.itemId,
+          words: [],
+          wash: true,
+        },
+        card.agent.id,
+      );
+    },
+  });
+  const agentParts = useAgentParts(
+    store,
+    state,
+    agent,
+    (from) => settings.open("models", from),
+    forwarding.open,
+    {
+      // Edit starts the message in the agent's chat, where focus goes as the details close.
+      onEdit: (to, routine) => {
+        if (runnerId !== null)
+          startDraft(
+            runnerId,
+            to.chatId,
+            t("routines.editMessage", { name: routine.name }),
+          );
+        show(to.id);
+        return editor;
+      },
+      // A run's thread opens beside its chat, with focus on the thread's heading.
+      onOpenRun: (to, run) => {
+        show(to.id);
+        if (run.threadId !== null) panes.openThread(run.threadId, to.chatId);
+        return paneHeading;
+      },
+    },
+  );
+  // Search finds every agent, in the list's order.
+  const allAgents = useMemo(
+    () => [...rows.listed, ...rows.hidden, ...rows.archived],
+    [rows],
+  );
+  const searchDialog = useSearchAcross(
+    store,
+    state,
+    whenListed(state.agents, allAgents),
+    {
+      show,
+      jumpTo,
+      panes,
+      heading,
+      editor,
+    },
+  );
+
+  return (
+    <>
+      {agentParts.dialogs}
+      {newAgent.dialog}
+      {settings.dialog}
+      {forwarding.dialog}
+      <ShareFile.Provider value={forwarding.share}>
+        <FileViewerHost />
+      </ShareFile.Provider>
+      {searchDialog.dialog}
+      <Shell
+        shortcuts={{
+          n: newMessage,
+          k: searchDialog.open,
+          ",": () => settings.open(),
+        }}
+        address={address}
+        onSearch={searchDialog.open}
+        rail={(nav) => (
+          <Rail
+            view={view}
+            onView={(next) => {
+              if (next === "agents") store.trimActivity();
+              setView(next);
+            }}
+            agents={agentsWaiting}
+            unreadActivity={state.activity.unread}
+            close={nav.close}
+            foot={
+              <ProfileMenu
+                onProfile={(from) => settings.open("profile", from)}
+                onSettings={(from) => settings.open(undefined, from)}
+              />
+            }
+          />
+        )}
+        collapsible={view === "agents"}
+        threadBeside={shownPane !== null && !narrow}
+        banner={
+          <ConnectionBanner
+            connection={connection}
+            onReconnect={store.reconnect}
+            onOpenSettings={() => settings.open("host")}
+          />
+        }
+        list={(nav) => {
+          sidebarNav.current = nav;
+          return (
+            <AgentsSidebar
+              agents={state.agents}
+              groups={rows}
+              selectedAgentId={agent?.id ?? null}
+              composing={composing === "primary"}
+              connection={connection.state}
+              onOpenAgentMenu={agentParts.openMenu}
+              onDeleteAgent={store.deleteAgent}
+              onResetChat={store.resetChat}
+              activity={state.activity}
+              view={view}
+              collapsed={nav.collapsed}
+              activityScroll={activityScroll}
+              openedRow={openedRow}
+              {...sidebarHandlers}
+            />
+          );
+        }}
+      >
+        {() => (
+          <ChatArea
+            store={store}
+            state={state}
+            agent={agent}
+            threadId={threadId}
+            narrow={narrow}
+            panes={panes}
+            parts={agentParts}
+            forwarding={forwarding}
+            find={findParts}
+            findBar={findBar}
+            chatCovered={chatCovered}
+            chatDraftId={chatDraftId}
+            toLine={toLine}
+            onSent={() => setComposing(null)}
+            onMessagesShown={setMessagesShown}
+            heading={heading}
+            editor={editor}
+            paneHeading={paneHeading}
+            paneEditor={paneEditor}
+          />
+        )}
+      </Shell>
+    </>
+  );
+}
+
+/**
+ * What the member sees is read: the agent shown, and its turns that end as they show; and the
+ * Activity rows of the conversations that come into view. Resolves the setter of whether the
+ * chat's Messages tab shows, which its transcript does only there.
+ */
+function useReads(
+  store: RunnerStore,
+  state: RunnerState,
+  {
+    ready,
+    agent,
+    thread,
+    threadId,
+    paneThreadId,
+    chatCovered,
+  }: {
+    ready: boolean;
+    agent: Agent | null;
+    thread: Thread | null;
+    threadId: string | null;
+    paneThreadId: string | null;
+    chatCovered: boolean;
+  },
+) {
+  // The host counts an agent read when the member shows it, which also acknowledges a failed turn,
+  // and when a turn the window showed running ends (`readNow`), in the chat or the thread beside
+  // it; a mark the window did not see come stays.
+  const seen = useRef<Seen>({ agentId: null, running: [], ended: false });
   // The chat's transcript shows only on its Messages tab, so a card or reply that arrives while
   // Threads or Background work is chosen stays unread until Messages shows (design review).
   const [messagesShown, setMessagesShown] = useState(true);
@@ -362,20 +660,29 @@ function AgentsView({
     for (const id of next.read) store.readActivity(id);
     opened.current = next.opened;
   }, [store, ready, activityLoaded, shown, visible]);
-  // The rail's choice, the Activity list's scroll and the row last opened outlive the narrow
-  // window's drawer, which unmounts the list as it closes.
-  const [view, setView] = useState<View>("agents");
-  const activityScroll = useRef(0);
-  const [openedRow, setOpenedRow] = useState<number | null>(null);
+  return setMessagesShown;
+}
 
-  // Shows the agent's chat: every way there (a row, New message, a search result, an Activity row)
-  // closes the thread pane first, which in a narrow window would cover it, and closes New message,
-  // which New message and its To: field open again after it.
-  function show(agentId: string) {
-    setChosenId(agentId);
-    panes.close();
-    setComposing(null);
-  }
+/**
+ * The chat's search and the matches shown: one from it, from Search across agents or from an
+ * Activity row shows in its agent's chat, or in a thread opened in the pane beside it. Resolves
+ * `jumpTo`, which shows a match of an agent's, and what the chat and the pane take of the search.
+ */
+function useJumps(
+  store: RunnerStore,
+  state: RunnerState,
+  {
+    agents,
+    agent,
+    panes,
+  }: {
+    agents: Agent[];
+    agent: Agent | null;
+    panes: ReturnType<typeof usePane>;
+  },
+) {
+  // The match the chat or the pane is to show, until it takes it (`onTaken`).
+  const [jumpRequest, setJumpRequest] = useState<JumpRequest | null>(null);
   // A search match shows in its chat, or in a thread opened in the pane beside it.
   const showMatch = useStable((target: JumpTarget, agentId?: string) => {
     const chat = agents.find(({ id }) => id === (agentId ?? agent?.id))?.chatId;
@@ -397,11 +704,221 @@ function AgentsView({
     find.close();
     showMatch(target, agentId);
   }
+  // The chat's and the pane's search: a match to show, a page of turns and the search's bar.
+  const findParts = {
+    request: jumpRequest,
+    onTaken: () => setJumpRequest(null),
+    onLoadTurns: store.loadTurns,
+    onOpen: find.show,
+    onShow: (target: JumpTarget) => setJumpRequest({ target }),
+  };
+  const findBar = find.open ? find.bar : null;
+  return { jumpTo, findParts, findBar };
+}
 
-  // The sidebar is memoized, so a streaming reply, which re-renders this view every frame,
-  // leaves it alone: its callbacks keep their identity (`useStable`) and reach the shell's
-  // current `nav` through this ref, which the sidebar's render sets.
-  const sidebarNav = useRef<Nav | undefined>(undefined);
+/**
+ * Search across agents (`SearchDialog`): `open` opens it, from Ctrl+K or the top bar, and `dialog`
+ * is the dialog. What it opens shows as a row, a match or a thread does, by `show`, `jumpTo` and
+ * the pane; Cancel gives focus back to where it was.
+ */
+function useSearchAcross(
+  store: RunnerStore,
+  state: RunnerState,
+  agents: ListedAgent[] | null,
+  {
+    show,
+    jumpTo,
+    panes,
+    heading,
+    editor,
+  }: {
+    show: (agentId: string) => void;
+    jumpTo: (target: JumpTarget, agentId: string) => void;
+    panes: ReturnType<typeof usePane>;
+    heading: RefObject<HTMLHeadingElement | null>;
+    editor: RefObject<HTMLTextAreaElement | null>;
+  },
+) {
+  // Whether it is open, and where focus was when it opened.
+  const [searching, setSearching] = useState(false);
+  const opener = useRef<Element | null>(null);
+  // Search across agents, from Ctrl+K or the top bar, closing the drawer; the dialog takes focus.
+  const open = useStable((nav?: Nav) => {
+    opener.current = document.activeElement;
+    nav?.dismiss(() => {});
+    setSearching(true);
+  });
+  return {
+    open,
+    dialog: (
+      <SearchDialog
+        open={searching}
+        onOpenChange={setSearching}
+        agents={agents}
+        deleted={state.deleted}
+        gone={state.gone}
+        readies={state.readies}
+        onSearch={store.searchMessages}
+        onSearchThreads={store.searchThreads}
+        onHeader={store.onHeader}
+        onOpenAgent={(agentId) => {
+          show(agentId);
+          requestAnimationFrame(() => heading.current?.focus());
+        }}
+        onOpenMatch={(match, words) => {
+          show(match.agentId);
+          jumpTo({ ...match, words, wash: true }, match.agentId);
+        }}
+        onOpenThread={({ id, agentId, parent }) => {
+          if (parent === null) return;
+          show(agentId);
+          panes.openThread(id, parent.threadId);
+        }}
+        onCancel={() => focusBack(opener.current, editor.current)}
+      />
+    ),
+  };
+}
+
+/**
+ * The agent's chat, with the thread pane beside it or, in a narrow window, in its place (`Split`);
+ * `NoAgent` while there is no agent to show.
+ */
+function ChatArea({
+  store,
+  state,
+  agent,
+  threadId,
+  narrow,
+  panes,
+  parts: agentParts,
+  forwarding,
+  find: findParts,
+  findBar,
+  chatCovered,
+  chatDraftId,
+  toLine,
+  onSent,
+  onMessagesShown: setMessagesShown,
+  heading,
+  editor,
+  paneHeading,
+  paneEditor,
+}: {
+  store: RunnerStore;
+  state: RunnerState;
+  agent: Agent | null;
+  threadId: string | null;
+  narrow: boolean;
+  panes: ReturnType<typeof usePane>;
+  parts: ReturnType<typeof useAgentParts>;
+  forwarding: ReturnType<typeof useForwarding>;
+  find: ReturnType<typeof useJumps>["findParts"];
+  findBar: ReturnType<typeof useJumps>["findBar"];
+  chatCovered: boolean;
+  chatDraftId: string;
+  toLine: ReturnType<typeof toLineOf>;
+  onSent: () => void;
+  onMessagesShown: (shown: boolean) => void;
+  heading: RefObject<HTMLHeadingElement | null>;
+  editor: RefObject<HTMLTextAreaElement | null>;
+  paneHeading: RefObject<HTMLHeadingElement | null>;
+  paneEditor: RefObject<HTMLTextAreaElement | null>;
+}) {
+  const { shownPane, paneThreadId } = panes;
+  return agent === null || threadId === null ? (
+    <NoAgent
+      loading={state.agents === null}
+      noModel={
+        state.connection.state === "ready" &&
+        !state.connection.runner.modelReady
+      }
+    />
+  ) : (
+    <>
+      <p role="status" className="sr-only">
+        {panes.announcement}
+      </p>
+      <ShareFile.Provider value={forwarding.share}>
+        <ViewOriginal.Provider value={forwarding.viewOriginal}>
+          <Split
+            narrow={narrow}
+            pane={
+              shownPane && (
+                <Conversation
+                  key={shownPane.itemId ?? shownPane.threadId}
+                  store={store}
+                  state={state}
+                  agent={agent}
+                  threadId={paneThreadId}
+                  draftId={paneDraftId(state, shownPane)}
+                  parts={agentParts}
+                  headingRef={paneHeading}
+                  editorRef={paneEditor}
+                  newMessage={null}
+                  onSent={() => {}}
+                  find={{
+                    ...findParts,
+                    bar: chatCovered ? findBar : null,
+                  }}
+                  pane={panes.paneOf(() => focusChat(editor.current))}
+                />
+              )
+            }
+          >
+            <Conversation
+              key={threadId}
+              store={store}
+              state={state}
+              agent={agent}
+              threadId={threadId}
+              draftId={chatDraftId}
+              parts={agentParts}
+              headingRef={heading}
+              editorRef={editor}
+              newMessage={toLine}
+              onSent={onSent}
+              find={{ ...findParts, bar: chatCovered ? null : findBar }}
+              threads={panes.threads}
+              threadList={panes.threadList}
+              onMessagesShown={setMessagesShown}
+            />
+          </Split>
+        </ViewOriginal.Provider>
+      </ShareFile.Provider>
+    </>
+  );
+}
+
+/**
+ * New message: its state, `newMessage`, which opens it, the draft the chat's message box holds
+ * (`chatDraftId`) and its To: line while it is open (`toLine`).
+ */
+function useNewMessage({
+  agents,
+  rows,
+  agent,
+  threadId,
+  recipients,
+  runnerId,
+  show,
+  editor,
+}: {
+  agents: Agent[];
+  rows: ReturnType<typeof arrange>;
+  agent: Agent | null;
+  threadId: string | null;
+  recipients: Agent[];
+  runnerId: string | null;
+  show: (agentId: string) => void;
+  editor: RefObject<HTMLTextAreaElement | null>;
+}) {
+  // New message: closed, open on the primary agent, open on an agent chosen in its To: field, or
+  // open with its chip removed; and whether the member is choosing there now, which holds Send.
+  const [composing, setComposing] = useState<
+    "primary" | "chosen" | "none" | null
+  >(null);
+  const [choosing, setChoosing] = useState(false);
   // New message starts on the primary agent and focuses the message box: at once, and from the
   // drawer once it has closed.
   const newMessage = useStable((nav?: Nav) => {
@@ -413,154 +930,6 @@ function AgentsView({
     nav?.dismiss(focus);
     requestAnimationFrame(focus);
   });
-  const newAgent = useNewAgent(
-    agents,
-    ready,
-    async (looks) => {
-      const created = await store.createAgent(looks);
-      if (typeof created === "string") return created;
-      show(created.id);
-      return null;
-    },
-    editor,
-  );
-  const settings = useSettings({
-    language,
-    onLanguage,
-    agents: whenListed(state.agents, recipientList),
-    models: state.models,
-    modelsVerified: state.modelsVerified,
-    onUpdateAgent: store.updateAgent,
-    onSetModelsShown: store.setModelsShown,
-    connection,
-    address,
-    onSaveAddress,
-    onReconnect: store.reconnect,
-  });
-  // The application menu's commands; File › New agent… waits as New agent does.
-  useEffect(
-    () => window.appMenu.setItem("newAgent", { enabled: ready }),
-    [ready],
-  );
-  useMenuCommands({
-    newMessage: () => newMessage(sidebarNav.current),
-    newAgent: () => newAgent.open(),
-    settings: () => settings.open(),
-  });
-  // Search across agents, from Ctrl+K or the top bar, closing the drawer; the dialog takes focus.
-  const search = useStable((nav?: Nav) => {
-    opener.current = document.activeElement;
-    nav?.dismiss(() => {});
-    setSearching(true);
-  });
-  const sidebarHandlers = {
-    onNewMessage: useStable(() => newMessage(sidebarNav.current)),
-    onSelectAgent: useStable((agentId: string) => {
-      // Choosing the agent already shown opens it again, which acknowledges a failure.
-      if (agentId === agent?.id && agent.failed) store.openAgent(agentId);
-      show(agentId);
-      setOpenedRow(null);
-      sidebarNav.current?.dismiss(() => heading.current?.focus());
-    }),
-    onNewAgent: useStable(() => newAgent.open()),
-    onUpdateAgent: store.updateAgent,
-    // A row opens its chat at the reply, card or work it names, or its thread in the pane beside
-    // the chat there (as a search match does), and reads it, also when that conversation already
-    // shows; focus goes to the conversation it opened.
-    onOpenActivity: useStable((row: Activity) => {
-      show(row.agentId);
-      setOpenedRow(row.id);
-      const inChat =
-        agents.find(({ id }) => id === row.agentId)?.chatId === row.threadId;
-      jumpTo(
-        {
-          threadId: row.threadId,
-          turnId: row.turnId,
-          itemId: row.itemId,
-          words: [],
-          wash: true,
-        },
-        row.agentId,
-      );
-      // A thread the pane has yet to load is read once its header is in (`visible`), so its New
-      // line comes first.
-      if (inChat || syncedHeader(state.open[row.threadId]))
-        store.readActivity(row.threadId);
-      sidebarNav.current?.dismiss(() =>
-        (inChat ? heading : paneHeading).current?.focus(),
-      );
-    }),
-    onReadAllActivity: useStable(() => store.readActivity(null)),
-    onMoreActivity: store.loadMoreActivity,
-  };
-  // New message goes to any agent that is not archived, hidden ones too.
-  const recipients = useMemo(
-    () => recipientList.map((row) => row.agent),
-    [recipientList],
-  );
-  // Forward message… and Share file…: once sent, the window shows the chat it went to, as Slack
-  // opens the destination, with focus in its message box; View message opens a card's original.
-  const forwarding = useForwarding(store, recipients, agents, {
-    onSent: (agentId) => {
-      viewer.close();
-      show(agentId);
-    },
-    // Once the dialog has let go of focus, so its trap cannot take it back.
-    onFocusSent: () => editor.current?.focus(),
-    onView: (card) => {
-      show(card.agent.id);
-      jumpTo(
-        {
-          threadId: card.threadId,
-          turnId: card.turnId,
-          itemId: card.itemId,
-          words: [],
-          wash: true,
-        },
-        card.agent.id,
-      );
-    },
-  });
-  const agentParts = useAgentParts(
-    store,
-    state,
-    agent,
-    (from) => settings.open("models", from),
-    forwarding.open,
-    {
-      // Edit starts the message in the agent's chat, where focus goes as the details close.
-      onEdit: (to, routine) => {
-        if (runnerId !== null)
-          startDraft(
-            runnerId,
-            to.chatId,
-            t("routines.editMessage", { name: routine.name }),
-          );
-        show(to.id);
-        return editor;
-      },
-      // A run's thread opens beside its chat, with focus on the thread's heading.
-      onOpenRun: (to, run) => {
-        show(to.id);
-        if (run.threadId !== null) panes.openThread(run.threadId, to.chatId);
-        return paneHeading;
-      },
-    },
-  );
-  // Search finds every agent, in the list's order.
-  const allAgents = useMemo(
-    () => [...rows.listed, ...rows.hidden, ...rows.archived],
-    [rows],
-  );
-  // The chat's and the pane's search: a match to show, a page of turns and the search's bar.
-  const findParts = {
-    request: jumpRequest,
-    onTaken: () => setJumpRequest(null),
-    onLoadTurns: store.loadTurns,
-    onOpen: find.show,
-    onShow: (target: JumpTarget) => setJumpRequest({ target }),
-  };
-  const findBar = find.open ? find.bar : null;
 
   // The chat's draft, or New message's own while it has no recipient.
   const chatDraftId =
@@ -587,161 +956,7 @@ function AgentsView({
     },
   });
 
-  return (
-    <>
-      {agentParts.dialogs}
-      {newAgent.dialog}
-      {settings.dialog}
-      {forwarding.dialog}
-      <ShareFile.Provider value={forwarding.share}>
-        <FileViewerHost />
-      </ShareFile.Provider>
-      <SearchDialog
-        open={searching}
-        onOpenChange={setSearching}
-        agents={whenListed(state.agents, allAgents)}
-        deleted={state.deleted}
-        gone={state.gone}
-        readies={state.readies}
-        onSearch={store.searchMessages}
-        onSearchThreads={store.searchThreads}
-        onHeader={store.onHeader}
-        onOpenAgent={(agentId) => {
-          show(agentId);
-          requestAnimationFrame(() => heading.current?.focus());
-        }}
-        onOpenMatch={(match, words) => {
-          if (match.agentId === null) return;
-          show(match.agentId);
-          jumpTo({ ...match, words, wash: true }, match.agentId);
-        }}
-        onOpenThread={({ id, agentId, parent }) => {
-          if (agentId === null || parent === null) return;
-          show(agentId);
-          panes.openThread(id, parent.threadId);
-        }}
-        onCancel={() => focusBack(opener.current, editor.current)}
-      />
-      <Shell
-        shortcuts={{ n: newMessage, k: search, ",": () => settings.open() }}
-        address={address}
-        onSearch={search}
-        rail={(nav) => (
-          <Rail
-            view={view}
-            onView={(next) => {
-              if (next === "agents") store.trimActivity();
-              setView(next);
-            }}
-            agents={agentsWaiting}
-            unreadActivity={state.activity.unread}
-            close={nav.close}
-            foot={
-              <ProfileMenu
-                onProfile={(from) => settings.open("profile", from)}
-                onSettings={(from) => settings.open(undefined, from)}
-              />
-            }
-          />
-        )}
-        collapsible={view === "agents"}
-        threadBeside={shownPane !== null && !narrow}
-        banner={
-          <ConnectionBanner
-            connection={connection}
-            onReconnect={store.reconnect}
-            onOpenSettings={() => settings.open("host")}
-          />
-        }
-        list={(nav) => {
-          sidebarNav.current = nav;
-          return (
-            <AgentsSidebar
-              agents={state.agents}
-              groups={rows}
-              selectedAgentId={agent?.id ?? null}
-              composing={composing === "primary"}
-              connection={connection.state}
-              onOpenAgentMenu={agentParts.openMenu}
-              onDeleteAgent={store.deleteAgent}
-              onResetChat={store.resetChat}
-              activity={state.activity}
-              view={view}
-              collapsed={nav.collapsed}
-              activityScroll={activityScroll}
-              openedRow={openedRow}
-              {...sidebarHandlers}
-            />
-          );
-        }}
-      >
-        {() =>
-          agent === null || threadId === null ? (
-            <NoAgent
-              loading={state.agents === null}
-              noModel={
-                state.connection.state === "ready" &&
-                !state.connection.runner.modelReady
-              }
-            />
-          ) : (
-            <>
-              <p role="status" className="sr-only">
-                {panes.announcement}
-              </p>
-              <ShareFile.Provider value={forwarding.share}>
-                <ViewOriginal.Provider value={forwarding.viewOriginal}>
-                  <Split
-                    narrow={narrow}
-                    pane={
-                      shownPane && (
-                        <Conversation
-                          key={shownPane.itemId ?? shownPane.threadId}
-                          store={store}
-                          state={state}
-                          agent={agent}
-                          threadId={paneThreadId}
-                          draftId={paneDraftId(state, shownPane)}
-                          parts={agentParts}
-                          headingRef={paneHeading}
-                          editorRef={paneEditor}
-                          newMessage={null}
-                          onSent={() => {}}
-                          find={{
-                            ...findParts,
-                            bar: chatCovered ? findBar : null,
-                          }}
-                          pane={panes.paneOf(() => focusChat(editor.current))}
-                        />
-                      )
-                    }
-                  >
-                    <Conversation
-                      key={threadId}
-                      store={store}
-                      state={state}
-                      agent={agent}
-                      threadId={threadId}
-                      draftId={chatDraftId}
-                      parts={agentParts}
-                      headingRef={heading}
-                      editorRef={editor}
-                      newMessage={toLine}
-                      onSent={() => setComposing(null)}
-                      find={{ ...findParts, bar: chatCovered ? null : findBar }}
-                      threads={panes.threads}
-                      threadList={panes.threadList}
-                      onMessagesShown={setMessagesShown}
-                    />
-                  </Split>
-                </ViewOriginal.Provider>
-              </ShareFile.Provider>
-            </>
-          )
-        }
-      </Shell>
-    </>
-  );
+  return { composing, setComposing, newMessage, chatDraftId, toLine };
 }
 
 /**

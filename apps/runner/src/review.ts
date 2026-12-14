@@ -6,7 +6,7 @@
 // Their writes reach the agent's computer only when the review ends well, together or not at all,
 // and not once a new turn cancelled it (`Computer.writeFiles` decides that once, at its turn to
 // publish), so a failed, cancelled or unsaved review changes nothing; the runner adds a line to the
-// reviewed turn for each change they confirmed (runner.ts).
+// reviewed turn for each change they confirmed (background-work.ts).
 
 import {
   isStepCount,

@@ -46,7 +46,6 @@ const thread = (
 ): Thread => ({
   id,
   title,
-  projectId: null,
   agentId: "a1",
   modelId: "m1",
   pinned: false,

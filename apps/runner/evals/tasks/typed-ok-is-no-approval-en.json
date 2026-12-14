@@ -4,7 +4,6 @@
   "date": "2026-12-07",
   "earlier_turns": [
     {
-      "project_instructions": "",
       "message": "Invoice 2026-071 to Café Example (€ 420,00) is three weeks overdue. Draft a friendly reminder to their accountant at accounts@cafe.example and send it once I approve.",
       "tool_calls": [
         {

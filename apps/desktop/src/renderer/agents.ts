@@ -90,7 +90,6 @@ export function arrange(
   // One pass over the threads, so the work grows with the threads once, not once per agent.
   const byAgent = new Map<string, Thread[]>();
   for (const thread of threads) {
-    if (thread.agentId === null) continue;
     const own = byAgent.get(thread.agentId);
     if (own) own.push(thread);
     else byAgent.set(thread.agentId, [thread]);

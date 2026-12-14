@@ -25,7 +25,6 @@ apps/desktop/README.md                                  or F10, as
 apps/desktop/README.md                                  F10's menu
 apps/desktop/README.md                                  F10 before the application menu
 apps/desktop/README.md                                  and F10 popping
-apps/runner/prompts/README.md                           btw-aangifte Q2
 apps/runner/scripts/samples/base64.txt                  fC+P7+FbZu
 apps/desktop/e2e/agents.e2e.ts                          ["Q1", "Q2"]
 apps/desktop/e2e/shell.e2e.ts                           press("F10")

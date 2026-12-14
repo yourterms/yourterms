@@ -484,6 +484,7 @@ function Output({
   const box = useRef<HTMLPreElement>(null);
   // Within 48 px of its end before new output, the output follows it.
   const atEnd = useRef(true);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: follows the output to its end each time it changes
   useLayoutEffect(() => {
     const element = box.current;
     if (element && atEnd.current) element.scrollTop = element.scrollHeight;

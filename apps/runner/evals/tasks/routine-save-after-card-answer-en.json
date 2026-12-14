@@ -4,7 +4,6 @@
   "date": "2026-12-09",
   "earlier_turns": [
     {
-      "project_instructions": "",
       "message": "Set up a routine that reminds me to water the office plants twice a week, in the evening. Let me pick the days.",
       "tool_calls": [
         {

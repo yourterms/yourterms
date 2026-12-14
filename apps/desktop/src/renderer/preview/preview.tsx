@@ -15,7 +15,14 @@ import {
   type Thread,
   type Turn,
 } from "@yourterms/protocol";
-import { StrictMode, useEffect, useRef, useState } from "react";
+import {
+  type Dispatch,
+  type SetStateAction,
+  StrictMode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { createRoot } from "react-dom/client";
 import { Avatar } from "../Avatar.tsx";
 import { arrange } from "../agents.ts";
@@ -51,6 +58,155 @@ const noSearch = {
   onShow: () => {},
   bar: null,
 };
+
+const stoppedTurn = (turn: Turn): Turn => ({
+  ...turn,
+  status: "interrupted",
+  reason: "user_cancelled",
+  completedAt: Date.now(),
+});
+
+/**
+ * Plays `steps` on the chat `threadId` until they end or Stop stops them (`streams`), changing the
+ * page's sends, turns and threads; `answers` holds what waits for the member's answer to a card.
+ */
+function playScript(
+  threadId: string,
+  steps: (play: fixtures.Play) => Promise<void>,
+  {
+    streams,
+    answers,
+    pendingIn,
+    updateTurn,
+    updateThread,
+    setTurns,
+  }: {
+    streams: Map<string, () => void>;
+    answers: Map<string, () => void>;
+    pendingIn: (
+      id: string,
+      send: { text: string; sentAt: number } | null,
+    ) => void;
+    updateTurn: (threadId: string, change: (turn: Turn) => Turn) => void;
+    updateThread: (id: string, change: Partial<Thread>) => void;
+    setTurns: Dispatch<SetStateAction<Record<string, Turn[]>>>;
+  },
+) {
+  // One script owns a chat at a time: a new one stops the one before, whose send on its way is
+  // withdrawn and whose running turn ends stopped.
+  streams.get(threadId)?.();
+  pendingIn(threadId, null);
+  updateTurn(threadId, stoppedTurn);
+  const signal = { stopped: false };
+  streams.set(threadId, () => {
+    signal.stopped = true;
+  });
+  const edit = (change: (turns: Turn[]) => Turn[]) =>
+    setTurns((all) => ({ ...all, [threadId]: change(all[threadId] ?? []) }));
+  const editLast = (change: (turn: Turn) => Turn) =>
+    edit((turns) =>
+      turns.map((turn, index) =>
+        index === turns.length - 1 ? change(turn) : turn,
+      ),
+    );
+  const wait = (ms: number) =>
+    new Promise<void>((resolve, reject) =>
+      setTimeout(
+        () => (signal.stopped ? reject(new Error("stopped")) : resolve()),
+        ms,
+      ),
+    );
+  let turnId = "";
+  const begin = (items: Item[], woke?: Turn["woke"]) => {
+    turnId = `play-turn-${Date.now()}`;
+    const turn: Turn = {
+      id: turnId,
+      submissionId: `s-${turnId}`,
+      modelId: "m-default",
+      status: "inProgress",
+      startedAt: Date.now(),
+      items,
+      ...(woke && { woke }),
+    };
+    edit((turns) => [...turns, turn]);
+    updateThread(threadId, {
+      activeTurnId: turnId,
+      lastActivityAt: Date.now(),
+    });
+  };
+  // An item changes in its turn, whichever that is, as a task ends after its turn did.
+  const update = (id: string, change: Partial<Item>) =>
+    edit((turns) =>
+      turns.map((turn) => ({
+        ...turn,
+        items: turn.items.map((item) =>
+          item.id === id ? ({ ...item, ...change } as Item) : item,
+        ),
+      })),
+    );
+  const play: fixtures.Play = {
+    async start(text) {
+      pendingIn(threadId, { text, sentAt: Date.now() });
+      await wait(400);
+      pendingIn(threadId, null);
+      begin([
+        {
+          type: "userMessage",
+          id: `${Date.now()}-user`,
+          text,
+          at: Date.now(),
+        },
+      ]);
+    },
+    // As the runner's store, each item carries when it started.
+    add: (item) =>
+      editLast((turn) => ({
+        ...turn,
+        items: [...turn.items, { ...item, at: Date.now() }],
+      })),
+    update,
+    async stream(id, text) {
+      play.add({ type: "agentMessage", id, text: "" });
+      let at = 0;
+      while (at < text.length) {
+        await wait(45);
+        at += 2 + Math.floor(Math.random() * 6);
+        update(id, { text: text.slice(0, at) } as Partial<Item>);
+      }
+    },
+    wait,
+    end(change = {}) {
+      editLast(
+        (turn) =>
+          ({
+            ...turn,
+            status: "completed",
+            completedAt: Date.now(),
+            ...change,
+          }) as Turn,
+      );
+      updateThread(threadId, { activeTurnId: null });
+    },
+    wake: (woke) => begin([], woke),
+    react: (emoji) =>
+      editLast((turn) => ({
+        ...turn,
+        reactions: [
+          ...(turn.reactions ?? []),
+          {
+            itemId: turn.items[0]?.id ?? "",
+            emoji,
+            agentId: "preview",
+            at: Date.now(),
+          },
+        ],
+      })),
+    answered: (requestId) =>
+      new Promise((resolve) => answers.set(requestId, resolve)),
+    turnId: () => turnId,
+  };
+  steps(play).catch(() => {});
+}
 
 function Preview() {
   const [threads, setThreads] = useState(fixtures.threads);
@@ -114,132 +270,19 @@ function Preview() {
     streams.current.set(threadId, stop);
   }
 
-  const stoppedTurn = (turn: Turn): Turn => ({
-    ...turn,
-    status: "interrupted",
-    reason: "user_cancelled",
-    completedAt: Date.now(),
-  });
-
   // Plays a script on one chat until it ends or Stop stops it.
   function script(
     threadId: string,
     steps: (play: fixtures.Play) => Promise<void>,
   ) {
-    // One script owns a chat at a time: a new one stops the one before, whose send on its way is
-    // withdrawn and whose running turn ends stopped.
-    streams.current.get(threadId)?.();
-    pendingIn(threadId, null);
-    updateTurn(threadId, stoppedTurn);
-    const signal = { stopped: false };
-    streams.current.set(threadId, () => {
-      signal.stopped = true;
+    playScript(threadId, steps, {
+      streams: streams.current,
+      answers: answers.current,
+      pendingIn,
+      updateTurn,
+      updateThread,
+      setTurns,
     });
-    const edit = (change: (turns: Turn[]) => Turn[]) =>
-      setTurns((all) => ({ ...all, [threadId]: change(all[threadId] ?? []) }));
-    const editLast = (change: (turn: Turn) => Turn) =>
-      edit((turns) =>
-        turns.map((turn, index) =>
-          index === turns.length - 1 ? change(turn) : turn,
-        ),
-      );
-    const wait = (ms: number) =>
-      new Promise<void>((resolve, reject) =>
-        setTimeout(
-          () => (signal.stopped ? reject(new Error("stopped")) : resolve()),
-          ms,
-        ),
-      );
-    let turnId = "";
-    const begin = (items: Item[], woke?: Turn["woke"]) => {
-      turnId = `play-turn-${Date.now()}`;
-      const turn: Turn = {
-        id: turnId,
-        submissionId: `s-${turnId}`,
-        modelId: "m-default",
-        status: "inProgress",
-        startedAt: Date.now(),
-        items,
-        ...(woke && { woke }),
-      };
-      edit((turns) => [...turns, turn]);
-      updateThread(threadId, {
-        activeTurnId: turnId,
-        lastActivityAt: Date.now(),
-      });
-    };
-    // An item changes in its turn, whichever that is, as a task ends after its turn did.
-    const update = (id: string, change: Partial<Item>) =>
-      edit((turns) =>
-        turns.map((turn) => ({
-          ...turn,
-          items: turn.items.map((item) =>
-            item.id === id ? ({ ...item, ...change } as Item) : item,
-          ),
-        })),
-      );
-    const play: fixtures.Play = {
-      async start(text) {
-        pendingIn(threadId, { text, sentAt: Date.now() });
-        await wait(400);
-        pendingIn(threadId, null);
-        begin([
-          {
-            type: "userMessage",
-            id: `${Date.now()}-user`,
-            text,
-            at: Date.now(),
-          },
-        ]);
-      },
-      // As the runner's store, each item carries when it started.
-      add: (item) =>
-        editLast((turn) => ({
-          ...turn,
-          items: [...turn.items, { ...item, at: Date.now() }],
-        })),
-      update,
-      async stream(id, text) {
-        play.add({ type: "agentMessage", id, text: "" });
-        let at = 0;
-        while (at < text.length) {
-          await wait(45);
-          at += 2 + Math.floor(Math.random() * 6);
-          update(id, { text: text.slice(0, at) } as Partial<Item>);
-        }
-      },
-      wait,
-      end(change = {}) {
-        editLast(
-          (turn) =>
-            ({
-              ...turn,
-              status: "completed",
-              completedAt: Date.now(),
-              ...change,
-            }) as Turn,
-        );
-        updateThread(threadId, { activeTurnId: null });
-      },
-      wake: (woke) => begin([], woke),
-      react: (emoji) =>
-        editLast((turn) => ({
-          ...turn,
-          reactions: [
-            ...(turn.reactions ?? []),
-            {
-              itemId: turn.items[0]?.id ?? "",
-              emoji,
-              agentId: "preview",
-              at: Date.now(),
-            },
-          ],
-        })),
-      answered: (requestId) =>
-        new Promise((resolve) => answers.current.set(requestId, resolve)),
-      turnId: () => turnId,
-    };
-    steps(play).catch(() => {});
   }
 
   // The member's answer or close of a card: its item changes in place, and the script goes on.
@@ -268,6 +311,7 @@ function Preview() {
   }
 
   // The sample thread that is streaming, and the scripted day, when the page opens.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: plays the samples once, as the page opens
   useEffect(() => {
     play("t-stream", fixtures.streamReply);
     script("t-turn", fixtures.octoberDay);
@@ -409,6 +453,7 @@ function Preview() {
           newMessage={null}
           onReadFile={async () => ({ error: "host.error" })}
           turns={turns[thread.id] ?? []}
+          streamed={{}}
           live={(turns[thread.id] ?? []).flatMap((turn) =>
             turn.items.flatMap((item) =>
               item.type === "request" && item.status === "open"

@@ -13,7 +13,6 @@ import {
   mcpServerProposal,
   model,
   PROTOCOL_VERSION,
-  project,
   requestAnswer,
   requestContent,
   requestItem,
@@ -46,7 +45,6 @@ const shared = {
   StopOutcome: stopOutcome,
   RunnerStatus: runnerStatus,
   Model: model,
-  Project: project,
   Agent: agent,
   File: file,
   Thread: thread,
@@ -74,7 +72,6 @@ const clientMethods = Object.fromEntries(
     {
       params: name(request.params, `${pascal(method)}Params`),
       result: name(request.result, `${pascal(method)}Result`),
-      ...("mode" in request && { mode: request.mode }),
     },
   ]),
 );
@@ -96,7 +93,7 @@ const document = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   title: "YourTerms desktop-runner protocol",
   description:
-    "JSON-RPC 2.0 messages, one per line. x-clientRequests and x-runnerNotifications map each method to the $defs entries of its params and result; a client request only one mode of runner answers names that `mode` (`local` or `host`), and the other mode answers it with method_not_found. Generated from packages/protocol/src/protocol.ts by `pnpm --filter @yourterms/protocol schema`.",
+    "JSON-RPC 2.0 messages, one per line. x-clientRequests and x-runnerNotifications map each method to the $defs entries of its params and result. Generated from packages/protocol/src/protocol.ts by `pnpm --filter @yourterms/protocol schema`.",
   "x-protocolVersion": PROTOCOL_VERSION,
   "x-clientRequests": clientMethods,
   "x-runnerNotifications": notifications,

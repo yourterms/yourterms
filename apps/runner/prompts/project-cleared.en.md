@@ -1,1 +1,0 @@
-This chat no longer has project instructions. From here on, the project instructions given earlier in this chat no longer apply, and earlier replies that followed them are not an example to follow. The rules given before the project instructions still apply.

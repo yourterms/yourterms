@@ -11,13 +11,10 @@ export function chatSharing({
   store,
   clock,
   requireThread,
-  instructionsOf,
 }: {
   store: Store;
   clock: Clock;
   requireThread: (threadId: string) => Thread;
-  /** The project instructions a turn accepted now runs under. */
-  instructionsOf: (projectId: string | null) => string;
 }) {
   /**
    * Adds a message to the chat `chatId`, as a turn of the chat's own that no model call
@@ -52,7 +49,7 @@ export function chatSharing({
       type: "turn/completed",
       turn: { ...header, status: "completed", completedAt: now },
     });
-    store.saveTurnContext(turn.id, instructionsOf(chat.projectId));
+    store.saveTurnContext(turn.id);
     // A routine's summary shows as the routine's name, with its text once it has one, such as a
     // refused run's reason or a quiet run's alert, as `summarise` shows a run's result.
     const routine = item.type === "agentMessage" ? item.routine : undefined;

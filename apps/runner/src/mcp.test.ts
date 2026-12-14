@@ -2,8 +2,8 @@
 // servers on loopback (fixtures/mcp-server.ts) stand in for remote ones, a scripted model asks for
 // their tools, and local programs run in the tests' plain-process computers.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createConnection } from "node:net";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { errorCodes, type McpServer, type TaskItem } from "@yourterms/protocol";
 import type { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, test, vi } from "vitest";
@@ -372,74 +372,6 @@ describe("MCP servers", () => {
     expect(remote.seen.files).toEqual([
       { path: "/icon.png", authorization: undefined },
     ]);
-  });
-
-  // Code review: a host upgraded from an earlier runner keeps connector calls and icons saved before
-  // this shape, and a stored row the protocol refuses would stop the chat page or the connector list
-  // from opening.
-  test("a connector call and an icon saved by the earlier runner still open", async () => {
-    const { model, nextCall } = scriptedModel();
-    const first = await startHost(model);
-    const remote = await fixture({});
-    const { server } = await first.client.request("mcpServer/add", {
-      agentId: first.agentId,
-      name: "notes",
-      transport: httpServer(remote.url),
-    });
-    const { item } = await callTool(
-      first.client,
-      first.agentId,
-      nextCall,
-      "notes.echo",
-      { text: "hi" },
-    );
-    await first.stop();
-    // As the earlier runner saved them: the server's title in the call's `name`, and an icon
-    // kept as the server sent it, without base64 padding.
-    const db = new DatabaseSync(join(home, "runner.db"));
-    const rows = db
-      .prepare("SELECT thread_id, seq, event FROM events WHERE event LIKE ?")
-      .all(`%"${item?.id}"%`) as {
-      thread_id: string;
-      seq: number;
-      event: string;
-    }[];
-    for (const row of rows) {
-      const event = JSON.parse(row.event);
-      if (event.item?.id === item?.id)
-        event.item.server = { id: server.id, name: "Team notes", tool: "Echo" };
-      db.prepare(
-        "UPDATE events SET event = ? WHERE thread_id = ? AND seq = ?",
-      ).run(JSON.stringify(event), row.thread_id, row.seq);
-    }
-    const png =
-      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg";
-    const keep = (icon: string) => {
-      const row = db
-        .prepare("SELECT server FROM mcp_servers WHERE id = ?")
-        .get(server.id) as { server: string };
-      db.prepare("UPDATE mcp_servers SET server = ? WHERE id = ?").run(
-        JSON.stringify({ ...JSON.parse(row.server), icon }),
-        server.id,
-      );
-    };
-    keep(`data:image/png;base64,${png}`);
-    db.close();
-    const { client, agentId } = await startHost(model);
-    // Read again from its bytes, padded.
-    const listed = await client.request("mcpServer/list", { agentId });
-    expect(listed.servers[0]?.icon).toBe(`data:image/png;base64,${png}==`);
-    const threadId = rows[0]?.thread_id ?? "";
-    const { snapshot } = await client.request("thread/subscribe", {
-      threadId,
-      afterSeq: null,
-    });
-    const saved = snapshot?.turns
-      .flatMap(({ items }) => items)
-      .find(({ id }) => id === item?.id);
-    expect(saved).toMatchObject({
-      server: { id: server.id, name: "Team notes", tool: "Echo" },
-    });
   });
 
   // The icon boundary (code review): only an image of an allowed type whose bytes are of that type,
@@ -1303,59 +1235,6 @@ describe("MCP servers", () => {
     const { servers } = await client.request("mcpServer/list", { agentId });
     expect(servers[0]?.state).toBe("needs_sign_in");
     expect(remote.seen.grants).toEqual(["authorization_code", "refresh_token"]);
-  });
-
-  // The AI SDK's client kept the authorization server under another name, which the SDK does not
-  // read, so a refresh would look for the server again and stamp the credentials with its answer.
-  test("a sign-in kept by the previous MCP client is not refreshed: the member signs in again", async () => {
-    const { model, nextCall } = scriptedModel();
-    const first = await startHost(model);
-    const remote = await fixture({ auth: { type: "oauth" } });
-    const { server } = await first.client.request("mcpServer/add", {
-      agentId: first.agentId,
-      name: "oauth",
-      transport: httpServer(remote.url),
-    });
-    await signIn(first.client, server.id);
-    await first.stop();
-    // Rewritten as the AI SDK's client left it, the access token expired: the server's address
-    // and token endpoint on the client and the tokens, and the authorization server beside them.
-    const db = new DatabaseSync(join(home, "runner.db"));
-    const row = db
-      .prepare("SELECT secrets FROM mcp_servers WHERE id = ?")
-      .get(server.id) as { secrets: string };
-    const secrets = JSON.parse(row.secrets);
-    const bound = {
-      issuer: remote.origin,
-      authorization_server: remote.origin,
-      token_endpoint: `${remote.origin}/token`,
-    };
-    secrets.oauth = {
-      client: { ...secrets.oauth.client, ...bound },
-      tokens: { ...secrets.oauth.tokens, ...bound },
-      expiresAt: 0,
-      authorizationServer: {
-        issuer: remote.origin,
-        authorizationServerUrl: remote.origin,
-        tokenEndpoint: `${remote.origin}/token`,
-      },
-    };
-    db.prepare("UPDATE mcp_servers SET secrets = ? WHERE id = ?").run(
-      JSON.stringify(secrets),
-      server.id,
-    );
-    db.close();
-
-    // The next turn connects again, which would refresh first.
-    const { client, agentId } = await startHost(model);
-    await requestOfTurn(client, agentId, nextCall);
-    await vi.waitFor(async () => {
-      const { servers } = await client.request("mcpServer/list", { agentId });
-      expect(servers[0]?.state).toBe("needs_sign_in");
-    });
-    expect(remote.seen.grants).toEqual(["authorization_code"]);
-    const { server: signedIn } = await signIn(client, server.id);
-    expect(signedIn.state).toBe("connected");
   });
 
   // The SDK checks `iss` against the authorization server's metadata only.
@@ -2504,80 +2383,6 @@ describe("the connector bridge", () => {
     const unchanged = await turn(client, agentId);
     expect(notices(unchanged)).toEqual(notices(after));
   });
-
-  // An open chat moves to the bridge at its next prefix rebuild, which a prefix without a
-  // connector list gets, never before; the calls it made to MCP tools directly go back as made.
-  test("a chat begun before the bridge moves to it at its next turn: its prefix is rebuilt with the connector list once, and its direct MCP calls replay as they were made", async () => {
-    const { model, nextCall } = scriptedModel();
-    const before = await startHost(model);
-    const remote = await fixture({});
-    await before.client.request("mcpServer/add", {
-      agentId: before.agentId,
-      name: "notes",
-      transport: httpServer(remote.url),
-    });
-    const { item } = await callTool(
-      before.client,
-      before.agentId,
-      nextCall,
-      "notes.echo",
-      { text: "hi" },
-    );
-    await before.stop();
-    // As the runner before the bridge left the chat: a prefix without a connector list, the call
-    // stored under the name the tool was offered as, and no record of connectors per turn.
-    const db = new DatabaseSync(join(home, "runner.db"));
-    const { thread_id: threadId, instructions } = db
-      .prepare("SELECT thread_id, instructions FROM prefixes")
-      .get() as { thread_id: string; instructions: string };
-    const old = JSON.parse(instructions) as { role: string; content: string }[];
-    const withoutList = old.map((message) => ({
-      ...message,
-      content: message.content.replace(
-        /\n\nCurrent connector tools[\s\S]*<\/outside_content>$/,
-        "",
-      ),
-    }));
-    db.prepare("UPDATE prefixes SET instructions = ?").run(
-      JSON.stringify(withoutList),
-    );
-    const rows = db
-      .prepare(
-        "SELECT seq, event FROM events WHERE thread_id = ? AND event LIKE ?",
-      )
-      .all(threadId, `%"${item?.id}"%`) as { seq: number; event: string }[];
-    for (const row of rows) {
-      const event = JSON.parse(row.event);
-      if (event.item?.id === item?.id) event.item.tool = "notes__echo";
-      db.prepare(
-        "UPDATE events SET event = ? WHERE thread_id = ? AND seq = ?",
-      ).run(JSON.stringify(event), threadId, row.seq);
-    }
-    db.prepare("UPDATE tool_results SET call = NULL").run();
-    db.prepare("DELETE FROM turn_connectors").run();
-    db.prepare("DELETE FROM prefix_connectors").run();
-    db.close();
-
-    const { client, agentId } = await startHost(model);
-    const next = await send(client, agentId, "Again");
-    const call = await nextCall();
-    expect(prefixOf(call)).not.toEqual(withoutList);
-    expect(String(prefixOf(call)[1]?.content)).toContain("- notes.echo(");
-    const assistant = call.prompt.find((m) => m.role === "assistant");
-    expect(
-      Array.isArray(assistant?.content) &&
-        assistant.content.find((part) => part.type === "tool-call"),
-    ).toMatchObject({ toolName: "notes__echo", input: { text: "hi" } });
-    call.text("Done.");
-    call.finish();
-    await client.endedTurn(next.turnId);
-
-    const later = await send(client, agentId, "And now?");
-    const after = await nextCall();
-    expect(prefixOf(after)).toEqual(prefixOf(call));
-    after.finish();
-    await client.endedTurn(later.turnId);
-  });
 });
 
 // A call still running after 2 minutes goes on in the background, its request kept open; its
@@ -3468,4 +3273,70 @@ describe("calls in the background", () => {
     woken.text("Noted.");
     woken.finish();
   });
+});
+
+/** The IDs of the first `count` answers on `socket`, in the order they arrive. */
+function answerIds(
+  socket: ReturnType<typeof createConnection>,
+  count: number,
+): Promise<number[]> {
+  const ids: number[] = [];
+  let buffered = "";
+  return new Promise((resolve) => {
+    socket.on("data", (chunk) => {
+      buffered += chunk.toString();
+      const lines = buffered.split("\n");
+      buffered = lines.pop() ?? "";
+      for (const line of lines) {
+        const message = JSON.parse(line);
+        if ("id" in message) ids.push(message.id);
+      }
+      if (ids.length >= count) resolve(ids);
+    });
+  });
+}
+
+// A refused sign-in answers in the step it is read, as every method's refusal does, so requests
+// sent together come back in the order sent; a sign-in that refused a step later answered after
+// a request sent after it.
+test("refused sign-ins sent together with another request are answered in the order sent", async () => {
+  const { model } = scriptedModel();
+  const { runner, client, agentId } = await runners.startHost(model);
+  const transport = {
+    type: "stdio" as const,
+    command: "node",
+    args: ["-e", ""],
+    env: {},
+  };
+  const { server } = await client.request("mcpServer/add", {
+    agentId,
+    name: "local",
+    transport,
+  });
+  const socket = createConnection(runner.socketPath);
+  const answered = answerIds(socket, 3);
+  const requests = [
+    {
+      id: 1,
+      method: "mcpServer/signIn",
+      params: { serverId: server.id, redirectUri: REDIRECT },
+    },
+    {
+      id: 2,
+      method: "mcpServer/signInCallback",
+      params: { serverId: server.id, code: "code", state: "state", iss: null },
+    },
+    {
+      id: 3,
+      method: "mcpServer/add",
+      params: { agentId, name: "local", transport },
+    },
+  ];
+  socket.write(
+    requests
+      .map((request) => `${JSON.stringify({ jsonrpc: "2.0", ...request })}\n`)
+      .join(""),
+  );
+  expect(await answered).toEqual([1, 2, 3]);
+  socket.destroy();
 });

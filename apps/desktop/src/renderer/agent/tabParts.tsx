@@ -15,6 +15,7 @@ export function useLoad(load: () => Promise<MessageKey | null>, key: string) {
   const run = useRef(load);
   run.current = load;
   // Reads again for each agent and each Try again.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reads again for each agent (`key`) and each Try again (`attempt`); `run` holds the latest load
   useEffect(() => {
     let current = true;
     setError(null);

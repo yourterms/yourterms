@@ -39,8 +39,8 @@ describe("loadPrompts", () => {
     expect(prompts.base).toBe(
       "PLACEHOLDER PROMPT: apps/runner/prompts/base.en.md not found.",
     );
-    expect(prompts.projectChanged).toBe(
-      "PLACEHOLDER PROMPT: apps/runner/prompts/project-changed.en.md not found.",
+    expect(prompts.computer).toBe(
+      "PLACEHOLDER PROMPT: apps/runner/prompts/computer.en.md not found.",
     );
   });
 
@@ -187,6 +187,8 @@ test.each([
         latest: "Thanks!",
         latestId: "thanks",
         prefix: [],
+        prefixModel: "scripted",
+        connectors: "c",
         turnId: "thanked",
         at: 1,
       },

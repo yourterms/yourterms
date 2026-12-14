@@ -12,7 +12,6 @@ import {
 const thread = (id: string, change: Partial<Thread> = {}): Thread => ({
   id,
   title: `Thread ${id}`,
-  projectId: null,
   agentId: "a1",
   modelId: "m1",
   pinned: false,

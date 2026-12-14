@@ -4,6 +4,7 @@
 // for a summary.
 
 import type { Language, Thread } from "@yourterms/protocol";
+import type { Work } from "./background-work.ts";
 import {
   IDLE_MS,
   passAfterPause,
@@ -13,7 +14,7 @@ import {
 } from "./compaction.ts";
 import type { ConfiguredModel } from "./counting.ts";
 import type { ChatRequest, Prompts } from "./prompt.ts";
-import type { Clock, Models, Work } from "./runner.ts";
+import type { Clock, Models } from "./runner.ts";
 import type { Store } from "./store.ts";
 import { hostTools, sdkTools } from "./tools.ts";
 
@@ -67,7 +68,6 @@ export function pauseSummaries({
   ) => Promise<string>;
   prefixFrom: (
     thread: Thread,
-    projectInstructions: string,
     startedAt: number,
     model: ConfiguredModel,
     language: Language | null,
@@ -138,16 +138,6 @@ export function pauseSummaries({
     const pause = duePause(threadId);
     if (pause === undefined) return false;
     const { thread, usage, model, turnId } = pause;
-    // A chat from before the connector bridge moves to it at its next turn, which rebuilds its
-    // prefix; a summary first would send the bridge's tools with the old prefix.
-    if (
-      thread.agentId !== null &&
-      store.prefix(threadId) !== undefined &&
-      store.prefixConnectors(threadId) === undefined
-    ) {
-      settlePause(threadId);
-      return false;
-    }
     const request = () => requestOf(thread, model.id);
     const { passed, worth } = passAfterPause(store, threadId, {
       request,
@@ -160,7 +150,6 @@ export function pauseSummaries({
       if (passed > 0) showContext(threadId);
       return false;
     }
-    const { agentId } = thread;
     const ended = Promise.withResolvers<void>();
     const work: Work = {
       kind: "summary",
@@ -189,18 +178,11 @@ export function pauseSummaries({
         clock,
       ),
       // The host's own tools, which every turn offers, so the request matches the chat's.
-      tools: agentId === null ? undefined : sdkTools(hostTools),
+      tools: sdkTools(hostTools),
       toolCharacters: usage.tools,
       prompts,
       state: () => checkpointState(threadId, model),
-      rebuildPrefix: () =>
-        prefixFrom(
-          thread,
-          store.projectInstructionsOf(turnId),
-          clock.now(),
-          model,
-          language,
-        ),
+      rebuildPrefix: () => prefixFrom(thread, clock.now(), model, language),
       signal,
       now: clock.now,
       always: false,
@@ -238,7 +220,7 @@ export function pauseSummaries({
       thread.archived ||
       thread.activeTurnId !== null ||
       deleting.has(threadId) ||
-      (thread.agentId !== null && deleting.has(thread.agentId)) ||
+      deleting.has(thread.agentId) ||
       model === undefined ||
       usage?.calledAt == null ||
       usage.pauseSettled === true ||

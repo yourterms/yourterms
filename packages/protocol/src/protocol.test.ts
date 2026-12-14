@@ -3,6 +3,7 @@ import {
   clientRequests,
   type FollowUpItem,
   isEmoji,
+  item,
   MAX_ICON_BYTES,
   MAX_TEXT_LENGTH,
   mcpServer,
@@ -14,8 +15,8 @@ import {
 describe("thread/start params", () => {
   const valid = {
     submissionId: "s1",
-    projectId: null,
-    modelId: "m1",
+    agentId: "a1",
+    parent: { threadId: "c1", itemId: "i1" },
     text: "Hello",
   };
   const accepts = (params: object) =>
@@ -32,7 +33,7 @@ describe("thread/start params", () => {
     ],
     ["an empty message", { text: "" }],
     ["a submission ID over 128 characters", { submissionId: "s".repeat(129) }],
-    ["a missing project choice", { projectId: undefined }],
+    ["a missing agent", { agentId: undefined }],
   ])("%s is rejected", (_, change) => {
     expect(accepts({ ...valid, ...change })).toBe(false);
   });
@@ -91,15 +92,14 @@ describe("turn/start params with a forward", () => {
 describe("submissionPayload", () => {
   const start = {
     method: "thread/start" as const,
-    params: { submissionId: "s1", projectId: null, modelId: "m1", text: "Hi" },
+    params: { submissionId: "s1", agentId: "a1", text: "Hi" },
   };
 
   // A retry rebuilt by another code path may order its keys differently; it is still the same send.
   test("the same fields in another key order give the same payload", () => {
     const reordered = {
       text: "Hi",
-      modelId: "m1",
-      projectId: null,
+      agentId: "a1",
       submissionId: "s1",
     };
     expect(
@@ -108,42 +108,40 @@ describe("submissionPayload", () => {
   });
 
   test.each([
-    ["another project", { projectId: "p1" }],
-    ["another model", { modelId: "m2" }],
-    ["an agent", { agentId: "a1" }],
+    ["another agent", { agentId: "a2" }],
     ["an attached file", { attachments: ["f1"] }],
+    ["a message to hang on", { parent: { threadId: "c1", itemId: "i1" } }],
+    ["also to the chat", { alsoToChat: true as const }],
     ["a chat to start the thread in", { chat: "c1" }],
     ["a trailing space in the text", { text: "Hi " }],
     // Joining the fields without structure would make these two equal.
-    ["text moved into the model ID", { modelId: "m1H", text: "i" }],
+    ["text moved into the agent ID", { agentId: "a1H", text: "i" }],
   ])("%s gives a different payload", (_, change) => {
     const changed = { ...start, params: { ...start.params, ...change } };
     expect(submissionPayload(changed)).not.toBe(submissionPayload(start));
   });
 
   test("a follow-up turn never matches a new thread with the same field values", () => {
-    const inProject = {
+    const forAgent = {
       ...start,
-      params: { ...start.params, projectId: "x1" },
+      params: { ...start.params, agentId: "x1" },
     };
     const followUp = {
       method: "turn/start" as const,
       params: { submissionId: "s1", threadId: "x1", text: "Hi" },
     };
-    expect(submissionPayload(followUp)).not.toBe(submissionPayload(inProject));
+    expect(submissionPayload(followUp)).not.toBe(submissionPayload(forAgent));
   });
 
-  // A send stored before `queue` existed, repeated after an update, is still the same send; a
-  // queued message is another send than the same text steered.
-  test("a steer keeps the payload a message had before queueing existed, and queueing changes it", () => {
+  // A queued message is another send than the same text steered.
+  test("queueing changes a message's payload", () => {
     const steer = {
       method: "turn/start" as const,
       params: { submissionId: "s1", threadId: "x1", text: "Hi" },
     };
-    expect(submissionPayload(steer)).toBe('["turn/start","x1","Hi",[]]');
     expect(
       submissionPayload({ ...steer, params: { ...steer.params, queue: true } }),
-    ).toBe('["turn/start","x1","Hi",[],"queue"]');
+    ).not.toBe(submissionPayload(steer));
   });
 
   // The same note forwarding another message, or none, is another send; the key order is not.
@@ -155,7 +153,7 @@ describe("submissionPayload", () => {
       params: { ...params, forward: { threadId: "t2", itemId: "i1", member } },
     });
     expect(payload).toBe(
-      '["turn/start","x1","Hi",[],"forward","t2","i1","Anna","teal"]',
+      '["turn/start","x1","Hi",[],null,false,false,["forward","t2","i1","Anna","teal"]]',
     );
     const reordered = {
       member: { color: "teal" as const, name: "Anna" },
@@ -173,8 +171,30 @@ describe("submissionPayload", () => {
         method: "turn/start",
         params: { ...params, forwardAgain: "i9" },
       }),
-    ).toBe('["turn/start","x1","Hi",[],"forwardAgain","i9"]');
+    ).toBe(
+      '["turn/start","x1","Hi",[],null,false,false,["forwardAgain","i9"]]',
+    );
   });
+});
+
+// A connector call names its server by the name the member gave it, as the server list does; the
+// server's own title goes in `title`.
+test("a connector call's server name takes only what a server's name takes", () => {
+  const call = (name: string) =>
+    item.safeParse({
+      type: "toolCall",
+      id: "c1",
+      tool: "notes.echo",
+      title: "Echo",
+      input: {},
+      server: { id: "s1", name, tool: "Echo" },
+      status: "completed",
+      output: "",
+      result: null,
+      error: null,
+    }).success;
+  expect(call("team-notes")).toBe(true);
+  expect(call("Team notes")).toBe(false);
 });
 
 describe("turn/interrupt params", () => {

@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "YourTerms desktop-runner protocol",
-  "description": "JSON-RPC 2.0 messages, one per line. x-clientRequests and x-runnerNotifications map each method to the $defs entries of its params and result; a client request only one mode of runner answers names that `mode` (`local` or `host`), and the other mode answers it with method_not_found. Generated from packages/protocol/src/protocol.ts by `pnpm --filter @yourterms/protocol schema`.",
-  "x-protocolVersion": 48,
+  "description": "JSON-RPC 2.0 messages, one per line. x-clientRequests and x-runnerNotifications map each method to the $defs entries of its params and result. Generated from packages/protocol/src/protocol.ts by `pnpm --filter @yourterms/protocol schema`.",
+  "x-protocolVersion": 49,
   "x-clientRequests": {
     "runner/status": {
       "params": {
@@ -35,33 +35,6 @@
       "result": {
         "$ref": "#/$defs/ModelSetShownResult"
       }
-    },
-    "project/list": {
-      "params": {
-        "$ref": "#/$defs/Empty"
-      },
-      "result": {
-        "$ref": "#/$defs/ProjectListResult"
-      },
-      "mode": "local"
-    },
-    "project/create": {
-      "params": {
-        "$ref": "#/$defs/ProjectCreateParams"
-      },
-      "result": {
-        "$ref": "#/$defs/ProjectCreateResult"
-      },
-      "mode": "local"
-    },
-    "project/update": {
-      "params": {
-        "$ref": "#/$defs/ProjectUpdateParams"
-      },
-      "result": {
-        "$ref": "#/$defs/ProjectUpdateResult"
-      },
-      "mode": "local"
     },
     "thread/list": {
       "params": {
@@ -221,8 +194,7 @@
       },
       "result": {
         "$ref": "#/$defs/AgentListResult"
-      },
-      "mode": "host"
+      }
     },
     "agent/create": {
       "params": {
@@ -230,8 +202,7 @@
       },
       "result": {
         "$ref": "#/$defs/AgentCreateResult"
-      },
-      "mode": "host"
+      }
     },
     "agent/update": {
       "params": {
@@ -239,8 +210,7 @@
       },
       "result": {
         "$ref": "#/$defs/AgentUpdateResult"
-      },
-      "mode": "host"
+      }
     },
     "agent/open": {
       "params": {
@@ -248,8 +218,7 @@
       },
       "result": {
         "$ref": "#/$defs/AgentOpenResult"
-      },
-      "mode": "host"
+      }
     },
     "thread/open": {
       "params": {
@@ -257,8 +226,7 @@
       },
       "result": {
         "$ref": "#/$defs/Empty"
-      },
-      "mode": "host"
+      }
     },
     "activity/list": {
       "params": {
@@ -266,8 +234,7 @@
       },
       "result": {
         "$ref": "#/$defs/ActivityListResult"
-      },
-      "mode": "host"
+      }
     },
     "activity/read": {
       "params": {
@@ -275,8 +242,7 @@
       },
       "result": {
         "$ref": "#/$defs/ActivityReadResult"
-      },
-      "mode": "host"
+      }
     },
     "agent/resetChat": {
       "params": {
@@ -284,8 +250,7 @@
       },
       "result": {
         "$ref": "#/$defs/AgentResetChatResult"
-      },
-      "mode": "host"
+      }
     },
     "agent/delete": {
       "params": {
@@ -293,8 +258,7 @@
       },
       "result": {
         "$ref": "#/$defs/Empty"
-      },
-      "mode": "host"
+      }
     },
     "file/upload": {
       "params": {
@@ -302,8 +266,7 @@
       },
       "result": {
         "$ref": "#/$defs/FileUploadResult"
-      },
-      "mode": "host"
+      }
     },
     "file/read": {
       "params": {
@@ -311,8 +274,7 @@
       },
       "result": {
         "$ref": "#/$defs/FileReadResult"
-      },
-      "mode": "host"
+      }
     },
     "request/answer": {
       "params": {
@@ -320,8 +282,7 @@
       },
       "result": {
         "$ref": "#/$defs/Empty"
-      },
-      "mode": "host"
+      }
     },
     "request/close": {
       "params": {
@@ -329,8 +290,7 @@
       },
       "result": {
         "$ref": "#/$defs/Empty"
-      },
-      "mode": "host"
+      }
     },
     "request/closeAll": {
       "params": {
@@ -338,8 +298,7 @@
       },
       "result": {
         "$ref": "#/$defs/Empty"
-      },
-      "mode": "host"
+      }
     },
     "request/list": {
       "params": {
@@ -347,8 +306,7 @@
       },
       "result": {
         "$ref": "#/$defs/RequestListResult"
-      },
-      "mode": "host"
+      }
     },
     "routine/list": {
       "params": {
@@ -356,8 +314,7 @@
       },
       "result": {
         "$ref": "#/$defs/RoutineListResult"
-      },
-      "mode": "host"
+      }
     },
     "routine/runs": {
       "params": {
@@ -365,8 +322,7 @@
       },
       "result": {
         "$ref": "#/$defs/RoutineRunsResult"
-      },
-      "mode": "host"
+      }
     },
     "routine/update": {
       "params": {
@@ -374,8 +330,7 @@
       },
       "result": {
         "$ref": "#/$defs/RoutineUpdateResult"
-      },
-      "mode": "host"
+      }
     },
     "routine/run": {
       "params": {
@@ -383,8 +338,7 @@
       },
       "result": {
         "$ref": "#/$defs/RoutineRunResult"
-      },
-      "mode": "host"
+      }
     },
     "routine/delete": {
       "params": {
@@ -392,8 +346,7 @@
       },
       "result": {
         "$ref": "#/$defs/Empty"
-      },
-      "mode": "host"
+      }
     },
     "task/stop": {
       "params": {
@@ -401,8 +354,7 @@
       },
       "result": {
         "$ref": "#/$defs/Empty"
-      },
-      "mode": "host"
+      }
     },
     "task/stopAll": {
       "params": {
@@ -410,8 +362,7 @@
       },
       "result": {
         "$ref": "#/$defs/Empty"
-      },
-      "mode": "host"
+      }
     },
     "task/list": {
       "params": {
@@ -419,8 +370,7 @@
       },
       "result": {
         "$ref": "#/$defs/TaskListResult"
-      },
-      "mode": "host"
+      }
     },
     "task/output": {
       "params": {
@@ -428,8 +378,7 @@
       },
       "result": {
         "$ref": "#/$defs/TaskOutputResult"
-      },
-      "mode": "host"
+      }
     },
     "memory/read": {
       "params": {
@@ -437,8 +386,7 @@
       },
       "result": {
         "$ref": "#/$defs/MemoryReadResult"
-      },
-      "mode": "host"
+      }
     },
     "memory/write": {
       "params": {
@@ -446,8 +394,7 @@
       },
       "result": {
         "$ref": "#/$defs/Empty"
-      },
-      "mode": "host"
+      }
     },
     "skill/list": {
       "params": {
@@ -455,8 +402,7 @@
       },
       "result": {
         "$ref": "#/$defs/SkillListResult"
-      },
-      "mode": "host"
+      }
     },
     "skill/add": {
       "params": {
@@ -464,8 +410,7 @@
       },
       "result": {
         "$ref": "#/$defs/SkillAddResult"
-      },
-      "mode": "host"
+      }
     },
     "skill/remove": {
       "params": {
@@ -473,8 +418,7 @@
       },
       "result": {
         "$ref": "#/$defs/Empty"
-      },
-      "mode": "host"
+      }
     },
     "mcpServer/list": {
       "params": {
@@ -482,8 +426,7 @@
       },
       "result": {
         "$ref": "#/$defs/McpServerListResult"
-      },
-      "mode": "host"
+      }
     },
     "mcpServer/add": {
       "params": {
@@ -491,8 +434,7 @@
       },
       "result": {
         "$ref": "#/$defs/McpServerAddResult"
-      },
-      "mode": "host"
+      }
     },
     "mcpServer/remove": {
       "params": {
@@ -500,8 +442,7 @@
       },
       "result": {
         "$ref": "#/$defs/Empty"
-      },
-      "mode": "host"
+      }
     },
     "mcpServer/setTool": {
       "params": {
@@ -509,8 +450,7 @@
       },
       "result": {
         "$ref": "#/$defs/McpServerSetToolResult"
-      },
-      "mode": "host"
+      }
     },
     "mcpServer/signIn": {
       "params": {
@@ -518,8 +458,7 @@
       },
       "result": {
         "$ref": "#/$defs/McpServerSignInResult"
-      },
-      "mode": "host"
+      }
     },
     "mcpServer/signInCallback": {
       "params": {
@@ -527,8 +466,7 @@
       },
       "result": {
         "$ref": "#/$defs/McpServerSignInCallbackResult"
-      },
-      "mode": "host"
+      }
     }
   },
   "x-runnerNotifications": {
@@ -540,11 +478,6 @@
     "thread/delta": {
       "params": {
         "$ref": "#/$defs/ThreadDeltaParams"
-      }
-    },
-    "project/updated": {
-      "params": {
-        "$ref": "#/$defs/ProjectUpdatedParams"
       }
     },
     "agent/updated": {
@@ -681,13 +614,6 @@
         },
         "modelReady": {
           "type": "boolean"
-        },
-        "mode": {
-          "type": "string",
-          "enum": [
-            "local",
-            "host"
-          ]
         }
       },
       "required": [
@@ -695,8 +621,7 @@
         "runnerVersion",
         "runnerId",
         "processId",
-        "modelReady",
-        "mode"
+        "modelReady"
       ],
       "additionalProperties": false
     },
@@ -775,48 +700,6 @@
         "retiresOn",
         "shown",
         "forAgents"
-      ],
-      "additionalProperties": false
-    },
-    "Project": {
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "name": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 1000
-        },
-        "folders": {
-          "minItems": 1,
-          "maxItems": 32,
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 4096
-          }
-        },
-        "instructions": {
-          "type": "string",
-          "maxLength": 32768
-        },
-        "createdAt": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 9007199254740991
-        }
-      },
-      "required": [
-        "id",
-        "name",
-        "folders",
-        "instructions",
-        "createdAt"
       ],
       "additionalProperties": false
     },
@@ -964,29 +847,10 @@
           "minLength": 1,
           "maxLength": 1000
         },
-        "projectId": {
-          "anyOf": [
-            {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "agentId": {
-          "anyOf": [
-            {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
         },
         "modelId": {
           "type": "string",
@@ -1204,7 +1068,6 @@
       "required": [
         "id",
         "title",
-        "projectId",
         "agentId",
         "modelId",
         "pinned",
@@ -1701,8 +1564,8 @@
                 },
                 "name": {
                   "type": "string",
-                  "minLength": 1,
-                  "maxLength": 64
+                  "maxLength": 64,
+                  "pattern": "^[A-Za-z0-9_-]+$"
                 },
                 "title": {
                   "type": "string",
@@ -4835,98 +4698,6 @@
       ],
       "additionalProperties": false
     },
-    "ProjectListResult": {
-      "type": "object",
-      "properties": {
-        "projects": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/Project"
-          }
-        }
-      },
-      "required": [
-        "projects"
-      ],
-      "additionalProperties": false
-    },
-    "ProjectCreateParams": {
-      "type": "object",
-      "properties": {
-        "name": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 1000
-        },
-        "folders": {
-          "minItems": 1,
-          "maxItems": 32,
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 4096
-          }
-        },
-        "instructions": {
-          "type": "string",
-          "maxLength": 32768
-        }
-      },
-      "required": [
-        "name",
-        "folders",
-        "instructions"
-      ],
-      "additionalProperties": false
-    },
-    "ProjectCreateResult": {
-      "type": "object",
-      "properties": {
-        "project": {
-          "$ref": "#/$defs/Project"
-        }
-      },
-      "required": [
-        "project"
-      ],
-      "additionalProperties": false
-    },
-    "ProjectUpdateParams": {
-      "type": "object",
-      "properties": {
-        "projectId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "name": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 1000
-        },
-        "instructions": {
-          "type": "string",
-          "maxLength": 32768
-        }
-      },
-      "required": [
-        "projectId"
-      ],
-      "additionalProperties": false
-    },
-    "ProjectUpdateResult": {
-      "type": "object",
-      "properties": {
-        "project": {
-          "$ref": "#/$defs/Project"
-        }
-      },
-      "required": [
-        "project"
-      ],
-      "additionalProperties": false
-    },
     "ThreadListParams": {
       "type": "object",
       "properties": {
@@ -5245,24 +5016,7 @@
               "minLength": 1,
               "maxLength": 128
             },
-            "projectId": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 128
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
             "agentId": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "modelId": {
               "type": "string",
               "minLength": 1,
               "maxLength": 128
@@ -5314,7 +5068,7 @@
           },
           "required": [
             "submissionId",
-            "projectId",
+            "agentId",
             "text"
           ],
           "additionalProperties": false
@@ -5327,24 +5081,7 @@
               "minLength": 1,
               "maxLength": 128
             },
-            "projectId": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 128
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
             "agentId": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "modelId": {
               "type": "string",
               "minLength": 1,
               "maxLength": 128
@@ -5395,7 +5132,7 @@
           },
           "required": [
             "submissionId",
-            "projectId",
+            "agentId",
             "text",
             "attachments"
           ],
@@ -6015,23 +5752,6 @@
         },
         "archived": {
           "type": "boolean"
-        },
-        "projectId": {
-          "anyOf": [
-            {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "modelId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
         }
       },
       "required": [
@@ -6104,16 +5824,9 @@
             "type": "object",
             "properties": {
               "agentId": {
-                "anyOf": [
-                  {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 128
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
               },
               "threadId": {
                 "type": "string",
@@ -8478,18 +8191,6 @@
         "itemId",
         "offset",
         "delta"
-      ],
-      "additionalProperties": false
-    },
-    "ProjectUpdatedParams": {
-      "type": "object",
-      "properties": {
-        "project": {
-          "$ref": "#/$defs/Project"
-        }
-      },
-      "required": [
-        "project"
       ],
       "additionalProperties": false
     },

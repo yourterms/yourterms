@@ -1,6 +1,6 @@
 // A member's message sent while a turn runs is a follow-up item of that turn: a steer joins that
 // turn at its next step as a user message; a queued message, or a steer still waiting when that turn
-// ends, starts a turn of its own (runner.ts);
+// ends, starts a turn of its own (turns.ts);
 // Stop gives every waiting one back, live until an app takes it into its input field.
 import { randomUUID } from "node:crypto";
 import type { FollowUpItem, Item } from "@yourterms/protocol";

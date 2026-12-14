@@ -78,8 +78,8 @@ export function keptTokens(model: ConfiguredModel): number {
   return Math.min(KEPT_TOKENS, Math.floor(contextLimit(model) / 4));
 }
 
-/** A prefix built from current sources, with its connector catalogue's fingerprint on a host. */
-export type Rebuilt = { prefix: SystemModelMessage[]; connectors?: string };
+/** A prefix built from current sources, with its connector catalogue's fingerprint. */
+export type Rebuilt = { prefix: SystemModelMessage[]; connectors: string };
 
 /**
  * One compaction with a summary, as stored: the requests after it start with `prefix`, then
@@ -96,17 +96,14 @@ export type Compaction = {
   checkpoint: string;
   /** The member's latest message or answer, whole, with its introduction, when before the cut. */
   latest?: string;
-  /** The item `latest` repeats; absent in a compaction stored before it was kept. */
+  /** The item `latest` repeats, present with it. */
   latestId?: string;
   /** The start of the prompt, rebuilt from current sources. */
   prefix: SystemModelMessage[];
-  /** The model `prefix` was built for; absent in a compaction stored before it was kept. */
-  prefixModel?: string;
-  /**
-   * The fingerprint of the connector catalogue `prefix` was built from (bridge.ts); absent on a
-   * local runner and in a compaction stored before the connector bridge.
-   */
-  connectors?: string;
+  /** The model `prefix` was built for. */
+  prefixModel: string;
+  /** The fingerprint of the connector catalogue `prefix` was built from (bridge.ts). */
+  connectors: string;
   /** The turn it happened in: notices of that turn and earlier ones are no longer sent. */
   turnId: string;
   /**
@@ -147,7 +144,7 @@ export function pointerPass(
     (newest > 0 ? outputs.slice(-newest) : []).map(({ itemId }) => itemId),
   );
   let changed = 0;
-  let first: { turnId: string; step: number | null } | undefined;
+  let first: { turnId: string; step: number } | undefined;
   for (const output of outputs) {
     if (
       output.form === "pointer" ||
@@ -539,7 +536,7 @@ function compactionOf(
     }),
     prefix,
     prefixModel: run.model.id,
-    ...(connectors !== undefined && { connectors }),
+    connectors,
     turnId: run.turnId,
     ...(noticeOf(request, start, run) ?? {}),
     at: run.now(),

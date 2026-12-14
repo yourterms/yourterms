@@ -80,6 +80,7 @@ function heading(token: Tokens.Heading, key: number): ReactNode {
 
 function list(token: Tokens.List, key: number): ReactNode {
   const items = token.items.map((item, index) => (
+    // biome-ignore lint/suspicious/noArrayIndexKey: a parsed item's place is its identity; Markdown gives it no other
     <li key={index} className="ps-1">
       {item.loose ? (
         <div className="grid gap-2">{blocks(item.tokens)}</div>
@@ -116,6 +117,7 @@ function table(token: Tokens.Table, key: number): ReactNode {
           <tr className="border-line border-b bg-sunk">
             {token.header.map((cell, index) => (
               <th
+                // biome-ignore lint/suspicious/noArrayIndexKey: a parsed cell's place is its identity; Markdown gives it no other
                 key={index}
                 style={{ textAlign: align(index) }}
                 className="px-2.5 py-1.5 text-start font-semibold"
@@ -127,9 +129,11 @@ function table(token: Tokens.Table, key: number): ReactNode {
         </thead>
         <tbody>
           {token.rows.map((row, rowIndex) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: a parsed row's place is its identity; Markdown gives it no other
             <tr key={rowIndex} className="border-line border-b">
               {row.map((cell, index) => (
                 <td
+                  // biome-ignore lint/suspicious/noArrayIndexKey: a parsed cell's place is its identity; Markdown gives it no other
                   key={index}
                   style={{ textAlign: align(index) }}
                   className="px-2.5 py-1.5 align-top"

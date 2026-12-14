@@ -1,7 +1,6 @@
 // A host runner on a scripted model in a temporary home, for the runner's integration tests over
 // the protocol: the setup the suites share, and a teardown that runs after every test, also one
-// whose assertion failed, so no runner outlives its test. A suite of the local mode starts its
-// runners here too, without a host.
+// whose assertion failed, so no runner outlives its test.
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -39,8 +38,6 @@ type HostOptions = {
   routineCaps?: RoutineCaps;
   /** The time zone a routine saved now runs in; the system's when absent. */
   timeZone?: string;
-  /** A local runner, with no host. */
-  local?: true;
 };
 
 /**
@@ -77,7 +74,6 @@ export function useHost(prefix: string, cleanup?: () => Promise<void>) {
       searchUrl = "http://127.0.0.1:9/unused",
       routineCaps,
       timeZone,
-      local,
     }: HostOptions = {},
   ) {
     const runner = await startRunner({
@@ -87,15 +83,13 @@ export function useHost(prefix: string, cleanup?: () => Promise<void>) {
       idleTimeoutMs,
       clock: clock.clock,
       locale: "en-GB",
-      ...(!local && {
-        host: {
-          listen: { port: 0, addresses: ["127.0.0.1"] },
-          computers,
-          searchUrl,
-          ...(routineCaps !== undefined && { routineCaps }),
-          ...(timeZone !== undefined && { timeZone }),
-        },
-      }),
+      host: {
+        listen: { port: 0, addresses: ["127.0.0.1"] },
+        computers,
+        searchUrl,
+        ...(routineCaps !== undefined && { routineCaps }),
+        ...(timeZone !== undefined && { timeZone }),
+      },
     });
     opened.push(() => runner.close());
     return runner;
@@ -183,7 +177,7 @@ export async function send(
 
 /**
  * Starts a thread on the member's message of the agent's chat turn `turnId` with the message
- * `text`, and opens it: on a host every conversation but the chat is one. With `modelId`,
+ * `text`, and opens it: every conversation but the chat is one. With `modelId`,
  * puts the agent on that model first.
  */
 export async function sendInThread(
@@ -205,7 +199,6 @@ export async function sendInThread(
   if (message === undefined) throw new Error(`no message in ${turnId}`);
   const sent = await client.request("thread/start", {
     submissionId: crypto.randomUUID(),
-    projectId: null,
     agentId,
     text,
     parent: { threadId: chatId, itemId: message.id },

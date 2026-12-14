@@ -82,6 +82,7 @@ export function usePacedText(text: string, live: boolean): string {
   state.current.text = text;
   state.current.shown = shown;
   state.current.paced = paced;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: paces again as the text grows; each frame reads it from `state`
   useEffect(() => {
     const now = state.current;
     if (!paced || now.frame || now.shown >= now.text.length) return;
@@ -142,6 +143,7 @@ export function useRevealFade(
     steps.current = [];
   };
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs after each render that shows more text (`shown`); `stop` reads only refs
   useLayoutEffect(() => {
     // What the render added: the text from the block that was last on, less what it held then. The
     // blocks before it are settled, rendered once, and not read.
@@ -185,6 +187,7 @@ export function useRevealFade(
     step(performance.now());
   }, [box, shown, live]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: stops the frames as the box goes; `stop` reads only refs
   useEffect(() => stop, []);
 }
 

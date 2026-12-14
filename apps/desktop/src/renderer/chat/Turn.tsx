@@ -252,7 +252,7 @@ export const TurnGroup = memo(function TurnGroup({
           return next;
         }),
     }),
-    [opened],
+    [opened, setOpened],
   );
   if (isCompact(turn))
     return (
@@ -317,6 +317,7 @@ export const TurnGroup = memo(function TurnGroup({
           if (part.length === 0 && !(last && (footShows || placeholder)))
             return null;
           return (
+            // biome-ignore lint/suspicious/noArrayIndexKey: a run's place among the turn's parts is its identity, as parts only join at the end
             <Fragment key={index}>
               {first && unreadFrom && (
                 <Divider label={t("thread.new")} strong />
@@ -1686,7 +1687,7 @@ function ReplyMarkdown({ text: whole, live }: { text: string; live: boolean }) {
     <div ref={box} className="grid gap-3">
       {shown.map(
         (tokens, index) =>
-          // Blocks only ever join at the end, so their place is their identity.
+          // biome-ignore lint/suspicious/noArrayIndexKey: blocks only ever join at the end, so their place is their identity
           tokens && <MarkdownTokens key={index} tokens={tokens} />,
       )}
     </div>

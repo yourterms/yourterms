@@ -3,12 +3,19 @@
 // agent as a runner notice in the running turn or in a turn it wakes for, and every way it stops.
 // The commands are real processes in plain-process computers, waiting on a file the test writes;
 // the runner's clock is moved by hand.
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { errorCodes, type TaskItem } from "@yourterms/protocol";
 import { expect, test } from "vitest";
-import type { CommandEnd, Computers } from "./computer-types.ts";
+import type { CommandEnd, Computers, StopReason } from "./computer-types.ts";
 import { Client, manualClock } from "./fixtures/client.ts";
 import {
   home,
@@ -320,7 +327,6 @@ test("a thread on a wake's line starts from the wake's event: the task's notice,
 
   const thread = await client.request("thread/start", {
     submissionId: crypto.randomUUID(),
-    projectId: null,
     agentId,
     text: "Where is the export?",
     parent: { threadId, itemId: String(line?.id) },
@@ -1648,6 +1654,85 @@ test("a task picked up again keeps the runner up from the start of recovery, als
   await runner.closed;
 });
 
+// Recovery sends a Stop that came while it ran to the computer in the step the task is picked up
+// and the logs are trimmed; a wait added after either let a command that exits a few steps later
+// end as a successful exit instead of the member's stop.
+test("a member's Stop sent while the runner picks a task up again stops it before an exit that comes a few steps later", async () => {
+  const { model, nextCall } = scriptedModel();
+  const first = await startHost(model);
+  const { threadId, turnId } = await send(first.client, first.agentId);
+  await shell(nextCall, { command: waitFor("never"), run_in_background: true });
+  await reply(nextCall, "It runs.");
+  await first.client.turnCompleted(turnId);
+  const started = await task(first.client, threadId);
+  await first.client.close();
+  await first.runner.close();
+
+  // The computer has the task once the test lets it, and the task exits 7 steps after that, unless
+  // a stop reached it first, which it then reports.
+  const local = localComputers(join(home, "computers"));
+  const asked = Promise.withResolvers<void>();
+  const has = Promise.withResolvers<void>();
+  let running = true;
+  let reason: StopReason | undefined;
+  const computers: Computers = {
+    ...local,
+    forAgent: async (agentId) => ({
+      ...(await local.forAgent(agentId)),
+      pickUp: () => {
+        asked.resolve();
+        const ended = (async (): Promise<CommandEnd> => {
+          await has.promise;
+          for (let step = 0; step < 7; step++) await Promise.resolve();
+          const stopped = !running;
+          running = false;
+          return {
+            type: "exited",
+            exitCode: stopped ? null : 0,
+            bytes: 0,
+            overflow: false,
+            limit: false,
+            stopped,
+            logFailed: false,
+            seconds: 1,
+            ...(reason !== undefined && { reason }),
+          };
+        })();
+        return { started: has.promise, ended, release() {} };
+      },
+      stopTask: async (_taskId, by) => {
+        const killed = running;
+        if (killed) reason = by;
+        running = false;
+        return killed;
+      },
+    }),
+  };
+  const starting = launch(scriptedModel().model, { computers });
+  await asked.promise;
+  const client = await Client.connect(runnerSocketPath(home));
+  const stop = client.request("task/stop", { threadId, taskId: started.id });
+  // The runner has read the Stop once it answers a request sent after it.
+  const { tasks } = await client.request("task/list", {
+    threadId,
+    after: null,
+  });
+  expect(tasks.map(({ item }) => [item.id, item.status])).toEqual([
+    [started.id, "running"],
+  ]);
+  has.resolve();
+  await starting;
+  await stop;
+  const { tasks: after } = await client.request("task/list", {
+    threadId,
+    after: null,
+  });
+  expect(after.map(({ item }) => [item.status, item.stoppedBy])).toEqual([
+    ["stopped", "user"],
+  ]);
+  await client.close();
+});
+
 test("the runner stays up while a task runs, also with no app attached, and stops once none does", async () => {
   const { model, nextCall } = scriptedModel();
   const { runner, client, agentId, clock } = await startHost(model, {
@@ -1672,4 +1757,98 @@ test("the runner stays up while a task runs, also with no app attached, and stop
   await poll(() => clock.pending().includes(60_000));
   clock.advance(60_000);
   await runner.closed;
+});
+
+/**
+ * The plain-process computers, but the command `quick` prints `hi` into its log and exits `ticks`
+ * microtasks after the computer confirms its start, as a command that ends at once may; its log
+ * goes when the runner does not keep it (`keepLog`), as the real computers' does.
+ */
+function quickComputers(ticks: number): Computers {
+  const local = localComputers(join(home, "computers"));
+  return {
+    forAgent: async (agentId) => {
+      const inner = await local.forAgent(agentId);
+      return {
+        ...inner,
+        run: (command, options) => {
+          if (command !== "quick") return inner.run(command, options);
+          const log = inComputer(agentId, options.log);
+          mkdirSync(dirname(log), { recursive: true });
+          writeFileSync(log, "hi");
+          const started = Promise.resolve();
+          const ended = (async (): Promise<CommandEnd> => {
+            await started;
+            for (let tick = 0; tick < ticks; tick++) await Promise.resolve();
+            options.onOutput("hi");
+            if (!options.keepLog()) rmSync(log);
+            return {
+              type: "exited",
+              exitCode: 0,
+              bytes: 2,
+              overflow: false,
+              limit: false,
+              stopped: false,
+              logFailed: false,
+            };
+          })();
+          return { started, ended, release: () => {} };
+        },
+      };
+    },
+    remove: local.remove,
+  };
+}
+
+/**
+ * Starts `quick` in the background in a turn on a host with `quickComputers(ticks)`, and has the
+ * turn's next model call reply; returns that call and the task once it ended.
+ */
+async function quickTask(ticks: number) {
+  const { model, nextCall } = scriptedModel();
+  const { client, agentId } = await startHost(model, {
+    computers: quickComputers(ticks),
+  });
+  const { threadId } = await send(client, agentId);
+  await shell(nextCall, { command: "quick", run_in_background: true });
+  const next = await reply(nextCall);
+  const ended = await task(
+    client,
+    threadId,
+    (item) => item.status !== "running",
+  );
+  return { client, threadId, next, ended };
+}
+
+// The runner moves a background command to the background, which keeps its log, in the step its
+// start is confirmed; one that waited a step more lost the log of a command that ended then.
+test("a background command that ends right after its start keeps its log for task/output", async () => {
+  const { client, threadId, ended } = await quickTask(2);
+  expect(
+    await client.request("task/output", { threadId, taskId: ended.id }),
+  ).toEqual({ output: "hi" });
+});
+
+// The call's result is recorded in the step its tool returns, so a command that ends a few steps
+// later ends after its call; a wait added there let the task's end come first.
+test("a background command that ends just after its call returned ends after the call's item completes", async () => {
+  const { client, threadId } = await quickTask(5);
+  // The call's item completes once; the task's ends with an update from `running`.
+  const ends = client.events.flatMap(({ threadId: id, event }) =>
+    id === threadId &&
+    ((event.type === "item/completed" && event.item.type === "toolCall") ||
+      (event.type === "item/updated" &&
+        event.item.type === "task" &&
+        event.item.status !== "running"))
+      ? [event.item.type]
+      : [],
+  );
+  expect(ends).toEqual(["toolCall", "task"]);
+});
+
+// A command that ends just after the turn's next request was built is not in it; waits added after
+// the start or the call built that request later, after the end, and let its notice in.
+test("a background command that ends just after the next model request is built is not in that request", async () => {
+  const { next } = await quickTask(53);
+  expect(sentText(next).includes("exit code 0")).toBe(false);
 });

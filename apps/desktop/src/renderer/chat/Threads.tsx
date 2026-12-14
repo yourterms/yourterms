@@ -389,6 +389,7 @@ function usePages(
         : { rows: page.threads, next: page.next };
     }, setState),
   );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reads the first page again as `again` changes, with each Ready
   useEffect(() => {
     if (ready) void pager.refresh();
   }, [pager, ready, again]);
@@ -770,6 +771,7 @@ function CloseAll({
           {listed.map((card) => (
             <li key={card.item.id} className="grid gap-0.5 text-ui">
               {askedOf(card.item.request).map((asked, index) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: the card's questions in order, which never move
                 <p key={index} className="whitespace-pre-wrap break-words">
                   <span className="font-semibold">
                     {t(
