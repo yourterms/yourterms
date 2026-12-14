@@ -1,4 +1,4 @@
-# cargo-deny policy for the Cargo workspace; CI runs `cargo deny check` once a Cargo.toml exists.
+# cargo-deny policy for the Cargo workspace; `just check` runs `cargo deny check` once a Cargo.toml exists.
 
 [graph]
 all-features = true
@@ -21,6 +21,8 @@ allow = [
   "Zlib",
 ]
 confidence-threshold = 0.93
+# The list is what we accept, not what we use, so an entry no dependency needs yet is fine.
+unused-allowed-license = "allow"
 
 [licenses.private]
 # Our own crates set `publish = false` and carry no licence.
@@ -29,6 +31,8 @@ ignore = true
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# Our own crates depend on each other by `path` without a version, which is not a wildcard risk.
+allow-wildcard-paths = true
 
 [sources]
 # Crates come from crates.io only; a git dependency needs an explicit entry.

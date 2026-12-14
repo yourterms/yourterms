@@ -7,7 +7,6 @@ const now = new Date(2026, 11, 7, 12, 0).getTime();
 const thread = (change: Partial<Thread> = {}): Thread => ({
   id: "t1",
   title: "Office lease",
-  projectId: null,
   agentId: "a1",
   modelId: "m1",
   pinned: false,

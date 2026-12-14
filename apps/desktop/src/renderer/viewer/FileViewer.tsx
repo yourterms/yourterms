@@ -95,6 +95,7 @@ function FileViewer({ opened }: { opened: Opened }) {
   const { read: readFile, shared, where, opener } = opened;
   const [read, setRead] = useState<FileRead | null>(null);
   const [attempt, setAttempt] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reads the file again on each Try again (`attempt`)
   useEffect(() => {
     let gone = false;
     setRead(null);

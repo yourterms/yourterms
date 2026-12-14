@@ -298,6 +298,7 @@ export function Conversation({
     drafts.recoveryCopy(key),
   );
   // Leaving a chat saves its draft at once.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs as the chat changes (`key`), saving the draft of the one it leaves
   useEffect(() => () => drafts.save(), [key]);
   const onReadFile = useCallback(
     (fileId: string) => readFile(store, fileId),
@@ -404,7 +405,6 @@ export function Conversation({
     try {
       store.startThread(
         {
-          projectId: null,
           agentId: agent.id,
           text,
           ...(files.length > 0 && { attachments: files.map(({ id }) => id) }),
@@ -436,7 +436,6 @@ export function Conversation({
     try {
       store.startThread(
         {
-          projectId: null,
           agentId: agent.id,
           text,
           ...(files.length > 0 && { attachments: files.map(({ id }) => id) }),
@@ -498,6 +497,7 @@ export function Conversation({
         newMessage={newMessage}
         onReadFile={onReadFile}
         turns={turns}
+        streamed={view.streamed}
         live={shownOpen?.live ?? []}
         pending={pending}
         earlier={shownOpen?.earlier != null}
@@ -579,6 +579,7 @@ function threadView(
     shownOpen,
     thread,
     turns: shownOpen?.thread ? shownOpen.turns : null,
+    streamed: shownOpen?.streamed ?? {},
     pending: pendingSend(state, threadId),
     withdrawn:
       latestWithdrawn?.submissionId === leftWithdrawn ? null : latestWithdrawn,
@@ -608,6 +609,7 @@ function newThreadView(
     shownOpen: null,
     thread: null,
     turns: [],
+    streamed: {},
     pending: pendingSend(state, place),
     withdrawn: null,
     syncing: false,

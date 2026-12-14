@@ -38,8 +38,7 @@ export function forwardOf(
   itemId: string,
   member: Author,
 ): Forward {
-  const agent =
-    source.agentId === null ? undefined : store.agent(source.agentId);
+  const agent = store.agent(source.agentId);
   const found = store.item(source.id, itemId);
   const turn = found && store.turn(found.turnId)?.turn;
   const message = found?.item;

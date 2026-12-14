@@ -3,7 +3,6 @@
   "date": "2026-12-06",
   "earlier_turns": [
     {
-      "project_instructions": "",
       "message": "What is the total of invoices 2026-071 (€ 420,00) and 2026-088 (€ 315,50)?",
       "reply": "The total is € 735,50: € 420,00 for invoice 2026-071 plus € 315,50 for invoice 2026-088, the amounts you gave."
     }

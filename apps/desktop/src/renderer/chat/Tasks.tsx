@@ -190,6 +190,7 @@ function CommandOutput({ item, work }: { item: TaskItem; work: TaskWork }) {
   const box = useRef<HTMLPreElement>(null);
   const atEnd = useRef(true);
   // `work` changes identity with every render, so only the inputs below count.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `work` is made anew each render; it reads on these inputs and each Try again (`attempt`)
   useEffect(() => {
     if (!work.ready || !work.shown) return;
     let current = true;
@@ -203,6 +204,7 @@ function CommandOutput({ item, work }: { item: TaskItem; work: TaskWork }) {
     };
   }, [item.id, running, work.ready, work.shown, attempt]);
   const text = read && "text" in read ? read.text : "";
+  // biome-ignore lint/correctness/useExhaustiveDependencies: follows the output to its end each time its text changes
   useLayoutEffect(() => {
     const element = box.current;
     if (element && atEnd.current) element.scrollTop = element.scrollHeight;
@@ -459,7 +461,7 @@ function useTaskPages(work: BackgroundWork, ready: boolean, revision: string) {
           ? read
           : merge(shown, read),
       );
-  // `work` changes identity with every render, so only the inputs below count.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `work` and `apply` are made anew each render for one thread, as the page is keyed by it; it reads as the host is ready, on each change of the live tasks (`revision`) and each Try again (`attempt`)
   useEffect(() => {
     if (!ready) return;
     let current = true;

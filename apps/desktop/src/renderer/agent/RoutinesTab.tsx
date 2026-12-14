@@ -89,7 +89,9 @@ export function RoutinesTab({
           <span className="text-fg-3 [&>svg]:size-5">
             <RoutineIcon />
           </span>
-          <p className="font-medium">{t("routines.empty")}</p>
+          <p className="font-black font-display tracking-[-0.01em]">
+            {t("routines.empty")}
+          </p>
           <p className="text-fg-2 text-ui">
             {t("routines.emptyHint", { name: agent.name })}
           </p>

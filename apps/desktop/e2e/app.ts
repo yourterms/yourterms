@@ -16,7 +16,6 @@ import {
   type Page,
 } from "@playwright/test";
 import { config, configuredModels } from "../../runner/src/config.ts";
-import type { ConfiguredModel } from "../../runner/src/counting.ts";
 import { Client } from "../../runner/src/fixtures/client.ts";
 import {
   localComputers,
@@ -112,22 +111,15 @@ export class Profile {
    * Starts an agent host in the test's own process, as `just up` would on this profile: its
    * computers are plain processes in `computers`, its model is the profile's `model`, and its web
    * search goes nowhere. Resolves the address to launch the app with. After `stopHost` it starts
-   * the same host again, on the same port, as a restart does. `budget` gives every model a
-   * smaller window, as a developer sets one by hand to see chats compact.
+   * the same host again, on the same port, as a restart does.
    */
-  async startHost(
-    budget?: Pick<ConfiguredModel, "contextWindow" | "maxTokens">,
-  ): Promise<string> {
-    const models = configuredModels({
-      [config.baseURLVariable]: this.model.url,
-      [config.endpoints.proxy.apiKeyVariable]: "e2e",
-    });
+  async startHost(): Promise<string> {
     this.host = await startRunner({
       home: join(this.root, "host"),
-      models: {
-        ...models,
-        list: models.list.map((model) => ({ ...model, ...budget })),
-      },
+      models: configuredModels({
+        [config.baseURLVariable]: this.model.url,
+        [config.endpoints.proxy.apiKeyVariable]: "e2e",
+      }),
       promptSlots: config.promptSlots,
       idleTimeoutMs: null,
       host: {
@@ -154,35 +146,6 @@ export class Profile {
   }
 
   /**
-   * The application menu's item `label`: with `click`, chosen as a click on it chooses it.
-   * Resolves whether it is ticked and enabled then.
-   */
-  async menuItem(
-    label: string,
-    click = false,
-  ): Promise<{ checked: boolean; enabled: boolean }> {
-    const state = await this.app?.evaluate(
-      ({ Menu }, [label, click]) => {
-        const find = (
-          items: Electron.MenuItem[],
-        ): Electron.MenuItem | undefined =>
-          items
-            .map((item) =>
-              item.label === label ? item : find(item.submenu?.items ?? []),
-            )
-            .find((item) => item !== undefined);
-        const item = find(Menu.getApplicationMenu()?.items ?? []);
-        if (item === undefined) throw new Error(`no menu item ${label}`);
-        if (click) item.click();
-        return { checked: item.checked, enabled: item.enabled };
-      },
-      [label, click] as const,
-    );
-    if (state === undefined) throw new Error("the app is not running");
-    return state;
-  }
-
-  /**
    * How many times the application menu has popped up, counted from the first call; with
    * `close`, it also closes the one open, as Escape in it would.
    */
@@ -201,6 +164,25 @@ export class Profile {
     }, close);
     if (count === undefined) throw new Error("the app is not running");
     return count;
+  }
+
+  /** Chooses the application menu's item `label`, as a click on it does. */
+  async chooseMenuItem(label: string): Promise<void> {
+    const app = this.app;
+    if (app === null) throw new Error("the app is not running");
+    await app.evaluate(({ Menu }, label) => {
+      const find = (
+        items: Electron.MenuItem[],
+      ): Electron.MenuItem | undefined =>
+        items
+          .map((item) =>
+            item.label === label ? item : find(item.submenu?.items ?? []),
+          )
+          .find((item) => item !== undefined);
+      const item = find(Menu.getApplicationMenu()?.items ?? []);
+      if (item === undefined) throw new Error(`no menu item ${label}`);
+      item.click();
+    }, label);
   }
 
   /**
@@ -330,6 +312,40 @@ export class Profile {
   }
 
   /**
+   * Holds the host's notifications to the window until the function it resolves sends them on in
+   * order, so a flow can have what happened meanwhile reach the window at once, as a catch-up does.
+   */
+  async holdEvents(): Promise<() => Promise<void>> {
+    const app = this.app;
+    if (app === null) throw new Error("the app is not running");
+    await app.evaluate(({ BrowserWindow }) => {
+      const [window] = BrowserWindow.getAllWindows();
+      if (window === undefined) throw new Error("no window");
+      const contents = window.webContents;
+      const send = contents.send.bind(contents);
+      const held: unknown[][] = [];
+      contents.send = (channel: string, ...args: unknown[]) => {
+        const [message] = args as [{ type: string }];
+        if (message.type === "event") held.push([channel, ...args]);
+        else send(channel, ...args);
+      };
+      Object.assign(globalThis, {
+        releaseEvents() {
+          contents.send = send;
+          for (const [channel, ...args] of held)
+            send(channel as string, ...args);
+        },
+      });
+    });
+    return () =>
+      app.evaluate(() =>
+        (
+          globalThis as unknown as { releaseEvents: () => void }
+        ).releaseEvents(),
+      );
+  }
+
+  /**
    * Makes one part of the main process act as one from before this build, as one still running
    * after a live reload or an update loaded a newer preload: it answers no build stamp, or its
    * replies name no page load.
@@ -350,13 +366,6 @@ export class Profile {
         send(channel, ...args);
       };
     }, part);
-  }
-
-  /** Opens a second window, which takes the input focus as another app's window does. */
-  async takeFocus(): Promise<void> {
-    await this.app?.evaluate(({ BrowserWindow }) => {
-      new BrowserWindow({ width: 320, height: 240 });
-    });
   }
 
   /** Saves the next download at `path` instead of asking where, as the system's dialog would. */
@@ -383,22 +392,7 @@ export class Profile {
     });
   }
 
-  /**
-   * Makes `folder` the system's Downloads folder and records each file the app shows in its folder
-   * instead of showing it, as the system would; `opened` lists them too.
-   */
-  async answerShow(folder: string): Promise<void> {
-    await this.app?.evaluate(({ app, shell }, folder) => {
-      app.setPath("downloads", folder);
-      const opened: string[] = [];
-      Object.assign(globalThis, { opened });
-      shell.showItemInFolder = (path) => {
-        opened.push(path);
-      };
-    }, folder);
-  }
-
-  /** The files the app opened since `answerOpen`, or showed since `answerShow`. */
+  /** The files the app opened since `answerOpen`. */
   async opened(): Promise<string[]> {
     return (
       (await this.app?.evaluate(
@@ -486,20 +480,6 @@ function editorIn(root: Locator): Locator {
 }
 
 /**
- * The text of each word the chat's search marks, the current one's or the others': in the chat
- * (`find`) or in the thread pane beside it (`find-pane`).
- */
-export function marked(
-  window: Page,
-  which: "find" | "find-current" | "find-pane" | "find-pane-current",
-): Promise<string[]> {
-  return window.evaluate(
-    (name) => [...(CSS.highlights.get(name) ?? [])].map(String),
-    which,
-  );
-}
-
-/**
  * Waits until the window's link to the agent host is ready, with a host process other than
  * `previous` when given (the link stays Ready through a short loss, so only the process tells a
  * host restart has reached the window); resolves that process's ID. Nothing on screen says so, as
@@ -524,29 +504,6 @@ export async function connected(
       }),
     previous,
   );
-}
-
-/** The host process the window's link is Ready with now, or null while it is not Ready. */
-export function hostProcess(window: Page): Promise<string | null> {
-  return window.evaluate(
-    () =>
-      new Promise<string | null>((resolve) => {
-        const { host } = globalThis as unknown as { host: RunnerBridge };
-        const stop = host.onConnection((connection) => {
-          stop();
-          resolve(
-            connection.state === "ready" ? connection.runner.processId : null,
-          );
-        });
-      }),
-  );
-}
-
-/** The host's first agent, as `agent/list` lists it: the one the host created when it started with none. */
-export async function firstAgent(client: Client) {
-  const [agent] = (await client.request("agent/list", {})).agents;
-  if (agent === undefined) throw new Error("no first agent");
-  return agent;
 }
 
 /**
@@ -580,7 +537,6 @@ export async function threadFrom(
 ): Promise<string> {
   const { threadId } = await client.request("thread/start", {
     submissionId: crypto.randomUUID(),
-    projectId: null,
     agentId: agent.id,
     text,
     parent: { threadId: agent.chatId, itemId },
@@ -588,34 +544,12 @@ export async function threadFrom(
   return threadId;
 }
 
-/** A request the agent host sent the stand-in model (`profile.model.requests`), in the Chat Completions format. */
-export type ModelRequest = {
-  model: string;
-  prompt_cache_key?: string;
-  messages: { role: string; content: unknown }[];
-};
-
-/** The pale amber a jump washes the row it lands on in, at its peak or held whole with reduced motion. */
-export const arrival = "rgba(230, 181, 93, 0.2)";
-
 /** The row of the agent `name` in the list of agents; its first button opens the agent's chat. */
 export function agentRow(window: Page, name: string): Locator {
   return window
     .getByRole("navigation", { name: "Agents" })
     .getByRole("listitem")
     .filter({ hasText: name });
-}
-
-/** Creates the agent `name` from New agent, whose chat then opens with its message box focused. */
-export async function createAgent(window: Page, name: string): Promise<void> {
-  await parts(window)
-    .sidebar.getByRole("button", { name: "New agent" })
-    .click();
-  await window.getByRole("textbox", { name: "Name" }).fill(name);
-  await window.getByRole("button", { name: "Create agent" }).click();
-  await expect(parts(window).title).toHaveText(name);
-  // Its chat's message box takes focus, as Slack opens a new channel.
-  await expect(parts(window).editor).toBeFocused();
 }
 
 /**
@@ -662,9 +596,6 @@ const flashes = [
   "Disconnected",
 ].join("|");
 
-/** The last sentence of the test model's reply (apps/runner/src/fixtures/model-server.ts). */
-const replyEnd = "That is the whole reply.";
-
 /** Adds `files` through Add files, the system's picker. */
 export async function pick(
   window: Page,
@@ -706,47 +637,4 @@ export async function deliver(
     },
     { type, files },
   );
-}
-
-/** Waits until the open chat's last turn has completed with the whole reply. */
-export async function expectReplyComplete(window: Page): Promise<void> {
-  const { transcript, send } = parts(window);
-  await expect(transcript).toContainText(replyEnd);
-  await expect(send).toBeVisible();
-  await expect(
-    window.getByRole("status").filter({ hasText: "Reply complete" }),
-  ).toBeAttached();
-}
-
-/** `target` has focus and shows it (see showsFocus). */
-export async function expectFocusVisible(target: Locator): Promise<void> {
-  await expect(target).toBeFocused();
-  expect(await target.evaluate(showsFocus)).toBe(true);
-}
-
-/** Presses Tab until `target` has focus, checking that each control on the way shows it. */
-export async function tabTo(window: Page, target: Locator): Promise<void> {
-  const focused = window.locator(":focus");
-  for (let step = 0; step < 20; step++) {
-    await window.keyboard.press("Tab");
-    expect(
-      await focused.evaluate(showsFocus),
-      `focus visible after ${step + 1} × Tab: ${await focused.evaluate((e) => e.outerHTML.slice(0, 200))}`,
-    ).toBe(true);
-    if (await target.evaluate((element) => element === document.activeElement))
-      return;
-  }
-  throw new Error(`Tab did not reach ${target}`);
-}
-
-// Runs in the window. A text field shows focus with its caret and a menu item with its highlighted
-// background, as menus do; any other control needs the outline or ring the app draws on
-// :focus-visible.
-function showsFocus(element: Element): boolean {
-  if (!element.matches(":focus-visible")) return false;
-  if (element.matches("input, textarea")) return true;
-  const style = getComputedStyle(element);
-  if (element.matches("[role=menuitem]"))
-    return style.backgroundColor !== "rgba(0, 0, 0, 0)";
-  return style.outlineStyle !== "none" || style.boxShadow !== "none";
 }

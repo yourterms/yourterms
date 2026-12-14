@@ -65,7 +65,6 @@ async function start(model: MockLanguageModelV4, time = manualClock()) {
   const reply = async (itemId: string, text: string) => {
     const started = await client.request("thread/start", {
       submissionId: crypto.randomUUID(),
-      projectId: null,
       agentId: agent.id,
       text,
       parent: { threadId: agent.chatId, itemId },
@@ -339,8 +338,7 @@ test("a deleted parent shows deleted and keeps its thread, whose next request no
   await expect(
     client.request("thread/start", {
       submissionId: crypto.randomUUID(),
-      projectId: null,
-      agentId: (await client.request("agent/list", {})).agents[0]?.id,
+      agentId: String((await client.request("agent/list", {})).agents[0]?.id),
       text: "Another.",
       parent: { threadId: chatId, itemId: unthreaded.id },
     }),
@@ -632,10 +630,11 @@ test("a last message in the same words as the one before it is its own message's
   const blank = db
     .prepare(
       `SELECT count(*) AS n FROM events WHERE thread_id = ? AND type = 'thread/updated'
-         AND seq >= (SELECT seq FROM turns WHERE id = ?) - 1
+         AND seq >= (SELECT seq FROM events WHERE thread_id = ? AND type = 'turn/started'
+           AND event ->> '$.turn.id' = ?) - 1
          AND event ->> '$.thread.lastMessage.text' IS NULL`,
     )
-    .get(chatId, second) as { n: number };
+    .get(chatId, chatId, second) as { n: number };
   db.close();
   expect(blank.n).toBe(0);
 });

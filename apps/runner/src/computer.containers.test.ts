@@ -1048,6 +1048,72 @@ test("SIGTERM stops the host executable while a background task runs, and the ta
   rmSync(home, { recursive: true, force: true });
 });
 
+// An update, a shutdown or Ctrl-C keeps the half-written reply, so the member can go on, and marks
+// the turn as a lost process's, since the member did not stop it. Started with --background and a
+// client attached, which once armed the idle stop again.
+test("SIGTERM stops the background host executable's streaming reply, keeping its text, and the turn reopens as a lost process's", async () => {
+  const home = mkdtempSync(join(tmpdir(), "host-containers-"));
+  const server = await startModelServer();
+  server.msPerWord = 50;
+  const child = spawn(
+    process.execPath,
+    [join(import.meta.dirname, "main.ts"), "--background"],
+    {
+      env: {
+        PATH: process.env.PATH,
+        YOURTERMS_RUNNER_HOME: home,
+        YOURTERMS_STACK: stack,
+        CLIPROXY_API_KEY: "test",
+        YOURTERMS_MODEL_BASE_URL: server.url,
+      },
+      stdio: ["ignore", "pipe", "inherit"],
+    },
+  );
+  let output = "";
+  child.stdout.on("data", (chunk) => {
+    output += chunk;
+  });
+  await until(() => output.includes("host listening"));
+  const before = await Client.connect(runnerSocketPath(home));
+  const [agent] = (await before.request("agent/list", {})).agents;
+  const agentId = agent?.id ?? "";
+  const { threadId, turnId } = await before.request("turn/start", {
+    submissionId: crypto.randomUUID(),
+    threadId: agent?.chatId ?? "",
+    text: "Hello",
+  });
+  await before.request("thread/subscribe", { threadId, afterSeq: null });
+  const first = await before.until(() => before.deltas[0]);
+  child.kill("SIGTERM");
+  expect((await once(child, "exit"))[0]).toBe(0);
+  expect(output).toContain(`runner ${child.pid} stopped: SIGTERM`);
+  await server.close();
+
+  const restarted = await startHost(home);
+  const after = await Client.connect(runnerSocketPath(home));
+  const { snapshot } = await after.request("thread/subscribe", {
+    threadId,
+    afterSeq: null,
+  });
+  expect(snapshot?.turns).toMatchObject([
+    {
+      id: turnId,
+      status: "interrupted",
+      reason: "process_lost",
+      items: [{ type: "userMessage" }, { type: "agentMessage" }],
+    },
+  ]);
+  // What streamed until the turn stopped, which began with the first delta.
+  const reply = snapshot?.turns[0]?.items[1];
+  expect(
+    reply?.type === "agentMessage" && reply.text.startsWith(first.delta),
+  ).toBe(true);
+  await after.close();
+  await restarted.runner.close();
+  await computers.remove(agentId);
+  rmSync(home, { recursive: true, force: true });
+});
+
 test("a local MCP server runs in the agent's real computer with its values, and stops when removed", async () => {
   const home = mkdtempSync(join(tmpdir(), "host-containers-"));
   const { runner, nextCall } = await startHost(home);

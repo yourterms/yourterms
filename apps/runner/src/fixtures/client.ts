@@ -13,7 +13,6 @@ import {
   LineSplitter,
   type MessageRef,
   type Model,
-  type Project,
   type Routine,
   type RoutineRun,
   type RunnerNotificationParams,
@@ -80,7 +79,6 @@ export class Client {
   readonly deltas: ThreadDeltaParams[] = [];
   /** Every `thread/event` and `thread/delta`, in the order they arrived. */
   readonly wire: Streamed[] = [];
-  readonly projects: Project[] = [];
   /** Every `agent/updated`, in order. */
   readonly agents: Agent[] = [];
   /** Every `model/updated`'s models, in order. */
@@ -140,12 +138,7 @@ export class Client {
       this.#pending.get(message.id as number)?.(message);
       return;
     }
-    if (message.method === "project/updated") {
-      const { project } = runnerNotifications["project/updated"].parse(
-        message.params,
-      );
-      this.projects.push(project);
-    } else if (message.method === "agent/updated") {
+    if (message.method === "agent/updated") {
       const { agent } = runnerNotifications["agent/updated"].parse(
         message.params,
       );

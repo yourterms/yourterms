@@ -56,7 +56,7 @@ These cost the founder time without preventing a failure, so a review leaves the
 
 ## Adding an item
 
-When something slips through a review and must not again, add one line to "Must not merge silently" in the pull request that fixes it. If a script can detect it, add a check to `scripts/checks/` instead.
+When something slips through a review and must not again, add one line to "Must not merge silently" in the pull request that fixes it. If a check can catch it, add the check instead: a limit or setting as [principle 10](prompting.md#principles) says, a problem in the repository's structure as a check in `scripts/checks/`.
 
 ## Running a review
 

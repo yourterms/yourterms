@@ -119,8 +119,7 @@
   --color-logo-bracket: light-dark(#171715, #f4f4f1);
   --color-logo-dot: light-dark(#d9482a, #f26b4b);
 
-  /* Atkinson Hyperlegible Next for all UI text, Mono for code, Schibsted Grotesk only for
-     the wordmark and empty states. */
+  /* The fonts; where each is used, and why, is in the desktop README's Look and text. */
   /* Emoji as Slack draws them: Apple's on macOS, where its font is found first, and the bundled
      Noto Color Emoji elsewhere, also where the system has no colour emoji at all. */
   --font-sans:
@@ -150,8 +149,6 @@
   --text-h2--line-height: 1.4;
   --text-h1: 18px;
   --text-h1--line-height: 1.35;
-  --text-wordmark: 16px;
-  --text-wordmark--line-height: 1;
   --text-display: 28px;
   --text-display--line-height: 1.2;
 

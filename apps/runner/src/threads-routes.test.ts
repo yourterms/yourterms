@@ -67,7 +67,6 @@ test.each([
     await client.request("runner/setLanguage", { language: "fr" });
     const started = await client.request("thread/start", {
       submissionId: crypto.randomUUID(),
-      projectId: null,
       agentId: agent.id,
       text: "Make it shorter.",
       parent: { threadId: agent.chatId, itemId: parent.id },

@@ -768,7 +768,6 @@ async function open(w: World) {
     async startThread(itemId: string, text: string) {
       const { threadId } = await client.request("thread/start", {
         submissionId: crypto.randomUUID(),
-        projectId: null,
         agentId,
         text,
         parent: { threadId: agent.chatId, itemId },

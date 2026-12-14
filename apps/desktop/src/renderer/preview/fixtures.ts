@@ -48,7 +48,6 @@ function thread(
   return {
     id,
     title,
-    projectId: null,
     agentId: `a-${id}`,
     lastMessage: { author: "agent", text: title },
     modelId: "m-default",
@@ -74,7 +73,7 @@ function thread(
 /** One agent per sample chat, named after it, as the list shows them. */
 export function agentsOf(chats: Thread[]): Agent[] {
   return chats.map((chat, index) => ({
-    id: chat.agentId ?? chat.id,
+    id: chat.agentId,
     name: chat.title.split(/[:,]/)[0] ?? chat.title,
     color: agentColor.options[index % agentColor.options.length] ?? "amber",
     chatId: chat.id,

@@ -2,7 +2,12 @@
 // Dutch and French later is one more catalogue of the same type, chosen by the user's language.
 // A label keeps its first wording unless the copy review before the first release gave a reason
 // to change one.
-import { errorCodes, type TurnError } from "@yourterms/protocol";
+import {
+  type ClientMethod,
+  errorCodes,
+  type TurnError,
+} from "@yourterms/protocol";
+import type { RunnerReply } from "../preload/bridge.ts";
 
 // Keyboard hints use the platform's own notation.
 const isMac = navigator.userAgent.includes("Mac");
@@ -1076,6 +1081,15 @@ export function t(
   return text.replace(/\{(\w+)\}/g, (match, name: string) =>
     params[name] === undefined ? match : String(params[name]),
   );
+}
+
+/** Why a request that changes something did not: refused, not sent, or unanswered. */
+export function failure(
+  reply: Exclude<RunnerReply<ClientMethod>, { outcome: "result" }>,
+): MessageKey {
+  if (reply.outcome === "error")
+    return requestErrorKey(reply.error.code, "change");
+  return reply.outcome === "notSent" ? "host.notConnected" : "host.noAnswer";
 }
 
 /**

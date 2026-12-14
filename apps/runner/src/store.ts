@@ -5,7 +5,7 @@
 // `append` writes an event and applies it to the views in the same transaction, so a view never
 // disagrees with the log and could be rebuilt from it. The one rewrite of the log is a member's
 // message they delete (`deleteMessage`): the events that carried it are rewritten to hold it
-// deleted, so the log keeps none of its words. Projects, agents, files, MCP servers,
+// deleted, so the log keeps none of its words. Agents, files, MCP servers,
 // submission receipts and withdrawals are plain tables; none is a thread event, and neither is what
 // each chat's requests to the model are built from (prefixes, turn_contexts, turn_connectors, tool_results,
 // compactions, usage, continuations and deliveries), nor are the logs of background tasks in the
@@ -35,7 +35,6 @@ import {
   MAX_UNREAD_ACTIVITY,
   type McpServer,
   type MessageRef,
-  type Project,
   plainText,
   type Reaction,
   type RequestItem,
@@ -48,20 +47,13 @@ import {
   type ThreadEvent,
   type ThreadEventParams,
   type Turn,
+  unhandled,
   whenLive,
 } from "@yourterms/protocol";
 import type { JSONValue, ProviderMetadata, SystemModelMessage } from "ai";
 import type { Compaction } from "./compaction.ts";
 import type { ContinuationRule, Usage } from "./counting.ts";
-import { reconciledNext } from "./schedule.ts";
-import {
-  BASELINE_VERSION,
-  MIGRATIONS,
-  repliersOf,
-  SCHEMA,
-  SCHEMA_VERSION,
-  unreadFromOf,
-} from "./schema.ts";
+import { repliersOf, SCHEMA, SCHEMA_VERSION, unreadFromOf } from "./schema.ts";
 import type { Used } from "./state.ts";
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -118,7 +110,7 @@ export function withReplier(
 export function newThread(
   fields: Pick<
     Thread,
-    "id" | "title" | "projectId" | "agentId" | "modelId" | "archived" | "parent"
+    "id" | "title" | "agentId" | "modelId" | "archived" | "parent"
   >,
   at: number,
 ): Thread {
@@ -176,24 +168,6 @@ type Carrier = { type: string; event: string };
 function carried({ type, event }: Carrier): Item {
   const parsed = JSON.parse(event);
   return type === "turn/started" ? parsed.turn.items[0] : parsed.item;
-}
-
-/**
- * A stored turn's JSON as clients and the runner read it: a Resume turn saved before protocol 41
- * holds `resumed: true`, which went on with a reply the member stopped, so it reads as `stopped`
- * and a chat that holds one still opens.
- */
-function turnOf<T extends Omit<Turn, "items">>(json: string): T {
-  const turn = JSON.parse(json);
-  return turn.resumed === true ? { ...turn, resumed: "stopped" } : turn;
-}
-
-/** A stored event, its turn read as `turnOf` reads it. */
-function eventOf(json: string): ThreadEvent {
-  const event = JSON.parse(json);
-  return "turn" in event && event.turn.resumed === true
-    ? { ...event, turn: { ...event.turn, resumed: "stopped" } }
-    : event;
 }
 
 /** A line that says the agent changed its memory or a skill. */
@@ -374,7 +348,8 @@ export type Claimed = Pick<Delivery, "itemId" | "text" | "words"> & {
 export type ToolResult = {
   /** The text the model is sent as the call's result. */
   content: string;
-  step: number | null;
+  /** The number of the model call in its turn that asked for it. */
+  step: number;
   /**
    * For a tool's own output (not a text the runner wrote, such as a placeholder or a request's
    * answer): the form `content` sends it in, and its length in characters. `whole` is the output
@@ -453,7 +428,7 @@ export type ContinuationData =
 type ToolOutput = {
   itemId: string;
   turnId: string;
-  step: number | null;
+  step: number;
   tool: string;
   /** Where a long output is saved in the agent's computer. */
   file: { path: string } | undefined;
@@ -486,6 +461,28 @@ export type ChatItem = {
  * digits, as the index splits text.
  */
 export type SearchTerm = { words: string[]; prefix: boolean };
+
+/**
+ * Where a page of a chat's threads starts: after the thread with latest activity `at` and ID `id`,
+ * the last of the page before; null for the first page.
+ */
+export type Cursor = { at: number; id: string } | null;
+
+/**
+ * A page of `select`, a query over one index ordered by time, newest first, and then ID that names
+ * them `at` and `id` and ends in its WHERE clause: at most `$limit` rows after the cursor. After a
+ * cursor it reads two ranges, each in the index's order from where it starts: the rows at the
+ * cursor's time after its ID, then those before its time, so the rows before the cursor, also those
+ * tied with it, are never visited.
+ */
+function pageAfter(select: string, after: Cursor): string {
+  const order = "at DESC, id";
+  if (after === null) return `${select} ORDER BY ${order} LIMIT $limit`;
+  return `SELECT * FROM (${select} AND at = $at AND id > $id ORDER BY id LIMIT $limit)
+    UNION ALL
+    SELECT * FROM (${select} AND at < $at ORDER BY ${order} LIMIT $limit)
+    ORDER BY ${order} LIMIT $limit`;
+}
 
 /**
  * What of the current chat its request shows whole, which a search leaves out, so a question is
@@ -552,13 +549,9 @@ type ChatItemRow = {
 /** Turns in the order they started, and the cursor for the ones before them, if any. */
 type TurnPage = { turns: Turn[]; earlier: string | null };
 
-/**
- * A turn with the project instructions that were in force when it was accepted, and the notices
- * appended before it as they were first sent (null until its first request).
- */
+/** A turn with the notices appended before it as they were first sent (null until its first request). */
 export type TurnInContext<T extends Omit<Turn, "items"> = Turn> = {
   turn: T;
-  projectInstructions: string;
   notices: string[] | null;
   /** The notice of a changed connector list sent at its start (bridge.ts); null for none. */
   connectors: string | null;
@@ -762,9 +755,9 @@ export class Store {
   /**
    * Opens the database and takes its lock; `onEvent` hears each event after it is stored,
    * `onDelta` each delta `stream` adds to an open item, and `onActivity` each Activity row an event
-   * made, after the transaction's events. A new database gets the schema. One at an
-   * older version is moved aside to `<path>.bak`, with its WAL files, and a new one takes its
-   * place: its agents and chats are not carried over. One at a newer version is refused.
+   * made, after the transaction's events. A new database gets the schema. One at an older
+   * version is moved aside to `<path>.bak`, with its WAL files, and a new one takes its place: its
+   * agents and chats are not carried over. One at a newer version is refused.
    */
   constructor(
     path: string,
@@ -785,32 +778,20 @@ export class Store {
     let { user_version: version } = this.#db
       .prepare("PRAGMA user_version")
       .get() as { user_version: number };
-    if (version > 0 && version < BASELINE_VERSION) {
+    if (version > 0 && version < SCHEMA_VERSION) {
       this.#db.close();
       for (const suffix of ["", "-wal", "-shm"])
         if (existsSync(path + suffix))
           renameSync(path + suffix, `${path}.bak${suffix}`);
       console.error(
-        `storage version ${version} is older than ${BASELINE_VERSION}: moved to ${path}.bak, its agents and chats not carried over; starting a new database`,
+        `storage version ${version} is older than ${SCHEMA_VERSION}: moved to ${path}.bak, its agents and chats not carried over; starting a new database`,
       );
       this.#db = lock(path);
       version = 0;
     }
-    // For the step that keeps receipts as digests (`DELETION` in schema.ts).
-    this.#db.function("payload_digest", { deterministic: true }, (payload) =>
-      digestOf(String(payload)),
-    );
-    // A reply's text as `lastReply` counts it, for a thread's repliers (`repliersOf`), and as plain
-    // text on one line, for the step that rewrites stored previews (`PLAIN_PREVIEWS`).
+    // A reply's text as `lastReply` counts it, for a thread's repliers (`repliersOf`).
     this.#db.function("has_text", { deterministic: true }, (text) =>
       typeof text === "string" && text.trim() !== "" ? 1 : 0,
-    );
-    this.#db.function("plain_line", { deterministic: true }, (text) =>
-      typeof text === "string" ? oneLine(plainText(text)) || null : null,
-    );
-    // A routine's next time under the daylight-saving rule of storage step 53 (`ROUTINE_TIMES`).
-    this.#db.function("routine_next_at", (schedule, timeZone, nextAt) =>
-      reconciledNext(String(schedule), String(timeZone), Number(nextAt), now()),
     );
     try {
       if (version > SCHEMA_VERSION)
@@ -825,12 +806,6 @@ export class Store {
             .run(randomUUID());
           this.#db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
         });
-      else if (version < SCHEMA_VERSION)
-        this.transaction(() => {
-          for (let step = version + 1; step <= SCHEMA_VERSION; step++)
-            this.#db.exec(MIGRATIONS[step] ?? "");
-          this.#db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
-        });
     } catch (error) {
       // The creation rolled back; the lock goes with the connection.
       this.#db.close();
@@ -838,7 +813,9 @@ export class Store {
     }
     this.#deletions = (
       this.#db
-        .prepare("SELECT coalesce(max(deleted), 0) AS latest FROM items")
+        .prepare(
+          "SELECT coalesce(max(deleted), 0) AS latest FROM items WHERE deleted > 0",
+        )
         .get() as { latest: number }
     ).latest;
   }
@@ -857,9 +834,14 @@ export class Store {
 
   /**
    * Runs `change` in one transaction; its events are sent only after it commits. One that rolls
-   * back leaves the open items as they were before it.
+   * back leaves the open items as they were before it. `change` may not return a promise, which
+   * would commit before its awaits ran: the type refuses one whose return type holds a promise.
    */
-  transaction<T>(change: () => T): T {
+  transaction<T>(
+    change: () => [Extract<T, PromiseLike<unknown>>] extends [never]
+      ? T
+      : never,
+  ): T {
     this.#db.exec("BEGIN IMMEDIATE");
     let result: T;
     try {
@@ -1054,8 +1036,7 @@ export class Store {
 
   /**
    * The item as an event of the turn `turnId` records it: with when it started, its index row's
-   * time or now for an item starting here, and none for an item indexed before the index kept
-   * times (0), whose start is unknown; a change to memory or a skill that starts in a turn already
+   * time or now for an item starting here; a change to memory or a skill that starts in a turn already
    * completed is a background review's (`review`), by the order of events, recorded after the
    * thread's latest turn.
    */
@@ -1063,23 +1044,13 @@ export class Store {
     const row = this.#db
       .prepare("SELECT at FROM items WHERE id = ?")
       .get(item.id) as { at: number } | undefined;
-    const at = row === undefined ? this.#now() : row.at;
-    const copy: Item = { ...item };
-    if (at > 0) copy.at = at;
-    else delete copy.at;
+    const copy: Item = {
+      ...item,
+      at: row === undefined ? this.#now() : row.at,
+    };
     if (isChange(copy) && turnId !== undefined && this.#turnEnded(turnId))
-      copy.review = { after: this.#latestTurn(threadId) ?? turnId };
+      copy.review = { after: this.latestTurnId(threadId) ?? turnId };
     return copy;
-  }
-
-  /** The thread's latest turn, by the order turns started. */
-  #latestTurn(threadId: string): string | undefined {
-    const row = this.#db
-      .prepare(
-        "SELECT id FROM turns WHERE thread_id = ? ORDER BY seq DESC LIMIT 1",
-      )
-      .get(threadId) as { id: string } | undefined;
-    return row?.id;
   }
 
   /** Whether the turn has completed, as its row holds it. */
@@ -1446,15 +1417,14 @@ export class Store {
           this.#db
             .prepare(
               `INSERT INTO titles (rowid, agent, title)
-               SELECT rowid, coalesce(thread ->> '$.agentId', ''), thread ->> '$.title'
+               SELECT rowid, thread ->> '$.agentId', thread ->> '$.title'
                FROM threads WHERE id = ?`,
             )
             .run(threadId);
           this.#db
             .prepare(
               `INSERT INTO thread_titles (rowid, agent, title)
-               SELECT rowid, replace(coalesce(thread ->> '$.agentId', ''), '-', ''),
-                 thread ->> '$.title'
+               SELECT rowid, replace(thread ->> '$.agentId', '-', ''), thread ->> '$.title'
                FROM threads WHERE id = ? AND thread ->> '$.parent' IS NOT NULL`,
             )
             .run(threadId);
@@ -1464,10 +1434,8 @@ export class Store {
       case "turn/started": {
         const { items, ...turn } = event.turn;
         this.#db
-          .prepare(
-            "INSERT INTO turns (id, thread_id, turn, seq) VALUES (?, ?, ?, ?)",
-          )
-          .run(turn.id, threadId, JSON.stringify(turn), seq);
+          .prepare("INSERT INTO turns (id, thread_id, turn) VALUES (?, ?, ?)")
+          .run(turn.id, threadId, JSON.stringify(turn));
         // The index reads a turn's item from `$.turn.items[0]` alone.
         if (items.length > 1)
           throw new Error(`turn ${turn.id} starts with more than one item`);
@@ -1501,6 +1469,8 @@ export class Store {
           .run(threadId, event.turnId, itemId, emoji, agentId, at);
         return;
       }
+      default:
+        unhandled(event);
     }
   }
 
@@ -1629,7 +1599,7 @@ export class Store {
     this.#db
       .prepare(
         `INSERT INTO messages (rowid, agent, text)
-         SELECT items.n, replace(coalesce(threads.thread ->> '$.agentId', ''), '-', ''), ?1
+         SELECT items.n, replace(threads.thread ->> '$.agentId', '-', ''), ?1
          FROM items JOIN threads ON threads.id = items.thread_id
          WHERE items.id = ?2 AND threads.id = ?3 AND items.type NOT IN ('toolCall', 'task')`,
       )
@@ -1637,7 +1607,7 @@ export class Store {
     this.#db
       .prepare(
         `INSERT INTO search (rowid, agent, message, output)
-         SELECT items.n, coalesce(threads.thread ->> '$.agentId', ''),
+         SELECT items.n, threads.thread ->> '$.agentId',
            iif(items.type IN ('toolCall', 'task'), NULL, ?1),
            iif(items.type IN ('toolCall', 'task'), ?1, NULL)
          FROM items JOIN threads ON threads.id = items.thread_id
@@ -1753,7 +1723,7 @@ export class Store {
       at: number;
     }[];
     return {
-      ...turnOf(row),
+      ...JSON.parse(row),
       items: this.#items(turnId),
       ...(reactions.length > 0 && {
         reactions: reactions.map((row) => ({
@@ -1843,7 +1813,7 @@ export class Store {
       .get(id) as { thread_id: string; turn: string } | undefined;
     return row === undefined
       ? undefined
-      : { threadId: row.thread_id, turn: turnOf(row.turn) };
+      : { threadId: row.thread_id, turn: JSON.parse(row.turn) };
   }
 
   turn(id: string): { threadId: string; turn: Turn } | undefined {
@@ -1967,7 +1937,7 @@ export class Store {
   ): TurnInContext<Omit<Turn, "items">>[] {
     const rows = this.#db
       .prepare(
-        `SELECT turns.thread_id, turns.turn, turn_contexts.project_instructions, turn_contexts.notices,
+        `SELECT turns.thread_id, turns.turn, turn_contexts.notices,
            turn_connectors.notice AS connectors
          FROM turns JOIN turn_contexts ON turn_contexts.turn_id = turns.id
            LEFT JOIN turn_connectors ON turn_connectors.turn_id = turns.id
@@ -1981,20 +1951,21 @@ export class Store {
       }) as {
       thread_id: string;
       turn: string;
-      project_instructions: string;
       notices: string | null;
       connectors: string | null;
     }[];
     return rows.map((row) => ({
-      turn: turnOf(row.turn),
-      projectInstructions: row.project_instructions,
+      turn: JSON.parse(row.turn),
       notices: row.notices === null ? null : JSON.parse(row.notices),
       connectors: row.connectors,
       inherited: row.thread_id !== threadId,
     }));
   }
 
-  /** The ID of the thread's latest turn: one indexed read. */
+  /**
+   * The ID of the thread's latest turn, by the order turns started: the last entry of
+   * `turns_by_thread`, whose entries end with the turn's rowid, so one index seek and no sort.
+   */
   latestTurnId(threadId: string): string | undefined {
     const row = this.#db
       .prepare(
@@ -2004,39 +1975,18 @@ export class Store {
     return row?.id;
   }
 
-  /** The thread's first turn: its ID, when it started and the project instructions it was accepted under. */
-  firstTurn(
-    threadId: string,
-  ):
-    | { id: string; startedAt: number; projectInstructions: string }
-    | undefined {
+  /** The thread's first turn: its ID and when it started. */
+  firstTurn(threadId: string): { id: string; startedAt: number } | undefined {
     const row = this.#db
       .prepare(
-        `SELECT turns.id, turns.turn ->> '$.startedAt' AS started_at, turn_contexts.project_instructions
+        `SELECT turns.id, turns.turn ->> '$.startedAt' AS started_at
          FROM turns JOIN turn_contexts ON turn_contexts.turn_id = turns.id
          WHERE turns.thread_id = ? ORDER BY turns.rowid LIMIT 1`,
       )
-      .get(threadId) as
-      | { id: string; started_at: number; project_instructions: string }
-      | undefined;
+      .get(threadId) as { id: string; started_at: number } | undefined;
     return row === undefined
       ? undefined
-      : {
-          id: row.id,
-          startedAt: row.started_at,
-          projectInstructions: row.project_instructions,
-        };
-  }
-
-  /** The project instructions a turn was accepted under. */
-  projectInstructionsOf(turnId: string): string {
-    const row = this.#db
-      .prepare(
-        "SELECT project_instructions FROM turn_contexts WHERE turn_id = ?",
-      )
-      .get(turnId) as { project_instructions: string } | undefined;
-    if (row === undefined) throw new Error(`no turn ${turnId}`);
-    return row.project_instructions;
+      : { id: row.id, startedAt: row.started_at };
   }
 
   /**
@@ -2397,7 +2347,7 @@ export class Store {
     found: (ChatItem & {
       n: number;
       turnId: string;
-      agentId: string | null;
+      agentId: string;
       at: number;
     })[];
     total: number | null;
@@ -2426,7 +2376,7 @@ export class Store {
       .all(query, before ?? Number.MAX_SAFE_INTEGER, limit) as (ChatItemRow & {
       n: number;
       at: number;
-      agent_id: string | null;
+      agent_id: string;
     })[];
     return {
       found: rows.map((row) => ({
@@ -2577,11 +2527,11 @@ export class Store {
     return rows.map((row) => ({
       threadId,
       seq: row.seq,
-      event: eventOf(row.event),
+      event: JSON.parse(row.event),
     }));
   }
 
-  // ---- Submissions and projects ----
+  // ---- Submissions ----
 
   receipt(submissionId: string): Receipt | undefined {
     const row = this.#db
@@ -2617,33 +2567,6 @@ export class Store {
     this.#db
       .prepare("INSERT OR IGNORE INTO withdrawals (id) VALUES (?)")
       .run(submissionId);
-  }
-
-  projects(): Project[] {
-    const rows = this.#db
-      .prepare(
-        "SELECT project FROM projects ORDER BY project ->> '$.createdAt', id",
-      )
-      .all() as { project: string }[];
-    return rows.map((row) => JSON.parse(row.project));
-  }
-
-  project(id: string): Project | undefined {
-    const row = this.#db
-      .prepare("SELECT project FROM projects WHERE id = ?")
-      .get(id);
-    return row === undefined
-      ? undefined
-      : JSON.parse((row as { project: string }).project);
-  }
-
-  saveProject(project: Project): void {
-    this.#db
-      .prepare(
-        `INSERT INTO projects (id, project) VALUES (?, ?)
-         ON CONFLICT (id) DO UPDATE SET project = excluded.project`,
-      )
-      .run(project.id, JSON.stringify(project));
   }
 
   // ---- Agents and their files ----
@@ -2900,13 +2823,11 @@ export class Store {
 
   // ---- What requests to the model start with ----
 
-  /** Records the project instructions in force for a turn; call where the turn is accepted. */
-  saveTurnContext(turnId: string, projectInstructions: string): void {
+  /** Records a turn's context row, which its notices fill later; call where the turn is accepted. */
+  saveTurnContext(turnId: string): void {
     this.#db
-      .prepare(
-        "INSERT INTO turn_contexts (turn_id, project_instructions) VALUES (?, ?)",
-      )
-      .run(turnId, projectInstructions);
+      .prepare("INSERT INTO turn_contexts (turn_id) VALUES (?)")
+      .run(turnId);
   }
 
   /** Stores the notices appended before a turn, at the first request that sends them. */
@@ -3400,7 +3321,7 @@ export class Store {
       }) as {
       item_id: string;
       content: string;
-      step: number | null;
+      step: number;
       form: "whole" | "preview" | "pointer" | null;
       size: number | null;
       call_id: string;
@@ -3431,31 +3352,30 @@ export class Store {
 
   /**
    * Saves the thread's first prefix, built for `model`, from the connector catalogue whose
-   * fingerprint is `connectors` (bridge.ts), if any. Call inside a transaction.
+   * fingerprint is `connectors` (bridge.ts). Call inside a transaction.
    */
   savePrefix(
     threadId: string,
     instructions: SystemModelMessage[],
     model: string,
-    connectors?: string,
+    connectors: string,
   ): void {
     this.#db
       .prepare(
         "INSERT INTO prefixes (thread_id, instructions, model) VALUES (?, ?, ?)",
       )
       .run(threadId, JSON.stringify(instructions), model);
-    if (connectors !== undefined)
-      this.#db
-        .prepare(
-          "INSERT INTO prefix_connectors (thread_id, n, fingerprint) VALUES (?, -1, ?)",
-        )
-        .run(threadId, connectors);
+    this.#db
+      .prepare(
+        "INSERT INTO prefix_connectors (thread_id, n, fingerprint) VALUES (?, -1, ?)",
+      )
+      .run(threadId, connectors);
   }
 
   /**
    * The fingerprint of the connector catalogue the prefix in use was built from (bridge.ts): its
    * newest compaction's, else its newest revision's, else its first's, read in step with them;
-   * undefined for one built before the connector bridge.
+   * undefined while the thread has no prefix.
    */
   prefixConnectors(threadId: string): string | undefined {
     const compaction = this.compaction(threadId);
@@ -3471,11 +3391,11 @@ export class Store {
 
   /**
    * The model the prefix in use was built for: its newest compaction's, else its newest
-   * revision's, else its first; null when not known, as in a row from before it was kept.
+   * revision's, else its first; null while the thread has no prefix.
    */
   prefixModel(threadId: string): string | null {
     const compaction = this.compaction(threadId);
-    if (compaction !== undefined) return compaction.prefixModel ?? null;
+    if (compaction !== undefined) return compaction.prefixModel;
     const row = this.#db
       .prepare(
         `SELECT coalesce((SELECT json_array(model) FROM prefix_revisions WHERE thread_id = ?1
@@ -3497,16 +3417,15 @@ export class Store {
     threadId: string,
     instructions: SystemModelMessage[],
     model: string,
-    connectors?: string,
+    connectors: string,
   ): void {
     const compaction = this.compaction(threadId);
     if (compaction !== undefined) {
-      const { connectors: _, ...rest } = compaction;
       this.saveCompaction(threadId, {
-        ...rest,
+        ...compaction,
         prefix: instructions,
         prefixModel: model,
-        ...(connectors !== undefined && { connectors }),
+        connectors,
       });
       return;
     }
@@ -3520,12 +3439,11 @@ export class Store {
         "INSERT INTO prefix_revisions (thread_id, n, instructions, model) VALUES (?, ?, ?, ?)",
       )
       .run(threadId, n, JSON.stringify(instructions), model);
-    if (connectors !== undefined)
-      this.#db
-        .prepare(
-          "INSERT INTO prefix_connectors (thread_id, n, fingerprint) VALUES (?, ?, ?)",
-        )
-        .run(threadId, n, connectors);
+    this.#db
+      .prepare(
+        "INSERT INTO prefix_connectors (thread_id, n, fingerprint) VALUES (?, ?, ?)",
+      )
+      .run(threadId, n, connectors);
   }
 
   /**
@@ -3559,7 +3477,7 @@ export class Store {
       }) as {
       item_id: string;
       turn_id: string;
-      step: number | null;
+      step: number;
       form: "whole" | "preview" | "pointer";
       size: number;
       cut: number;
@@ -3806,10 +3724,9 @@ export class Store {
   /**
    * After a rewrite of the result of a call of model call `step` in turn `turnId` (a pointer pass
    * or overflow recovery): deletes the `bound` rows of every later model call of the chat. That
-   * call's own parts precede the result, so they stay; a call stored before steps were kept
-   * (`step` null) takes its whole turn's. Call inside a transaction.
+   * call's own parts precede the result, so they stay. Call inside a transaction.
    */
-  rewroteResult(threadId: string, turnId: string, step: number | null): void {
+  rewroteResult(threadId: string, turnId: string, step: number): void {
     // A fork's rewrite of its chat's result leaves every later row of the chat unsent.
     if (this.turnHeader(turnId)?.threadId !== threadId)
       this.#inheritNone(threadId);
@@ -3820,7 +3737,7 @@ export class Store {
              SELECT id FROM turns WHERE thread_id = ?
                AND rowid > (SELECT rowid FROM turns WHERE id = ?)))`,
       )
-      .run(threadId, turnId, step ?? -1, threadId, turnId);
+      .run(threadId, turnId, step, threadId, turnId);
   }
 
   /**
@@ -4345,11 +4262,12 @@ export class Store {
   /**
    * A page of the threads on the chat's messages, most recent activity first, ties by ID, the
    * first `limit` after `after` (the last of the page before), from one range of
-   * `threads_on_messages`, so a later page reads no more than the first.
+   * `threads_on_messages` read in order (`pageAfter`), so a later page reads no more than the
+   * first.
    */
   threadsOnChat(
     chatId: string,
-    after: { at: number; id: string } | null,
+    after: Cursor,
     limit: number,
     failed = false,
   ): Thread[] {
@@ -4361,16 +4279,11 @@ export class Store {
       : `SELECT thread, thread ->> '$.lastActivityAt' AS at, id
       FROM threads INDEXED BY threads_on_messages
       WHERE thread ->> '$.parent' IS NOT NULL AND thread ->> '$.parent.threadId' = $chat`;
-    const rows = this.#db
-      .prepare(
-        `${onChat}${after === null ? "" : " AND (at < $at OR at = $at AND id > $id)"}
-         ORDER BY at DESC, id LIMIT $limit`,
-      )
-      .all({
-        chat: chatId,
-        limit,
-        ...(after !== null && { at: after.at, id: after.id }),
-      }) as { thread: string }[];
+    const rows = this.#db.prepare(pageAfter(onChat, after)).all({
+      chat: chatId,
+      limit,
+      ...(after !== null && { at: after.at, id: after.id }),
+    }) as { thread: string }[];
     return rows.map((row) => JSON.parse(row.thread));
   }
 
@@ -4915,10 +4828,9 @@ export class Store {
          WHERE type = 'userMessage' AND turn_id IN (${after})`,
       )
       .get(threadId, afterTurnId ?? null) as { messages: number };
-    // A call stored before steps were has none and counts as a step of its own.
     const { steps } = this.#db
       .prepare(
-        `SELECT count(DISTINCT turn_id || ' ' || coalesce(step, item_id)) AS steps FROM tool_results
+        `SELECT count(DISTINCT turn_id || ' ' || step) AS steps FROM tool_results
          WHERE thread_id = ? AND call IS NULL AND turn_id IN (${after})`,
       )
       .get(threadId, threadId, afterTurnId ?? null) as { steps: number };
@@ -4936,8 +4848,7 @@ export class Store {
 
 /**
  * The fields of a routine the member or the agent set, the only ones stored: a flag worked out when
- * it is read (`capped`, `waiting`) is dropped; storage step 53 dropped those an earlier runner
- * stored.
+ * it is read (`capped`, `waiting`) is dropped.
  */
 function storedOf(routine: StoredRoutine): StoredRoutine {
   const {

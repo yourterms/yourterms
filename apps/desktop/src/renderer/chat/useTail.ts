@@ -1,4 +1,11 @@
-import { type RefObject, useLayoutEffect, useRef, useState } from "react";
+import {
+  type Dispatch,
+  type RefObject,
+  type SetStateAction,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { flushSync } from "react-dom";
 import type { VirtualizerHandle } from "virtua";
 import { clearHover } from "../Message.tsx";
@@ -105,7 +112,7 @@ export function useTail({
   // What virtua's scrolls are judged by: when the view last scrolled and which way, when the last
   // 150 ms without a scroll ended, when earlier rows were last put before the others, and the
   // newest row's height when last seen.
-  const moves = useRef({
+  const moves = useRef<Moves>({
     at: Number.NEGATIVE_INFINITY,
     down: false,
     quiet: Number.NEGATIVE_INFINITY,
@@ -145,6 +152,340 @@ export function useTail({
   // A send made elsewhere landed here (`landAtEnd`): its turn, coming next, goes to the end as a
   // send's does, wherever the view is by then, as rows measured after the landing may have moved it.
   const landed = useRef(false);
+
+  const tail: Tail = {
+    attached,
+    gliding,
+    holdWheel,
+    moves,
+    settle,
+    wrote,
+    keyed,
+    landed,
+    shown,
+    rows,
+    rowIndex,
+    foot,
+    content,
+    list,
+    startMargin,
+    setJumpVisible,
+    setKept,
+    setAligned,
+  };
+  const view = viewMoves(tail);
+  const {
+    rowOf,
+    newest,
+    measure,
+    newestGrowth,
+    counted,
+    write,
+    settleAt,
+    release,
+    detach,
+    follow,
+    glides,
+    goToEnd,
+  } = view;
+
+  // Opening a chat restores where the reader was in it, or shows its newest content, once its
+  // turns are there: a position restored on the loading placeholder would be clamped to the top.
+  const opened = useRef<string | null | undefined>(undefined);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: restores the place as the conversation or its loading changes; what it calls is made each render and reads refs
+  useLayoutEffect(() => {
+    placed.current = shown.current.fresh;
+    // A new conversation that has just got its ID, as a thread does with its first message, is
+    // made anew in the same place: at its end, as its send put it, before it shows.
+    const was = opened.current;
+    opened.current = chatId;
+    const named = was === null && chatId !== null;
+    setAligned((aligned) => (named && aligned === null ? chatId : undefined));
+    // The place being written was the conversation shown before, whose rows' keys may recur here.
+    settle.current = null;
+    const element = scroller.current;
+    if (!element || !loaded) return;
+    const place = places.get(chatId);
+    // A send made elsewhere to this conversation lands at its end, over the reader's last place.
+    const landing = chatId !== null && landings.delete(chatId);
+    if (landing) land();
+    if (named || landing) goToEnd(element, true);
+    // A reader who left it detached comes back to their place; one attached, to the end.
+    else if (place && !place.attached && rowIndex.current.has(place.key))
+      settleAt(element, place.key, -place.offset);
+    // A reader whose row is no longer loaded sees the newest; with a reply running, as a send.
+    else goToEnd(element, shown.current.working);
+    measure(element);
+  }, [chatId, loaded, scroller, list]);
+  shown.current = { chatId, fresh, working };
+
+  // A turn or message that comes without a send, while the view is attached, is shown as a send
+  // is.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: places only as a new row comes (`fresh`); `place` is made each render
+  useLayoutEffect(() => {
+    if (fresh === null || fresh === placed.current) return;
+    placed.current = fresh;
+    const land = landed.current;
+    landed.current = false;
+    if (attached.current || land) place();
+  }, [fresh]);
+
+  // What the placeholder took, as the turn ends as far as it shows, so the content's end stays where
+  // it was on screen; what is below the view goes.
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    const end = foot.current;
+    if (!working && element && end) {
+      const shows = element.scrollTop + element.clientHeight - end.offsetTop;
+      setKept((was) => ({
+        chatId,
+        height:
+          was.chatId === chatId ? Math.max(0, Math.min(was.height, shows)) : 0,
+      }));
+    }
+  }, [working, chatId, scroller]);
+
+  // The scroll to the end, once the rows it needs have rendered. It glides within three views of
+  // the end, and goes at once from further; either way the view is then attached there.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scrolls once per request (`toEnd`); what it calls is made each render and reads refs
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    if (toEnd.asked === 0 || !element) return;
+    clearHover();
+    if (toEnd.focus) element.focus();
+    const row = newest(element);
+    const target = row
+      ? row.bottom + (foot.current?.offsetHeight ?? 0) - element.clientHeight
+      : element.scrollHeight;
+    const smooth =
+      toEnd.smooth &&
+      target - element.scrollTop <= 3 * element.clientHeight &&
+      !reducedMotion.matches;
+    goToEnd(element, toEnd.place, smooth);
+  }, [toEnd, scroller]);
+
+  // Sizes are measured rather than inferred from the data, so this also covers text painted a frame
+  // later and rows measured as they mount. An attached view follows the end as the content or the
+  // view changes size, as a reply is revealed or the window or a pane is resized; a detached one
+  // moves nothing, and content that grows below it stays below.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: listens once per scroller; what it keeps reads refs, so the first render's serves (`viewMoves`)
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    const inner = content.current;
+    if (!element || !inner) return;
+    measure(element);
+    const observer = new ResizeObserver(() => {
+      if (attached.current) follow(element, glides());
+      // A place being settled is written again as measuring moves its row.
+      else write(element);
+      // Growth virtua does not count is taken as seen at once.
+      if (!counted(element)) newestGrowth(element);
+      measure(element);
+    });
+    observer.observe(inner);
+    observer.observe(element);
+    const unlisten = listen(element, inner, tail, view);
+    return () => {
+      observer.disconnect();
+      unlisten();
+    };
+  }, [scroller, content]);
+
+  // In a chat shorter than the view the content keeps the view's height as its rows change, so
+  // the rows and the room are watched too: what the view shows is measured again, and a place
+  // settling is written again. The rows' box is the list's own element, which each conversation
+  // has anew, also one that gets its ID, so it is watched again then.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: watches the rows' box anew for each conversation (`chatId`); what it calls reads refs, so the first render's serves (`viewMoves`)
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    const end = foot.current;
+    if (!element || !content.current || !end) return;
+    const rowsObserver = new ResizeObserver(() => {
+      if (attached.current) follow(element, glides());
+      else write(element);
+      measure(element);
+    });
+    const rowsBox = end.previousElementSibling;
+    rowsObserver.observe(end);
+    if (rowsBox) rowsObserver.observe(rowsBox);
+    return () => rowsObserver.disconnect();
+  }, [scroller, content, chatId]);
+
+  function onScroll() {
+    const element = scroller.current;
+    // The placeholder's scrolling says nothing about the reader.
+    if (!element || !loaded) return;
+    // A scroll this hook did not make, as a screen reader's, lets go of the place it held; one the
+    // browser made as the content's end came above where the hook left the view does not.
+    const place = settle.current;
+    const end = element.scrollHeight - element.clientHeight;
+    if (
+      place &&
+      Math.abs(element.scrollTop - wrote.current) > 1 &&
+      !(element.scrollTop < wrote.current && element.scrollTop >= end - 1)
+    )
+      release();
+    attachOrDetach(element, end);
+    const was = moves.current;
+    const now = performance.now();
+    if (element.scrollTop !== was.top) was.down = element.scrollTop > was.top;
+    if (now - was.at >= 150) was.quiet = was.at + 150;
+    was.top = element.scrollTop;
+    was.at = now;
+    newestGrowth(element);
+    // Jump to newest message comes and goes in the frame the view scrolls.
+    flushSync(() => measure(element));
+    const top = topRow(element);
+    if (top) places.set(chatId, { ...top, attached: attached.current });
+  }
+
+  // A scroll up this hook did not make detaches the view, by whatever means the member made it; a
+  // scroll down to within two lines of the end (`end`, the most the view scrolls) attaches it
+  // again, as the end moves on while a reply streams (LibreChat's and use-stick-to-bottom's looser
+  // attach). A scroll up that leaves the view at the end is the browser's, bringing it up to a
+  // nearer end as the view grows, and changes neither. Nor do the hook's own scrolls, as a glide's
+  // last step landing after a turn of the wheel up, told apart by where they left the view.
+  function attachOrDetach(element: HTMLElement, end: number) {
+    const top = element.scrollTop;
+    const mine = Math.abs(top - wrote.current) < 0.5;
+    const down = top > moves.current.top;
+    if (!mine && down && top >= end - ATTACHES) attached.current = true;
+    else if (top < wrote.current - 1 && top < end - 1) detach();
+  }
+
+  // The row at the view's top, and how far the view's top is into it: by the row's element, or by
+  // the list's estimate, as `write` places it, when the scroll went past the rows rendered so far.
+  function topRow(
+    element: HTMLElement,
+  ): { key: string; offset: number } | null {
+    const handle = list.current;
+    const index = handle?.findItemIndex(element.scrollTop);
+    const key = index === undefined ? undefined : rows.current[index];
+    if (!handle || index === undefined || key === undefined) return null;
+    const top =
+      rowOf(element, index)?.top ?? startMargin + handle.getItemOffset(index);
+    return { key, offset: element.scrollTop - top };
+  }
+
+  /**
+   * Brings `at`, a search match's words or its element, to the middle of the view, by its row,
+   * which is kept mounted while it shows.
+   */
+  function show(at: Range | Element) {
+    const element = scroller.current;
+    const node = at instanceof Range ? at.startContainer : at;
+    const row = (
+      node instanceof Element ? node : node.parentElement
+    )?.closest<HTMLElement>("[data-index]");
+    const key = row ? rows.current[Number(row.dataset.index)] : undefined;
+    if (!element || !row || key === undefined) return;
+    clearHover();
+    const box = at.getBoundingClientRect();
+    settleAt(
+      element,
+      key,
+      (element.clientHeight - box.height) / 2 -
+        (box.top - row.getBoundingClientRect().top),
+    );
+  }
+
+  /**
+   * A send made elsewhere (`landAtEnd`): goes to the end as a send does, and again as its turn
+   * comes, once its rows are measured.
+   */
+  function land() {
+    landed.current = true;
+    place();
+  }
+
+  /** A send: goes to the end once the rows rendered with it are there, the placeholder too. */
+  function place() {
+    setToEnd(({ asked }) => ({
+      asked: asked + 1,
+      smooth: false,
+      place: true,
+      focus: false,
+    }));
+  }
+
+  /**
+   * Jump to newest message: goes to the end once; `smooth` while the latest turns already show, and
+   * from the keyboard (`focus`) with focus on the transcript, so Page Down goes on from there. The
+   * view is attached there and follows what streams on.
+   */
+  function jumpToLatest(smooth: boolean, focus: boolean) {
+    setToEnd(({ asked }) => ({
+      asked: asked + 1,
+      smooth,
+      place: false,
+      focus,
+    }));
+  }
+
+  return {
+    foot,
+    room: !working && kept.chatId === chatId ? kept.height : 0,
+    /** The rows held at the top of a short chat, not at its foot. */
+    aligned: aligned === chatId,
+    jumpVisible,
+    onScroll,
+    show,
+    place,
+    land,
+    jumpToLatest,
+  };
+}
+
+/** What `useTail` holds across renders, and the transcript's elements and setters it moves by. */
+type Tail = {
+  attached: RefObject<boolean>;
+  gliding: RefObject<boolean>;
+  holdWheel: RefObject<() => void>;
+  moves: RefObject<Moves>;
+  settle: RefObject<Place | null>;
+  wrote: RefObject<number>;
+  keyed: RefObject<number>;
+  landed: RefObject<boolean>;
+  shown: RefObject<{
+    chatId: string | null;
+    fresh: string | null;
+    working: boolean;
+  }>;
+  rows: RefObject<readonly string[]>;
+  rowIndex: RefObject<ReadonlyMap<string, number>>;
+  foot: RefObject<HTMLDivElement | null>;
+  content: RefObject<HTMLElement | null>;
+  list: RefObject<VirtualizerHandle | null>;
+  startMargin: number;
+  setJumpVisible: (visible: boolean) => void;
+  setKept: Dispatch<SetStateAction<{ chatId: string | null; height: number }>>;
+  setAligned: (aligned: string | null) => void;
+};
+
+/**
+ * How `useTail` reads the view and moves it, made on each render as the hook's own functions were,
+ * so a listener added once keeps those of the render that added it.
+ */
+function viewMoves(tail: Tail) {
+  const {
+    attached,
+    gliding,
+    holdWheel,
+    moves,
+    settle,
+    wrote,
+    landed,
+    shown,
+    rows,
+    rowIndex,
+    foot,
+    content,
+    list,
+    startMargin,
+    setJumpVisible,
+    setKept,
+    setAligned,
+  } = tail;
 
   // A row's element and where it starts and ends in the scroller's content.
   function rowOf(element: HTMLElement, index: number) {
@@ -317,354 +658,156 @@ export function useTail({
     follow(element, smooth);
   }
 
-  // Opening a chat restores where the reader was in it, or shows its newest content, once its
-  // turns are there: a position restored on the loading placeholder would be clamped to the top.
-  const opened = useRef<string | null | undefined>(undefined);
-  useLayoutEffect(() => {
-    placed.current = shown.current.fresh;
-    // A new conversation that has just got its ID, as a thread does with its first message, is
-    // made anew in the same place: at its end, as its send put it, before it shows.
-    const was = opened.current;
-    opened.current = chatId;
-    const named = was === null && chatId !== null;
-    setAligned((aligned) => (named && aligned === null ? chatId : undefined));
-    // The place being written was the conversation shown before, whose rows' keys may recur here.
-    settle.current = null;
-    const element = scroller.current;
-    if (!element || !loaded) return;
-    const place = places.get(chatId);
-    // A send made elsewhere to this conversation lands at its end, over the reader's last place.
-    const landing = chatId !== null && landings.delete(chatId);
-    if (landing) land();
-    if (named || landing) goToEnd(element, true);
-    // A reader who left it detached comes back to their place; one attached, to the end.
-    else if (place && !place.attached && rowIndex.current.has(place.key))
-      settleAt(element, place.key, -place.offset);
-    // A reader whose row is no longer loaded sees the newest; with a reply running, as a send.
-    else goToEnd(element, shown.current.working);
-    measure(element);
-  }, [chatId, loaded, scroller, list]);
-  shown.current = { chatId, fresh, working };
-
-  // A turn or message that comes without a send, while the view is attached, is shown as a send
-  // is.
-  useLayoutEffect(() => {
-    if (fresh === null || fresh === placed.current) return;
-    placed.current = fresh;
-    const land = landed.current;
-    landed.current = false;
-    if (attached.current || land) place();
-  }, [fresh]);
-
-  // What the placeholder took, as the turn ends as far as it shows, so the content's end stays where
-  // it was on screen; what is below the view goes.
-  useLayoutEffect(() => {
-    const element = scroller.current;
-    const end = foot.current;
-    if (!working && element && end) {
-      const shows = element.scrollTop + element.clientHeight - end.offsetTop;
-      setKept((was) => ({
-        chatId,
-        height:
-          was.chatId === chatId ? Math.max(0, Math.min(was.height, shows)) : 0,
-      }));
-    }
-  }, [working, chatId, scroller]);
-
-  // The scroll to the end, once the rows it needs have rendered. It glides within three views of
-  // the end, and goes at once from further; either way the view is then attached there.
-  useLayoutEffect(() => {
-    const element = scroller.current;
-    if (toEnd.asked === 0 || !element) return;
-    clearHover();
-    if (toEnd.focus) element.focus();
-    const row = newest(element);
-    const target = row
-      ? row.bottom + (foot.current?.offsetHeight ?? 0) - element.clientHeight
-      : element.scrollHeight;
-    const smooth =
-      toEnd.smooth &&
-      target - element.scrollTop <= 3 * element.clientHeight &&
-      !reducedMotion.matches;
-    goToEnd(element, toEnd.place, smooth);
-  }, [toEnd, scroller]);
-
-  // Sizes are measured rather than inferred from the data, so this also covers text painted a frame
-  // later and rows measured as they mount. An attached view follows the end as the content or the
-  // view changes size, as a reply is revealed or the window or a pane is resized; a detached one
-  // moves nothing, and content that grows below it stays below.
-  useLayoutEffect(() => {
-    const element = scroller.current;
-    const inner = content.current;
-    if (!element || !inner) return;
-    measure(element);
-    const observer = new ResizeObserver(() => {
-      if (attached.current) follow(element, glides());
-      // A place being settled is written again as measuring moves its row.
-      else write(element);
-      // Growth virtua does not count is taken as seen at once.
-      if (!counted(element)) newestGrowth(element);
-      measure(element);
-    });
-    observer.observe(inner);
-    observer.observe(element);
-    // In a chat shorter than the view the content keeps the view's height as its rows change, so
-    // the rows and the room are watched too: what the view shows is measured again, and a place
-    // settling is written again.
-    const rowsObserver = new ResizeObserver(() => {
-      if (attached.current) follow(element, glides());
-      else write(element);
-      measure(element);
-    });
-    const end = foot.current;
-    const rowsBox = end?.previousElementSibling;
-    if (end) rowsObserver.observe(end);
-    if (rowsBox) rowsObserver.observe(rowsBox);
-
-    // The member moving the view ends a place being settled, as focus moving into the transcript
-    // does, which the browser scrolls to (as Find gives it back to a message as it closes).
-    // End attaches the view as it goes to the end, outside a field where it moves the caret: how
-    // far that scroll goes, through rows virtua measures and places on the way, says nothing here.
-    const key = (event: KeyboardEvent) => {
-      keyed.current = performance.now();
-      release();
-      const target = event.target as HTMLElement;
-      if (
-        event.key === "End" &&
-        !target.isContentEditable &&
-        !target.matches("input, textarea")
-      ) {
-        attached.current = true;
-        // At the end already, End scrolls nothing that would reconsider the wheel.
-        holdWheel.current();
-      }
-    };
-    const events = ["touchstart", "pointerdown", "focusin"] as const;
-    for (const type of events)
-      element.addEventListener(type, release, { passive: true });
-    element.addEventListener("keydown", key);
-    // A turn of the wheel up detaches at once, before its scroll. The listener is passive, so the
-    // browser scrolls without waiting for this hook.
-    const wheel = (event: WheelEvent) =>
-      event.deltaY < 0 ? detach() : release();
-    element.addEventListener("wheel", wheel, { passive: true });
-    // While the view is attached and the agent writes its reply's words (its placeholder does not
-    // show), a turn of the wheel up only stops the view: that turn and the rest of its gesture,
-    // turns made less than 200 ms apart by their input's own times (a flick is several clicks of
-    // about 120 px), are not scrolled, so the text being read stays where it is; the next turn
-    // scrolls as usual. Scrolled, a flick carried the text being read out of view. While the
-    // placeholder says the agent is working, or no reply runs, the wheel scrolls as usual. Only
-    // for a stop does the wheel wait for this hook: the listener that cancels it, ahead of the
-    // passive one, is there only while a stop can come or its gesture goes on.
-    const writing = () =>
-      shown.current.working &&
-      inner.querySelector("[data-reply-placeholder]") === null;
-    let stopped = Number.NEGATIVE_INFINITY;
-    // Set while a stopped gesture goes on: 200 ms after its last turn the gesture has ended and
-    // the listener is reconsidered, since nothing else may change by then.
-    let gesture: ReturnType<typeof setTimeout> | undefined;
-    const stop = (event: WheelEvent) => {
-      if (event.deltaY >= 0) return;
-      const following = attached.current && writing();
-      if (!following && event.timeStamp - stopped >= 200) return;
-      event.preventDefault();
-      stopped = event.timeStamp;
-      clearTimeout(gesture);
-      gesture = setTimeout(() => {
-        gesture = undefined;
-        holdWheel.current();
-      }, 200);
-      if (!following) return;
-      // A pixel up, so a stopped view is never at the end, and the member's next scroll down or
-      // End is one this hook tells from its own; virtua takes it as scrolled up too: after a glide
-      // down it counts the reply's growth in its scrolls until it sees the scroll end, which a
-      // held turn never shows.
-      scrollTo(element, element.scrollTop - 1);
-      detach();
-    };
-    holdWheel.current = () => {
-      if ((attached.current && writing()) || gesture !== undefined)
-        element.addEventListener("wheel", stop, {
-          capture: true,
-          passive: false,
-        });
-      else element.removeEventListener("wheel", stop, { capture: true });
-    };
-    // Following waits while a mouse button is held in the transcript (`data-selecting`), and goes
-    // on as it is let go, also when nothing grows after.
-    const selection = new MutationObserver(() => {
-      if (attached.current) follow(element, glides());
-    });
-    selection.observe(element, { attributeFilter: ["data-selecting"] });
-    // What shows can change without a size changing, as the reply's first words taking its
-    // placeholder's line: the wheel is reconsidered as elements come and go, and nothing moves.
-    const shows = new MutationObserver(() => holdWheel.current());
-    shows.observe(inner, { childList: true, subtree: true });
-
-    // virtua's own scrolls, less the newest row's growth where virtua counted it (`counted`). A
-    // scroll to a row the keyboard asked for goes as asked.
-    const held = (top: number) => {
-      const growth = newestGrowth(element);
-      if (performance.now() - keyed.current < 1000 || !counted(element))
-        return top;
-      return top - growth;
-    };
-    const holding = (
-      method: "scrollBy" | "scrollTo",
-    ): typeof element.scrollTo =>
-      function (this: HTMLElement, ...args: unknown[]) {
-        const options = args[0] as ScrollToOptions | undefined;
-        if (typeof options !== "object" || options.top === undefined)
-          return Reflect.apply(Element.prototype[method], this, args);
-        const asked =
-          method === "scrollBy" ? element.scrollTop + options.top : options.top;
-        const top = held(asked);
-        if (Math.abs(top - asked) < 0.5)
-          Reflect.apply(Element.prototype[method], this, args);
-        else element.scrollTop = top;
-        wrote.current = element.scrollTop;
-      } as typeof element.scrollTo;
-    element.scrollBy = holding("scrollBy");
-    element.scrollTo = holding("scrollTo");
-    return () => {
-      observer.disconnect();
-      rowsObserver.disconnect();
-      for (const type of events) element.removeEventListener(type, release);
-      element.removeEventListener("keydown", key);
-      element.removeEventListener("wheel", wheel);
-      element.removeEventListener("wheel", stop, { capture: true });
-      selection.disconnect();
-      shows.disconnect();
-      clearTimeout(gesture);
-      holdWheel.current = () => {};
-      // The element's own methods again.
-      Reflect.deleteProperty(element, "scrollBy");
-      Reflect.deleteProperty(element, "scrollTo");
-    };
-  }, [scroller, content]);
-
-  function onScroll() {
-    const element = scroller.current;
-    // The placeholder's scrolling says nothing about the reader.
-    if (!element || !loaded) return;
-    // A scroll this hook did not make, as a screen reader's, lets go of the place it held; one the
-    // browser made as the content's end came above where the hook left the view does not.
-    const place = settle.current;
-    const end = element.scrollHeight - element.clientHeight;
-    if (
-      place &&
-      Math.abs(element.scrollTop - wrote.current) > 1 &&
-      !(element.scrollTop < wrote.current && element.scrollTop >= end - 1)
-    )
-      release();
-    attachOrDetach(element, end);
-    const was = moves.current;
-    const now = performance.now();
-    if (element.scrollTop !== was.top) was.down = element.scrollTop > was.top;
-    if (now - was.at >= 150) was.quiet = was.at + 150;
-    was.top = element.scrollTop;
-    was.at = now;
-    newestGrowth(element);
-    // Jump to newest message comes and goes in the frame the view scrolls.
-    flushSync(() => measure(element));
-    const top = topRow(element);
-    if (top) places.set(chatId, { ...top, attached: attached.current });
-  }
-
-  // A scroll up this hook did not make detaches the view, by whatever means the member made it; a
-  // scroll down to within two lines of the end (`end`, the most the view scrolls) attaches it
-  // again, as the end moves on while a reply streams (LibreChat's and use-stick-to-bottom's looser
-  // attach). A scroll up that leaves the view at the end is the browser's, bringing it up to a
-  // nearer end as the view grows, and changes neither. Nor do the hook's own scrolls, as a glide's
-  // last step landing after a turn of the wheel up, told apart by where they left the view.
-  function attachOrDetach(element: HTMLElement, end: number) {
-    const top = element.scrollTop;
-    const mine = Math.abs(top - wrote.current) < 0.5;
-    const down = top > moves.current.top;
-    if (!mine && down && top >= end - ATTACHES) attached.current = true;
-    else if (top < wrote.current - 1 && top < end - 1) detach();
-  }
-
-  // The row at the view's top, and how far the view's top is into it: by the row's element, or by
-  // the list's estimate, as `write` places it, when the scroll went past the rows rendered so far.
-  function topRow(
-    element: HTMLElement,
-  ): { key: string; offset: number } | null {
-    const handle = list.current;
-    const index = handle?.findItemIndex(element.scrollTop);
-    const key = index === undefined ? undefined : rows.current[index];
-    if (!handle || index === undefined || key === undefined) return null;
-    const top =
-      rowOf(element, index)?.top ?? startMargin + handle.getItemOffset(index);
-    return { key, offset: element.scrollTop - top };
-  }
-
-  /**
-   * Brings `at`, a search match's words or its element, to the middle of the view, by its row,
-   * which is kept mounted while it shows.
-   */
-  function show(at: Range | Element) {
-    const element = scroller.current;
-    const node = at instanceof Range ? at.startContainer : at;
-    const row = (
-      node instanceof Element ? node : node.parentElement
-    )?.closest<HTMLElement>("[data-index]");
-    const key = row ? rows.current[Number(row.dataset.index)] : undefined;
-    if (!element || !row || key === undefined) return;
-    clearHover();
-    const box = at.getBoundingClientRect();
-    settleAt(
-      element,
-      key,
-      (element.clientHeight - box.height) / 2 -
-        (box.top - row.getBoundingClientRect().top),
-    );
-  }
-
-  /**
-   * A send made elsewhere (`landAtEnd`): goes to the end as a send does, and again as its turn
-   * comes, once its rows are measured.
-   */
-  function land() {
-    landed.current = true;
-    place();
-  }
-
-  /** A send: goes to the end once the rows rendered with it are there, the placeholder too. */
-  function place() {
-    setToEnd(({ asked }) => ({
-      asked: asked + 1,
-      smooth: false,
-      place: true,
-      focus: false,
-    }));
-  }
-
-  /**
-   * Jump to newest message: goes to the end once; `smooth` while the latest turns already show, and
-   * from the keyboard (`focus`) with focus on the transcript, so Page Down goes on from there. The
-   * view is attached there and follows what streams on.
-   */
-  function jumpToLatest(smooth: boolean, focus: boolean) {
-    setToEnd(({ asked }) => ({
-      asked: asked + 1,
-      smooth,
-      place: false,
-      focus,
-    }));
-  }
-
   return {
-    foot,
-    room: !working && kept.chatId === chatId ? kept.height : 0,
-    /** The rows held at the top of a short chat, not at its foot. */
-    aligned: aligned === chatId,
-    jumpVisible,
-    onScroll,
-    show,
-    place,
-    land,
-    jumpToLatest,
+    rowOf,
+    newest,
+    measure,
+    newestGrowth,
+    counted,
+    scrollTo,
+    write,
+    settleAt,
+    release,
+    detach,
+    follow,
+    glides,
+    goToEnd,
+  };
+}
+
+/**
+ * The member's keys, wheel, pointer and touch on the transcript (`element`, whose content is
+ * `inner`), and virtua's scrolls held back by the newest row's growth; resolves what removes them.
+ */
+function listen(
+  element: HTMLElement,
+  inner: HTMLElement,
+  { keyed, attached, holdWheel, shown, wrote }: Tail,
+  {
+    release,
+    detach,
+    scrollTo,
+    follow,
+    glides,
+    newestGrowth,
+    counted,
+  }: ReturnType<typeof viewMoves>,
+) {
+  // The member moving the view ends a place being settled, as focus moving into the transcript
+  // does, which the browser scrolls to (as Find gives it back to a message as it closes).
+  // End attaches the view as it goes to the end, outside a field where it moves the caret: how
+  // far that scroll goes, through rows virtua measures and places on the way, says nothing here.
+  const key = (event: KeyboardEvent) => {
+    keyed.current = performance.now();
+    release();
+    const target = event.target as HTMLElement;
+    if (
+      event.key === "End" &&
+      !target.isContentEditable &&
+      !target.matches("input, textarea")
+    ) {
+      attached.current = true;
+      // At the end already, End scrolls nothing that would reconsider the wheel.
+      holdWheel.current();
+    }
+  };
+  const events = ["touchstart", "pointerdown", "focusin"] as const;
+  for (const type of events)
+    element.addEventListener(type, release, { passive: true });
+  element.addEventListener("keydown", key);
+  // A turn of the wheel up detaches at once, before its scroll. The listener is passive, so the
+  // browser scrolls without waiting for this hook.
+  const wheel = (event: WheelEvent) =>
+    event.deltaY < 0 ? detach() : release();
+  element.addEventListener("wheel", wheel, { passive: true });
+  // While the view is attached and the agent writes its reply's words (its placeholder does not
+  // show), a turn of the wheel up only stops the view: that turn and the rest of its gesture,
+  // turns made less than 200 ms apart by their input's own times (a flick is several clicks of
+  // about 120 px), are not scrolled, so the text being read stays where it is; the next turn
+  // scrolls as usual. Scrolled, a flick carried the text being read out of view. While the
+  // placeholder says the agent is working, or no reply runs, the wheel scrolls as usual. Only
+  // for a stop does the wheel wait for this hook: the listener that cancels it, ahead of the
+  // passive one, is there only while a stop can come or its gesture goes on.
+  const writing = () =>
+    shown.current.working &&
+    inner.querySelector("[data-reply-placeholder]") === null;
+  let stopped = Number.NEGATIVE_INFINITY;
+  // Set while a stopped gesture goes on: 200 ms after its last turn the gesture has ended and
+  // the listener is reconsidered, since nothing else may change by then.
+  let gesture: ReturnType<typeof setTimeout> | undefined;
+  const stop = (event: WheelEvent) => {
+    if (event.deltaY >= 0) return;
+    const following = attached.current && writing();
+    if (!following && event.timeStamp - stopped >= 200) return;
+    event.preventDefault();
+    stopped = event.timeStamp;
+    clearTimeout(gesture);
+    gesture = setTimeout(() => {
+      gesture = undefined;
+      holdWheel.current();
+    }, 200);
+    if (!following) return;
+    // A pixel up, so a stopped view is never at the end, and the member's next scroll down or
+    // End is one this hook tells from its own; virtua takes it as scrolled up too: after a glide
+    // down it counts the reply's growth in its scrolls until it sees the scroll end, which a
+    // held turn never shows.
+    scrollTo(element, element.scrollTop - 1);
+    detach();
+  };
+  holdWheel.current = () => {
+    if ((attached.current && writing()) || gesture !== undefined)
+      element.addEventListener("wheel", stop, {
+        capture: true,
+        passive: false,
+      });
+    else element.removeEventListener("wheel", stop, { capture: true });
+  };
+  // Following waits while a mouse button is held in the transcript (`data-selecting`), and goes
+  // on as it is let go, also when nothing grows after.
+  const selection = new MutationObserver(() => {
+    if (attached.current) follow(element, glides());
+  });
+  selection.observe(element, { attributeFilter: ["data-selecting"] });
+  // What shows can change without a size changing, as the reply's first words taking its
+  // placeholder's line: the wheel is reconsidered as elements come and go, and nothing moves.
+  const shows = new MutationObserver(() => holdWheel.current());
+  shows.observe(inner, { childList: true, subtree: true });
+
+  // virtua's own scrolls, less the newest row's growth where virtua counted it (`counted`). A
+  // scroll to a row the keyboard asked for goes as asked.
+  const held = (top: number) => {
+    const growth = newestGrowth(element);
+    if (performance.now() - keyed.current < 1000 || !counted(element))
+      return top;
+    return top - growth;
+  };
+  const holding = (method: "scrollBy" | "scrollTo"): typeof element.scrollTo =>
+    function (this: HTMLElement, ...args: unknown[]) {
+      const options = args[0] as ScrollToOptions | undefined;
+      if (typeof options !== "object" || options.top === undefined)
+        return Reflect.apply(Element.prototype[method], this, args);
+      const asked =
+        method === "scrollBy" ? element.scrollTop + options.top : options.top;
+      const top = held(asked);
+      if (Math.abs(top - asked) < 0.5)
+        Reflect.apply(Element.prototype[method], this, args);
+      else element.scrollTop = top;
+      wrote.current = element.scrollTop;
+    } as typeof element.scrollTo;
+  element.scrollBy = holding("scrollBy");
+  element.scrollTo = holding("scrollTo");
+  return () => {
+    for (const type of events) element.removeEventListener(type, release);
+    element.removeEventListener("keydown", key);
+    element.removeEventListener("wheel", wheel);
+    element.removeEventListener("wheel", stop, { capture: true });
+    selection.disconnect();
+    shows.disconnect();
+    clearTimeout(gesture);
+    holdWheel.current = () => {};
+    // The element's own methods again.
+    Reflect.deleteProperty(element, "scrollBy");
+    Reflect.deleteProperty(element, "scrollTo");
   };
 }
 
@@ -705,3 +848,13 @@ function contentTop(scroller: HTMLElement, element: Element): number {
  * has shown it.
  */
 type Place = { key: string; at: number; reached: boolean };
+
+/** What `useTail` judges virtua's scrolls by (`moves`). */
+type Moves = {
+  at: number;
+  down: boolean;
+  quiet: number;
+  top: number;
+  shift: number;
+  newest: { key: string; height: number };
+};

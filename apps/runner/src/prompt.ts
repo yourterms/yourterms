@@ -1,16 +1,10 @@
-// What the model sees, in this order, so every request starts the same and its costly part stays in
-// each provider's cache; 2 to 4 are the chat's prefix, stored with the chat at its first request,
-// and later changes are appended to 5 where they happened, as notices stored with each turn when
-// first sent:
-//   1. tools, sorted by name (only on a host),
-//   2. the base prompt, its language part and on a host the computer text, in the system role,
-//   3. the project's instructions, in the system role,
-//   4. date (without time) and environment,
-//   5. the chat.
-// On a host the agent's memory and skills list follow 3, as the chat's first request found them;
-// later layers (firm, user) slot in between 3 and 4 too. A summary (compaction.ts) replaces the
-// stored prefix with one rebuilt from current sources and the chat before its kept part with a
-// checkpoint; the notices it covered are no longer sent. A turn's request to a model also carries
+// What the model sees, in the order the runner's README sets out (Request assembly), so every
+// request starts the same and its costly part stays in each provider's cache: the tools, then the
+// chat's prefix, stored with the chat at its first request (`requestPrefix`: the base text, the
+// agent's memory, skills and connector list, the environment), then the chat, where later changes
+// are appended as notices stored with each turn when first sent. A summary (compaction.ts)
+// replaces the stored prefix with one rebuilt from current sources and the chat before its kept
+// part with a checkpoint; the notices it covered are no longer sent. A turn's request to a model also carries
 // what that model returned for continuing the chat (its continuation rows), and a summary's
 // and a background review's carry none. What reaches the agent of a card the member answered or
 // closed is a user message where the turn that claimed it placed it. Outside content only ever
@@ -38,7 +32,6 @@ import type {
   ContinuationData,
   ToolImage,
   ToolResult,
-  TurnInContext,
 } from "./store.ts";
 
 /** The prompt texts a chat's requests are built from, in English only (prompts/README.md). */
@@ -50,14 +43,8 @@ export type Prompts = {
    * the one the member fixed in the app.
    */
   language: Record<"auto" | Language, string>;
-  /** On a host, follows the base prompt: the agent's own computer and how it works in it. */
+  /** Follows the base prompt: the agent's own computer and how it works in it. */
   computer: string;
-  /** Heads the project's instructions in a chat's prefix. */
-  project: string;
-  /** Heads new project instructions appended to a chat. */
-  projectChanged: string;
-  /** Says, appended to a chat, that its project instructions no longer apply. */
-  projectCleared: string;
   /** The background review's instruction (review.ts), followed by the current memory and skills. */
   review: string;
   /** Ends a summary request: how to write the summary (compaction.ts). */
@@ -117,16 +104,17 @@ export type Prompts = {
 
 /**
  * The system text a chat's prefix starts with: the base prompt with the language part `language`
- * picks, the automatic one for none, and on a host the computer text after them.
+ * picks, the automatic one for none, and the computer text after them.
  */
 export function systemText(
   prompts: Prompts,
   language: Language | null,
-  host: boolean,
 ): string {
-  const parts = [prompts.base, prompts.language[language ?? "auto"]];
-  if (host) parts.push(prompts.computer);
-  return parts.join("\n\n");
+  return [
+    prompts.base,
+    prompts.language[language ?? "auto"],
+    prompts.computer,
+  ].join("\n\n");
 }
 
 /**
@@ -155,9 +143,6 @@ export function loadPrompts(
       en: fixed("English"),
     },
     computer: load("computer"),
-    project: load("project"),
-    projectChanged: load("project-changed"),
-    projectCleared: load("project-cleared"),
     review: load("review"),
     compact: load("compact"),
     checkpoint: load("checkpoint"),
@@ -293,9 +278,8 @@ export type ChatRequest = Request & {
   checkpoint: boolean;
   /**
    * The member's latest input, a message or an answer to a question, or null when the request holds
-   * none: where it is in `messages`, its item's ID (a message's, or the question's for an answer;
-   * unknown only for a repeat stored before IDs were kept), and its text as sent, which a summary
-   * that covers it repeats whole.
+   * none: where it is in `messages`, its item's ID (a message's, or the question's for an answer),
+   * and its text as sent, which a summary that covers it repeats whole.
    */
   latest: { index: number; itemId: string | undefined; text: string } | null;
   /** When each of its turns started, by the turn's ID. */
@@ -308,36 +292,24 @@ export type ChatRequest = Request & {
 };
 
 /**
- * The system messages a chat's requests start with: the base prompt, the project's instructions,
- * on a host the agent's memory and skills and its connector list (layer 5), and the environment,
- * as its first turn found them. The runner stores them with the chat, so every later request
- * starts the same and stays in the provider's cache.
+ * The system messages a chat's requests start with: the base prompt, the agent's memory and skills
+ * and its connector list, and the environment, as its first turn found them. The runner stores them
+ * with the chat, so every later request starts the same and stays in the provider's cache.
  */
 export function requestPrefix(context: {
-  /** The base prompt: `prompts.base`, its language part and on a host `prompts.computer`. */
+  /** The base prompt: `prompts.base`, its language part and `prompts.computer`. */
   base: string;
-  prompts: Prompts;
-  /** The project's instructions when the first turn was accepted; "" for none. */
-  projectInstructions: string;
-  /** On a host, the agent's memory and skills list when the chat's first request was made; "" for none. */
+  /** The agent's memory and skills list when the chat's first request was made; "" for none. */
   memoryAndSkills: string;
-  /** On a host, the agent's connector list (bridge.ts) then, in the same message; "" for none. */
+  /** The agent's connector list (bridge.ts) then, in the same message; "" for none. */
   connectors: string;
   /** When the first turn started. */
   startedAt: number;
   locale: string;
 }): SystemModelMessage[] {
-  const { prompts } = context;
   const prefix: SystemModelMessage[] = [
     { role: "system", content: context.base },
   ];
-  const projectInstructions = context.projectInstructions.trim();
-  if (projectInstructions !== "") {
-    prefix.push({
-      role: "system",
-      content: `${prompts.project}\n\n${projectInstructions}`,
-    });
-  }
   const agent = [context.memoryAndSkills, context.connectors]
     .filter((part) => part !== "")
     .join("\n\n");
@@ -351,36 +323,18 @@ export function requestPrefix(context: {
 
 /**
  * The notices appended before a turn for what changed since the turn before it, never edited into
- * the prefix: a new day, and project instructions that differ from the previous turn's because
- * the chat moved to another project or the project's instructions changed. They stay in the
- * system role, because project instructions carry the project's authority. The runner
- * stores them when first sent, so later requests repeat them as sent.
+ * the prefix: a new day. The runner stores them when first sent, so later requests repeat them as
+ * sent.
  */
 export function renderNotices(
-  previous:
-    | (Pick<TurnInContext, "projectInstructions"> & {
-        turn: { startedAt: number };
-      })
-    | undefined,
-  current: Pick<TurnInContext, "projectInstructions"> & {
-    turn: { startedAt: number };
-  },
-  prompts: Prompts,
+  previous: { turn: { startedAt: number } } | undefined,
+  current: { turn: { startedAt: number } },
 ): string[] {
   if (previous === undefined) return [];
-  const notices: string[] = [];
   const date = dateOf(current.turn.startedAt);
-  if (date !== dateOf(previous.turn.startedAt))
-    notices.push(`Today's date: ${date}`);
-  const instructions = current.projectInstructions.trim();
-  if (instructions !== previous.projectInstructions.trim()) {
-    notices.push(
-      instructions === ""
-        ? prompts.projectCleared
-        : `${prompts.projectChanged}\n\n${instructions}`,
-    );
-  }
-  return notices;
+  return date === dateOf(previous.turn.startedAt)
+    ? []
+    : [`Today's date: ${date}`];
 }
 
 /**
@@ -787,7 +741,7 @@ function turnMessages(
     item: Extract<Turn["items"][number], { type: "toolCall" | "request" }>,
   ) => {
     const result = toolResults.get(item.id);
-    // A call stored before steps were has none and belongs to the model call before it.
+    // A call this request holds no record of stays in the model call before it.
     const callStep: number | null = result?.step ?? step;
     if (callStep !== step) endCall();
     step = callStep;

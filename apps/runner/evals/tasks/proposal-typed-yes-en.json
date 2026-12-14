@@ -4,7 +4,6 @@
   "date": "2026-12-10",
   "earlier_turns": [
     {
-      "project_instructions": "",
       "message": "Which invoices are overdue? Invoice 2026-071 to Café Example (€ 420,00) was due on 20 November and 2026-075 to Bakery Example (€ 180,00) on 15 December.",
       "tool_calls": [
         {

@@ -36,7 +36,6 @@ const agent = (id: string, change: Partial<Agent> = {}): Agent => ({
 const chat = (agentId: string, change: Partial<Thread> = {}): Thread => ({
   id: `chat-${agentId}`,
   title: "Chat",
-  projectId: null,
   agentId,
   modelId: "m1",
   pinned: false,

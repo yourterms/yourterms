@@ -91,7 +91,6 @@ async function start(
   ): Promise<{ threadId: string; turnId: string }> => {
     const started = await client.request("thread/start", {
       submissionId: crypto.randomUUID(),
-      projectId: null,
       agentId: agent.id,
       text,
       parent: { threadId: agent.chatId, itemId },
@@ -421,7 +420,6 @@ describe("a thread's fork of the chat", () => {
     await expect(
       client.request("thread/start", {
         submissionId: crypto.randomUUID(),
-        projectId: null,
         agentId: agent.id,
         text: "On a thread's message.",
         parent: { threadId: started.threadId, itemId: parent.id },
@@ -431,7 +429,6 @@ describe("a thread's fork of the chat", () => {
     await expect(
       client.request("thread/start", {
         submissionId: crypto.randomUUID(),
-        projectId: null,
         agentId: agent.id,
         text: "On no message.",
       }),
@@ -443,7 +440,6 @@ describe("a thread's fork of the chat", () => {
     await expect(
       client.request("thread/start", {
         submissionId: crypto.randomUUID(),
-        projectId: null,
         agentId: agent.id,
         text: "Started in a thread.",
         chat: started.threadId,
@@ -783,25 +779,24 @@ describe("between a thread and its chat", () => {
     expect((await ended(inChat)).modelId).toBe("large");
     expect(thread(chatId).context?.window).toBe(10_000_000);
 
-    // Neither a new thread nor a thread's update chooses a model, and the agent takes only one the
-    // host has.
+    // Neither a new thread nor a thread's update chooses a model: a field threads no longer have is
+    // refused, not dropped. And the agent takes only a model the host has.
     const other = replyOf(await ended(inChat));
+    const onSmall = {
+      submissionId: crypto.randomUUID(),
+      agentId: agent.id,
+      modelId: "small",
+      text: "On small?",
+      parent: { threadId: chatId, itemId: String(other?.id) },
+    };
+    await expect(client.request("thread/start", onSmall)).rejects.toMatchObject(
+      { code: errorCodes.invalid_params },
+    );
+    const toSmall = { threadId: started.threadId, modelId: "small" };
     await expect(
-      client.request("thread/start", {
-        submissionId: crypto.randomUUID(),
-        projectId: null,
-        agentId: agent.id,
-        modelId: "small",
-        text: "On small?",
-        parent: { threadId: chatId, itemId: String(other?.id) },
-      }),
+      client.request("thread/update", toSmall),
     ).rejects.toMatchObject({ code: errorCodes.invalid_params });
-    await expect(
-      client.request("thread/update", {
-        threadId: started.threadId,
-        modelId: "small",
-      }),
-    ).rejects.toMatchObject({ code: errorCodes.invalid_params });
+    expect(thread(started.threadId).modelId).toBe("large");
     await expect(
       client.request("agent/update", { agentId: agent.id, modelId: "missing" }),
     ).rejects.toMatchObject({ code: errorCodes.model_unavailable });
@@ -835,7 +830,6 @@ describe("Start a thread", () => {
     const submissionId = crypto.randomUUID();
     const started = await client.request("thread/start", {
       submissionId,
-      projectId: null,
       agentId: agent.id,
       text: "Compare three van rental firms.",
       chat: chatId,
@@ -938,7 +932,6 @@ describe("Start a thread", () => {
 
     const started = await client.request("thread/start", {
       submissionId: crypto.randomUUID(),
-      projectId: null,
       agentId: agent.id,
       text: "Which firm is cheapest?",
       chat: chatId,
@@ -988,7 +981,6 @@ describe("Start a thread", () => {
     const { client, agent, chatId, send, thread, ended } = await start(model);
     const started = await client.request("thread/start", {
       submissionId: crypto.randomUUID(),
-      projectId: null,
       agentId: agent.id,
       text: "Compare three van rental firms.\nAs a table.",
       chat: chatId,
@@ -1119,6 +1111,37 @@ describe("reads of a chat's threads", () => {
       unreadFrom: expect.any(String),
     });
   });
+
+  // Practices review: a client that catches the chat up replays nothing for a thread started on its
+  // message while it was away, so it reads the chat's threads too (the window's store does after
+  // every catch-up).
+  test("a thread started on a message, and its reply, add no event to the chat, and the chat's threads bring it", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, chatId, send, reply, ended } = await start(model);
+    const turnId = await send(chatId, "One.");
+    await answer(nextCall, "Done.");
+    const parent = replyOf(await ended(turnId));
+    const { snapshot } = await client.request("thread/subscribe", {
+      threadId: chatId,
+      afterSeq: null,
+    });
+    const asOfSeq = Number(snapshot?.asOfSeq);
+    const started = await reply(parent.id, "More.");
+    await answer(nextCall, "More.");
+    await ended(started.turnId);
+
+    expect(
+      await client.request("thread/subscribe", {
+        threadId: chatId,
+        afterSeq: asOfSeq,
+      }),
+    ).toEqual({ snapshot: null, lastSeq: asOfSeq });
+    const onChat = await client.request("thread/onChat", {
+      chatId,
+      after: null,
+    });
+    expect(onChat.threads.map(({ id }) => id)).toEqual([started.threadId]);
+  });
 });
 
 describe("what a thread does as the chat does", () => {
@@ -1205,7 +1228,6 @@ describe("deleting", () => {
     });
     const started = await client.request("thread/start", {
       submissionId: crypto.randomUUID(),
-      projectId: null,
       agentId: agent.id,
       text: long,
       attachments: [file.id],
@@ -1995,6 +2017,25 @@ describe("thread titles", () => {
     expect(await searched(client, "brouwer")).toEqual([]);
   });
 
+  // A made title comes from both messages its call read, so deleting the thread's own first message
+  // clears it as deleting the message it replies to does.
+  test("a title made from the thread's first message goes once that message is deleted, the message it replies to kept", async () => {
+    const { model, nextCall, titles } = scriptedModel();
+    titles.push("Brouwer BV VAT return check");
+    const started = await start(model);
+    const { client, chatId, send, ended } = started;
+    const asked = await send(chatId, "Draft the Q3 VAT return for Brouwer BV.");
+    await answer(nextCall, "Here it is.");
+    const parent = messageOf(await ended(asked));
+    const { threadId, turnId } = await started.reply(parent.id, "Check it");
+    await titled(client, threadId, "Brouwer BV VAT return check");
+    await answer(nextCall, "Checked.");
+    const own = messageOf(await ended(turnId));
+
+    await client.request("message/delete", { threadId, itemId: own.id });
+    expect(await titleNow(client, threadId)).toBe("Thread");
+  });
+
   // Ownership once followed the words: a made title in the first line's words stayed a
   // placeholder, and a rename in the same words stayed the deleted message's.
   test("a made title in the words of the first line is no placeholder any more, and a rename in the same words is the member's, kept when the message goes", async () => {
@@ -2182,13 +2223,10 @@ describe("thread titles", () => {
     if (row === undefined) throw new Error("no row");
     await client.request("activity/read", { threadId, through: row.id });
     // Refused for another field, it marks nothing: every check comes before any change.
+    const withModel = { threadId, unread: true as const, modelId: "small" };
     await expect(
-      client.request("thread/update", {
-        threadId,
-        unread: true,
-        projectId: "no-such-project",
-      }),
-    ).rejects.toMatchObject({ code: errorCodes.not_found });
+      client.request("thread/update", withModel),
+    ).rejects.toMatchObject({ code: errorCodes.invalid_params });
     expect(
       (await client.request("activity/list", { limit: 50 })).activities[0],
     ).toMatchObject({ id: row.id, read: true });

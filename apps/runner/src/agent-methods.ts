@@ -1,0 +1,271 @@
+// The protocol's methods for the runner, its models, the agents and what each has: memory, skills,
+// MCP servers, routines and files; and the Activity tab.
+
+import {
+  MAX_FILE_BYTES,
+  MAX_TEXT_LENGTH,
+  PROTOCOL_VERSION,
+} from "@yourterms/protocol";
+import packageJson from "../package.json" with { type: "json" };
+import { agentName } from "./agents.ts";
+import type { Broadcasting, Handlers } from "./clients.ts";
+import { oneAtATime } from "./home.ts";
+import { readMemory, writeMemory } from "./memory.ts";
+import type { ModelRules } from "./model-rules.ts";
+import { RequestError } from "./request-error.ts";
+import type { Core, Lookups, Parts } from "./runner.ts";
+import { attachmentFile } from "./sends.ts";
+import { addSkill, InvalidSkill, listSkills, removeSkill } from "./skills.ts";
+import { mediaTypeOf } from "./tools.ts";
+
+export function agentMethods({
+  store,
+  models,
+  agents,
+  mcp,
+  routines,
+  requireAgent,
+  computerOf,
+  notifyAll,
+  requireAnswersFit,
+  listedModels,
+  requireAssignable,
+  newAgentModel,
+  processId,
+  runnerId,
+}: Pick<Core, "store" | "models"> &
+  Pick<Parts, "agents" | "mcp" | "routines"> &
+  Pick<Lookups, "requireAgent" | "computerOf"> &
+  Pick<Broadcasting, "notifyAll"> &
+  Pick<
+    ModelRules,
+    "requireAnswersFit" | "listedModels" | "requireAssignable" | "newAgentModel"
+  > & { processId: string; runnerId: string }) {
+  return {
+    "runner/status": () => ({
+      protocolVersion: PROTOCOL_VERSION,
+      runnerVersion: packageJson.version,
+      runnerId,
+      processId,
+      modelReady: models.ready,
+    }),
+
+    "runner/setLanguage": (params, connection) => {
+      connection.language = params.language;
+      return {};
+    },
+
+    "model/list": () => ({
+      models: listedModels(models.list),
+      defaultModelId: models.defaultModelId,
+    }),
+
+    "model/setShown": ({ modelIds, shown }) => {
+      const named = new Set(modelIds);
+      const listed = models.list.filter((model) => named.has(model.id));
+      if (listed.length < named.size)
+        throw new RequestError(
+          "model_unavailable",
+          "That model is not on this runner.",
+        );
+      store.saveShownModels([...named], shown);
+      const changed = listedModels(listed);
+      notifyAll({ method: "model/updated", params: { models: changed } });
+      return { models: changed };
+    },
+
+    "memory/read": async ({ agentId }) => ({
+      text: (await readMemory(await computerOf(agentId))).slice(
+        0,
+        MAX_TEXT_LENGTH,
+      ),
+    }),
+
+    "memory/write": async ({ agentId, text }) => {
+      requireAgent(agentId);
+      const computer = await computerOf(agentId);
+      await oneAtATime(agentId, () => writeMemory(computer, text));
+      return {};
+    },
+
+    "skill/list": async ({ agentId }) => ({
+      skills: await listSkills(await computerOf(agentId)),
+    }),
+
+    "skill/add": async ({ agentId, data }) => {
+      requireAgent(agentId);
+      const computer = await computerOf(agentId);
+      try {
+        const added = await addSkill(computer, Buffer.from(data, "base64"));
+        return { skill: added.skill };
+      } catch (error) {
+        if (error instanceof InvalidSkill)
+          throw new RequestError("invalid_params", error.message);
+        throw error;
+      }
+    },
+
+    "skill/remove": async ({ agentId, name }) => {
+      requireAgent(agentId);
+      if (!(await removeSkill(await computerOf(agentId), name)))
+        throw new RequestError("not_found", "No skill with that name.");
+      return {};
+    },
+
+    // The agent's MCP servers (mcp.ts). Listing still answers while the agent is being deleted.
+    "mcpServer/list": ({ agentId }) => {
+      if (store.agent(agentId) === undefined)
+        throw new RequestError("not_found", "No agent with that ID.");
+      return { servers: mcp.list(agentId) };
+    },
+    "mcpServer/add": async (params) => {
+      requireAgent(params.agentId);
+      return { server: await mcp.add(params) };
+    },
+    "mcpServer/remove": async ({ serverId }) => {
+      requireAgent(mcp.agentOf(serverId));
+      await mcp.remove(serverId);
+      return {};
+    },
+    "mcpServer/setTool": ({ serverId, tool, enabled }) => {
+      requireAgent(mcp.agentOf(serverId));
+      return { server: mcp.setTool(serverId, tool, enabled) };
+    },
+    "mcpServer/signIn": async ({ serverId, redirectUri }) => {
+      requireAgent(mcp.agentOf(serverId));
+      return {
+        authorizationUrl: await mcp.signIn(serverId, redirectUri),
+      };
+    },
+    "mcpServer/signInCallback": async (params) => {
+      requireAgent(mcp.agentOf(params.serverId));
+      return { server: await mcp.signInCallback(params) };
+    },
+
+    "agent/list": () => ({ agents: store.agents() }),
+
+    // The Activity tab: its rows by page, and read as the member opens their threads.
+    "activity/list": ({ before, limit }) => {
+      const page = store.activities(before ?? null, limit + 1);
+      const activities = page.slice(0, limit);
+      return {
+        activities,
+        next: page.length > limit ? (activities.at(-1)?.id ?? null) : null,
+        unread: store.unreadActivity(),
+      };
+    },
+    "activity/read": (read) => {
+      const changed = store.transaction(() => store.readActivity(read));
+      const unread = store.unreadActivity();
+      if (changed)
+        notifyAll({ method: "activity/updated", params: { unread, read } });
+      return { unread };
+    },
+
+    "agent/create": async ({ name, color, modelId }) => {
+      // The model it gets, the default included, must be one an agent can be given now; with
+      // none, the default is refused with the reason.
+      const effective =
+        modelId ??
+        newAgentModel() ??
+        models.defaultModelId ??
+        models.list[0]?.id;
+      if (effective !== undefined) requireAssignable(effective);
+      return {
+        agent: await agents.createAgent({
+          name: agentName(name),
+          ...(color !== undefined && { color }),
+          ...(effective !== undefined && { modelId: effective }),
+        }),
+      };
+    },
+
+    // Archiving archives the agent's threads, which stops their background tasks, so it waits
+    // for a restart's recovery of them (`stopAll`), as archiving a thread does. `primary` moves the
+    // primary agent to this one from the one before it (`takePrimary`).
+    "agent/update": async ({ agentId, name, ...change }) => {
+      const agent = requireAgent(agentId);
+      // Reading or marking unread touches this agent alone, as `agent/open` does, so the app's
+      // read of a reply it showed does not settle every agent's primary flag.
+      if (
+        name === undefined &&
+        Object.keys(change).every((key) => key === "unread")
+      )
+        return { agent: agents.updateAgent(agentId, change) };
+      if (change.modelId !== undefined && change.modelId !== agent.modelId) {
+        if (agent.archived && change.archived !== false)
+          throw new RequestError(
+            "thread_archived",
+            "The agent is archived. Restore the agent first, then change its model.",
+          );
+        requireAssignable(change.modelId);
+        requireAnswersFit(agentId, change.modelId);
+      }
+      const update = async () => {
+        await agents.saveAgent(agentId, {
+          ...change,
+          ...(name !== undefined && { name: agentName(name) }),
+        });
+        return { agent: requireAgent(agentId) };
+      };
+      return change.archived === undefined
+        ? update()
+        : agents.archivingInTurn(agentId, update);
+    },
+
+    "agent/open": ({ agentId }) => ({
+      agent: agents.updateAgent(agentId, { unread: false, failed: false }),
+    }),
+
+    "agent/resetChat": ({ agentId }) => agents.resetChat(agentId),
+
+    // Routines: the agent makes and changes them in chat; the member lists them,
+    // pauses, tests and deletes them in the agent's details.
+    "routine/list": ({ agentId }) => {
+      requireAgent(agentId);
+      return { routines: routines.list(agentId) };
+    },
+    "routine/runs": ({ routineId }) => ({ runs: routines.runs(routineId) }),
+    "routine/update": ({ routineId, paused }) => ({
+      routine: routines.pause(routineId, paused),
+    }),
+    "routine/run": ({ routineId, missedRunId }) => ({
+      run: routines.runNow(routineId, missedRunId),
+    }),
+    "routine/delete": ({ routineId }) => {
+      routines.remove(routineId);
+      return {};
+    },
+
+    "agent/delete": ({ agentId }) => agents.deleteAgent(agentId),
+
+    "file/upload": ({ agentId, name, mediaType, data }) => {
+      requireAgent(agentId);
+      if (name === "." || name === ".." || /[/\\\p{Cc}]/u.test(name))
+        throw new RequestError("invalid_params", "That is not a file name.");
+      const bytes = Buffer.from(data, "base64");
+      if (bytes.length > MAX_FILE_BYTES)
+        throw new RequestError(
+          "invalid_params",
+          "The file is larger than 10 MB.",
+        );
+      const file = attachmentFile(
+        name,
+        bytes.length,
+        mediaType || mediaTypeOf(name),
+      );
+      store.transaction(() => store.saveFile(agentId, file, bytes, null));
+      return { file };
+    },
+
+    "file/read": ({ fileId }) => {
+      const stored = store.storedFile(fileId);
+      if (stored === undefined)
+        throw new RequestError("not_found", "No file with that ID.");
+      return {
+        file: stored.file,
+        data: Buffer.from(stored.data).toString("base64"),
+      };
+    },
+  } satisfies Partial<Handlers>;
+}

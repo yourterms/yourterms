@@ -790,7 +790,7 @@ function QuestionSteps({
             const answered = index < last && answers[index] !== null;
             return (
               <button
-                // The chips are the questions in order and Submit, which never move.
+                // biome-ignore lint/suspicious/noArrayIndexKey: the chips are the questions in order and Submit, which never move
                 key={index}
                 ref={(chip) => {
                   chips.current[index] = chip;
@@ -988,6 +988,7 @@ function AnswerList({
   return (
     <dl className="grid select-text gap-2 text-ui">
       {questions.map((question, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: the card's questions in order, which never move
         <div key={index} className="grid gap-0.5">
           <dt className="text-fg-2 [overflow-wrap:anywhere]">
             <span className="font-medium text-fg">{question.header}</span>

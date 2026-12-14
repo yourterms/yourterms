@@ -5,7 +5,7 @@ member's setup cannot grow every request unseen.
 The prefix is what starts every request on the agent host: the longest system text, of any language part, and the host's tool
 definitions as sent, in characters, as apps/runner/scripts/prefix-size.ts measures them. The budget
 makes growth a choice: raise it only after discussing it with the founder, and say why in the
-pull request and the prompt's release entry (apps/runner/prompts/README.md, "Changing the
+pull request (apps/runner/prompts/README.md, "Changing the
 prompt"). A pass says nothing about what an agent's memory, skills or connectors add.
 """
 

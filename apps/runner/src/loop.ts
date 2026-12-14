@@ -1,8 +1,6 @@
 // The agent loop: one turn of a thread, from the user's message to the recorded reply.
 //
-// A local runner has no tools, so its turn is one model call: send the assembled request, stream
-// the reply into the thread's items, record how the turn ended. On a host the AI SDK's multi-step
-// loop runs the turn: a reply can ask for tool calls, the SDK runs them through `hostTools` and
+// The AI SDK's multi-step loop runs the turn: a reply can ask for tool calls, the SDK runs them through `hostTools` and
 // calls the model again with their results, until a reply asks for none or the step limit. The
 // loop records every part as it streams: text into `agentMessage` items, reasoning into
 // `reasoning` items, each call into a `toolCall` item, a shared file into a `sharedFile` item. A
@@ -129,6 +127,7 @@ import {
   type RoutineTools,
   type Runnable,
   sdkTools,
+  type ToolCall,
   type ToolOutcome,
 } from "./tools.ts";
 
@@ -183,10 +182,10 @@ type TurnRun = {
   modelId: string;
   /** The runner's models, with their budgets. */
   models: Models;
-  /** The agent's `compactAt` as it is now, read before each model call; null on a local runner. */
+  /** The agent's `compactAt` as it is now, read before each model call. */
   compactAt: () => number | null;
   /**
-   * The chat's request as stored, its newest compaction applied (runner.ts); with a model's ID,
+   * The chat's request as stored, its newest compaction applied (chat-request.ts); with a model's ID,
    * with what that model returned for continuing the chat, which only the turn's calls send.
    */
   request: (model?: string) => ChatRequest;
@@ -216,8 +215,8 @@ type TurnRun = {
   now: () => number;
   /** The runner's timers, for a model call's time limit and the waits between its retries. */
   setTimeout: Clock["setTimeout"];
-  /** On a host: the thread's agent and how to reach its computer. Absent on a local runner. */
-  host?: {
+  /** The thread's agent and how to reach its computer. */
+  host: {
     agentId: string;
     computer: () => Promise<Computer>;
     searchUrl: string;
@@ -246,7 +245,7 @@ type TurnRun = {
   };
 };
 
-type Host = NonNullable<TurnRun["host"]>;
+type Host = TurnRun["host"];
 
 /** The fewest characters a page of `read_file` or `read_chat_item` holds, and the room around it. */
 const MIN_PAGE = 1_000;
@@ -269,7 +268,6 @@ export async function runTurn(run: TurnRun): Promise<void> {
 
 /** Copies the files sent with the turn into the agent's computer, before the model runs. */
 async function copyAttachments(run: TurnRun): Promise<TurnEnding | null> {
-  if (run.host === undefined) return null;
   try {
     await copyFiles(run.store, run.host, run.files);
     return null;
@@ -366,7 +364,7 @@ type TurnState = {
   reacted: boolean;
 };
 
-/** Calls the model, with its tool steps on a host, and says how the turn ended. */
+/** Calls the model, with its tool steps, and says how the turn ended. */
 async function streamReply(run: TurnRun): Promise<TurnEnding> {
   let finish: Finish | null = null;
   let state: TurnState | undefined;
@@ -425,19 +423,16 @@ function messageLength(run: TurnRun): number {
 async function turnState(run: TurnRun): Promise<TurnState> {
   const model = run.models.list.find(({ id }) => id === run.modelId);
   if (model === undefined) throw new Error(`no model ${run.modelId}`);
-  const offered = run.host?.tools;
   // The definitions as the request sends them (`sdkTools`), so what is counted is what is sent.
   const definitions = await Promise.all(
-    Object.entries(offered === undefined ? {} : sdkTools(offered)).map(
-      async ([name, sent]) => ({
-        name,
-        description: sent.description,
-        parameters: await asSchema(sent.inputSchema).jsonSchema,
-      }),
-    ),
+    Object.entries(sdkTools(run.host.tools)).map(async ([name, sent]) => ({
+      name,
+      description: sent.description,
+      parameters: await asSchema(sent.inputSchema).jsonSchema,
+    })),
   );
   const calledAt = run.store.usage(run.threadId)?.calledAt ?? null;
-  const tools = offered === undefined ? "" : JSON.stringify(definitions);
+  const tools = JSON.stringify(definitions);
   return {
     model,
     toolCharacters: tools.length,
@@ -648,7 +643,7 @@ function summariseChat(
       run.cacheKey,
       { now: run.now, setTimeout: run.setTimeout },
     ),
-    tools: run.host === undefined ? undefined : sdkTools(run.host.tools),
+    tools: sdkTools(run.host.tools),
     toolCharacters: state.toolCharacters,
     prompts: run.prompts,
     state: () => run.state(state.model),
@@ -883,6 +878,28 @@ function forkFirst(state: TurnState): boolean {
 
 type ToolItem = Extract<Item, { type: "toolCall" }>;
 
+/** The item a call of the tool `name` starts with, running. */
+function toolItemOf(
+  name: string,
+  title: string,
+  input: Record<string, unknown>,
+  hostTool: Runnable | undefined,
+  taken: boolean,
+): ToolItem {
+  return {
+    type: "toolCall",
+    id: randomUUID(),
+    tool: name,
+    title: clamp(title, MAX_TITLE_LENGTH),
+    input,
+    ...shownOf(name, hostTool, input, taken),
+    status: "running",
+    output: "",
+    result: null,
+    error: null,
+  };
+}
+
 /**
  * What the app shows of a call besides its tool: its MCP server, the skill it reads, and what
  * it works on as its tool names it, which a call the SDK or the runner refused (`taken` false)
@@ -913,8 +930,6 @@ async function streamIntoItems(
   initial: ChatRequest,
 ): Promise<Finish | null> {
   const { store, threadId, turnId } = run;
-  const record = (event: Parameters<Store["append"]>[1]) =>
-    store.transaction(() => store.append(threadId, event));
 
   // What the turn may still keep, in characters. Model output past it stops the turn.
   let left = TURN_CHARACTERS - JSON.stringify(store.turn(turnId)?.turn).length;
@@ -931,6 +946,361 @@ async function streamIntoItems(
 
   // What the turn's model returns for continuing the chat, captured as its parts stream.
   const capture = continuationCapture(turnId, state);
+  const text = replyText(run, state, capture, keep);
+
+  // Each call's item, started when its `tool-call` part streams in; the SDK runs the tool only
+  // after the model's call ended, so the tool waits here for the item it streams into, or for the
+  // card the call opened with what it returns, or why the runner refused it. Only calls the SDK
+  // runs get an entry, and entries go once used, because a provider may use the same call ID again
+  // in a later step.
+  const calls = new Map<
+    string,
+    PromiseWithResolvers<
+      ToolItem | { type: "request"; receipt: string } | Error
+    >
+  >();
+  const callOf = (toolCallId: string) => {
+    let call = calls.get(toolCallId);
+    if (call === undefined) {
+      call = Promise.withResolvers();
+      // A call refused because the turn is full ends the turn, so it may be awaited by nothing.
+      call.promise.catch(() => {});
+      calls.set(toolCallId, call);
+    }
+    return call;
+  };
+  /** The connector tool each `call_tool` that runs runs, with its input, by the call's ID. */
+  const unwrapped = new Map<
+    string,
+    { name: string; tool: Runnable; input: Record<string, unknown> }
+  >();
+  const results = callResults(run, state.model, keep);
+
+  const { host } = run;
+  const offered = host.tools;
+  /**
+   * The calls whose tool runs: the SDK does not wait for them when the turn is stopped, so the
+   * turn does, and ends only once each call has ended its item.
+   */
+  const executions = new Set<Promise<string>>();
+  /** Runs a call of `hostTool` once its item has started, streaming its output into the item. */
+  const execute =
+    (host: Host, name: string, hostTool: HostTool): Execute =>
+    (input, options) => {
+      const execution = executeCall(host, name, hostTool, input, options);
+      executions.add(execution);
+      const forget = () => executions.delete(execution);
+      execution.then(forget, forget);
+      return execution;
+    };
+  const executeCall = async (
+    host: Host,
+    name: string,
+    hostTool: HostTool,
+    input: Parameters<Execute>[0],
+    { toolCallId, abortSignal }: Parameters<Execute>[1],
+  ): Promise<string> => {
+    const item = await callOf(toolCallId).promise;
+    calls.delete(toolCallId);
+    keepMessage(run, capture);
+    // A call the runner refused fails, as one the SDK refused does.
+    if (item instanceof Error) throw item;
+    // The card is open, and its call's result is stored with it.
+    if (item.type === "request") return item.receipt;
+    // A `call_tool` runs as the connector tool it names, on that tool's input.
+    const {
+      tool,
+      input: taken,
+      name: called,
+    } = unwrapped.get(toolCallId) ?? {
+      tool: hostTool,
+      input,
+      name,
+    };
+    unwrapped.delete(toolCallId);
+    const signal = abortSignal ?? run.signal;
+    const { call, printed } = toolCallOf(run, state, item, signal, {
+      page: results.pageSize(),
+      chats: chatsOf(store, host.agentId, shownBy(base, threadId)),
+      react: (emoji) => reactTo(run, state, answered, target, emoji),
+    });
+    const { outcome, status } = await runTool(
+      tool,
+      taken,
+      call,
+      () => run.signal.aborted,
+    );
+    return results.endCall(
+      toolCallId,
+      called,
+      item.id,
+      outcome,
+      endStatus(run, status),
+      printed(),
+      host.computer,
+    );
+  };
+
+  /** The steers whose files this turn copied into the agent's computer, which a step may apply. */
+  const copied = new Set<string>();
+
+  /** The chat as the turn started or was last rewritten, which `search_chats` leaves out. */
+  let base = initial;
+  /** The request sent at this model call (set before each call), and its reply's characters. */
+  let sent: Sent | undefined;
+  let reply = { chat: 0, tool: 0 };
+  /** The member's message this model call's `react` reacts to (`reactionTarget`). */
+  let target: Target | null = null;
+  /**
+   * What this model call answered, counted as its stream passes, which is whole before the SDK
+   * runs the call's tools, and whether the provider finished it: a `react` among other calls,
+   * beside text or in a call that broke off adds no reaction.
+   */
+  let answered = { calls: 0, worded: false, finished: false };
+  const result = streamText({
+    model: wrapLanguageModel({
+      model: patient(run.models.languageModel(run.modelId, run.cacheKey), {
+        retries: RETRIES,
+        clock: { now: run.now, setTimeout: run.setTimeout },
+        fresh: () => sent?.request.builtAt === store.deletions,
+      }),
+      middleware: {
+        wrapStream: watched(
+          () => (answered = { calls: 0, worded: false, finished: false }),
+          (part) => {
+            if (part.type === "tool-call") answered.calls++;
+            else if (part.type === "text-delta" && part.delta.trim() !== "")
+              answered.worded = true;
+            else if (part.type === "finish") {
+              answered.finished = !brokeOff(part);
+              capture.ended(part.providerMetadata);
+            }
+          },
+        ),
+      },
+    }),
+    // `patient` retries, so the SDK does not retry around it.
+    maxRetries: 0,
+    instructions: base.instructions,
+    messages: base.messages,
+    // A change during the chat, such as a new day, is a system message where it happened.
+    allowSystemInMessages: true,
+    ...callSettings(state.model),
+    abortSignal: AbortSignal.any([run.signal, limit.signal]),
+    // The SDK would print the whole error, request included; the turn records a safe summary.
+    onError: () => {},
+    // Every call sends the chat as the store holds it, the earlier calls of the turn included, so
+    // it carries their continuation data as later turns will, and the same bytes go out within a
+    // turn, after it and after a restart. The deliveries that came since the last call go in first,
+    // after its calls, then the member's steers, as many as fit what the step that receives them
+    // has left of its allowance, but a finished connection's, which waits for a turn's start, when
+    // its tools are in the request. Once the request is decided, its deliveries count as sent.
+    prepareStep: async ({ stepNumber }) => {
+      let room = state.step === 0 ? state.startRoom : results.left();
+      let claimed = 0;
+      // Before each claim, the files of the steers it may apply. Stop during those copies leaves
+      // nothing to apply: it gives every waiting steer back before the claim runs.
+      const claim = async () => {
+        await copySteerFiles(run, copied);
+        const got = claimWaiting(run, room, copied);
+        room -= got.used;
+        claimed += got.count;
+        keep(got.kept);
+        return got.count;
+      };
+      await claim();
+      sent = await prepareRequest(
+        run,
+        state,
+        // The turn's first request again, unless a message was deleted since it was built.
+        stepNumber === 0 && claimed === 0 && initial.builtAt === store.deletions
+          ? initial
+          : run.request(state.model.id),
+        claim,
+      );
+      store.transaction(() => store.markSent(threadId));
+      base = sent.request;
+      target = reactionTarget(store, threadId, turnId, sent.request);
+      state.held = heldBy(store, sent.request);
+      // Only what the call sends: the SDK reads other fields of what this returns too.
+      return {
+        instructions: sent.request.instructions,
+        messages: sent.request.messages,
+      };
+    },
+    tools: sdkTools(host.tools, (name, hostTool) =>
+      execute(host, name, hostTool),
+    ),
+    // A reaction is the whole response, so the turn ends with the call that added it.
+    stopWhen: [isStepCount(MAX_STEPS - state.succeeded), () => state.reacted],
+    // One call at a time, so a call sees what the one before it did.
+    toolCallConcurrency: 1,
+  });
+  /** Starts a call's item as its `tool-call` part streams in, or opens the card it asks. */
+  const startCall = (
+    part: Extract<TextStreamPart<ToolSet>, { type: "tool-call" }>,
+  ) => {
+    text.close();
+    // The model's call is checked here, where it enters: a name it made up can be any length, and
+    // input can nest past what the runner keeps.
+    const { input: given, refused: tooDeep } = modelInput(part.input);
+    reply.tool += part.toolName.length + JSON.stringify(given).length;
+    // The SDK runs no tool for a call it refused, such as an unknown tool; its `tool-error` ends
+    // the item. Only a call it runs gets an entry in `calls`, so a later call that reuses the ID
+    // waits for its own item; one the runner refuses fails there with a `tool-error` too.
+    const runs = part.invalid !== true;
+    const { name, tool, input, call, callSize, made, refused, title, unwrap } =
+      calledTool(part, given, tooDeep, offered, host);
+    const taken = refused === null;
+    const rows = capture.call(part.providerMetadata);
+    const receipt = ask(
+      run,
+      state,
+      keep,
+      capture,
+      part.toolCallId,
+      tool,
+      made,
+      input,
+      !taken,
+      rows,
+    );
+    if (receipt !== null) {
+      callOf(part.toolCallId).resolve({ type: "request", receipt });
+      return;
+    }
+    const item = toolItemOf(name, title, input, tool, taken);
+    // The call as the model made it is kept too, for replay, so it counts as well.
+    if (!keep(JSON.stringify(item).length + callSize)) {
+      if (runs) callOf(part.toolCallId).reject(new Error("The turn is full."));
+      return;
+    }
+    // The call's model step is stored with it, so a call that never returns replays in its step,
+    // and with the ID the model was sent it with, which later requests repeat.
+    store.transaction(() => {
+      store.append(threadId, { type: "item/started", turnId, item });
+      store.saveToolResult(threadId, turnId, item.id, {
+        content: NO_TOOL_RESULT,
+        step: state.step,
+        callId: part.toolCallId,
+        ...(call !== undefined && { call }),
+      });
+      for (const row of rows(item.id)) store.saveContinuation(threadId, row);
+    });
+    capture.kept(item.id);
+    results.running.set(part.toolCallId, {
+      item,
+      step: state.step,
+      refusal: refusalOf(part.error),
+      ...(call !== undefined && { call }),
+    });
+    if (unwrap !== undefined) unwrapped.set(part.toolCallId, unwrap);
+    if (runs) callOf(part.toolCallId).resolve(refused ?? item);
+  };
+  const handle = (part: TextStreamPart<ToolSet>) => {
+    switch (part.type) {
+      case "error":
+        throw part.error;
+      case "finish":
+        text.settleText();
+        text.close();
+        return;
+      case "start-step":
+        text.callStarted();
+        state.reacted = false;
+        state.step++;
+        reply = { chat: 0, tool: 0 };
+        results.stepStarted();
+        capture.callStarted();
+        return;
+      case "finish-step":
+        if (sent === undefined)
+          throw new Error("a model call without its request");
+        text.settleText();
+        keepMessage(run, capture);
+        text.keepLast();
+        keepDrops(store, threadId, turnId, state.step, part.providerMetadata);
+        callSucceeded(run, state, part.usage, sent, reply);
+        return;
+      case "text-delta":
+        reply.chat += part.text.length;
+        text.append("agentMessage", part.text);
+        return;
+      case "reasoning-start":
+        text.reasoningStarted(part);
+        return;
+      case "reasoning-delta":
+        text.reasoningDelta(part);
+        return;
+      case "reasoning-end":
+        text.reasoningEnded(part);
+        return;
+      case "tool-call":
+        text.settleText();
+        startCall(part);
+        return;
+      case "tool-error":
+        results.refused(part.toolCallId, part.error);
+        return;
+    }
+  };
+  try {
+    for await (const part of result.fullStream) {
+      handle(part);
+      if (limit.signal.aborted) break;
+      if (part.type === "finish")
+        return finished(part.finishReason, reply, state);
+    }
+  } catch (error) {
+    if (!limit.signal.aborted) throw error;
+  } finally {
+    // Text held when the stream broke off is kept, as any partial reply is.
+    text.flush();
+    // A call the stream ended before its item started never runs; the others end their items.
+    for (const call of calls.values())
+      call.reject(new Error("The turn ended before the call started."));
+    await Promise.allSettled(executions);
+  }
+  // Stopped at the most a turn keeps: cut off, as at the model's output limit.
+  return limit.signal.aborted ? "length" : null;
+}
+
+/**
+ * Why the model finished, or `filtered` when the content filter left its answer without text,
+ * counting a text dropped as `SILENT_REPLY` as none, so a filtered reply never passes for silence.
+ */
+function finished(
+  reason: FinishReason,
+  reply: { chat: number },
+  state: TurnState,
+): Finish {
+  return reason === "content-filter" && (reply.chat === 0 || state.silenced)
+    ? "filtered"
+    : reason;
+}
+
+type Capture = ReturnType<typeof continuationCapture>;
+
+/** Keeps the model call's assistant message fields, once (`capture.message`). */
+function keepMessage({ store, threadId }: TurnRun, capture: Capture) {
+  const row = capture.message();
+  if (row !== undefined)
+    store.transaction(() => store.saveContinuation(threadId, row));
+}
+
+/**
+ * The text and reasoning items a model's reply streams into, each completed with its continuation
+ * rows.
+ */
+function replyText(
+  run: TurnRun,
+  state: TurnState,
+  capture: Capture,
+  keep: (characters: number) => boolean,
+) {
+  const { store, threadId, turnId } = run;
+  const record = (event: Parameters<Store["append"]>[1]) =>
+    store.transaction(() => store.append(threadId, event));
 
   // The text or reasoning being streamed. An item starts with its first text, so a call that fails
   // at once leaves no empty item, and ends when the model moves on to something else.
@@ -1006,12 +1376,6 @@ async function streamIntoItems(
     record({ type: "item/started", turnId, item: { ...item } });
     return item;
   };
-  /** Keeps the model call's assistant message fields, once (`capture.message`). */
-  const keepMessage = () => {
-    const row = capture.message();
-    if (row !== undefined)
-      store.transaction(() => store.saveContinuation(threadId, row));
-  };
   /** Keeps the rows that no item followed at a model call's end, with its latest item. */
   const keepLast = () => {
     const rows = capture.last();
@@ -1022,28 +1386,57 @@ async function streamIntoItems(
         for (const row of rows) store.saveContinuation(threadId, row);
       });
   };
-
-  // Each call's item, started when its `tool-call` part streams in; the SDK runs the tool only
-  // after the model's call ended, so the tool waits here for the item it streams into, or for the
-  // card the call opened with what it returns, or why the runner refused it. Only calls the SDK
-  // runs get an entry, and entries go once used, because a provider may use the same call ID again
-  // in a later step.
-  const calls = new Map<
-    string,
-    PromiseWithResolvers<
-      ToolItem | { type: "request"; receipt: string } | Error
-    >
-  >();
-  const callOf = (toolCallId: string) => {
-    let call = calls.get(toolCallId);
-    if (call === undefined) {
-      call = Promise.withResolvers();
-      // A call refused because the turn is full ends the turn, so it may be awaited by nothing.
-      call.promise.catch(() => {});
-      calls.set(toolCallId, call);
-    }
-    return call;
+  return {
+    close,
+    settleText,
+    append,
+    keepLast,
+    /** Streams the text held when the stream broke off. */
+    flush: () => writeParts(silence.flush()),
+    /** A model call starts: its text is held until decided. */
+    callStarted: () => {
+      silence.callStarted();
+      state.silenced = false;
+    },
+    // A reasoning part ends the text before it, so text after it is an item of its own that the
+    // part's row goes before.
+    reasoningStarted: (part: ReplyPart<"reasoning-start">) => {
+      if (open?.type === "agentMessage") close();
+      silence.partEnded();
+      capture.reasoningStarted(part.id, part.providerMetadata);
+    },
+    reasoningDelta: (part: ReplyPart<"reasoning-delta">) => {
+      append("reasoning", part.text);
+      capture.reasoningDelta(
+        part.id,
+        part.providerMetadata,
+        part.text,
+        open?.type === "reasoning" ? open.id : null,
+      );
+    },
+    // Its row goes with its item while that is still open; one without text waits for the next.
+    reasoningEnded: (part: ReplyPart<"reasoning-end">) => {
+      const row = capture.reasoningEnded(part.id, part.providerMetadata);
+      if (row !== undefined && open?.id === row.itemId) openRows.push(row);
+    },
   };
+}
+
+type ReplyPart<T extends TextStreamPart<ToolSet>["type"]> = Extract<
+  TextStreamPart<ToolSet>,
+  { type: T }
+>;
+
+/**
+ * The turn's running calls and how each ends: its item with what the user sees of its output, and
+ * what the model is sent of it within the step allowance.
+ */
+function callResults(
+  run: TurnRun,
+  model: ConfiguredModel,
+  keep: (characters: number) => boolean,
+) {
+  const { store, threadId, turnId } = run;
   // Each running call's item, with the number of the model call in this turn that asked for it,
   // for a call the SDK refused what the model reads of why (`refusalOf`), and for a `call_tool` the
   // call as the model made it, which its item does not hold.
@@ -1055,11 +1448,6 @@ async function streamIntoItems(
       refusal?: string;
       call?: NonNullable<ToolResult["call"]>;
     }
-  >();
-  /** The connector tool each `call_tool` that runs runs, with its input, by the call's ID. */
-  const unwrapped = new Map<
-    string,
-    { name: string; tool: Runnable; input: Record<string, unknown> }
   >();
   /**
    * What the model reads of a call that did not run, always in the runner's words: why the SDK
@@ -1110,7 +1498,7 @@ async function streamIntoItems(
           }),
         },
       });
-      if (saved !== undefined && run.host !== undefined) {
+      if (saved !== undefined) {
         store.saveFile(run.host.agentId, saved.file, saved.data, threadId);
         store.indexText(threadId, item.id, saved.text);
       }
@@ -1121,7 +1509,7 @@ async function streamIntoItems(
         ...(call.call !== undefined && { call: call.call }),
         ...recordOf(outcome, saved !== undefined),
       });
-      if (outcome.shared !== undefined && run.host !== undefined)
+      if (outcome.shared !== undefined)
         shareFile(store, threadId, turnId, run.host.agentId, outcome.shared);
       changeLines(store, threadId, turnId, outcome.changes ?? [], item.id);
       if (status === "completed") keepUse(item);
@@ -1140,7 +1528,7 @@ async function streamIntoItems(
 
   // The step allowance: this model call's outputs are sent in their first form, in call
   // order, while their total stays within it; the ones past it are sent as pointers.
-  const allowance = stepAllowance(state.model);
+  const allowance = stepAllowance(model);
   let stepSent = 0;
   let stepFull = false;
   /**
@@ -1184,51 +1572,6 @@ async function streamIntoItems(
       content: outputPointer(name, size, itemId, file, after),
       output: { form: "pointer", size },
     };
-  };
-
-  /**
-   * Opens the card a call of a tool that asks the user makes; the call returns at once with its ID.
-   * False when the tool asks nothing, or the card cannot open: then the call is recorded and run
-   * like any other, which tells the model why.
-   */
-  const ask = (
-    toolCallId: string,
-    hostTool: Runnable | undefined,
-    call: NonNullable<ToolResult["call"]>,
-    input: Record<string, unknown>,
-    invalid: boolean,
-    rows: (itemId: string) => Continuation[],
-  ) => {
-    const asks = hostTool?.request;
-    if (asks === undefined || invalid) return false;
-    const request: RequestItem = {
-      type: "request",
-      id: randomUUID(),
-      request: asks(input),
-      status: "open",
-      answer: null,
-    };
-    const content = receipt(request);
-    const opened =
-      keep(JSON.stringify(request).length) &&
-      openCard(
-        store,
-        threadId,
-        turnId,
-        request,
-        {
-          content,
-          step: state.step,
-          callId: toolCallId,
-          call,
-        },
-        rows(request.id),
-      );
-    if (opened) {
-      capture.kept(request.id);
-      callOf(toolCallId).resolve({ type: "request", receipt: content });
-    }
-    return opened;
   };
 
   /**
@@ -1299,432 +1642,243 @@ async function streamIntoItems(
     );
     return sent.content;
   };
-
-  const host = run.host;
-  const offered = host?.tools ?? {};
-  /**
-   * The calls whose tool runs: the SDK does not wait for them when the turn is stopped, so the
-   * turn does, and ends only once each call has ended its item.
-   */
-  const executions = new Set<Promise<string>>();
-  /** Runs a call of `hostTool` once its item has started, streaming its output into the item. */
-  const execute =
-    (host: Host, name: string, hostTool: HostTool): Execute =>
-    (input, options) => {
-      const execution = executeCall(host, name, hostTool, input, options);
-      executions.add(execution);
-      const forget = () => executions.delete(execution);
-      execution.then(forget, forget);
-      return execution;
-    };
-  const executeCall = async (
-    host: Host,
-    name: string,
-    hostTool: HostTool,
-    input: Parameters<Execute>[0],
-    { toolCallId, abortSignal }: Parameters<Execute>[1],
-  ): Promise<string> => {
-    const item = await callOf(toolCallId).promise;
-    calls.delete(toolCallId);
-    keepMessage();
-    // A call the runner refused fails, as one the SDK refused does.
-    if (item instanceof Error) throw item;
-    // The card is open, and its call's result is stored with it.
-    if (item.type === "request") return item.receipt;
-    // A `call_tool` runs as the connector tool it names, on that tool's input.
-    const {
-      tool,
-      input: taken,
-      name: called,
-    } = unwrapped.get(toolCallId) ?? {
-      tool: hostTool,
-      input,
-      name,
-    };
-    unwrapped.delete(toolCallId);
-    // The start of what the tool prints streams into the item; all of it, as far as the runner
-    // keeps it, is what the user sees once the call ends.
-    const streamed = ends();
-    const printed = ends(OUTPUT_KEPT);
-    const signal = abortSignal ?? run.signal;
-    // Output a tool still reports after it returned, as a stopped command may, is dropped.
-    let running = true;
-    const output = (chunk: string) => {
-      if (!running) return;
-      printed.push(chunk);
-      const delta = streamed.push(chunk);
-      if (delta !== "") store.stream(threadId, turnId, item.id, delta);
-    };
-    const { outcome, status } = await runTool(
-      tool,
-      taken,
-      {
-        agentId: host.agentId,
-        computer: host.computer,
-        signal,
-        searchUrl: host.searchUrl,
-        image: state.model.readsImages ? state.model.image : null,
-        page: pageSize(),
-        chats: chatsOf(store, host.agentId, shownBy(base, threadId)),
-        withdraw: (cardId) =>
-          store.transaction(() => {
-            const card = store.requestItem(threadId, cardId);
-            if (card === undefined) return "missing";
-            if (card.item.status !== "open") return "settled";
-            settleCard(store, threadId, card, { status: "withdrawn" });
-            return "withdrawn";
-          }),
-        // The output's start streams into the item, in one delta per chunk.
-        output,
-        command: (request) =>
-          host.tasks.command({ ...request, signal, callId: item.id }),
-        serverCall: (request) =>
-          host.tasks.serverCall({ ...request, signal, callId: item.id }),
-        stopTask: (taskId) => host.tasks.stop(taskId),
-        react: (emoji) => {
-          // A call that broke off may have lost more of its response than the stream showed.
-          if (!answered.finished) return "broken";
-          // A reaction is the whole response or none: a batch's other calls and text go on.
-          if (answered.calls > 1 || answered.worded) return "mixed";
-          const message = target;
-          if (message === null) return "none";
-          const outcome = store.transaction(() => {
-            const found = store.item(message.threadId, message.itemId)?.item;
-            if (found?.type !== "userMessage" || found.deleted)
-              return "deleted";
-            const reaction = {
-              itemId: message.itemId,
-              emoji,
-              agentId: host.agentId,
-              at: run.now(),
-            };
-            return store.react(message.threadId, message.turnId, reaction)
-              ? "reacted"
-              : "already";
-          });
-          if (outcome === "reacted" || outcome === "already")
-            state.reacted = true;
-          return outcome;
-        },
-        post:
-          host.post === undefined
-            ? null
-            : (text) => host.post?.(text, item.id) ?? null,
-        routines: host.routines,
-        connectors: host.connectors,
-      },
-      () => run.signal.aborted,
-    );
-    running = false;
-    return endCall(
-      toolCallId,
-      called,
-      item.id,
-      outcome,
-      // No member stopped a call a shutdown or a run's hour ended.
-      status === "cancelled" &&
-        (run.signal.reason === SHUTDOWN || run.signal.reason === RUN_TIME_LIMIT)
-        ? "interrupted"
-        : status,
-      printed.text(),
-      host.computer,
-    );
-  };
-
-  /** The steers whose files this turn copied into the agent's computer, which a step may apply. */
-  const copied = new Set<string>();
-  /**
-   * Copies the files of the turn's waiting steers into the agent's computer, in the order sent, so
-   * the claim that applies one finds them there. One that cannot be copied waits, and the steers
-   * after it with it, so they keep their order; its own turn then fails saying so.
-   */
-  const copySteerFiles = async () => {
-    if (host === undefined) return;
-    for (const item of steersOf(store, threadId, turnId)) {
-      const files = messageFiles(item);
-      if (files.length === 0 || copied.has(item.id)) continue;
-      try {
-        await copyFiles(store, host, files);
-        copied.add(item.id);
-      } catch (error) {
-        if (!run.signal.aborted)
-          console.error(`steer files not copied: ${errorText(error)}`);
-        return;
-      }
-    }
-  };
-
-  /** The chat as the turn started or was last rewritten, which `search_chats` leaves out. */
-  let base = initial;
-  /** The request sent at this model call (set before each call), and its reply's characters. */
-  let sent: Sent | undefined;
-  let reply = { chat: 0, tool: 0 };
-  /** The member's message this model call's `react` reacts to (`reactionTarget`). */
-  let target: Target | null = null;
-  /**
-   * What this model call answered, counted as its stream passes, which is whole before the SDK
-   * runs the call's tools, and whether the provider finished it: a `react` among other calls,
-   * beside text or in a call that broke off adds no reaction.
-   */
-  let answered = { calls: 0, worded: false, finished: false };
-  const result = streamText({
-    model: wrapLanguageModel({
-      model: patient(run.models.languageModel(run.modelId, run.cacheKey), {
-        retries: RETRIES,
-        clock: { now: run.now, setTimeout: run.setTimeout },
-        fresh: () => sent?.request.builtAt === store.deletions,
-      }),
-      middleware: {
-        wrapStream: watched(
-          () => (answered = { calls: 0, worded: false, finished: false }),
-          (part) => {
-            if (part.type === "tool-call") answered.calls++;
-            else if (part.type === "text-delta" && part.delta.trim() !== "")
-              answered.worded = true;
-            else if (part.type === "finish") {
-              answered.finished = !brokeOff(part);
-              capture.ended(part.providerMetadata);
-            }
-          },
-        ),
-      },
-    }),
-    // `patient` retries, so the SDK does not retry around it.
-    maxRetries: 0,
-    instructions: base.instructions,
-    messages: base.messages,
-    // A change during the chat, such as a new day, is a system message where it happened.
-    allowSystemInMessages: true,
-    ...callSettings(state.model),
-    abortSignal: AbortSignal.any([run.signal, limit.signal]),
-    // The SDK would print the whole error, request included; the turn records a safe summary.
-    onError: () => {},
-    // Every call sends the chat as the store holds it, the earlier calls of the turn included, so
-    // it carries their continuation data as later turns will, and the same bytes go out within a
-    // turn, after it and after a restart. The deliveries that came since the last call go in first,
-    // after its calls, then the member's steers, as many as fit what the step that receives them
-    // has left of its allowance, but a finished connection's, which waits for a turn's start, when
-    // its tools are in the request. Once the request is decided, its deliveries count as sent.
-    prepareStep: async ({ stepNumber }) => {
-      let room = state.step === 0 ? state.startRoom : allowance - stepSent;
-      let claimed = 0;
-      // Before each claim, the files of the steers it may apply. Stop during those copies leaves
-      // nothing to apply: it gives every waiting steer back before the claim runs.
-      const claim = async () => {
-        await copySteerFiles();
-        const got = store.transaction(() => {
-          const answers = claimDeliveries(store, threadId, turnId, {
-            atStart: false,
-            room,
-            first: false,
-          });
-          const steers = applySteers(
-            store,
-            threadId,
-            turnId,
-            room - answers.used,
-            (item) => copied.has(item.id) || messageFiles(item).length === 0,
-            (message) => run.host?.joined?.(message),
-            run.now(),
-          );
-          return {
-            count: answers.count + steers.count,
-            used: answers.used + steers.used,
-            kept: steers.kept,
-          };
-        });
-        room -= got.used;
-        claimed += got.count;
-        keep(got.kept);
-        return got.count;
-      };
-      await claim();
-      sent = await prepareRequest(
-        run,
-        state,
-        // The turn's first request again, unless a message was deleted since it was built.
-        stepNumber === 0 && claimed === 0 && initial.builtAt === store.deletions
-          ? initial
-          : run.request(state.model.id),
-        claim,
+  return {
+    running,
+    complete,
+    /**
+     * Ends a call the SDK refused before running it, such as an unknown tool or input that does not
+     * fit; the model reads why.
+     */
+    refused: (toolCallId: string, error: unknown) => {
+      const message = "The call did not fit the tool.";
+      // The member reads that it never ran, as Claude Code says of steps that never ran.
+      const shown = "Didn't run: the call did not fit the tool.";
+      complete(
+        toolCallId,
+        { forModel: message, output: shown, result: null, error: shown },
+        "failed",
+        { content: refusalText(toolCallId, error) },
       );
-      store.transaction(() => store.markSent(threadId));
-      base = sent.request;
-      target = reactionTarget(store, threadId, turnId, sent.request);
-      state.held = heldBy(store, sent.request);
-      // Only what the call sends: the SDK reads other fields of what this returns too.
-      return {
-        instructions: sent.request.instructions,
-        messages: sent.request.messages,
-      };
     },
-    ...(host !== undefined && {
-      tools: sdkTools(host.tools, (name, hostTool) =>
-        execute(host, name, hostTool),
-      ),
-      // A reaction is the whole response, so the turn ends with the call that added it.
-      stopWhen: [isStepCount(MAX_STEPS - state.succeeded), () => state.reacted],
-      // One call at a time, so a call sees what the one before it did.
-      toolCallConcurrency: 1,
-    }),
-  });
-  /** Starts a call's item as its `tool-call` part streams in, or opens the card it asks. */
-  const startCall = (
-    part: Extract<TextStreamPart<ToolSet>, { type: "tool-call" }>,
-  ) => {
-    close();
-    // The model's call is checked here, where it enters: a name it made up can be any length, and
-    // input can nest past what the runner keeps.
-    const { input: given, refused: tooDeep } = modelInput(part.input);
-    reply.tool += part.toolName.length + JSON.stringify(given).length;
-    // The SDK runs no tool for a call it refused, such as an unknown tool; its `tool-error` ends
-    // the item. Only a call it runs gets an entry in `calls`, so a later call that reuses the ID
-    // waits for its own item; one the runner refuses fails there with a `tool-error` too.
-    const runs = part.invalid !== true;
-    const { name, tool, input, call, callSize, made, refused, title, unwrap } =
-      calledTool(part, given, tooDeep, offered, host);
-    const taken = refused === null;
-    const rows = capture.call(part.providerMetadata);
-    if (ask(part.toolCallId, tool, made, input, !taken, rows)) return;
-    const item: ToolItem = {
-      type: "toolCall",
-      id: randomUUID(),
-      tool: name,
-      title: clamp(title, MAX_TITLE_LENGTH),
-      input,
-      ...shownOf(name, tool, input, taken),
-      status: "running",
-      output: "",
-      result: null,
-      error: null,
+    pageSize,
+    endCall,
+    /** What the step has left of its allowance. */
+    left: () => allowance - stepSent,
+    /** A model call starts, with all of the allowance for its outputs. */
+    stepStarted: () => {
+      stepSent = 0;
+      stepFull = false;
+    },
+  };
+}
+
+/**
+ * Opens the card a call of a tool that asks the user makes, and returns the receipt the call
+ * returns at once. Null when the tool asks nothing, or the card cannot open: then the call is
+ * recorded and run like any other, which tells the model why.
+ */
+function ask(
+  run: TurnRun,
+  state: TurnState,
+  keep: (characters: number) => boolean,
+  capture: Capture,
+  toolCallId: string,
+  hostTool: Runnable | undefined,
+  call: NonNullable<ToolResult["call"]>,
+  input: Record<string, unknown>,
+  invalid: boolean,
+  rows: (itemId: string) => Continuation[],
+): string | null {
+  const { store, threadId, turnId } = run;
+  const asks = hostTool?.request;
+  if (asks === undefined || invalid) return null;
+  const request: RequestItem = {
+    type: "request",
+    id: randomUUID(),
+    request: asks(input),
+    status: "open",
+    answer: null,
+  };
+  const content = receipt(request);
+  const opened =
+    keep(JSON.stringify(request).length) &&
+    openCard(
+      store,
+      threadId,
+      turnId,
+      request,
+      {
+        content,
+        step: state.step,
+        callId: toolCallId,
+        call,
+      },
+      rows(request.id),
+    );
+  if (!opened) return null;
+  capture.kept(request.id);
+  return content;
+}
+
+/**
+ * What the call that `item` shows runs with: the start of what it prints streams into the item.
+ * `printed` ends that stream once the call returned, and gives all it printed, as far as the runner
+ * keeps it. Synchronous, so the caller awaits the tool and records its end in one step.
+ */
+function toolCallOf(
+  run: TurnRun,
+  state: TurnState,
+  item: ToolItem,
+  signal: AbortSignal,
+  given: Pick<ToolCall, "page" | "chats" | "react">,
+): { call: ToolCall; printed: () => string } {
+  const { store, threadId, turnId, host } = run;
+  // The start of what the tool prints streams into the item; all of it, as far as the runner
+  // keeps it, is what the user sees once the call ends.
+  const streamed = ends();
+  const printed = ends(OUTPUT_KEPT);
+  // Output a tool still reports after it returned, as a stopped command may, is dropped.
+  let running = true;
+  const output = (chunk: string) => {
+    if (!running) return;
+    printed.push(chunk);
+    const delta = streamed.push(chunk);
+    if (delta !== "") store.stream(threadId, turnId, item.id, delta);
+  };
+  const call: ToolCall = {
+    agentId: host.agentId,
+    computer: host.computer,
+    signal,
+    searchUrl: host.searchUrl,
+    image: state.model.readsImages ? state.model.image : null,
+    page: given.page,
+    chats: given.chats,
+    withdraw: (cardId) =>
+      store.transaction(() => {
+        const card = store.requestItem(threadId, cardId);
+        if (card === undefined) return "missing";
+        if (card.item.status !== "open") return "settled";
+        settleCard(store, threadId, card, { status: "withdrawn" });
+        return "withdrawn";
+      }),
+    // The output's start streams into the item, in one delta per chunk.
+    output,
+    command: (request) =>
+      host.tasks.command({ ...request, signal, callId: item.id }),
+    serverCall: (request) =>
+      host.tasks.serverCall({ ...request, signal, callId: item.id }),
+    stopTask: (taskId) => host.tasks.stop(taskId),
+    react: given.react,
+    post:
+      host.post === undefined
+        ? null
+        : (text) => host.post?.(text, item.id) ?? null,
+    routines: host.routines,
+    connectors: host.connectors,
+  };
+  return {
+    call,
+    printed: () => {
+      running = false;
+      return printed.text();
+    },
+  };
+}
+
+/** A call's status as kept: no member stopped a call a shutdown or a run's hour ended. */
+function endStatus(
+  run: TurnRun,
+  status: ToolItem["status"],
+): ToolItem["status"] {
+  return status === "cancelled" &&
+    (run.signal.reason === SHUTDOWN || run.signal.reason === RUN_TIME_LIMIT)
+    ? "interrupted"
+    : status;
+}
+
+/**
+ * Adds the reaction `emoji` of a `react` call to the member's message the model call answers
+ * (`target`), when the call is its whole response, by what it `answered`.
+ */
+function reactTo(
+  run: TurnRun,
+  state: TurnState,
+  answered: { calls: number; worded: boolean; finished: boolean },
+  target: Target | null,
+  emoji: string,
+): ReturnType<ToolCall["react"]> {
+  const { store, host } = run;
+  // A call that broke off may have lost more of its response than the stream showed.
+  if (!answered.finished) return "broken";
+  // A reaction is the whole response or none: a batch's other calls and text go on.
+  if (answered.calls > 1 || answered.worded) return "mixed";
+  const message = target;
+  if (message === null) return "none";
+  const outcome = store.transaction(() => {
+    const found = store.item(message.threadId, message.itemId)?.item;
+    if (found?.type !== "userMessage" || found.deleted) return "deleted";
+    const reaction = {
+      itemId: message.itemId,
+      emoji,
+      agentId: host.agentId,
+      at: run.now(),
     };
-    // The call as the model made it is kept too, for replay, so it counts as well.
-    if (!keep(JSON.stringify(item).length + callSize)) {
-      if (runs) callOf(part.toolCallId).reject(new Error("The turn is full."));
+    return store.react(message.threadId, message.turnId, reaction)
+      ? "reacted"
+      : "already";
+  });
+  if (outcome === "reacted" || outcome === "already") state.reacted = true;
+  return outcome;
+}
+
+/**
+ * Copies the files of the turn's waiting steers into the agent's computer, in the order sent, so
+ * the claim that applies one finds them there. One that cannot be copied waits, and the steers
+ * after it with it, so they keep their order; its own turn then fails saying so.
+ */
+async function copySteerFiles(run: TurnRun, copied: Set<string>) {
+  const { store, threadId, turnId, host } = run;
+  for (const item of steersOf(store, threadId, turnId)) {
+    const files = messageFiles(item);
+    if (files.length === 0 || copied.has(item.id)) continue;
+    try {
+      await copyFiles(store, host, files);
+      copied.add(item.id);
+    } catch (error) {
+      if (!run.signal.aborted)
+        console.error(`steer files not copied: ${errorText(error)}`);
       return;
     }
-    // The call's model step is stored with it, so a call that never returns replays in its step,
-    // and with the ID the model was sent it with, which later requests repeat.
-    store.transaction(() => {
-      store.append(threadId, { type: "item/started", turnId, item });
-      store.saveToolResult(threadId, turnId, item.id, {
-        content: NO_TOOL_RESULT,
-        step: state.step,
-        callId: part.toolCallId,
-        ...(call !== undefined && { call }),
-      });
-      for (const row of rows(item.id)) store.saveContinuation(threadId, row);
-    });
-    capture.kept(item.id);
-    running.set(part.toolCallId, {
-      item,
-      step: state.step,
-      refusal: refusalOf(part.error),
-      ...(call !== undefined && { call }),
-    });
-    if (unwrap !== undefined) unwrapped.set(part.toolCallId, unwrap);
-    if (runs) callOf(part.toolCallId).resolve(refused ?? item);
-  };
-  const handle = (part: TextStreamPart<ToolSet>) => {
-    switch (part.type) {
-      case "error":
-        throw part.error;
-      case "finish":
-        settleText();
-        close();
-        return;
-      case "start-step":
-        silence.callStarted();
-        state.silenced = false;
-        state.reacted = false;
-        state.step++;
-        reply = { chat: 0, tool: 0 };
-        stepSent = 0;
-        stepFull = false;
-        capture.callStarted();
-        return;
-      case "finish-step":
-        if (sent === undefined)
-          throw new Error("a model call without its request");
-        settleText();
-        keepMessage();
-        keepLast();
-        keepDrops(store, threadId, turnId, state.step, part.providerMetadata);
-        callSucceeded(run, state, part.usage, sent, reply);
-        return;
-      case "text-delta":
-        reply.chat += part.text.length;
-        append("agentMessage", part.text);
-        return;
-      // A reasoning part ends the text before it, so text after it is an item of its own that the
-      // part's row goes before.
-      case "reasoning-start":
-        if (open?.type === "agentMessage") close();
-        silence.partEnded();
-        capture.reasoningStarted(part.id, part.providerMetadata);
-        return;
-      case "reasoning-delta":
-        append("reasoning", part.text);
-        capture.reasoningDelta(
-          part.id,
-          part.providerMetadata,
-          part.text,
-          open?.type === "reasoning" ? open.id : null,
-        );
-        return;
-      // Its row goes with its item while that is still open; one without text waits for the next.
-      case "reasoning-end": {
-        const row = capture.reasoningEnded(part.id, part.providerMetadata);
-        if (row !== undefined && open?.id === row.itemId) openRows.push(row);
-        return;
-      }
-      case "tool-call":
-        settleText();
-        startCall(part);
-        return;
-      // A call the SDK refused before running it, such as an unknown tool or input that does not
-      // fit; the model reads why.
-      case "tool-error": {
-        const message = "The call did not fit the tool.";
-        // The member reads that it never ran, as Claude Code says of steps that never ran.
-        const shown = "Didn't run: the call did not fit the tool.";
-        complete(
-          part.toolCallId,
-          { forModel: message, output: shown, result: null, error: shown },
-          "failed",
-          { content: refusalText(part.toolCallId, part.error) },
-        );
-        return;
-      }
-    }
-  };
-  /**
-   * Why the model finished, or `filtered` when the content filter left its answer without text,
-   * counting a text dropped as `SILENT_REPLY` as none, so a filtered reply never passes for silence.
-   */
-  const finished = (reason: FinishReason): Finish => {
-    return reason === "content-filter" && (reply.chat === 0 || state.silenced)
-      ? "filtered"
-      : reason;
-  };
-  try {
-    for await (const part of result.fullStream) {
-      handle(part);
-      if (limit.signal.aborted) break;
-      if (part.type === "finish") return finished(part.finishReason);
-    }
-  } catch (error) {
-    if (!limit.signal.aborted) throw error;
-  } finally {
-    // Text held when the stream broke off is kept, as any partial reply is.
-    writeParts(silence.flush());
-    // A call the stream ended before its item started never runs; the others end their items.
-    for (const call of calls.values())
-      call.reject(new Error("The turn ended before the call started."));
-    await Promise.allSettled(executions);
   }
-  // Stopped at the most a turn keeps: cut off, as at the model's output limit.
-  return limit.signal.aborted ? "length" : null;
+}
+
+/**
+ * Claims, in one transaction, the deliveries that came since the last model call, then the member's
+ * steers, each once its files are `copied`, as many as fit `room`.
+ */
+function claimWaiting(run: TurnRun, room: number, copied: Set<string>) {
+  const { store, threadId, turnId } = run;
+  return store.transaction(() => {
+    const answers = claimDeliveries(store, threadId, turnId, {
+      atStart: false,
+      room,
+      first: false,
+    });
+    const steers = applySteers(
+      store,
+      threadId,
+      turnId,
+      room - answers.used,
+      (item) => copied.has(item.id) || messageFiles(item).length === 0,
+      (message) => run.host.joined?.(message),
+      run.now(),
+    );
+    return {
+      count: answers.count + steers.count,
+      used: answers.used + steers.used,
+      kept: steers.kept,
+    };
+  });
 }
 
 /**
@@ -2152,7 +2306,7 @@ function calledTool(
   given: Record<string, unknown>,
   tooDeep: Error | null,
   offered: Record<string, HostTool>,
-  host: Host | undefined,
+  host: Host,
 ): {
   name: string;
   tool: Runnable | undefined;
@@ -2169,7 +2323,7 @@ function calledTool(
   const { toolName } = part;
   const refused =
     part.invalid === true ? new Error("refused by the SDK") : tooDeep;
-  if (toolName !== CALL_TOOL || host === undefined) {
+  if (toolName !== CALL_TOOL) {
     const name = clamp(toolName, 128);
     const tool = offered[toolName];
     return {

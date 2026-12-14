@@ -804,7 +804,6 @@ describe("host tools", () => {
     const chatId = planned.threadId;
     const started = await client.request("thread/start", {
       submissionId: crypto.randomUUID(),
-      projectId: null,
       agentId,
       text: "Thanks for the plan!",
       chat: chatId,

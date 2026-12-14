@@ -16,11 +16,11 @@ The rules follow Khorikov's four pillars of a good test (*Unit Testing: Principl
 
 Prefer the strongest boundary that is still fast and deterministic. One test owns each contract; do not repeat the same regression at every layer it crosses.
 
-`just test` makes no network calls once the machine has Electron's release, which the first build fetches ([install](install.md#desktop-app)), so model evaluations are not tests; how a product prompt is evaluated is in [Product prompts](prompting.md#product-prompts).
+The tests make no network calls, the container tests aside, and `just e2e` only once the machine has Electron's release, which the first build fetches ([install](install.md#desktop-app)); so model evaluations are not tests; how a product prompt is evaluated is in [Product prompts](prompting.md#product-prompts).
 
 ## Container tests
 
-`just test-containers` runs the runner's container tests ([what they cover](../apps/runner/README.md#tests)) on the real Docker and gVisor. They are a command of their own because they need Docker and gVisor and take minutes, which `just test` must not. It builds the agent image for a stack of its own, `test-<random>`, and removes every object with that stack's label when it ends, failed or not. It needs Linux with Docker and gVisor set up as [install](install.md#agent-host) says, so it is not part of `just test`, which leaves out every `*.containers.test.ts`. Run it on the agent host before a change to the host or the agent's computer merges; CI runs it as its own job ([tiers](#tiers-and-time-limits)). It takes under a minute once the image's layers are cached; the first build adds a few minutes.
+`just test-containers` runs the runner's container tests ([what they cover](../apps/runner/README.md#tests)) on the real Docker and gVisor. They are a command of their own because they need Docker and gVisor and take minutes, which `just test` must not. It builds the agent image for a stack of its own, `test-<random>`, and removes every object with that stack's label when it ends, failed or not. It needs Linux with Docker and gVisor set up as [install](install.md#agent-host) says, so it is not part of `just test`, which leaves out every `*.containers.test.ts`. Run it on the agent host before a change to the host or the agent's computer merges; CI runs it in the full tier ([tiers](#tiers-and-time-limits)). It takes under a minute once the image's layers are cached; the first build adds a few minutes.
 
 This layer is exempt from two rules below, because what it proves lives outside the process: it uses the network (apt, the internet, the host's own addresses), and it runs longer than [Speed](#speed) allows. The network checks fail, naming the step, until the host firewall is applied; such a failure is reported as blocked on that step, never skipped.
 
@@ -66,20 +66,20 @@ Tests of independent contracts are worth keeping even when slow or static: the p
 
 ## Speed
 
-`just test` stays under 60 seconds on a laptop, because agents run it after every change and CI runs it on every pull request, and a slow suite gets skipped; the per-test and per-suite limits are under [Tiers and time limits](#tiers-and-time-limits). Tests never sleep or wait a fixed time: unit and integration tests advance a fake clock, and every test waits for the event it expects; the one real timer is the stand-in model's delay in the end-to-end flows that act mid-reply, under [How to write them](#how-to-write-them).
+`just test` stays under 60 seconds on a laptop, a target for authors and reviewers that no check enforces, because agents run it after every change and CI runs it on every pull request, and a slow suite gets skipped; the per-test and per-suite limits are under [Tiers and time limits](#tiers-and-time-limits). Tests never sleep or wait a fixed time: unit and integration tests advance a fake clock, and every test waits for the event it expects; the one real timer is the stand-in model's delay in the end-to-end flows that act mid-reply, under [How to write them](#how-to-write-them).
 
 ## Tiers and time limits
 
-**What runs where.** `just test` runs the script tests, the unit and integration tests and the end-to-end flows (`just e2e`); `just test-containers` runs the container tests. CI ([the workflow](../.github/workflows/ci.yml)) runs `just check`, `just test`, `just test-containers` and the secrets scan on every pull request, and `ci-ok` requires them all.
+**What runs where.** `just test` runs the fast tier's tests: the script tests and the unit and integration tests. `just e2e` runs the end-to-end flows, or the flow files it is given (`just e2e scroll.e2e.ts`), and `just test-containers` the container tests.
 
-**The tiers they are to follow.** Pull-request CI exists to say quickly and cheaply which pull requests can merge and which break the product, because a long CI costs money and blocks merging. So it is to run only the fast tier, and the slow tests run on demand and before a release, as OpenClaw does. A test's tier follows from its layer, with no hand-kept lists:
+**The tiers.** Pull-request CI exists to say quickly and cheaply which pull requests can merge and which break the product, because a long CI costs money and blocks merging. So it runs only the fast tier, and the slow tests run on demand and before a release, as OpenClaw does. A test's tier follows from its layer, with no hand-kept lists:
 
 | Tier | What runs | When |
 |---|---|---|
-| Fast | `just check`, the secrets scan, the script tests and the unit and integration tests | Every pull request and push to `main`; required through `ci-ok` |
-| Full | The fast tier, the end-to-end flows and the container tests | On demand for a pull request or branch, and in the release workflow before it publishes ([releasing](releasing.md#making-a-release)); locally, whole or in part, when a change needs it, since a developer's own machine may be faster than CI's runners |
+| Fast | `just check`, the secrets scan and `just test` ([ci.yml](../.github/workflows/ci.yml)) | Every pull request and push to `main`; required through `ci-ok`. The tests run even when `just check` fails, so one failure cannot hide another |
+| Full | The fast tier, the end-to-end flows and the container tests ([full.yml](../.github/workflows/full.yml), which runs the fast tier's jobs too, so one green run is the whole tier's result for its commit) | On demand for a pull request or branch (`gh workflow run full.yml --ref <branch>`), and before a release ([releasing](releasing.md#making-a-release)); locally, whole or in part, when a change needs it, since a developer's own machine may be faster than CI's runners |
 
-**Time limits.** Every test keeps to its limit, and CI is to fail a run that breaks one, because a limit forces tests that are necessary and run efficiently. Per-test limits stop one slow test; per-suite limits stop many fast tests adding up:
+**Time limits.** Every test keeps to its limit, and a run that breaks one fails, because a limit forces tests that are necessary and run efficiently. Per-test limits stop one slow test; per-suite limits stop many fast tests adding up. Each is set in the tool that runs the tests: Vitest's config, the `test-containers` recipe, the flows' Playwright config and CI's fast-tier step. `unittest` has no limit per test, so a script test's 5 seconds is a rule for its author and reviewer, and only the fast tier's 150 seconds stops it in CI:
 
 | Limit | Seconds |
 |---|---|
@@ -91,9 +91,9 @@ Tests of independent contracts are worth keeping even when slow or static: the p
 
 A limit changes only for a good reason, after an [audit](#auditing-existing-tests) has shown that no further simplification can be done, and with the founder's OK.
 
-**In a pull request.** Run every flow the pull request edits. State the measured time of each new test file, whatever its layer.
+**In a pull request.** Run every flow the pull request edits (`just e2e <file>`, or `just e2e --only-changed=origin/main` for every flow the branch changed or whose helpers it changed), since pull-request CI runs none. State the measured time of each new test file, whatever its layer.
 
-**Flaky flows.** If CI retries a flow, it retries once, only to tell flaky from broken: a flow that passes only on its retry is reported as flaky, not broken, and the run still fails. Fixing it stays the priority.
+**Flaky flows.** CI retries a failed flow once, only to tell flaky from broken: a flow that passes only on its retry is reported as flaky, not broken, and the run still fails. Fixing it stays the priority.
 
 ## Auditing existing tests
 

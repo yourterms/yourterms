@@ -15,9 +15,8 @@ import {
   type Skill,
 } from "@yourterms/protocol";
 import type { RunnerBridge, RunnerReply } from "../../preload/bridge.ts";
-import type { MessageKey } from "../messages.ts";
+import { failure as hostFailure, type MessageKey } from "../messages.ts";
 import { upsert } from "./projection.ts";
-import { failure as hostFailure } from "./sends.ts";
 
 export type AgentMenuState = {
   /** Each agent's `MEMORY.md` as last read or saved, by agent ID. */

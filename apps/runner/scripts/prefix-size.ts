@@ -19,7 +19,7 @@ export function prefixSize(prompts: Prompts): {
 } {
   const system = Math.max(
     ...[null, ...language.options].map(
-      (fixed) => systemText(prompts, fixed, true).length,
+      (fixed) => systemText(prompts, fixed).length,
     ),
   );
   const tools = Object.entries(sdkTools(hostTools)).map(([name, tool]) => ({

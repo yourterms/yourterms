@@ -1,6 +1,6 @@
 // The runner's database through `Store`, on a temporary file: what the views and the live items
 // hold against what the log holds, and what deleting a chat leaves.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type {
@@ -18,11 +18,11 @@ import type {
 } from "@yourterms/protocol";
 import { MAX_ROUTINE_RUNS } from "@yourterms/protocol";
 import { describe, expect, test, vi } from "vitest";
-import { home, reply, useHost } from "./fixtures/host.ts";
+import { home, useHost } from "./fixtures/host.ts";
 import { scriptedModel } from "./fixtures/scripted-model.ts";
 import { claimDeliveries } from "./requests.ts";
-import { MIGRATIONS, repliersOf } from "./schema.ts";
-import { digestOf, lastMessage, Store } from "./store.ts";
+import { repliersOf, SCHEMA_VERSION } from "./schema.ts";
+import { lastMessage, Store } from "./store.ts";
 
 const { startHost } = useHost("store-test");
 
@@ -46,11 +46,10 @@ function agent(id: string): Agent {
   };
 }
 
-function thread(id: string, agentId: string | null): Thread {
+function thread(id: string, agentId = "a"): Thread {
   return {
     id,
     title: "Hello",
-    projectId: null,
     agentId,
     modelId: "scripted",
     pinned: false,
@@ -133,28 +132,6 @@ function delivery(
   };
 }
 
-/**
- * The version 30 runner's database (fixtures/version-30.sql) taken through the steps up to
- * `version`, with the functions the store gives them, marked as that version.
- */
-function databaseAt(version: number): DatabaseSync {
-  // Not defensive, so the full-text tables' shadow tables take their rows.
-  const old = new DatabaseSync(join(home, "runner.db"), { defensive: false });
-  old.exec(
-    readFileSync(new URL("fixtures/version-30.sql", import.meta.url), "utf8"),
-  );
-  old.function("payload_digest", (payload) => digestOf(String(payload)));
-  old.function("has_text", (text) =>
-    typeof text === "string" && text.trim() !== "" ? 1 : 0,
-  );
-  old.function("plain_line", (text) =>
-    typeof text === "string" ? text : null,
-  );
-  for (let step = 31; step <= version; step++) old.exec(MIGRATIONS[step] ?? "");
-  old.exec(`PRAGMA user_version = ${version}`);
-  return old;
-}
-
 /** The store's clock in `storeWithTurn`, which every item it records starts at (`at`). */
 const AT = 1_000;
 
@@ -169,7 +146,7 @@ function storeWithTurn() {
     () => AT,
   );
   store.transaction(() => {
-    store.append("t", { type: "thread/updated", thread: thread("t", null) });
+    store.append("t", { type: "thread/updated", thread: thread("t") });
     store.append("t", { type: "turn/started", turn: turn("u") });
   });
   return { store, sent, deltas };
@@ -231,6 +208,59 @@ function readsOf(read: () => void): {
     DatabaseSync.prototype.prepare = prepare;
   }
   return { plans, rows };
+}
+
+/**
+ * How many rows the statements the store prepares while `read` runs visit: each row a statement's
+ * scan reaches counts once, whatever its filters then keep, so a page that walks past rows it
+ * does not return counts them.
+ */
+function visitsOf(read: () => void): number {
+  const prepare = DatabaseSync.prototype.prepare;
+  let visits = 0;
+  DatabaseSync.prototype.prepare = function (this: DatabaseSync, sql: string) {
+    this.function("visit", { deterministic: false }, (_id: unknown) => {
+      visits++;
+      return 1;
+    });
+    return prepare.call(this, sql.replaceAll("WHERE ", "WHERE visit(id) AND "));
+  };
+  try {
+    read();
+  } finally {
+    DatabaseSync.prototype.prepare = prepare;
+  }
+  return visits;
+}
+
+/**
+ * `count` failed threads on the chat `chat`'s messages, all at the same time, written into a new
+ * store's database before the store opens it; their IDs in order.
+ */
+function tiedOnChat(count: number): string[] {
+  open().close();
+  const ids = Array.from(
+    { length: count },
+    (_, i) => `t${String(i).padStart(5, "0")}`,
+  );
+  const db = new DatabaseSync(join(home, "runner.db"));
+  const insert = db.prepare(
+    "INSERT INTO threads (id, last_seq, thread) VALUES (?, 0, ?)",
+  );
+  db.exec("BEGIN");
+  for (const id of ids)
+    insert.run(
+      id,
+      JSON.stringify({
+        ...thread(id),
+        lastActivityAt: NOW,
+        failed: true,
+        parent: { threadId: "chat", itemId: `m-${id}` },
+      }),
+    );
+  db.exec("COMMIT");
+  db.close();
+  return ids;
 }
 
 /**
@@ -659,6 +689,20 @@ describe("store", () => {
     reopened.close();
   });
 
+  // A change that awaits would commit before its awaits ran, so the type refuses one that returns a
+  // promise; the type check (`just check`) fails on the marked line once it takes one.
+  test("a transaction returns its change's value and refuses a change that returns a promise", () => {
+    const { store } = storeWithTurn();
+    expect(store.transaction(() => "kept")).toBe("kept");
+    // @ts-expect-error: a change that returns a promise.
+    store.transaction(async () => {});
+    const later = false as boolean;
+    const nothing = (): void => {};
+    // @ts-expect-error: a change that returns a promise on one path and void on the other.
+    store.transaction(() => (later ? Promise.resolve() : nothing()));
+    store.close();
+  });
+
   test("only an open item that streams takes a delta, and never inside a transaction", () => {
     const { store, deltas } = storeWithTurn();
     store.transaction(() => {
@@ -770,7 +814,7 @@ describe("store", () => {
     };
     store.transaction(() => {
       store.append("t", { type: "item/started", turnId: "u", item: call });
-      store.saveTurnContext("u", "");
+      store.saveTurnContext("u");
     });
     store.close();
     // Compared as JSON: the test framework's own comparison recurses too deep for this input.
@@ -892,7 +936,7 @@ describe("store", () => {
         attachments: [file("sent")],
         steered: true,
       });
-      store.saveTurnContext("u", "");
+      store.saveTurnContext("u");
       store.saveNotices("u", []);
       store.saveConnectorNotice(
         "t",
@@ -918,6 +962,8 @@ describe("store", () => {
         cut: { turnId: "u", index: 0 },
         checkpoint: "Summary",
         prefix: [],
+        prefixModel: "scripted",
+        connectors: "c",
         turnId: "u",
         at: NOW,
       });
@@ -1011,7 +1057,6 @@ describe("store", () => {
       agents: 1,
       mcp_servers: 1,
       files: 1,
-      projects: 0,
       withdrawals: 0,
       events: 0,
       threads: 0,
@@ -1067,7 +1112,7 @@ describe("store", () => {
       text: "Reply.",
     });
     store.transaction(() => {
-      store.append("t", { type: "thread/updated", thread: thread("t", null) });
+      store.append("t", { type: "thread/updated", thread: thread("t") });
       store.append("t", { type: "turn/started", turn: turn("u") });
       store.appendComplete("t", "u", reply("first"));
       store.append("t", { type: "turn/started", turn: turn("v") });
@@ -1146,11 +1191,11 @@ describe("store", () => {
         thread: thread("chat", "a"),
       });
       store.append("chat", { type: "turn/started", turn: turn("c1") });
-      store.savePrefix("chat", prefix("Before"), "scripted");
+      store.savePrefix("chat", prefix("Before"), "scripted", "c");
       said("chat", "c1", "early");
       // The member's message of the next turn went out with the replaced prefix.
       store.append("chat", { type: "turn/started", turn: turn("c2") });
-      store.replacePrefix("chat", prefix("After"), "scripted");
+      store.replacePrefix("chat", prefix("After"), "scripted", "c");
       said("chat", "c2", "later");
       store.append("other", {
         type: "thread/updated",
@@ -1173,13 +1218,15 @@ describe("store", () => {
         cut: { turnId: "c2", index: 0 },
         checkpoint: "Summary",
         prefix: prefix("Summarised"),
+        prefixModel: "scripted",
+        connectors: "c",
         turnId: "c2",
         at: NOW,
       });
       store.deleteThread("other");
       said("chat", "c2", "newest");
       // A new prefix after the summary, which the summary's own stays before.
-      store.replacePrefix("chat", prefix("Replaced"), "scripted");
+      store.replacePrefix("chat", prefix("Replaced"), "scripted", "c");
       on("on-early", "early");
       on("on-message", "message-c2");
       on("on-newest", "newest");
@@ -1213,8 +1260,8 @@ describe("store", () => {
           thread: thread("chat", "a"),
         });
         store.append("chat", { type: "turn/started", turn: turn("c1") });
-        store.saveTurnContext("c1", "");
-        store.savePrefix("chat", prefix, "scripted");
+        store.saveTurnContext("c1");
+        store.savePrefix("chat", prefix, "scripted", "c");
         store.append("chat", {
           type: "item/completed",
           turnId: "c1",
@@ -1225,7 +1272,7 @@ describe("store", () => {
           turn: { ...turn("c1"), status: "completed", completedAt: NOW },
         });
         store.append("chat", { type: "turn/started", turn: later });
-        store.saveTurnContext("c2", "");
+        store.saveTurnContext("c2");
         if (later.compact)
           store.append("chat", {
             type: "item/started",
@@ -1236,6 +1283,8 @@ describe("store", () => {
           cut: { turnId: "c2", index: 0 },
           checkpoint: "Later summary",
           prefix,
+          prefixModel: "scripted",
+          connectors: "c",
           turnId: "c2",
           at: NOW,
         });
@@ -1325,7 +1374,7 @@ describe("store", () => {
         thread: thread("chat", "a"),
       });
       store.append("chat", { type: "turn/started", turn: turn("c1") });
-      store.saveTurnContext("c1", "");
+      store.saveTurnContext("c1");
       deliver("task");
       store.append("chat", {
         type: "turn/started",
@@ -1335,7 +1384,7 @@ describe("store", () => {
           woke: [{ turnId: "c1", itemId: "task" }],
         },
       });
-      store.saveTurnContext("w1", "");
+      store.saveTurnContext("w1");
       deliver("answer");
       store.append("fork", {
         type: "thread/updated",
@@ -1367,9 +1416,9 @@ describe("store", () => {
         thread: thread("chat", "a"),
       });
       store.append("chat", { type: "turn/started", turn: turn("c1") });
-      store.saveTurnContext("c1", "");
+      store.saveTurnContext("c1");
       store.append("chat", { type: "turn/started", turn: turn("c2") });
-      store.saveTurnContext("c2", "");
+      store.saveTurnContext("c2");
       for (const [id, busy] of [
         ["fork", { activeTurnId: "f1" }],
         ["idle", {}],
@@ -1386,7 +1435,7 @@ describe("store", () => {
         });
       store.saveFork("fork", "chat", "message-c1");
       store.append("fork", { type: "turn/started", turn: turn("f1") });
-      store.saveTurnContext("f1", "");
+      store.saveTurnContext("f1");
     });
     const request = readsOf(() => {
       expect(store.turnsInContext("fork").map(({ turn }) => turn.id)).toEqual([
@@ -1454,6 +1503,41 @@ describe("store", () => {
     );
     store.close();
   });
+
+  // Code review: a page of a chat's threads after a cursor walked past every thread tied at the
+  // cursor's time. A later page now seeks its index on both of the cursor's keys (`pageAfter`).
+  test.each([100, 10_000])(
+    "a later page of a chat's threads visits about one page, with %i threads tied at the same time",
+    (count) => {
+      const ids = tiedOnChat(count);
+      const store = open();
+      // The last page, after the 51st thread from the end, of all the chat's threads and of its
+      // failed ones.
+      const after = { at: NOW, id: ids.at(-51) ?? "" };
+      const reads = [
+        () => store.threadsOnChat("chat", after, 50),
+        () => store.threadsOnChat("chat", after, 50, true),
+      ];
+      for (const read of reads) {
+        expect(read().map(({ id }) => id)).toEqual(ids.slice(-50));
+        // At most a page from each of its two ranges.
+        expect(visitsOf(read)).toBeLessThanOrEqual(102);
+      }
+      const { plans } = readsOf(() => {
+        for (const read of reads) read();
+      });
+      expect(plans).toEqual(
+        expect.arrayContaining([
+          "SEARCH threads USING INDEX threads_on_messages (<expr>=? AND <expr>=? AND id>?)",
+          "SEARCH threads USING INDEX threads_failed (<expr>=? AND <expr>=? AND id>?)",
+        ]),
+      );
+      expect(plans.filter((line) => line.startsWith("SCAN threads"))).toEqual(
+        [],
+      );
+      store.close();
+    },
+  );
 
   // A file a thread's message took and a later message sent to the chat as well stayed the
   // thread's, so deleting the thread took the bytes and the computer's copy from the chat's copy.
@@ -1647,212 +1731,69 @@ describe("store", () => {
     store.close();
   });
 
-  // The agents-only app wiped every chat, so a database from before it is kept, not read.
-  test("a database older than the baseline is moved aside, and a new one opens in its place", () => {
+  // Development databases are not carried over a change of the schema: an older one is kept
+  // aside, not read.
+  // An item's number orders it against the compactions and requests stored with numbers, so a
+  // number freed by a deletion is never given again.
+  test("an item's number never comes back after a deletion", () => {
+    const path = join(home, "runner.db");
+    const store = open();
+    const message = (id: string) => ({
+      type: "agentMessage" as const,
+      id,
+      text: id,
+    });
+    store.transaction(() => {
+      store.append("t", { type: "thread/updated", thread: thread("t") });
+      store.append("t", { type: "turn/started", turn: turn("u") });
+      store.appendComplete("t", "u", message("gone"));
+    });
+    store.transaction(() => store.deleteThread("t"));
+    store.transaction(() => {
+      store.append("t2", { type: "thread/updated", thread: thread("t2") });
+      store.append("t2", { type: "turn/started", turn: turn("u2") });
+      store.appendComplete("t2", "u2", message("new"));
+    });
+    store.close();
+    // The deleted thread's items held the first numbers; a table that reused them would start
+    // again at 1 once it was empty.
+    const db = new DatabaseSync(path);
+    const { n } = db.prepare("SELECT min(n) AS n FROM items").get() as {
+      n: number;
+    };
+    expect(n).toBeGreaterThan(2);
+    db.close();
+  });
+
+  test("a database at an older version is moved aside, and a new one opens in its place", () => {
     const path = join(home, "runner.db");
     const old = new DatabaseSync(path);
     old.exec(`
       PRAGMA journal_mode = WAL;
       CREATE TABLE agents (id TEXT PRIMARY KEY, agent TEXT NOT NULL) STRICT;
       INSERT INTO agents (id, agent) VALUES ('a1', '{}');
-      PRAGMA user_version = 27;
+      PRAGMA user_version = ${SCHEMA_VERSION - 1};
     `);
     old.close();
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const store = open();
     expect(logged).toHaveBeenCalledExactlyOnceWith(
-      `storage version 27 is older than 30: moved to ${path}.bak, its agents and chats not carried over; starting a new database`,
+      `storage version ${SCHEMA_VERSION - 1} is older than ${SCHEMA_VERSION}: moved to ${path}.bak, its agents and chats not carried over; starting a new database`,
     );
     logged.mockRestore();
     expect(store.agents()).toEqual([]);
     store.close();
     const kept = new DatabaseSync(`${path}.bak`);
     expect(kept.prepare("PRAGMA user_version").get()).toEqual({
-      user_version: 27,
+      user_version: SCHEMA_VERSION - 1,
     });
     expect(kept.prepare("SELECT id FROM agents").all()).toEqual([{ id: "a1" }]);
     kept.close();
     const fresh = new DatabaseSync(path);
     expect(fresh.prepare("PRAGMA user_version").get()).toEqual({
-      user_version: 55,
+      user_version: SCHEMA_VERSION,
     });
     fresh.close();
-  });
-
-  // From the baseline on, a new version is a step that keeps the data, run in order: version 31
-  // added the delivery claims' indexes, version 32 threads on a message, version 33 Activity's
-  // rows, version 34 deletion's item links and receipts kept as digests, and version 35 item
-  // numbers that never come back and prefix revisions, version 36 the thread fields version 32
-  // added in the headers and events stored before it, version 37 the agent's model, and
-  // version 38 the primary agent, no avatar letter, the failed mark, and a thread's repliers and
-  // open questions. The database is one the version 30 runner wrote (fixtures/version-30.sql).
-  test("a version 30 database is brought to the schema with its agent's chat kept, which opens, replays and takes a turn", async () => {
-    const path = join(home, "runner.db");
-    // Not defensive, so the full-text tables' shadow tables take their rows.
-    const old = new DatabaseSync(path, { defensive: false });
-    old.exec(
-      readFileSync(new URL("fixtures/version-30.sql", import.meta.url), "utf8"),
-    );
-    const row = <Row>(sql: string) => old.prepare(sql).get() as Row;
-    const { id: agentId, chatId } = row<{ id: string; chatId: string }>(
-      "SELECT id, agent ->> '$.chatId' AS chatId FROM agents",
-    );
-    const { id: followUp, sentAs } = row<{ id: string; sentAs: string }>(
-      "SELECT id, event ->> '$.item.sentAs' AS sentAs FROM items JOIN events ON events.thread_id = items.thread_id AND events.seq = items.seq WHERE items.type = 'followUp'",
-    );
-    const { id: fileId } = row<{ id: string }>("SELECT id FROM files");
-    const { id: receipt, payload } = row<{ id: string; payload: string }>(
-      "SELECT id, payload FROM submissions WHERE payload LIKE '%Later.%'",
-    );
-    const { chatModel } = row<{ chatModel: string }>(
-      `SELECT thread ->> '$.modelId' AS chatModel FROM threads WHERE id = '${chatId}'`,
-    );
-    // A thread of the agent on another model than its chat's, with a meter counted for that model.
-    old.exec(`INSERT INTO threads (id, last_seq, thread) SELECT 'other', 0,
-      json_set(thread, '$.id', 'other', '$.modelId', 'large',
-        '$.context', json('{"tokens":10,"limit":100,"window":200}'))
-      FROM threads WHERE id = '${chatId}'`);
-    old.close();
-
-    const store = open();
-    expect(
-      store.agents().map(({ id, chatId, modelId }) => [id, chatId, modelId]),
-    ).toEqual([[agentId, chatId, chatModel]]);
-    // The thread on another model takes the agent's, and its meter waits for its next model call.
-    const other = store.thread("other");
-    expect(other?.modelId).toBe(chatModel);
-    expect(other?.context).toBeUndefined();
-    expect(store.thread(chatId)?.modelId).toBe(chatModel);
-    expect(store.agents()[0]).toMatchObject({ primary: true, failed: false });
-    expect(store.agents()[0]).not.toHaveProperty("avatar");
-    expect(store.agents()[0]).not.toHaveProperty("default");
-    expect(store.thread(chatId)).toMatchObject({
-      repliers: ["agent", "member"],
-      openQuestions: 0,
-    });
-    expect(
-      store
-        .latestTurns(chatId)
-        .turns.map(({ items }) =>
-          items.flatMap((item) =>
-            item.type === "userMessage" || item.type === "agentMessage"
-              ? [item.text]
-              : [],
-          ),
-        ),
-    ).toEqual([
-      ["Hello.", "Hi."],
-      ["Later.", "Got it."],
-    ]);
-    // A receipt keeps a digest of its payload from then on, not its text.
-    expect(store.receipt(receipt)?.digest).toBe(digestOf(payload));
-    store.close();
-    const migrated = new DatabaseSync(path);
-    expect(migrated.prepare("PRAGMA user_version").get()).toEqual({
-      user_version: 55,
-    });
-    // The follow-up's link and its file's references, which a deletion follows, are filled in:
-    // the follow-up's and the message's it was sent as.
-    expect(
-      migrated.prepare("SELECT link FROM items WHERE id = ?").get(followUp),
-    ).toEqual({ link: sentAs });
-    expect(migrated.prepare("SELECT * FROM attachments").all()).toEqual([
-      { file_id: fileId, item_id: followUp },
-      { file_id: fileId, item_id: sentAs },
-    ]);
-    migrated.close();
-    expect(existsSync(`${path}.bak`)).toBe(false);
-
-    // A database that ran version 32's step without it, a turn there counting on from the missing
-    // count and storing null, is mended the same way.
-    const ran = new DatabaseSync(path);
-    ran.exec(`
-      UPDATE threads SET thread = json_remove(json_set(thread, '$.replies', json('null')), '$.parent');
-      UPDATE events SET event = json_remove(event, '$.thread.parent', '$.thread.replies')
-        WHERE type = 'thread/updated';
-      ALTER TABLE prefixes DROP COLUMN model;
-      ALTER TABLE prefix_revisions DROP COLUMN model;
-      PRAGMA user_version = 35;
-    `);
-    ran.close();
-    open().close();
-
-    // A runner opens the chat as it was, replays its events and takes a turn on it, counting the
-    // chat's two messages and two replies on.
-    const { model, nextCall } = scriptedModel();
-    const { runner, client } = await startHost(model);
-    const { snapshot } = await client.request("thread/subscribe", {
-      threadId: chatId,
-      afterSeq: null,
-    });
-    expect(snapshot?.thread).toMatchObject({ parent: null, replies: 4 });
-    expect(snapshot?.turns).toHaveLength(2);
-    await client.request("thread/unsubscribe", { threadId: chatId });
-    await client.request("thread/subscribe", { threadId: chatId, afterSeq: 0 });
-    const replayed = client.events.flatMap(({ threadId, event }) =>
-      threadId === chatId && event.type === "thread/updated"
-        ? [event.thread]
-        : [],
-    );
-    expect(replayed.length).toBeGreaterThan(0);
-    expect(replayed.at(-1)).toMatchObject({
-      parent: null,
-      replies: 4,
-      repliers: ["agent", "member"],
-    });
-    const { turnId } = await client.request("turn/start", {
-      submissionId: crypto.randomUUID(),
-      threadId: chatId,
-      text: "And now?",
-    });
-    const call = await reply(nextCall, "Now.");
-    await client.turnCompleted(turnId);
-    expect(JSON.stringify(call.prompt)).toContain("Got it.");
-    const { snapshot: after } = await client.request("thread/subscribe", {
-      threadId: chatId,
-      afterSeq: null,
-    });
-    expect(after?.thread.replies).toBe(6);
-    // A client that last saw the moved thread at its sequence before the step hears of the change.
-    await client.request("thread/subscribe", {
-      threadId: "other",
-      afterSeq: 0,
-    });
-    const moved = await client.event(
-      ({ threadId, event }) =>
-        threadId === "other" && event.type === "thread/updated",
-    );
-    expect(moved).toMatchObject({
-      seq: 1,
-      event: { thread: { modelId: chatModel } },
-    });
-    expect(moved.event).not.toHaveProperty("thread.context");
-    await client.close();
-    await runner.close();
-
-    // The newest item's number does not come back once its chat is deleted.
-    const reopened = new DatabaseSync(path);
-    const { n: newest } = reopened
-      .prepare("SELECT max(n) AS n FROM items")
-      .get() as { n: number };
-    reopened.close();
-    const again = open();
-    again.transaction(() => {
-      again.deleteThread("other");
-      again.deleteThread(chatId);
-      again.append("new", {
-        type: "thread/updated",
-        thread: thread("new", agentId),
-      });
-      again.append("new", { type: "turn/started", turn: turn("v") });
-    });
-    again.close();
-    const numbered = new DatabaseSync(path);
-    const { n } = numbered
-      .prepare("SELECT n FROM items WHERE id = 'message-v'")
-      .get() as { n: number };
-    expect(n).toBeGreaterThan(newest);
-    numbered.close();
   });
 
   // Code review of 4 Dec 2026: the repliers walked a thread's whole history when nothing counted.
@@ -1874,7 +1815,7 @@ describe("store", () => {
 
   // Code review of 4 Dec 2026: an archived default stayed primary, no flag made none primary, and a
   // host whose agents were all archived got no usable agent.
-  test("a host settles the primary agent as it starts: the oldest open agent, shown, else a new first agent beside the archived ones", async () => {
+  test("a host whose agents are all archived starts with a new first agent beside them, its primary", async () => {
     const save = (agents: Agent[]) => {
       const store = open();
       store.transaction(() => {
@@ -1896,19 +1837,6 @@ describe("store", () => {
       await runner.close();
       return agents;
     };
-    save([
-      { ...agent("a"), archived: true },
-      { ...agent("b"), primary: false, hidden: true, createdAt: NOW + 1 },
-      { ...agent("c"), primary: false, createdAt: NOW + 2 },
-    ]);
-    expect(
-      (await list()).map(({ id, primary, hidden }) => [id, primary, hidden]),
-    ).toEqual([
-      ["a", false, false],
-      ["b", true, false],
-      ["c", false, false],
-    ]);
-
     save(
       ["a", "b", "c"].map((id) => ({
         ...agent(id),
@@ -1922,74 +1850,6 @@ describe("store", () => {
       name: "Assistant",
       primary: true,
     });
-  });
-
-  // A database at version 36, from before the agent's model, or 37, with it, takes the steps after
-  // its own, 37 then 38 or 38 alone.
-  test.each([36, 37])(
-    "a version %i database is brought to the schema: its agent primary on its chat's model, without its letter, its chat with repliers",
-    (version) => {
-      const path = join(home, "runner.db");
-      const old = databaseAt(version);
-      const { chatId, chatModel } = old
-        .prepare(
-          `SELECT agent ->> '$.chatId' AS chatId, (SELECT thread ->> '$.modelId' FROM threads
-           WHERE threads.id = agents.agent ->> '$.chatId') AS chatModel FROM agents`,
-        )
-        .get() as { chatId: string; chatModel: string };
-      old.close();
-
-      const store = open();
-      const [agent] = store.agents();
-      expect(agent).toMatchObject({
-        chatId,
-        modelId: chatModel,
-        primary: true,
-        failed: false,
-      });
-      expect(agent).not.toHaveProperty("avatar");
-      expect(agent).not.toHaveProperty("default");
-      expect(agent?.compactAt).toBeNull();
-      expect(store.thread(chatId)).toMatchObject({
-        modelId: chatModel,
-        repliers: ["agent", "member"],
-        openQuestions: 0,
-      });
-      store.close();
-      const migrated = new DatabaseSync(path);
-      expect(migrated.prepare("PRAGMA user_version").get()).toEqual({
-        user_version: 55,
-      });
-      migrated.close();
-    },
-  );
-
-  // Code review: an item indexed before the index kept times (0) has no known start, so an update
-  // of it carries none, never the epoch as its start.
-  test("an item the index has no time for carries none when it is updated", () => {
-    const { store } = storeWithTurn();
-    store.transaction(() =>
-      store.append("t", {
-        type: "item/completed",
-        turnId: "u",
-        item: card("q"),
-      }),
-    );
-    store.close();
-    const old = new DatabaseSync(join(home, "runner.db"));
-    old.exec("UPDATE items SET at = 0 WHERE id = 'q'");
-    old.close();
-    const reopened = open();
-    reopened.transaction(() =>
-      reopened.append("t", {
-        type: "item/updated",
-        turnId: "u",
-        item: card("q", "closed"),
-      }),
-    );
-    expect(
-      reopened.latestTurns("t").turns[0]?.items.find(({ id }) => id === "q"),
-    ).not.toHaveProperty("at");
   });
 
   // A change to memory or a skill is a background review's when it starts after its turn
@@ -2014,8 +1874,12 @@ describe("store", () => {
         type: "turn/completed",
         turn: { ...turn("v"), status: "completed", completedAt: AT },
       });
-      store.appendComplete("t", "u", { type: "memoryChanged", id: "m3" });
     });
+    const { plans } = readsOf(() =>
+      store.transaction(() =>
+        store.appendComplete("t", "u", { type: "memoryChanged", id: "m3" }),
+      ),
+    );
     const changes = store
       .latestTurns("t")
       .turns[0]?.items.filter(({ type }) => type === "memoryChanged");
@@ -2023,6 +1887,34 @@ describe("store", () => {
       { type: "memoryChanged", id: "m1", callId: "c", at: AT },
       { type: "memoryChanged", id: "m2", at: AT, review: { after: "u" } },
       { type: "memoryChanged", id: "m3", at: AT, review: { after: "v" } },
+    ]);
+    // The mark reads the thread's latest turn as the end of its range in `turns_by_thread`: no
+    // sort, however many turns the thread holds.
+    expect(plans).toContain(
+      "SEARCH turns USING INDEX turns_by_thread (thread_id=?)",
+    );
+    expect(plans.filter((line) => line.includes("TEMP B-TREE"))).toEqual([]);
+  });
+
+  // The runner reads the latest deletion's number as it starts: the last entry of its index, not a
+  // walk of every item, however many items the database holds.
+  test("a store opens reading the latest deletion as the last entry of its index", () => {
+    const { store } = storeWithTurn();
+    store.transaction(() => {
+      store.append("t", { type: "turn/started", turn: turn("v") });
+      store.deleteMessage("t", "message-u");
+      store.deleteMessage("t", "message-v");
+    });
+    store.close();
+    let deletions = 0;
+    const opening = readsOf(() => {
+      const reopened = open();
+      deletions = reopened.deletions;
+      reopened.close();
+    });
+    expect(deletions).toBe(2);
+    expect(opening.plans.filter((line) => line.includes("items"))).toEqual([
+      "SEARCH items USING COVERING INDEX items_deleted (deleted>?)",
     ]);
   });
 
@@ -2140,10 +2032,8 @@ describe("store", () => {
     store.close();
   });
 
-  // Storage step 43: a card settled before its row said how kept a null status, so the row looked
-  // pending; settling a card finds its row by its item's index, never the thread's history.
-  test("version 43's step gives a settled card's row its status, and settling finds the row by its index", () => {
-    const path = join(home, "runner.db");
+  // Settling a card finds its row by its item's index, never the thread's history.
+  test("settling a card finds its row by its index", () => {
     const store = open();
     const card = (id: string, status: "open" | "answered") => ({
       type: "request" as const,
@@ -2178,260 +2068,11 @@ describe("store", () => {
       expect.stringContaining("USING INDEX activity_by_item"),
     );
     store.close();
-    // As a runner before the status was written leaves it.
-    const old = new DatabaseSync(path);
-    old.exec(
-      "UPDATE activity SET activity = json_set(activity, '$.status', NULL)",
-    );
-    old.exec("PRAGMA user_version = 42");
-    old.close();
-
-    open().close();
-    const migrated = new DatabaseSync(path);
-    expect(
-      migrated
-        .prepare(
-          "SELECT activity ->> '$.itemId' AS item, activity ->> '$.status' AS status FROM activity ORDER BY n",
-        )
-        .all(),
-    ).toEqual([
-      { item: "answered", status: "answered" },
-      { item: "open", status: null },
-    ]);
-    migrated.close();
   });
 
-  // Storage step 44, on a database as a version 43 runner left it: a thread on a message starts
-  // failed with unread failed work, an unread reply of a turn that failed, or a latest turn that
-  // failed without a reply row; its chat counts the failed ones not archived; the agent-wide index
-  // of open cards goes and the failed threads' index comes.
-  test("version 44's step marks failed the threads with unread failed work or an unseen failed turn, counts them on their chat, and swaps the indexes", () => {
-    const path = join(home, "runner.db");
-    const old = databaseAt(43);
-    const header = (id: string, change: object = {}) =>
-      JSON.stringify({
-        ...thread(id, "a"),
-        failed: undefined,
-        failedThreads: undefined,
-        ...(id !== "chat" && {
-          parent: { threadId: "chat", itemId: `m-${id}` },
-        }),
-        ...change,
-      });
-    const addThread = old.prepare(
-      "INSERT INTO threads (id, last_seq, thread) VALUES (?, 1, ?)",
-    );
-    const addEvent = old.prepare(
-      "INSERT INTO events (thread_id, seq, type, event) VALUES (?, 1, 'thread/updated', ?)",
-    );
-    const addTurn = old.prepare(
-      "INSERT INTO turns (id, thread_id, turn, seq) VALUES (?, ?, ?, ?)",
-    );
-    const addRow = old.prepare(
-      "INSERT INTO activity (thread_id, read, activity) VALUES (?, ?, ?)",
-    );
-    const ids = [
-      "chat",
-      "task-failed",
-      "task-read",
-      "reply-failed",
-      "reply-seen",
-      "silent-failed",
-      "recovered",
-      "archived-failed",
-      "question-read",
-      "older-reply",
-    ];
-    for (const id of ids) {
-      const json = header(
-        id,
-        id === "archived-failed" ? { archived: true } : {},
-      );
-      addThread.run(id, json);
-      addEvent.run(
-        id,
-        JSON.stringify({ type: "thread/updated", thread: JSON.parse(json) }),
-      );
-    }
-    const turnOf = (id: string, thread: string, status: string, seq: number) =>
-      addTurn.run(id, thread, JSON.stringify({ ...turn(id), status }), seq);
-    const row = (kind: string, turnId: string, status: string | null) =>
-      JSON.stringify({ kind, status, turnId, text: "Export" });
-    addRow.run("task-failed", 0, row("task", "u0", "failed"));
-    addRow.run("task-read", 1, row("task", "u0", "lost"));
-    addRow.run("archived-failed", 0, row("task", "u0", "failed"));
-    turnOf("u-reply-failed", "reply-failed", "failed", 2);
-    addRow.run("reply-failed", 0, row("reply", "u-reply-failed", null));
-    turnOf("u-reply-seen", "reply-seen", "failed", 2);
-    addRow.run("reply-seen", 1, row("reply", "u-reply-seen", null));
-    turnOf("u-silent-failed", "silent-failed", "failed", 2);
-    turnOf("u-recovered-1", "recovered", "failed", 2);
-    turnOf("u-recovered-2", "recovered", "completed", 4);
-    // A read question row of the failed turn leaves its unread reply waiting.
-    turnOf("u-question-read", "question-read", "failed", 2);
-    addRow.run("question-read", 1, row("question", "u-question-read", null));
-    addRow.run("question-read", 0, row("reply", "u-question-read", null));
-    // A failed reply still unread waits, though a wake's turn succeeded after it.
-    turnOf("u-older-reply-1", "older-reply", "failed", 2);
-    addRow.run("older-reply", 0, row("reply", "u-older-reply-1", null));
-    turnOf("u-older-reply-2", "older-reply", "completed", 4);
-    const indexes = (db: DatabaseSync) =>
-      (
-        db
-          .prepare("SELECT name FROM sqlite_master WHERE type = 'index'")
-          .all() as { name: string }[]
-      ).map(({ name }) => name);
-    expect(indexes(old)).toContain("items_open_requests");
-    old.close();
-
-    const migrated = open();
-    expect(ids.map((id) => [id, migrated.thread(id)?.failed])).toEqual([
-      ["chat", false],
-      ["task-failed", true],
-      ["task-read", false],
-      ["reply-failed", true],
-      ["reply-seen", false],
-      ["silent-failed", true],
-      ["recovered", false],
-      ["archived-failed", true],
-      ["question-read", true],
-      ["older-reply", true],
-    ]);
-    expect(migrated.thread("chat")?.failedThreads).toBe(5);
-    expect(
-      migrated
-        .threadsOnChat("chat", null, 50, true)
-        .map(({ id }) => id)
-        .toSorted(),
-    ).toEqual([
-      "older-reply",
-      "question-read",
-      "reply-failed",
-      "silent-failed",
-      "task-failed",
-    ]);
-    migrated.close();
-    const raw = new DatabaseSync(path);
-    expect(indexes(raw)).not.toContain("items_open_requests");
-    expect(indexes(raw)).toContain("threads_failed");
-    expect(
-      raw
-        .prepare(
-          `SELECT thread_id AS id, event ->> '$.thread.failed' AS failed,
-             event ->> '$.thread.failedThreads' AS count FROM events
-           WHERE thread_id IN ('chat', 'task-failed') ORDER BY thread_id`,
-        )
-        .all(),
-    ).toEqual([
-      { id: "chat", failed: 0, count: 5 },
-      { id: "task-failed", failed: 1, count: 0 },
-    ]);
-    raw.close();
-  });
-
-  // Storage step 45: every agent gets `compactAt`, null, so its chats compact at the limit as
-  // before. A version 44 database is the current schema at version 44, since step 45 changes rows
-  // only.
-  test("version 45's step gives every agent a compactAt of null and changes nothing else of it", () => {
-    const path = join(home, "runner.db");
-    open().close();
-    const old = new DatabaseSync(path);
-    const { compactAt: _, ...before } = agent("a1");
-    old
-      .prepare("INSERT INTO agents (id, agent) VALUES (?, ?)")
-      .run("a1", JSON.stringify(before));
-    old.exec("PRAGMA user_version = 44");
-    old.close();
-
-    const store = open();
-    expect(store.agent("a1")).toEqual({ ...before, compactAt: null });
-    store.close();
-  });
-
-  // Storage step 49: a task that failed on its own no longer marks its agent, so the
-  // marks an earlier host left for one go; a mark a failed chat turn set since the member's latest
-  // message stays, also after a wake that reported a task.
-  test("version 49's step clears the failed marks tasks left and keeps those of failed turns", () => {
-    const path = join(home, "runner.db");
-    const store = open();
-    const failedTurn = (id: string, change: Partial<Turn> = {}) => ({
-      ...turn(id),
-      ...change,
-      status: "failed" as const,
-      error: { code: "provider_error" as const, message: "No reply" },
-      completedAt: AT,
-    });
-    const done = (id: string, change: Partial<Turn> = {}) => ({
-      ...turn(id),
-      ...change,
-      status: "completed" as const,
-      completedAt: AT,
-    });
-    const woke = { woke: [{ turnId: "x", itemId: "task" }] };
-    store.transaction(() => {
-      for (const id of ["task", "turn", "old"]) {
-        store.saveAgent({ ...agent(id), primary: id === "task", failed: true });
-        store.append(`chat-${id}`, {
-          type: "thread/updated",
-          thread: thread(`chat-${id}`, id),
-        });
-      }
-      // A task failed after a completed reply, and its wake completed.
-      store.append("chat-task", { type: "turn/started", turn: turn("t1") });
-      store.append("chat-task", { type: "turn/completed", turn: done("t1") });
-      store.append("chat-task", {
-        type: "turn/started",
-        turn: { ...turn("t2"), ...woke },
-      });
-      store.append("chat-task", {
-        type: "turn/completed",
-        turn: done("t2", woke),
-      });
-      // The member's message failed, then a wake completed.
-      store.append("chat-turn", { type: "turn/started", turn: turn("f1") });
-      store.append("chat-turn", {
-        type: "turn/completed",
-        turn: failedTurn("f1"),
-      });
-      store.append("chat-turn", {
-        type: "turn/started",
-        turn: { ...turn("f2"), ...woke },
-      });
-      store.append("chat-turn", {
-        type: "turn/completed",
-        turn: done("f2", woke),
-      });
-      // A failed turn the member's next message cleared, then a task failed.
-      store.append("chat-old", { type: "turn/started", turn: turn("o1") });
-      store.append("chat-old", {
-        type: "turn/completed",
-        turn: failedTurn("o1"),
-      });
-      store.append("chat-old", { type: "turn/started", turn: turn("o2") });
-      store.append("chat-old", { type: "turn/completed", turn: done("o2") });
-    });
-    store.close();
-    const old = new DatabaseSync(path);
-    old.exec("PRAGMA user_version = 48");
-    old.close();
-
-    const migrated = open();
-    expect(migrated.agent("task")?.failed).toBe(false);
-    expect(migrated.agent("turn")?.failed).toBe(true);
-    expect(migrated.agent("old")?.failed).toBe(false);
-    expect(migrated.agent("task")).toEqual({ ...agent("task"), failed: false });
-    migrated.close();
-  });
-
-  // Storage step 50: a reaction is a row of its own, which a page carries on its message's turn,
-  // once per author and emoji, and which goes with the message.
-  test("version 50's step adds the reactions, which a page carries on the message's turn until the message is deleted", () => {
-    const path = join(home, "runner.db");
-    open().close();
-    const old = new DatabaseSync(path);
-    old.exec("DROP TABLE reactions; PRAGMA user_version = 49");
-    old.close();
-
+  // A reaction is a row of its own, which a page carries on its message's turn, once per author
+  // and emoji, and which goes with the message.
+  test("a page carries the reactions on the message's turn until the message is deleted", () => {
     const store = open();
     const heart = { itemId: "m", emoji: "❤️", agentId: "a", at: NOW };
     const coder = { ...heart, emoji: "👩‍💻" };
@@ -2453,224 +2094,6 @@ describe("store", () => {
     store.transaction(() => store.deleteMessage("t", "m"));
     expect(store.latestTurns("t").turns[0]).not.toHaveProperty("reactions");
     store.close();
-  });
-
-  // Storage step 51: thread titles' tables, several sources per title change, the read
-  // reply rows' index, each header's `hasReply`, and a titles index of threads on a message alone.
-  // A version 50 database is the current schema without them.
-  test("version 51's step keeps the title sources, lets a title come from two messages, and fills hasReply and the thread titles' index", () => {
-    const path = join(home, "runner.db");
-    const before = open();
-    const onMessage = {
-      ...thread("t", "a"),
-      title: "Brouwer BV VAT return",
-      parent: { threadId: "c", itemId: "m" },
-    };
-    before.transaction(() => {
-      before.append("t", { type: "thread/updated", thread: onMessage });
-      before.append("t", { type: "turn/started", turn: turn("u") });
-      before.append("t", {
-        type: "item/completed",
-        turnId: "u",
-        item: { type: "agentMessage", id: "r", text: "Done." },
-      });
-      before.append("t", {
-        type: "turn/completed",
-        turn: {
-          id: "u",
-          submissionId: "submission-u",
-          modelId: "scripted",
-          startedAt: NOW,
-          status: "completed",
-          completedAt: NOW,
-        },
-      });
-      before.readActivity({ threadId: null, through: 1_000 });
-    });
-    before.close();
-    const old = new DatabaseSync(path);
-    old.exec(`DROP TABLE placeholder_titles; DROP TABLE thread_titles;
-      DROP INDEX activity_read_replies;
-      CREATE TABLE old_texts (thread_id TEXT NOT NULL, kind TEXT NOT NULL,
-        from_seq INTEGER NOT NULL, item_id TEXT, PRIMARY KEY (thread_id, kind, from_seq)) STRICT;
-      INSERT INTO old_texts SELECT thread_id, kind, from_seq, item_id FROM thread_texts;
-      DROP TABLE thread_texts; ALTER TABLE old_texts RENAME TO thread_texts;
-      CREATE INDEX thread_texts_by_item ON thread_texts (item_id) WHERE item_id IS NOT NULL;
-      UPDATE threads SET thread = json_remove(thread, '$.hasReply');
-      UPDATE events SET event = json_remove(event, '$.thread.hasReply')
-        WHERE type = 'thread/updated';
-      PRAGMA user_version = 50;`);
-    const sources = old
-      .prepare("SELECT count(*) AS n FROM thread_texts")
-      .get() as { n: number };
-    old.close();
-
-    const store = open();
-    expect(store.thread("t")?.hasReply).toBe(true);
-    expect(
-      store
-        .eventsAfter("t", 0)
-        .flatMap(({ event }) =>
-          event.type === "thread/updated" ? [event.thread.hasReply] : [],
-        ),
-    ).toEqual([true]);
-    expect(store.searchTitles(["brou"], "a", null, 5)).toHaveLength(1);
-    expect(store.transaction(() => store.unreadReply("t"))).toBe(true);
-    store.transaction(() => {
-      store.textsFrom({ title: ["m", "message-u"] });
-      store.append("t", {
-        type: "thread/updated",
-        thread: { ...onMessage, title: "Brouwer BV VAT check" },
-      });
-    });
-    store.close();
-    const after = new DatabaseSync(path, { readOnly: true });
-    expect(
-      after.prepare("SELECT count(*) AS n FROM thread_texts").get(),
-    ).toEqual({ n: sources.n + 2 });
-    after.close();
-  });
-
-  // Storage step 47: the models the member switched on or off. A version 46 database is the
-  // current schema without the table.
-  test("version 47's step adds the models switched on or off, none at first", () => {
-    const path = join(home, "runner.db");
-    open().close();
-    const old = new DatabaseSync(path);
-    old.exec("DROP TABLE shown_models; PRAGMA user_version = 46");
-    old.close();
-
-    const store = open();
-    expect(store.shownModels()).toEqual(new Map());
-    store.saveShownModels(["a", "b"], true);
-    store.saveShownModels(["b"], false);
-    expect(store.shownModels()).toEqual(
-      new Map([
-        ["a", true],
-        ["b", false],
-      ]),
-    );
-    store.close();
-  });
-
-  // Storage step 46: a stored meter has no room for the reply, so each header and
-  // `thread/updated` event goes without it until the thread's next model call. A version 45
-  // database is the current schema at version 45.
-  test("version 46's step drops every stored meter and changes nothing else of a thread or its replay", () => {
-    const path = join(home, "runner.db");
-    const store = open();
-    store.transaction(() => {
-      store.append("t", { type: "thread/updated", thread: thread("t", null) });
-      store.append("t", { type: "turn/started", turn: turn("u") });
-    });
-    const replay = store.eventsAfter("t", 0);
-    store.close();
-    const old = new DatabaseSync(path);
-    const meter = `json('{"tokens":10,"limit":100,"window":200}')`;
-    old.exec(`UPDATE threads SET thread = json_set(thread, '$.context', ${meter});
-      UPDATE events SET event = json_set(event, '$.thread.context', ${meter})
-        WHERE type = 'thread/updated';
-      PRAGMA user_version = 45;`);
-    old.close();
-
-    const migrated = open();
-    expect(migrated.thread("t")).toEqual(thread("t", null));
-    // Each event at its own sequence, as it was before the meter was added.
-    expect(migrated.eventsAfter("t", 0)).toEqual(replay);
-    migrated.close();
-  });
-
-  // Storage step 41: a finished task makes no Activity row any more. A version 40 database
-  // is the current schema at version 40, since step 41 changes rows only.
-  test("version 41's step drops the Activity rows of finished tasks and keeps every other row", () => {
-    const path = join(home, "runner.db");
-    open().close();
-    const old = new DatabaseSync(path);
-    const insert = old.prepare(
-      "INSERT INTO activity (n, thread_id, activity) VALUES (?, 't', ?)",
-    );
-    const rows: [number, string, string | null][] = [
-      [1, "task", "completed"],
-      [2, "task", "failed"],
-      [3, "question", null],
-      [4, "task", "completed"],
-      [5, "reply", null],
-      [6, "task", "lost"],
-    ];
-    for (const [n, kind, status] of rows)
-      insert.run(n, JSON.stringify({ kind, status, text: "Export" }));
-    old.exec("PRAGMA user_version = 40");
-    old.close();
-
-    open().close();
-    const migrated = new DatabaseSync(path);
-    expect(migrated.prepare("SELECT n FROM activity ORDER BY n").all()).toEqual(
-      [{ n: 2 }, { n: 3 }, { n: 5 }, { n: 6 }],
-    );
-    migrated.close();
-  });
-
-  // Code review of 4 Dec 2026: an upgraded chat showed its stored preview's asterisks, which the
-  // app no longer reads as Markdown, as on "**Yes, I saw…".
-  test("version 39's step makes stored previews and Activity replies the plain text of their replies", () => {
-    const reply =
-      "**Yes, I saw the invoice** and filed it:\n\n- under December";
-    const old = "**Yes, I saw the invoice** and filed it: - under December";
-    const store = open();
-    store.transaction(() => {
-      store.append("t", { type: "thread/updated", thread: thread("t", "a") });
-      store.append("t", { type: "turn/started", turn: turn("u") });
-      const item = {
-        type: "agentMessage" as const,
-        id: "reply-u",
-        text: reply,
-      };
-      store.append("t", { type: "item/started", turnId: "u", item });
-      store.append("t", { type: "item/completed", turnId: "u", item });
-      const { items: _, ...ended } = turn("u");
-      store.append("t", {
-        type: "turn/completed",
-        turn: { ...ended, status: "completed", completedAt: NOW },
-      });
-      store.append("t", {
-        type: "thread/updated",
-        thread: {
-          ...thread("t", "a"),
-          lastMessage: { author: "agent", text: old },
-        },
-      });
-    });
-    store.close();
-    const db = new DatabaseSync(join(home, "runner.db"));
-    db.prepare("INSERT INTO activity (thread_id, activity) VALUES (?, ?)").run(
-      "t",
-      JSON.stringify({ kind: "reply", itemId: "reply-u", text: old }),
-    );
-    db.exec("PRAGMA user_version = 38");
-    db.close();
-
-    const upgraded = open();
-    const plain = "Yes, I saw the invoice and filed it: under December";
-    expect(upgraded.thread("t")?.lastMessage).toEqual({
-      author: "agent",
-      text: plain,
-    });
-    upgraded.close();
-    const after = new DatabaseSync(join(home, "runner.db"));
-    const texts = (
-      after
-        .prepare(
-          `SELECT event ->> '$.thread.lastMessage.text' AS text FROM events
-           WHERE type = 'thread/updated' AND event ->> '$.thread.lastMessage' IS NOT NULL`,
-        )
-        .all() as { text: string }[]
-    ).map(({ text }) => text);
-    const activity = after
-      .prepare("SELECT activity ->> '$.text' AS text FROM activity")
-      .get() as { text: string };
-    after.close();
-    expect(texts).toEqual([plain]);
-    expect(activity.text).toBe(plain);
   });
 
   // The host keeps where a thread's unread replies start: the unread dot and New line came from
@@ -2738,40 +2161,6 @@ describe("store", () => {
     store.close();
   });
 
-  test("version 40's step fills each thread's unreadFrom into its header and its thread/updated events", () => {
-    const store = open();
-    store.transaction(() => {
-      store.append("t", { type: "thread/updated", thread: thread("t", "a") });
-    });
-    store.close();
-    const db = new DatabaseSync(join(home, "runner.db"));
-    db.exec(`UPDATE threads SET thread = json_remove(thread, '$.unreadFrom');
-      UPDATE events SET event = json_remove(event, '$.thread.unreadFrom');
-      DROP INDEX activity_unread_replies;
-      PRAGMA user_version = 39`);
-    db.prepare("INSERT INTO activity (thread_id, activity) VALUES (?, ?)").run(
-      "t",
-      JSON.stringify({
-        kind: "reply",
-        turnId: "u",
-        itemId: "r",
-        text: "Done.",
-      }),
-    );
-    db.close();
-    const upgraded = open();
-    expect(upgraded.thread("t")?.unreadFrom).toBe("u");
-    upgraded.close();
-    const after = new DatabaseSync(join(home, "runner.db"));
-    const events = after
-      .prepare(
-        "SELECT event -> '$.thread.unreadFrom' AS unreadFrom FROM events WHERE type = 'thread/updated'",
-      )
-      .all();
-    after.close();
-    expect(events).toEqual([{ unreadFrom: '"u"' }]);
-  });
-
   // Code review of 4 Dec 2026: the fit check of a new model read every delivery ever sent.
   test("the fit check of a new model reads the unsent deliveries' index, past a large sent history", () => {
     const store = open();
@@ -2823,130 +2212,17 @@ describe("store", () => {
   test("a database newer than the runner is refused and left as it was", () => {
     const path = join(home, "runner.db");
     const newer = new DatabaseSync(path);
-    newer.exec("PRAGMA user_version = 56");
+    newer.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`);
     newer.close();
     expect(() => open()).toThrow(
-      "The database has schema version 56; this runner knows 55.",
+      `The database has schema version ${SCHEMA_VERSION + 1}; this runner knows ${SCHEMA_VERSION}.`,
     );
     const after = new DatabaseSync(path);
     expect(after.prepare("PRAGMA user_version").get()).toEqual({
-      user_version: 56,
+      user_version: SCHEMA_VERSION + 1,
     });
     after.close();
     expect(existsSync(`${path}.bak`)).toBe(false);
-  });
-
-  // Storage step 53: a next time saved before lists and ranges of hours counted as fixed times is
-  // chosen again from the time the step runs, so it never comes before the routine's last save or
-  // resume, which no column keeps; one already passed stays for the start's rule. In autumn the old
-  // rule saved the repeated 02:30 after the first ran, which becomes 14:30; in spring, before the
-  // gap, it saved 14:30, which becomes the gap's 03:00; resumed at 09:00 on that day, 14:30 stays.
-  test.each([
-    {
-      name: "the autumn overlap",
-      schedule: "30 2,14 * * *",
-      migrated: Date.UTC(2026, 9, 25, 0, 45),
-      saved: Date.UTC(2026, 9, 25, 1, 30),
-      next: Date.UTC(2026, 9, 25, 13, 30),
-    },
-    {
-      name: "the spring gap",
-      schedule: "30 2,14 * * *",
-      migrated: Date.UTC(2027, 2, 28, 0),
-      saved: Date.UTC(2027, 2, 28, 12, 30),
-      next: Date.UTC(2027, 2, 28, 1),
-    },
-    {
-      name: "a resume after the spring gap",
-      schedule: "30 2,14 * * *",
-      migrated: Date.UTC(2027, 2, 28, 7, 30),
-      saved: Date.UTC(2027, 2, 28, 12, 30),
-      next: Date.UTC(2027, 2, 28, 12, 30),
-    },
-    {
-      name: "a time already passed",
-      schedule: "30 2,14 * * *",
-      migrated: Date.UTC(2027, 2, 28, 13),
-      saved: Date.UTC(2027, 2, 28, 12, 30),
-      next: Date.UTC(2027, 2, 28, 12, 30),
-    },
-    {
-      name: "an unreadable schedule",
-      schedule: "0 9 * * 1#9",
-      migrated: Date.UTC(2026, 10, 26),
-      saved: Date.UTC(2026, 10, 30, 8),
-      next: Date.UTC(2026, 10, 30, 8),
-    },
-  ])(
-    "version 53's step chooses a routine's next time again for $name",
-    ({ schedule, migrated, saved, next }) => {
-      const path = join(home, "runner.db");
-      const before = open();
-      before.transaction(() => {
-        before.saveRoutine(
-          routine({ when: "Twice a day", schedule, nextRunAt: saved }),
-        );
-        before.saveRun({
-          ...runLine("handled", "missed"),
-          at: Date.UTC(2026, 9, 1),
-        });
-      });
-      before.close();
-      const old = new DatabaseSync(path);
-      old.exec("PRAGMA user_version = 52");
-      old.close();
-
-      const store = new Store(
-        path,
-        () => {},
-        () => {},
-        () => migrated,
-      );
-      expect(store.routine("routine")?.nextRunAt).toBe(next);
-      expect(store.runs("routine").map(({ id }) => id)).toEqual(["handled"]);
-      store.close();
-    },
-  );
-
-  // Step 53 fills what a routine keeps apart from its history from the lines it has: the scheduled
-  // failure that began its streak, past a failed Test, and the last result shown in the chat.
-  test("version 53's step keeps each routine's streak and last shown result from its history", () => {
-    const path = join(home, "runner.db");
-    const before = open();
-    const shown = { threadId: "chat", itemId: "m" };
-    before.transaction(() => {
-      before.saveRoutine(routine({ report: "attention" }));
-      before.saveRun({
-        ...runLine("seen", "missed"),
-        status: "completed",
-        result: "2 invoices are overdue.",
-        message: shown,
-      });
-      before.saveRun({
-        ...runLine("failed", "missed"),
-        status: "failed",
-        result: "Not run: no model can run.",
-        message: shown,
-      });
-      before.saveRun({
-        ...runLine("test", "missed"),
-        status: "failed",
-        manual: "test",
-        result: "Stopped.",
-      });
-    });
-    before.close();
-    const old = new DatabaseSync(path);
-    old.exec("DROP TABLE routine_state; PRAGMA user_version = 52");
-    old.close();
-
-    const store = open();
-    expect(store.streak("routine")?.id).toBe("failed");
-    expect(store.lastShown("routine")).toEqual({
-      at: NOW,
-      result: "Not run: no model can run.",
-    });
-    store.close();
   });
 
   // The re-review of 8 Dec: what a routine keeps apart from its 20 lines outlives them. Twenty

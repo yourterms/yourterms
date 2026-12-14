@@ -33,7 +33,10 @@ export function Starters({
     >
       <div className="flex items-center gap-2.5">
         <Avatar name={agent.name} color={agent.color} kind="agent" />
-        <h2 id="starters-title" className="font-semibold text-h2">
+        <h2
+          id="starters-title"
+          className="font-black font-display text-h2 tracking-[-0.01em]"
+        >
           {t("starter.title", { name: agent.name })}
         </h2>
       </div>

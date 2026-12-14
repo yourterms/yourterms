@@ -3,12 +3,12 @@
 import * as z from "zod";
 
 /** Raised on every change that an older client or runner could not safely ignore. */
-export const PROTOCOL_VERSION = 48;
+export const PROTOCOL_VERSION = 49;
 
 /** The longest message a user can send, in UTF-16 code units (about 1 MB of text). */
 export const MAX_TEXT_LENGTH = 1_000_000;
 
-/** The longest title of a thread or project, in UTF-16 code units: room for 72 graphemes of emoji. */
+/** The longest title of a thread, in UTF-16 code units: room for 72 graphemes of emoji. */
 export const MAX_TITLE_LENGTH = 1000;
 /** The longest `target` of a tool call, as the runner cuts it. */
 export const MAX_TARGET_LENGTH = 200;
@@ -112,11 +112,10 @@ const itemAt = { at: timestamp.optional() };
  */
 const byReview = { review: z.object({ after: id }).optional() };
 const title = z.string().min(1).max(MAX_TITLE_LENGTH);
-const folder = z.string().min(1).max(4096);
 const messageText = z.string().min(1).max(MAX_TEXT_LENGTH);
 const tokenCount = z.int().nonnegative();
 
-// ---- Runner, models, projects ----
+// ---- Runner and models ----
 
 export const runnerStatus = z.object({
   protocolVersion: z.int().positive(),
@@ -127,8 +126,6 @@ export const runnerStatus = z.object({
   processId: id,
   /** Whether some model can accept a turn now. */
   modelReady: z.boolean(),
-  /** `local`: projects and chats without tools. `host`: agents with their own computers and tools. */
-  mode: z.enum(["local", "host"]),
 });
 
 /** A language the member can fix for the agent in the app: Dutch, French or English. */
@@ -178,17 +175,7 @@ export const model = z.object({
 /** The most models one `model/setShown` switches. */
 const MAX_SHOWN_MODELS = 1000;
 
-export const project = z.object({
-  id,
-  name: title,
-  /** Absolute folder paths on the runner's machine; the first is the primary folder. */
-  folders: z.array(folder).min(1).max(32),
-  /** Shared instructions for every thread in the project. */
-  instructions: z.string().max(32_768),
-  createdAt: timestamp,
-});
-
-// ---- Agents and files (host only) ----
+// ---- Agents and files ----
 
 /**
  * The colours an agent's avatar can have, in the order a new agent's colour follows, so neighbours
@@ -433,18 +420,13 @@ export function isThreadParent(
 export const thread = z.object({
   id,
   /**
-   * Its name: the first line of its first message at once; on a host, for a thread on a message,
-   * the short title the host then makes, unless the member renamed it.
+   * Its name: the first line of its first message at once; for a thread on a message, the short
+   * title the host then makes, unless the member renamed it.
    */
   title,
-  /** The project the thread is in, or null for a thread without a project. */
-  projectId: id.nullable(),
-  /** The agent the thread belongs to on a host; null on a local runner. */
-  agentId: id.nullable(),
-  /**
-   * The model the thread's next turn runs on: its agent's `modelId` on a host; on a local runner
-   * the one `thread/start` chose or `thread/update` set.
-   */
+  /** The agent the thread belongs to. */
+  agentId: id,
+  /** The model the thread's next turn runs on: its agent's `modelId`. */
   modelId: id,
   pinned: z.boolean(),
   archived: z.boolean(),
@@ -533,9 +515,9 @@ export const thread = z.object({
    */
   unreadFrom: id.nullable(),
   /**
-   * On a host, whether the thread has a reply in Activity (a reply, or a result posted without one,
-   * of a turn the member did not stop), which Mark as unread marks; false for a chat and on a local
-   * runner. The host keeps it with the rows, as `unreadFrom`.
+   * Whether the thread has a reply in Activity (a reply, or a result posted without one, of a turn
+   * the member did not stop), which Mark as unread marks; false for a chat. The host keeps it with
+   * the rows, as `unreadFrom`.
    */
   hasReply: z.boolean(),
   /**
@@ -652,8 +634,8 @@ export const requestItem = z.object({
    */
   status: z.enum(["open", "answered", "closed", "withdrawn"]),
   /**
-   * Set when `status` is `answered`. On a host, a text answer longer than `MAX_BODY_LENGTH` is
-   * saved as `file`, and `text` is its preview, as for a member's message.
+   * Set when `status` is `answered`. A text answer longer than `MAX_BODY_LENGTH` is saved as
+   * `file`, and `text` is its preview, as for a member's message.
    */
   answer: z
     .discriminatedUnion("type", [
@@ -715,7 +697,7 @@ const taskItem = z.object({
   unconfirmedStop: z.literal(true).optional(),
   /**
    * The `toolCall` item that started it or moved it to the background, so a client can show it with
-   * that call when other items came between; absent on tasks kept before it was added.
+   * that call when other items came between.
    */
   callId: id.optional(),
 });
@@ -762,8 +744,8 @@ const message = {
   /** The files sent with the message, copied into the agent's computer; absent when none. */
   attachments: z.array(file).min(1).max(MAX_ATTACHMENTS).optional(),
   /**
-   * On a host, a message longer than `MAX_BODY_LENGTH` is saved as this file, which `file/read`
-   * returns whole, and `text` is its preview (`bodyPreview`); absent otherwise.
+   * A message longer than `MAX_BODY_LENGTH` is saved as this file, which `file/read` returns
+   * whole, and `text` is its preview (`bodyPreview`); absent otherwise.
    */
   file: file.optional(),
   /** The message it forwards, after `text`, the member's note; absent on any other message. */
@@ -878,14 +860,12 @@ export const item = z.discriminatedUnion("type", [
     /**
      * A call to a tool of the agent's MCP server `id`, as at the call: the name the member gave the
      * server, the title the server gives itself if any, and the tool's name to show (its title, or
-     * its name in words). The server writes `title` and `tool`; `name` is the member's. A call saved
-     * before `title` came holds the server's title in `name`, spaces and all, so `name` keeps that
-     * wider shape and an old chat still opens.
+     * its name in words). The server writes `title` and `tool`; `name` is the member's.
      */
     server: z
       .object({
         id,
-        name: z.string().min(1).max(64),
+        name: mcpServerName,
         title: z.string().min(1).max(64).optional(),
         tool: z.string().min(1).max(MAX_MCP_TOOL_NAME),
         /** The tool's status text while a call runs and after, from the Apps SDK's `_meta`. */
@@ -954,8 +934,7 @@ export const item = z.discriminatedUnion("type", [
   z.object({ type: z.literal("wake"), id, ...itemAt }),
   /**
    * The agent or a background review changed `MEMORY.md`: the line "Memory updated". `callId` is
-   * the `toolCall` item that made the change, absent for a background review's (and on items kept
-   * before it was added).
+   * the `toolCall` item that made the change, absent for a background review's.
    */
   z.object({
     type: z.literal("memoryChanged"),
@@ -1179,8 +1158,8 @@ export const threadSnapshot = z.object({
 
 /** A message `message/search` found, newest first in its page. */
 const messageMatch = z.object({
-  /** The agent whose chat or thread holds it; null on a local runner. */
-  agentId: id.nullable(),
+  /** The agent whose chat or thread holds it. */
+  agentId: id,
   /** The thread that holds it: the agent's chat, or another of its threads. */
   threadId: id,
   turnId: id,
@@ -1357,16 +1336,16 @@ export const stopOutcome = z.discriminatedUnion("outcome", [
   z.object({ outcome: z.literal("stopping"), threadId: id, turnId: id }),
 ]);
 
-/** Files from `file/upload` to send with a message (host only), each with its own name. */
+/** Files from `file/upload` to send with a message, each with its own name. */
 const attachmentIds = z.array(id).min(1).max(MAX_ATTACHMENTS);
 
 /**
  * A sent message's parameters, `shape` with its `text` and `attachments`: text, or files alone with
  * an empty text, as Slack sends them. Two shapes rather than a check, so the JSON Schema
- * says it too.
+ * says it too. With `strict`, a field the method does not have is refused, not dropped.
  */
-function withFiles<T extends z.ZodRawShape>(shape: T) {
-  const message = z.object({
+function withFiles<T extends z.ZodRawShape>(shape: T, strict = false) {
+  const message = (strict ? z.strictObject : z.object)({
     ...shape,
     text: messageText,
     attachments: attachmentIds.optional(),
@@ -1409,10 +1388,7 @@ const turnStart = {
 /** A file's bytes in base64, at most `MAX_FILE_BYTES` of them. */
 const fileData = z.base64().max(Math.ceil(MAX_FILE_BYTES / 3) * 4);
 
-/**
- * Requests from the client to the runner: the method name, its params and its result, and for a
- * method only one mode answers, that `mode`; the other mode answers it with `method_not_found`.
- */
+/** Requests from the client to the runner: the method name, its params and its result. */
 export const clientRequests = {
   "runner/status": { params: empty, result: runnerStatus },
   /** The language the agent helps the member in; null lets the agent choose. */
@@ -1434,29 +1410,6 @@ export const clientRequests = {
       shown: z.boolean(),
     }),
     result: z.object({ models: z.array(model) }),
-  },
-  "project/list": {
-    params: empty,
-    result: z.object({ projects: z.array(project) }),
-    mode: "local",
-  },
-  "project/create": {
-    params: z.object({
-      name: title,
-      folders: project.shape.folders,
-      instructions: project.shape.instructions,
-    }),
-    result: z.object({ project }),
-    mode: "local",
-  },
-  "project/update": {
-    params: z.object({
-      projectId: id,
-      name: title.optional(),
-      instructions: project.shape.instructions.optional(),
-    }),
-    result: z.object({ project }),
-    mode: "local",
   },
   /**
    * The chats and other threads not on a message, and the threads on messages that are working,
@@ -1537,32 +1490,33 @@ export const clientRequests = {
    */
   "thread/delete": { params: z.object({ threadId: id }), result: empty },
   /**
-   * Creates a thread by sending its first message; on a host a thread of the agent beside its chat,
-   * which the app makes only with `parent`.
+   * Creates a thread of the agent beside its chat by sending its first message, on a message of
+   * the chat (`parent`) or as a new message there (`chat`). The thread runs on its agent's model.
    */
   "thread/start": {
-    params: withFiles({
-      submissionId: id,
-      projectId: id.nullable(),
-      /** The agent the thread is for: required on a host, absent on a local runner. */
-      agentId: id.optional(),
-      /** The thread's model: required on a local runner, absent on a host (its agent's). */
-      modelId: id.optional(),
-      /**
-       * Reply in thread, on a host required unless `chat` is given: the member's or the agent's
-       * message in the agent's chat the thread hangs on. The thread's agent starts from the chat as
-       * it stood at that message. Absent on a local runner.
-       */
-      parent: messageRef.optional(),
-      /** With `parent`: the message goes to the chat as well, as a message of its own there. */
-      alsoToChat: z.literal(true).optional(),
-      /**
-       * Start a thread, on a host in place of `parent`: the agent's chat the message goes to
-       * as the first message of the new thread. The thread hangs on it there and its agent answers
-       * it; no turn of the chat does (`startedThread`).
-       */
-      chat: id.optional(),
-    }),
+    // Strict, so a field threads no longer have, such as their own `modelId`, is refused.
+    params: withFiles(
+      {
+        submissionId: id,
+        /** The agent the thread is for. */
+        agentId: id,
+        /**
+         * Reply in thread, required unless `chat` is given: the member's or the agent's message in
+         * the agent's chat the thread hangs on. The thread's agent starts from the chat as it stood
+         * at that message.
+         */
+        parent: messageRef.optional(),
+        /** With `parent`: the message goes to the chat as well, as a message of its own there. */
+        alsoToChat: z.literal(true).optional(),
+        /**
+         * Start a thread, in place of `parent`: the agent's chat the message goes to
+         * as the first message of the new thread. The thread hangs on it there and its agent answers
+         * it; no turn of the chat does (`startedThread`).
+         */
+        chat: id.optional(),
+      },
+      true,
+    ),
     result: submissionAccepted,
   },
   /**
@@ -1633,20 +1587,18 @@ export const clientRequests = {
     result: submissionAccepted,
   },
   "thread/update": {
-    params: z.object({
+    // Strict, so a field threads no longer have, such as their own `modelId`, is refused.
+    params: z.strictObject({
       threadId: id,
       /** The member's title (Rename thread): the host never replaces it with one it makes. */
       title: title.optional(),
       /**
-       * On a host, a thread on a message: Mark as unread, its newest reply's Activity row unread
-       * again, so `unreadFrom` points at that reply.
+       * A thread on a message: Mark as unread, its newest reply's Activity row unread again, so
+       * `unreadFrom` points at that reply.
        */
       unread: z.literal(true).optional(),
       pinned: z.boolean().optional(),
       archived: z.boolean().optional(),
-      projectId: id.nullable().optional(),
-      /** On a local runner only: the thread's model from its next turn. */
-      modelId: id.optional(),
     }),
     result: z.object({ thread }),
   },
@@ -1706,7 +1658,6 @@ export const clientRequests = {
   "agent/list": {
     params: empty,
     result: z.object({ agents: z.array(agent) }),
-    mode: "host",
   },
   /**
    * Creates an agent, its computer and its empty chat; fails, with no agent, when the computer
@@ -1724,7 +1675,6 @@ export const clientRequests = {
       modelId: id.optional(),
     }),
     result: z.object({ agent }),
-    mode: "host",
   },
   /**
    * Changes what is given; `primary: true` makes it the primary agent in place of the one before.
@@ -1746,13 +1696,11 @@ export const clientRequests = {
       primary: z.literal(true).optional(),
     }),
     result: z.object({ agent }),
-    mode: "host",
   },
   /** The member opened the agent: it is no longer unread or failed. */
   "agent/open": {
     params: z.object({ agentId: id }),
     result: z.object({ agent }),
-    mode: "host",
   },
   /**
    * The member opened the thread on a message, also again while it shows: it is no longer
@@ -1761,7 +1709,6 @@ export const clientRequests = {
   "thread/open": {
     params: z.object({ threadId: id }),
     result: empty,
-    mode: "host",
   },
   /**
    * The Activity tab's rows, newest first, `limit` at a time; `before` is the `next` of the page
@@ -1778,7 +1725,6 @@ export const clientRequests = {
       next: z.int().positive().nullable(),
       unread: unreadActivity,
     }),
-    mode: "host",
   },
   /**
    * Marks rows read: the one row the member saw arrive (`id`); or those of the thread the member
@@ -1788,7 +1734,6 @@ export const clientRequests = {
   "activity/read": {
     params: activityRead,
     result: z.object({ unread: unreadActivity }),
-    mode: "host",
   },
   /**
    * Resets the agent's chat, as Grok Bot does: the chat and every thread of the agent are deleted,
@@ -1798,7 +1743,6 @@ export const clientRequests = {
   "agent/resetChat": {
     params: z.object({ agentId: id }),
     result: z.object({ agent }),
-    mode: "host",
   },
   /**
    * Removes the agent's computer, then deletes the agent, its threads and its files; fails for the
@@ -1807,7 +1751,6 @@ export const clientRequests = {
   "agent/delete": {
     params: z.object({ agentId: id }),
     result: empty,
-    mode: "host",
   },
   /** Keeps a file for a later `thread/start` or `turn/start` to attach. */
   "file/upload": {
@@ -1819,13 +1762,11 @@ export const clientRequests = {
       data: fileData,
     }),
     result: z.object({ file }),
-    mode: "host",
   },
   /** An attached or shared file's bytes, as they were when it was attached or shared. */
   "file/read": {
     params: z.object({ fileId: id }),
     result: z.object({ file, data: z.base64() }),
-    mode: "host",
   },
   /**
    * Answers one of the thread's open requests; the answer reaches the agent as a message, in its
@@ -1834,13 +1775,11 @@ export const clientRequests = {
   "request/answer": {
     params: z.object({ threadId: id, requestId: id, answer: requestAnswer }),
     result: empty,
-    mode: "host",
   },
   /** The member closes one open request unanswered; the agent is told so as a message. */
   "request/close": {
     params: z.object({ threadId: id, requestId: id }),
     result: empty,
-    mode: "host",
   },
   /**
    * Close all: the member closes unanswered the requests the client listed, those still open,
@@ -1854,7 +1793,6 @@ export const clientRequests = {
         .max(MAX_REQUEST_PAGE),
     }),
     result: empty,
-    mode: "host",
   },
   /**
    * The open cards of the threads `threadIds` that are not archived, in the order asked, at most
@@ -1879,25 +1817,21 @@ export const clientRequests = {
         }),
       ),
     }),
-    mode: "host",
   },
   /** The agent's routines, oldest first, each with its next and its newest run. */
   "routine/list": {
     params: z.object({ agentId: id }),
     result: z.object({ routines: z.array(routine).max(MAX_ROUTINES) }),
-    mode: "host",
   },
   /** The routine's run history, newest first: at most `MAX_ROUTINE_RUNS`. */
   "routine/runs": {
     params: z.object({ routineId: id }),
     result: z.object({ runs: z.array(routineRun).max(MAX_ROUTINE_RUNS) }),
-    mode: "host",
   },
   /** Pause or Resume: a resumed routine waits for its next scheduled time. */
   "routine/update": {
     params: z.object({ routineId: id, paused: z.boolean() }),
     result: z.object({ routine }),
-    mode: "host",
   },
   /**
    * Test, and Run now on a run that did not run: a real run now, posted to the chat.
@@ -1911,7 +1845,6 @@ export const clientRequests = {
       missedRunId: id.optional(),
     }),
     result: z.object({ run: routineRun }),
-    mode: "host",
   },
   /**
    * Deletes the routine and its history; runs already posted stay in the chat. Fails with
@@ -1920,7 +1853,6 @@ export const clientRequests = {
   "routine/delete": {
     params: z.object({ routineId: id }),
     result: empty,
-    mode: "host",
   },
   /**
    * The member stops one of the thread's background tasks; the agent is told so. Answers once it
@@ -1929,13 +1861,11 @@ export const clientRequests = {
   "task/stop": {
     params: z.object({ threadId: id, taskId: id }),
     result: empty,
-    mode: "host",
   },
   /** Stop all: the member stops every running background task of the thread. */
   "task/stopAll": {
     params: z.object({ threadId: id }),
     result: empty,
-    mode: "host",
   },
   /**
    * A page of the thread's background tasks, newest first: the first (`after` null) every running
@@ -1948,7 +1878,6 @@ export const clientRequests = {
       tasks: z.array(z.object({ turnId: id, item: taskItem })),
       next: id.nullable(),
     }),
-    mode: "host",
   },
   /**
    * What a background command printed so far, from its log in the agent's computer; a log longer
@@ -1958,13 +1887,11 @@ export const clientRequests = {
   "task/output": {
     params: z.object({ threadId: id, taskId: id }),
     result: z.object({ output: z.string() }),
-    mode: "host",
   },
   /** The agent's `MEMORY.md` as it is now; empty when there is none. */
   "memory/read": {
     params: z.object({ agentId: id }),
     result: z.object({ text: z.string().max(MAX_TEXT_LENGTH) }),
-    mode: "host",
   },
   /** Replaces the agent's `MEMORY.md`; new chats read it from then on. */
   "memory/write": {
@@ -1973,28 +1900,23 @@ export const clientRequests = {
       text: z.string().max(MAX_MEMORY_LENGTH),
     }),
     result: empty,
-    mode: "host",
   },
   "skill/list": {
     params: z.object({ agentId: id }),
     result: z.object({ skills: z.array(skill) }),
-    mode: "host",
   },
   /** Adds a skill from a `SKILL.md` or a zip, replacing the agent's skill of the same name. */
   "skill/add": {
     params: z.object({ agentId: id, data: fileData }),
     result: z.object({ skill }),
-    mode: "host",
   },
   "skill/remove": {
     params: z.object({ agentId: id, name: skill.shape.name }),
     result: empty,
-    mode: "host",
   },
   "mcpServer/list": {
     params: z.object({ agentId: id }),
     result: z.object({ servers: z.array(mcpServer) }),
-    mode: "host",
   },
   /** Saves the server, tries to connect, and answers with the outcome. */
   "mcpServer/add": {
@@ -2022,13 +1944,11 @@ export const clientRequests = {
       ]),
     }),
     result: z.object({ server: mcpServer }),
-    mode: "host",
   },
   /** Disconnects the server and deletes it with its secrets and tokens. */
   "mcpServer/remove": {
     params: z.object({ serverId: id }),
     result: empty,
-    mode: "host",
   },
   "mcpServer/setTool": {
     params: z.object({
@@ -2037,13 +1957,11 @@ export const clientRequests = {
       enabled: z.boolean(),
     }),
     result: z.object({ server: mcpServer }),
-    mode: "host",
   },
   /** Starts a browser sign-in that redirects to the app's one-shot loopback listener. */
   "mcpServer/signIn": {
     params: z.object({ serverId: id, redirectUri: z.url().max(2048) }),
     result: z.object({ authorizationUrl: z.url().max(8192) }),
-    mode: "host",
   },
   /** Relays the redirect's query parameters; the host exchanges the code and connects. */
   "mcpServer/signInCallback": {
@@ -2055,7 +1973,6 @@ export const clientRequests = {
       iss: z.string().min(1).max(2048).nullable(),
     }),
     result: z.object({ server: mcpServer }),
-    mode: "host",
   },
 } as const;
 
@@ -2079,8 +1996,6 @@ export const runnerNotifications = {
     offset: z.int().nonnegative(),
     delta: z.string().min(1),
   }),
-  /** A project was created or updated; sent to every connection. */
-  "project/updated": z.object({ project }),
   /** An agent was created, renamed or changed state; sent to every connection. */
   "agent/updated": z.object({ agent }),
   /** Models were switched on or off (`model/setShown`), each as it is now; sent to every connection. */
@@ -2154,34 +2069,34 @@ export function submissionPayload(
 ): string {
   const { method, params } = submission;
   const attachments = params.attachments ?? [];
-  // Fields added later go in only when set, so a payload stored before them still matches.
-  const toChat = params.alsoToChat === true ? ["alsoToChat"] : [];
+  const alsoToChat = params.alsoToChat === true;
   return method === "thread/start"
     ? JSON.stringify([
         method,
-        params.projectId,
-        params.agentId ?? null,
-        params.modelId ?? null,
+        params.agentId,
         params.text,
         attachments,
-        ...(params.parent === undefined ? [] : [params.parent]),
-        ...toChat,
-        ...(params.chat === undefined ? [] : ["chat", params.chat]),
+        params.parent ?? null,
+        alsoToChat,
+        params.chat ?? null,
       ])
     : JSON.stringify([
         method,
         params.threadId,
         params.text,
         attachments,
-        ...(params.turnId === undefined ? [] : [params.turnId]),
-        ...(params.queue === true ? ["queue"] : []),
-        ...toChat,
-        ...forwardPayload(params),
+        params.turnId ?? null,
+        params.queue === true,
+        alsoToChat,
+        forwardPayload(params),
       ]);
 }
 
-/** A send's forward in its payload, by its fields in a fixed order; nothing without one. */
-function forwardPayload({ forward, forwardAgain }: TurnStartParams): string[] {
+/** A send's forward in its payload, by its fields in a fixed order; null without one. */
+function forwardPayload({
+  forward,
+  forwardAgain,
+}: TurnStartParams): string[] | null {
   if (forward !== undefined)
     return [
       "forward",
@@ -2190,7 +2105,7 @@ function forwardPayload({ forward, forwardAgain }: TurnStartParams): string[] {
       forward.member.name,
       forward.member.color,
     ];
-  return forwardAgain === undefined ? [] : ["forwardAgain", forwardAgain];
+  return forwardAgain === undefined ? null : ["forwardAgain", forwardAgain];
 }
 
 // ---- Types ----
@@ -2198,7 +2113,6 @@ function forwardPayload({ forward, forwardAgain }: TurnStartParams): string[] {
 export type RunnerStatus = z.infer<typeof runnerStatus>;
 export type Language = z.infer<typeof language>;
 export type Model = z.infer<typeof model>;
-export type Project = z.infer<typeof project>;
 export type Agent = z.infer<typeof agent>;
 export type AgentColor = z.infer<typeof agentColor>;
 export type AgentFile = z.infer<typeof file>;

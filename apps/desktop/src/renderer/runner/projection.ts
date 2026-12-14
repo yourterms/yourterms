@@ -9,6 +9,7 @@ import {
   type ThreadEvent,
   type ThreadSnapshot,
   type Turn,
+  unhandled,
   whenLive,
 } from "@yourterms/protocol";
 import type { MessageKey } from "../messages.ts";
@@ -44,7 +45,20 @@ export type OpenThread = {
   threads: Thread[];
   /** For a thread on a message: that message of its chat, from the snapshot. */
   parent: Item | null;
+  /**
+   * The turns deltas grew since their last event, by ID, as they show now (`shownTurn`): a delta
+   * changes this alone, so `turns`, and all the window works out from them, stay as they are while
+   * a reply streams. In `turns` such a turn's texts are as the last delta that gave one its first
+   * characters or emptied it left them, so what reads `turns` alone may ask whether a text is
+   * empty but not read it. The thread's next event takes them into `turns`.
+   */
+  streamed: Record<string, Turn>;
 };
+
+/** The turn as the window shows it, with the text deltas streamed into it since its last event. */
+export function shownTurn(streamed: OpenThread["streamed"], turn: Turn): Turn {
+  return streamed[turn.id] ?? turn;
+}
 
 /**
  * The thread's header once its snapshot or catch-up has come in, when the window may read its
@@ -69,6 +83,7 @@ export function opening(threadId: string): OpenThread {
     earlierError: null,
     threads: [],
     parent: null,
+    streamed: {},
   };
 }
 
@@ -89,6 +104,7 @@ export function fromSnapshot(
     parent: snapshot.parent,
     lastSeq: snapshot.asOfSeq,
     syncing: false,
+    streamed: {},
   };
 }
 
@@ -98,7 +114,8 @@ export function applyEvent(
   seq: number,
   event: ThreadEvent,
 ): OpenThread {
-  let { thread, turns, live } = open;
+  let { thread, live } = open;
+  let turns = withStreamed(open);
   switch (event.type) {
     case "thread/updated":
       thread = event.thread;
@@ -137,27 +154,58 @@ export function applyEvent(
       );
       live = withLive(live, event.turnId, event.item);
       break;
+    default:
+      return unhandled(event);
   }
-  return { ...open, thread, turns, live, lastSeq: seq };
+  return { ...open, thread, turns, live, lastSeq: seq, streamed: {} };
+}
+
+// The turns with the text streamed into them since their last event.
+function withStreamed({ turns, streamed }: OpenThread): Turn[] {
+  if (Object.keys(streamed).length === 0) return turns;
+  return turns.map((turn) => shownTurn(streamed, turn));
+}
+
+/** The projection with the text streamed since the last event taken into its turns. */
+export function withTurnsShown(open: OpenThread): OpenThread {
+  return { ...open, turns: withStreamed(open), streamed: {} };
 }
 
 /**
  * The projection after a streamed delta to one of its items; the same projection when it does not
- * hold the item or the delta changes nothing.
+ * hold the item or the delta changes nothing. A delta to a turn in progress that leaves its text
+ * empty or not as it was changes `streamed` alone, so its work stays the same however long the
+ * chat; one that empties a text or gives it its first characters, or one to a turn that ended,
+ * changes `turns` too, as an event does.
  */
 export function applyDelta(
   open: OpenThread,
   { turnId, itemId, offset, delta }: ThreadDeltaParams,
 ): OpenThread {
-  const item = open.turns
-    .findLast((turn) => turn.id === turnId)
-    ?.items.findLast(({ id }) => id === itemId);
-  const grown = item && withDelta(item, offset, delta);
-  if (!grown || grown === item) return open;
-  const turns = changeTurn(open.turns, turnId, (items) =>
-    items.map((each) => (each === item ? grown : each)),
-  );
-  return { ...open, turns };
+  // The running turn is the last or near it, so it is looked for from the end.
+  const turn =
+    open.streamed[turnId] ?? open.turns.findLast(({ id }) => id === turnId);
+  const item = turn?.items.findLast(({ id }) => id === itemId);
+  if (!turn || !item) return open;
+  const grown = withDelta(item, offset, delta);
+  if (grown === item) return open;
+  const changed = {
+    ...turn,
+    items: turn.items.map((each) => (each === item ? grown : each)),
+  };
+  if (turn.status === "inProgress" && isEmpty(grown) === isEmpty(item))
+    return { ...open, streamed: { ...open.streamed, [turnId]: changed } };
+  const { [turnId]: _, ...streamed } = open.streamed;
+  const turns = changeTurn(open.turns, turnId, () => changed.items);
+  return { ...open, turns, streamed };
+}
+
+// Whether the item's text, or a tool call's output, is empty: what the window works out from
+// `turns` alone may read.
+function isEmpty(item: Item): boolean {
+  if (item.type === "agentMessage" || item.type === "reasoning")
+    return item.text === "";
+  return item.type === "toolCall" && item.output === "";
 }
 
 /** The page of turns before the first one put before them, with the cursor before it. */
@@ -178,9 +226,13 @@ export function withEarlier(
 
 /** The projection with these threads of its messages known, each in place of an older copy. */
 export function withThreads(open: OpenThread, threads: Thread[]): OpenThread {
-  return threads.length === 0
-    ? open
-    : { ...open, threads: threads.reduce(upsert, open.threads) };
+  if (threads.length === 0) return open;
+  // One pass over the projection's threads however many come, each looked up by its ID.
+  const byId = new Map(threads.map((thread) => [thread.id, thread]));
+  const held = open.threads.map((thread) => byId.get(thread.id) ?? thread);
+  const known = new Set(open.threads.map(({ id }) => id));
+  const added = [...byId.values()].filter(({ id }) => !known.has(id));
+  return { ...open, threads: [...held, ...added] };
 }
 
 /** The list with `value` in place of the entry with its ID, or added at the end. */
@@ -206,8 +258,7 @@ function withDelta(item: Item, offset: number, delta: string): Item {
 }
 
 // Changes one turn and keeps every other as it is, so the window re-renders that turn alone. The
-// turn is looked for from the end, where the running one is, so a streamed delta costs a long
-// chat no more than a short one.
+// turn is looked for from the end, where the running one is.
 function changeTurn(
   turns: Turn[],
   turnId: string,
