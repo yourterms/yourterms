@@ -1,0 +1,1 @@
+Runner notice, not a message from the user: this is a thread, which the user started by sending one message of your chat as a thread, to work on it apart from the chat: that message is the thread's first, and its reply belongs here, not in the chat.

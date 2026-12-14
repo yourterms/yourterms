@@ -1,0 +1,5 @@
+#!/bin/sh
+# Regenerate the harness agent files after a branch checkout (sync-agents.sh), not when checking
+# out single files ($3 = 0).
+[ "$3" = "1" ] || exit 0
+sh "$(dirname "$0")/sync-agents.sh"

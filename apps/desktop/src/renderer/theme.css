@@ -1,0 +1,372 @@
+/* The design tokens, in one place: every colour, font and type size the window uses comes
+   from this theme, as Tailwind utilities (bg-window, text-fg-2, font-display, text-ui, ...).
+   Colours use light-dark(), so light and dark follow the OS with no class switching. */
+@import "tailwindcss";
+@import "@fontsource/atkinson-hyperlegible-next/400.css";
+@import "@fontsource/atkinson-hyperlegible-next/500.css";
+@import "@fontsource/atkinson-hyperlegible-next/600.css";
+@import "@fontsource/atkinson-hyperlegible-next/700.css";
+@import "@fontsource/atkinson-hyperlegible-mono/400.css";
+@import "@fontsource/atkinson-hyperlegible-mono/500.css";
+@import "@fontsource/schibsted-grotesk/900.css";
+/* The emoji font whole, as WOFF2 alone, which Chromium reads: the package's split by Unicode
+   ranges draws no emoji in Chromium (tried 6 Dec 2026), and its WOFF copy would add 7 MB. */
+@font-face {
+  font-family: "Noto Color Emoji";
+  font-display: swap;
+  src: url("@fontsource/noto-color-emoji/files/noto-color-emoji-emoji-400-normal.woff2")
+    format("woff2");
+}
+
+/* hover: on :hover alone, without Tailwind's (hover: hover) query, which a VNC screen fails. */
+@custom-variant hover (&:hover);
+
+/* focus-visible: after the keyboard only, as Slack's. Chromium also matches it where a script
+   moves focus after a click, as a menu or dialog opened with the mouse does, so the window marks
+   the root while the pointer was the last input (`data-pointer`, main.tsx). */
+@custom-variant focus-visible (&:focus-visible:not([data-pointer] *));
+
+@theme {
+  /* Only these colours exist; Tailwind's default palette is switched off. */
+  --color-*: initial;
+
+  /* Grounds and lines: chalk, white and surface 2 on light; an ink room on dark. */
+  --color-window: light-dark(#ffffff, #171715);
+  --color-sidebar: light-dark(#f4f4f1, #1e1e1b);
+  --color-surface-2: light-dark(#e9e9e5, #2a2a27);
+  --color-sunk: light-dark(#f4f4f1, #22221f);
+  --color-card: light-dark(#ffffff, #1e1e1b);
+  --color-line: light-dark(#e2e2dc, #34342f);
+  --color-line-strong: light-dark(#cfcfc8, #46463f);
+  /* A mark that must stand out from every ground above at 3:1 or more (WCAG 1.4.11): link
+     underlines and scrollbar thumbs. */
+  --color-line-contrast: light-dark(#7d7d75, #7a7a72);
+  /* Hover, press and selected are one set, light in proportion to the sidebar as in the
+     reference apps: hover lightest, press a step darker, and the selected sidebar row and chosen
+     view between them at rest, a step darker again pointed at and held down. Dark uses less
+     chalk, because the same share looks heavier on a dark ground. */
+  --color-hover: light-dark(rgb(23 23 21 / 0.04), rgb(244 244 241 / 0.03));
+  --color-press: light-dark(rgb(23 23 21 / 0.08), rgb(244 244 241 / 0.06));
+  --color-selected: light-dark(rgb(23 23 21 / 0.07), rgb(244 244 241 / 0.05));
+  --color-selected-hover: light-dark(
+    rgb(23 23 21 / 0.11),
+    rgb(244 244 241 / 0.08)
+  );
+  --color-selected-press: light-dark(
+    rgb(23 23 21 / 0.15),
+    rgb(244 244 241 / 0.11)
+  );
+  /* Behind a dialog: dims the window, more on dark so the dialog still stands out. */
+  --color-scrim: light-dark(rgb(23 23 21 / 0.3), rgb(0 0 0 / 0.55));
+
+  /* Text, each at least 4.5:1 on every ground above. */
+  --color-fg: light-dark(#171715, #f4f4f1);
+  --color-fg-2: light-dark(#474742, #b9b9b1);
+  --color-fg-3: light-dark(#63635c, #9e9e96);
+
+  /* Primary buttons and the focus ring: ink on light, pale grey on dark. A primary button pointed
+     at goes a step further from the ground, black on light and chalk on dark, never toward grey,
+     which reads as disabled. */
+  --color-accent: light-dark(#171715, #cfcfc8);
+  --color-accent-hover: light-dark(#000000, #f4f4f1);
+  --color-on-accent: light-dark(#ffffff, #171715);
+
+  /* The three keys, only for their meaning: sky = what it knows, tomato = what it may do,
+     mint = where data goes. Fields carry ink text; dots use the deep versions on light.
+     Never on buttons, links, body text or whole grounds. */
+  --color-sky: #9dc6ee;
+  --color-tomato: #f26b4b;
+  --color-mint: #8ed1ae;
+  --color-dot-know: light-dark(#2f6fc4, #9dc6ee);
+  --color-dot-do: light-dark(#d9482a, #f26b4b);
+  --color-dot-route: light-dark(#1f8a55, #8ed1ae);
+
+  /* Avatars: initials in ink on one of twelve fills, near OKLCH lightness 0.80 (0.72 for iris
+     and sea) on hues away from the three keys'. They stay the same in dark, so the ink initials
+     keep at least 7:1 on every fill in both themes. */
+  --color-agent-amber: #e6b55d;
+  --color-agent-iris: #8f9eef;
+  --color-agent-olive: #b7c86b;
+  --color-agent-berry: #f19fd6;
+  --color-agent-teal: #4fcdcd;
+  --color-agent-clay: #ddb499;
+  --color-agent-violet: #bfafff;
+  --color-agent-lime: #93d27e;
+  --color-agent-rose: #efa6bb;
+  --color-agent-sea: #51b3d0;
+  --color-agent-stone: #c3beab;
+  --color-agent-orchid: #dba7f0;
+  --color-agent-letter: #171715;
+
+  /* App errors: crimson, always with an icon and a word. */
+  --color-crimson: #a3122a;
+  --color-error-fg: light-dark(#a3122a, #f4a1ac);
+  --color-error-bg: light-dark(#fbe9ec, #2c1418);
+  --color-error-edge: light-dark(#a3122a, #d2475c);
+
+  /* Search's marks on the words it found: every match amber, light enough to read on any
+     ground and still apart from the grey of the member's bubble, the current one the agents'
+     amber with ink text and an ink underline as a second cue, as a browser's find marks them;
+     both keep the text 4.5:1. */
+  --color-find: light-dark(#f3d27c, rgb(230 181 93 / 0.4));
+  --color-find-current: #e6b55d;
+  --color-on-find-current: #171715;
+  /* What a jump brought the member to, washed for 3 s (`arrival.ts`): the same amber at 20%,
+     as Slack's highlight, one value for light and dark. */
+  --color-arrival: rgb(230 181 93 / 0.2);
+
+  /* The logo: brackets and dot. */
+  --color-logo-bracket: light-dark(#171715, #f4f4f1);
+  --color-logo-dot: light-dark(#d9482a, #f26b4b);
+
+  /* Atkinson Hyperlegible Next for all UI text, Mono for code, Schibsted Grotesk only for
+     the wordmark and empty states. */
+  /* Emoji as Slack draws them: Apple's on macOS, where its font is found first, and the bundled
+     Noto Color Emoji elsewhere, also where the system has no colour emoji at all. */
+  --font-sans:
+    "Atkinson Hyperlegible Next", "Apple Color Emoji", "Noto Color Emoji",
+    system-ui, sans-serif;
+  --font-mono: "Atkinson Hyperlegible Mono", ui-monospace, monospace;
+  --font-display: "Schibsted Grotesk", system-ui, sans-serif;
+
+  /* Type scale: work-tool density, as in the reference apps. */
+  --text-*: initial;
+  /* An avatar's initials at 20 and 24 px, the one size under the scale's 12 px. */
+  --text-initials: 10px;
+  --text-initials--line-height: 1;
+  /* The Agent label after an agent's name, as GitHub's Bot label. */
+  --text-label: 11px;
+  --text-label--line-height: 1;
+  --text-small: 12px;
+  --text-small--line-height: 1.4;
+  --text-ui: 13px;
+  --text-ui--line-height: 1.45;
+  --text-body: 14px;
+  --text-body--line-height: 1.5;
+  /* Headings inside a reply. */
+  --text-h3: 15px;
+  --text-h3--line-height: 1.4;
+  --text-h2: 16px;
+  --text-h2--line-height: 1.4;
+  --text-h1: 18px;
+  --text-h1--line-height: 1.35;
+  --text-wordmark: 16px;
+  --text-wordmark--line-height: 1;
+  --text-display: 28px;
+  --text-display--line-height: 1.2;
+
+  /* The composer floats a little above the transcript, as in the reference apps. */
+  --shadow-composer:
+    0 1px 2px rgb(23 23 21 / 0.04), 0 8px 24px -8px rgb(23 23 21 / 0.1);
+  /* A message's floating toolbar: the composer's shadow at half strength. */
+  --shadow-toolbar:
+    0 1px 2px rgb(23 23 21 / 0.02), 0 8px 24px -8px rgb(23 23 21 / 0.05);
+
+  /* Motion: panels, menus and dialogs fade in over 140 ms ease-out and out over 120 ms ease-in;
+     a status fades over 120 ms; a spinner shows only once its state has lasted 150 ms, then turns
+     once every 900 ms. A grey dot breathes where a reply is coming, as the reference apps' live
+     marks do. */
+  --animate-fade-in: fade-in 140ms ease-out;
+  --animate-fade-out: fade-out 120ms ease-in forwards;
+  --animate-status-in: fade-in 120ms ease-out;
+  --animate-spinner: appear 1ms 150ms forwards, spin 900ms linear infinite;
+  --animate-breathe: breathe 1.2s ease-in-out infinite;
+  /* The status's words: a light band sweeping across them every 2 s, as Codex's. */
+  --animate-shimmer: shimmer 2s linear infinite;
+  /* A reply's placeholder: three dots pulsing in turn, as Grok Bot's. */
+  --animate-working-dot: working-dot 1.2s ease-in-out infinite;
+
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes fade-out {
+    to {
+      opacity: 0;
+    }
+  }
+  @keyframes appear {
+    to {
+      opacity: 1;
+    }
+  }
+  @keyframes spin {
+    to {
+      rotate: 360deg;
+    }
+  }
+  @keyframes breathe {
+    50% {
+      opacity: 0.35;
+    }
+  }
+  @keyframes working-dot {
+    0%,
+    100% {
+      opacity: 0.3;
+    }
+    40% {
+      opacity: 1;
+    }
+  }
+  @keyframes shimmer {
+    from {
+      background-position: 100% 0;
+    }
+    to {
+      background-position: 0% 0;
+    }
+  }
+}
+
+/* The one focus outline, ink on light and pale grey on dark: every control's on :focus-visible,
+   and the search field's frame while its text has focus, so focus shows apart from the caret.
+   The composer keeps a light frame instead, as the reference apps do: it turns from line-strong
+   to line-contrast, which keeps 3:1 against the card and the window (WCAG 1.4.11). */
+@utility focus-ring {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* Press on a quiet control (icon buttons, turn actions, bordered buttons, menu triggers, rows):
+   held down it takes the press fill at once and nothing moves, as in desktop work apps. Its hover
+   fill shows at once too, both ways. The control keeps its own hover fill; disabled ones do not
+   react. */
+@utility control {
+  &:active:not([aria-disabled="true"], :disabled) {
+    background-color: var(--color-press);
+  }
+}
+
+/* The same for a primary button (Send and Stop, Apply, Save): held down it dims, and nothing moves. */
+@utility control-primary {
+  &:active:not([aria-disabled="true"], :disabled) {
+    opacity: 0.75;
+  }
+}
+
+/* The context popover's reserved slice and its key, hatched as VS Code's Reserved for response,
+   over whatever background colour the element has. */
+@utility hatched {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    var(--color-line-contrast) 0 1.5px,
+    transparent 1.5px 3.5px
+  );
+}
+
+@layer base {
+  :root {
+    color-scheme: light dark;
+  }
+
+  /* Cursors and selection, as Slack, VS Code and Grok's desktop UI: the app's own text cannot be
+     selected, so it shows the arrow rather than the I-beam. What the member may copy opts back in
+     with `select-text` where its text starts: a message's words and Markdown, code, tool output
+     and reasoning, a card's question and answer, a task's output, error details (`errorBox` and
+     every alert) and exact values such as the host address, a server's URL or command and the
+     context figures. Fields stay selectable. */
+  body {
+    @apply bg-window font-sans text-ui text-fg antialiased select-none;
+  }
+  [role="alert"] {
+    @apply select-text;
+  }
+
+  /* Every enabled control shows the hand and stays out of a selection of the text around it; a
+     disabled one keeps the arrow. Links have the hand from the browser. The splitter sets
+     col-resize itself, and nothing sets a busy cursor: the delayed spinner shows waiting. */
+  :is(
+    button,
+    [role="button"],
+    [role="tab"],
+    [role="option"],
+    [role^="menuitem"],
+    [role="switch"],
+    input:is([type="checkbox"], [type="radio"]),
+    label:has(input:is([type="checkbox"], [type="radio"]))
+  ) {
+    user-select: none;
+    &:not(:disabled, [aria-disabled="true"], :has(input:disabled)) {
+      cursor: pointer;
+    }
+  }
+
+  /* Thin scrollbars without arrows, as in the reference apps; the thumb keeps 3:1 against the
+     ground it scrolls over. */
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    border: 2px solid transparent;
+    border-radius: 999px;
+    background: var(--color-line-contrast) padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--color-fg-3);
+  }
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  :focus-visible {
+    @apply focus-ring;
+  }
+  /* No ring after the pointer (the variant above), except on a text field, where focus means
+     typing; never on a heading, which takes focus only so a screen reader starts there. */
+  [data-pointer] :focus-visible:not(input, textarea, select, [contenteditable]),
+  :is(h1, h2, h3, h4, h5, h6):focus-visible {
+    outline: none;
+  }
+
+  /* Selected text on the brand's strong line, ink on light and chalk on dark, in place of the
+     browser's saturated blue. */
+  ::selection {
+    background-color: var(--color-line-strong);
+    color: var(--color-fg);
+  }
+
+  /* The words the search found (chat/useJump.ts), and the current one: in the chat, and in the
+     thread pane beside it. */
+  ::highlight(find),
+  ::highlight(find-pane) {
+    background-color: var(--color-find);
+  }
+  ::highlight(find-current),
+  ::highlight(find-pane-current) {
+    background-color: var(--color-find-current);
+    color: var(--color-on-find-current);
+    text-decoration: underline 2px var(--color-on-find-current);
+    text-underline-offset: 3px;
+  }
+
+  /* A streamed reply's newest words fading in (chat/streamReveal.ts): from nearly readable, so
+     the newest words are read as they come. */
+  ::highlight(reveal-1) {
+    color: color-mix(in srgb, var(--color-fg) 60%, transparent);
+  }
+  ::highlight(reveal-2) {
+    color: color-mix(in srgb, var(--color-fg) 72%, transparent);
+  }
+  ::highlight(reveal-3) {
+    color: color-mix(in srgb, var(--color-fg) 84%, transparent);
+  }
+  ::highlight(reveal-4) {
+    color: color-mix(in srgb, var(--color-fg) 94%, transparent);
+  }
+
+  /* Motion follows the OS setting: with reduced motion, nothing animates or transitions. */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      /* biome-ignore lint/complexity/noImportantStyles: reduced motion must win over any component's motion */
+      animation: none !important;
+      /* biome-ignore lint/complexity/noImportantStyles: as above */
+      transition: none !important;
+    }
+  }
+}

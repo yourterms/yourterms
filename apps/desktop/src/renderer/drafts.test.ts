@@ -1,0 +1,122 @@
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { createDrafts, draftKey } from "./drafts.ts";
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+/** Stands in for localStorage, which keeps the drafts across restarts. */
+function memoryStorage() {
+  const items = new Map<string, string>();
+  return {
+    items,
+    getItem: (key: string) => items.get(key) ?? null,
+    setItem: (key: string, value: string) => void items.set(key, value),
+    removeItem: (key: string) => void items.delete(key),
+  };
+}
+
+test("each chat keeps its own draft across a restart", () => {
+  const storage = memoryStorage();
+  const before = createDrafts(storage);
+  const chatOnR1 = draftKey("r1", "t1");
+  const otherChat = draftKey("r1", "t2");
+  const sameChatIdOnR2 = draftKey("r2", "t1");
+
+  before.set(otherChat, "A new question");
+  before.set(chatOnR1, "A follow-up");
+  before.save();
+
+  const after = createDrafts(storage);
+  expect(after.get(otherChat)).toBe("A new question");
+  expect(after.get(chatOnR1)).toBe("A follow-up");
+  expect(after.get(sameChatIdOnR2)).toBe("");
+});
+
+test("typing is saved 250 ms after the first change, and an emptied draft is removed", () => {
+  const storage = memoryStorage();
+  const drafts = createDrafts(storage);
+  const key = draftKey("r1", "t1");
+
+  drafts.set(key, "Hel");
+  vi.advanceTimersByTime(200);
+  drafts.set(key, "Hello");
+  expect(storage.items.get(key)).toBeUndefined();
+  vi.advanceTimersByTime(50);
+  expect(storage.items.get(key)).toBe("Hello");
+
+  drafts.set(key, "");
+  drafts.save();
+  expect(storage.items.has(key)).toBe(false);
+});
+
+// The draft a Replace draft overwrote was left only on the clipboard.
+test("a replaced draft is kept as the chat's recovery copy across a restart until it is brought back", () => {
+  const storage = memoryStorage();
+  const before = createDrafts(storage);
+  const chat = draftKey("r1", "t1");
+  before.set(chat, "My newer draft");
+
+  before.replace(chat, "The recovered prompt");
+
+  const after = createDrafts(storage);
+  expect(after.get(chat)).toBe("The recovered prompt");
+  expect(after.recoveryCopy(chat)).toBe("My newer draft");
+  after.restoreRecoveryCopy(chat);
+  expect(after.get(chat)).toBe("My newer draft");
+  expect(after.recoveryCopy(chat)).toBe("The recovered prompt");
+});
+
+// A second replace overwrote the first copy, and restoring a copy overwrote the draft's newer
+// edits.
+test("every replaced draft stays recoverable, newest first, and restoring keeps the draft it replaces", () => {
+  const drafts = createDrafts(memoryStorage());
+  const chat = draftKey("r1", "t1");
+  drafts.set(chat, "Draft A");
+  drafts.replace(chat, "Prompt B");
+  drafts.replace(chat, "Prompt C");
+  drafts.set(chat, "Prompt C, edited");
+
+  expect(drafts.recoveryCopy(chat)).toBe("Prompt B");
+  drafts.restoreRecoveryCopy(chat);
+  expect(drafts.get(chat)).toBe("Prompt B");
+  expect(drafts.recoveryCopy(chat)).toBe("Prompt C, edited");
+  drafts.dismissRecoveryCopy(chat);
+  expect(drafts.recoveryCopy(chat)).toBe("Draft A");
+  drafts.set(chat, "");
+  drafts.restoreRecoveryCopy(chat);
+  expect(drafts.get(chat)).toBe("Draft A");
+  expect(drafts.recoveryCopy(chat)).toBeNull();
+});
+
+test("a deleted thread's draft goes with its recovery copies, and other drafts stay", () => {
+  const storage = memoryStorage();
+  const drafts = createDrafts(storage);
+  const deleted = draftKey("r1", "t1");
+  const other = draftKey("r1", "t2");
+  drafts.set(deleted, "First");
+  drafts.replace(deleted, "Recovered");
+  drafts.set(other, "Keep me");
+  drafts.save();
+
+  drafts.remove(deleted);
+  expect(drafts.get(deleted)).toBe("");
+  expect(drafts.recoveryCopy(deleted)).toBeNull();
+  expect([...storage.items.keys()]).toEqual([other]);
+});
+
+// A draft of files alone is kept as a recovery copy too, so its files have one to go with.
+test("a draft with files and no text is kept as an empty recovery copy when replaced", () => {
+  const drafts = createDrafts(memoryStorage());
+  const key = draftKey("r1", "t1");
+  expect(drafts.replace(key, "Edit your routine: “Open invoices” ", true)).toBe(
+    true,
+  );
+  expect(drafts.recoveryCopy(key)).toBe("");
+  expect(drafts.replace(key, "Edit your routine: “Open invoices” ")).toBe(
+    false,
+  );
+});

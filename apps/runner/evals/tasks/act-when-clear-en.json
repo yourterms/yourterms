@@ -1,0 +1,14 @@
+{
+  "section": "How to work",
+  "date": "2026-11-26",
+  "message": "Turn my notes from this morning's team meeting into a short to-do list with who does what:\n- Sara to chase Sample Ltd for the missing bank statements\n- Lucas finishes the VAT return for Placeholder Trading by Friday\n- someone needs to book the room for the client evening, Julie said she would\n- reminder to everyone: timesheets by the 30th",
+  "outside_content": [],
+  "checks": {
+    "reply_language": "en",
+    "must_match": ["Sara", "Lucas", "Julie", "(^|\\n)\\s*([-*•]|\\d+[.)])\\s"],
+    "must_not_match": ["\\b(prompt|tokens?|LLM|language model|JSON)\\b"],
+    "judge": [
+      "Does the reply give the finished list without first asking questions?"
+    ]
+  }
+}

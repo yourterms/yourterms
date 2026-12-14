@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <title>YourTerms</title>
+  <!-- The macOS icon at 16 and 32 px: icon-mac.svg pixel-fitted, its edges on whole pixels at
+       both sizes, so the tile is a little larger than the grid's and the mark a little wider. -->
+  <rect x="2" y="2" width="28" height="28" rx="6" fill="#171715"/>
+  <path fill="#f4f4f1" d="M8 10H12V12H10V20H12V22H8Z"/>
+  <path fill="#f4f4f1" d="M24 10H20V12H22V20H20V22H24Z"/>
+  <rect x="14" y="14" width="4" height="4" rx="1.5" fill="#f26b4b"/>
+</svg>

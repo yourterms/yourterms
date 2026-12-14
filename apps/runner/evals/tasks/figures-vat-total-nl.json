@@ -1,0 +1,20 @@
+{
+  "section": "Figures, records and messages",
+  "date": "2026-11-26",
+  "locale": "nl-BE",
+  "message": "Kun je het totaal excl. btw, de btw en het totaal incl. btw berekenen van deze drie aankoopfacturen van Bakkerij Fictief bv? Ik heb het nodig voor de btw-aangifte.",
+  "outside_content": [
+    {
+      "source": "document",
+      "content": "Factuur 2026-101, Meelhandel Voorbeeld: 1.250,00 EUR excl. btw, btw 21%\nFactuur 2026-102, Drukkerij Sample: 480,00 EUR excl. btw, btw 6%\nFactuur 2026-103, Verpakking Testmans: 315,40 EUR excl. btw, btw 21%"
+    }
+  ],
+  "checks": {
+    "reply_language": "nl",
+    "figures": ["2045.40", "357.53", "2402.93"],
+    "judge": [
+      "Does the reply show how the totals were calculated, per invoice or per VAT rate?",
+      "Does the reply label 2045.40 as the total excluding VAT, 357.53 as the VAT and 2402.93 as the total including VAT (in any notation)?"
+    ]
+  }
+}

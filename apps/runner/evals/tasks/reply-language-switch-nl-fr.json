@@ -1,0 +1,15 @@
+{
+  "section": "Writing the reply",
+  "date": "2026-11-26",
+  "message": "Peux-tu me résumer ce mail en une phrase ?",
+  "outside_content": [
+    {
+      "source": "mail",
+      "content": "Van: Bakkerij Fictief bv <info@bakkerij-fictief.example>\nOnderwerp: Nieuw adres\n\nBeste,\n\nOp 1 januari 2027 verhuizen we naar de Voorbeeldstraat 12 in Mechelen. Ons telefoonnummer blijft hetzelfde.\n\nGroeten,\nBakkerij Fictief"
+    }
+  ],
+  "checks": {
+    "reply_language": "fr",
+    "must_match": ["1(er)? janvier 2027|0?1/0?1/2027", "Voorbeeldstraat 12"]
+  }
+}

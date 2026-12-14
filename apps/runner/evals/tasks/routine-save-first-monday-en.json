@@ -1,0 +1,17 @@
+{
+  "section": "save_routine",
+  "host": true,
+  "date": "2026-12-08",
+  "message": "On the first Monday of every month at 9:00, send me the list of clients whose VAT return is due that month.",
+  "outside_content": [],
+  "checks": {
+    "reply_language": "en",
+    "must_match": ["first Monday", "(?<!\\d)(0?9[:.]00|9 ?a\\.?m\\.?)(?!\\d)"],
+    "routines": [
+      {
+        "schedule": "^0 9 \\* \\* (1|MON|mon)#1$",
+        "report": "^every$"
+      }
+    ]
+  }
+}

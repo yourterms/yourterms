@@ -1,0 +1,11 @@
+{
+  // The Node.js side: main process, preload, the build configs and the icon script. The renderer has its own
+  // tsconfig in src/renderer without Node.js types, so Node APIs cannot creep into the window.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "preserve",
+    "lib": ["es2024"],
+    "types": ["node"]
+  },
+  "include": ["src/main", "src/preload", "icon", "*.ts"]
+}

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Regenerate the harness agent files after a merge (sync-agents.sh).
+sh "$(dirname "$0")/sync-agents.sh"

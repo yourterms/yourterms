@@ -1,0 +1,11 @@
+{
+  // The window: browser APIs and React only, no Node.js types.
+  "extends": "../../../../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "preserve",
+    "lib": ["es2024", "dom", "dom.iterable"],
+    "jsx": "react-jsx",
+    "types": ["vite/client"]
+  },
+  "include": ["."]
+}

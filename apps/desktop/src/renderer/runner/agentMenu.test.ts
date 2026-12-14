@@ -1,0 +1,472 @@
+import {
+  type ClientMethod,
+  errorCodes,
+  type McpServer,
+  type Routine,
+  type RoutineRun,
+} from "@yourterms/protocol";
+import { expect, test } from "vitest";
+import type { RunnerBridge, RunnerReply } from "../../preload/bridge.ts";
+import { createAgentMenu } from "./agentMenu.ts";
+
+type Sent = {
+  method: ClientMethod;
+  params: unknown;
+  answer: (reply: RunnerReply<ClientMethod>) => void;
+};
+
+// Stands in for window.host's requests and the preload's sign-in: records each request for the
+// test to answer, and lets the test end the sign-in either way.
+function fakeHost() {
+  const sent: Sent[] = [];
+  const request: RunnerBridge["request"] = (method, params) =>
+    new Promise((resolve) => {
+      sent.push({ method, params, answer: resolve as Sent["answer"] });
+    });
+  let finishSignIn: (failed: boolean) => void = () => {};
+  const menu = createAgentMenu(
+    request,
+    () =>
+      new Promise<void>((resolve, reject) => {
+        finishSignIn = (failed) => (failed ? reject(new Error()) : resolve());
+      }),
+  );
+  return {
+    menu,
+    sent: (method: ClientMethod) => sent.filter((s) => s.method === method),
+    finishSignIn: (failed: boolean) => finishSignIn(failed),
+  };
+}
+
+async function settle(): Promise<void> {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+}
+
+const skill = (name: string) => ({ name, description: `About ${name}` });
+
+function server(id: string, change: Partial<McpServer> = {}): McpServer {
+  return {
+    id,
+    agentId: "a1",
+    name: `server-${id}`,
+    transport: {
+      type: "http",
+      url: "https://mcp.example.com/mcp",
+      headerNames: [],
+      oauthClientId: null,
+    },
+    icon: null,
+    state: "connected",
+    error: null,
+    tools: [{ name: "send_mail", description: "Sends mail", enabled: true }],
+    createdAt: 1,
+    ...change,
+  };
+}
+
+test("an added skill replaces the agent's skill of the same name, and the list stays sorted by name", async () => {
+  const host = fakeHost();
+  void host.menu.loadSkills("a1");
+  host.sent("skill/list")[0]?.answer({
+    outcome: "result",
+    result: { skills: [skill("drafting"), skill("review")] },
+  });
+  await settle();
+
+  const adding = host.menu.addSkill("a1", Promise.resolve("c2tpbGw="));
+  await settle();
+  host.sent("skill/add")[0]?.answer({
+    outcome: "result",
+    result: { skill: { name: "drafting", description: "Newer" } },
+  });
+  const addingAnother = host.menu.addSkill("a1", Promise.resolve("c2tpbGw="));
+  await settle();
+  host.sent("skill/add")[1]?.answer({
+    outcome: "result",
+    result: { skill: skill("contracts") },
+  });
+
+  expect(await adding).toBeNull();
+  expect(await addingAnother).toBeNull();
+  expect(host.menu.getState().skills.a1).toEqual([
+    skill("contracts"),
+    { name: "drafting", description: "Newer" },
+    skill("review"),
+  ]);
+});
+
+test.each([
+  [
+    {
+      outcome: "error",
+      error: { code: errorCodes.invalid_params, message: "no SKILL.md" },
+    },
+    "skills.invalid",
+  ],
+  [{ outcome: "notSent" }, "host.notConnected"],
+  [{ outcome: "noReply" }, "host.noAnswer"],
+] as const)(
+  "a skill that fails to add as %o says why",
+  async (reply, reason) => {
+    const host = fakeHost();
+
+    const adding = host.menu.addSkill("a1", Promise.resolve("c2tpbGw="));
+    await settle();
+    host.sent("skill/add")[0]?.answer(reply);
+
+    expect(await adding).toBe(reason);
+    expect(host.menu.getState().skills.a1).toBeUndefined();
+  },
+);
+
+// A file that could not be read left Add skill spinning with no word.
+test("a skill file that can no longer be read says so and sends nothing, and the next file is added", async () => {
+  const host = fakeHost();
+
+  const unread = host.menu.addSkill(
+    "a1",
+    Promise.reject(new DOMException("gone", "NotFoundError")),
+  );
+
+  expect(await unread).toBe("attach.unreadable");
+  expect(host.sent("skill/add")).toEqual([]);
+
+  const again = host.menu.addSkill("a1", Promise.resolve("c2tpbGw="));
+  await settle();
+  host.sent("skill/add")[0]?.answer({
+    outcome: "result",
+    result: { skill: skill("drafting") },
+  });
+  expect(await again).toBeNull();
+  expect(host.menu.getState().skills.a1).toEqual([skill("drafting")]);
+});
+
+// The member asked for it gone; a host that no longer has it agrees.
+test.each([
+  [{ outcome: "result", result: {} }],
+  [
+    {
+      outcome: "error",
+      error: { code: errorCodes.not_found, message: "gone" },
+    },
+  ],
+] as const)(
+  "a skill and a server removed with %o leave their lists",
+  async (reply) => {
+    const host = fakeHost();
+    void host.menu.loadSkills("a1");
+    host.sent("skill/list")[0]?.answer({
+      outcome: "result",
+      result: { skills: [skill("drafting"), skill("review")] },
+    });
+    void host.menu.loadServers("a1");
+    host.sent("mcpServer/list")[0]?.answer({
+      outcome: "result",
+      result: { servers: [server("s1"), server("s2")] },
+    });
+    await settle();
+
+    const removingSkill = host.menu.removeSkill("a1", "drafting");
+    host.sent("skill/remove")[0]?.answer(reply);
+    const removingServer = host.menu.removeServer("a1", "s1");
+    host.sent("mcpServer/remove")[0]?.answer(reply);
+
+    expect(await removingSkill).toBeNull();
+    expect(await removingServer).toBeNull();
+    const state = host.menu.getState();
+    expect(state.skills.a1?.map(({ name }) => name)).toEqual(["review"]);
+    expect(state.servers.a1?.map(({ id }) => id)).toEqual(["s2"]);
+  },
+);
+
+test("a server that fails to remove stays, and says why", async () => {
+  const host = fakeHost();
+  void host.menu.loadServers("a1");
+  host.sent("mcpServer/list")[0]?.answer({
+    outcome: "result",
+    result: { servers: [server("s1")] },
+  });
+  await settle();
+
+  const removing = host.menu.removeServer("a1", "s1");
+  host.sent("mcpServer/remove")[0]?.answer({ outcome: "noReply" });
+
+  expect(await removing).toBe("host.noAnswer");
+  expect(host.menu.getState().servers.a1?.map(({ id }) => id)).toEqual(["s1"]);
+});
+
+test("an added server joins the list as the host saved it, and a tool switch shows the host's answer", async () => {
+  const host = fakeHost();
+  void host.menu.loadServers("a1");
+  host.sent("mcpServer/list")[0]?.answer({
+    outcome: "result",
+    result: { servers: [server("s1")] },
+  });
+  await settle();
+
+  // The host saves a server whatever happens, so one that failed to connect is listed too.
+  const failed = server("s2", { state: "failed", error: "Refused", tools: [] });
+  const adding = host.menu.addServer({
+    agentId: "a1",
+    name: "server-s2",
+    transport: {
+      type: "http",
+      url: "https://mcp.example.com/mcp",
+      headers: { Authorization: "Bearer secret" },
+      oauthClient: null,
+    },
+  });
+  host.sent("mcpServer/add")[0]?.answer({
+    outcome: "result",
+    result: { server: failed },
+  });
+  expect(await adding).toEqual(failed);
+
+  const switching = host.menu.setTool("s1", "send_mail", false);
+  const off = server("s1", {
+    tools: [{ name: "send_mail", description: "Sends mail", enabled: false }],
+  });
+  host.sent("mcpServer/setTool")[0]?.answer({
+    outcome: "result",
+    result: { server: off },
+  });
+  expect(await switching).toBeNull();
+
+  expect(host.menu.getState().servers.a1).toEqual([off, failed]);
+});
+
+test("a server whose name the host refuses says to check the name and address", async () => {
+  const host = fakeHost();
+
+  const adding = host.menu.addServer({
+    agentId: "a1",
+    name: "mail",
+    transport: { type: "stdio", command: "npx", args: [], env: {} },
+  });
+  host.sent("mcpServer/add")[0]?.answer({
+    outcome: "error",
+    error: { code: errorCodes.invalid_params, message: "name taken" },
+  });
+
+  expect(await adding).toBe("connections.invalid");
+});
+
+test.each([
+  [false, null],
+  [true, "connections.signInFailed"],
+] as const)(
+  "a sign-in that failed: %s reads the servers again, and says so when it did not finish",
+  async (failed, reason) => {
+    const host = fakeHost();
+
+    const signingIn = host.menu.signIn("a1", "s1");
+    await settle();
+    expect(host.sent("mcpServer/list")).toHaveLength(0);
+    host.finishSignIn(failed);
+    await settle();
+    const connected = server("s1");
+    host.sent("mcpServer/list")[0]?.answer({
+      outcome: "result",
+      result: { servers: [connected] },
+    });
+
+    expect(await signingIn).toBe(reason);
+    expect(host.menu.getState().servers.a1).toEqual([connected]);
+  },
+);
+
+test("memory saved replaces what was read, and a failed save keeps it", async () => {
+  const host = fakeHost();
+  void host.menu.loadMemory("a1");
+  host.sent("memory/read")[0]?.answer({
+    outcome: "result",
+    result: { text: "Prefers short replies." },
+  });
+  await settle();
+
+  const failing = host.menu.saveMemory("a1", "Prefers bullet points.");
+  host.sent("memory/write")[0]?.answer({ outcome: "notSent" });
+  expect(await failing).toBe("host.notConnected");
+  expect(host.menu.getState().memory.a1).toBe("Prefers short replies.");
+
+  const saving = host.menu.saveMemory("a1", "Prefers bullet points.");
+  host.sent("memory/write")[1]?.answer({ outcome: "result", result: {} });
+  expect(await saving).toBeNull();
+  expect(host.menu.getState().memory.a1).toBe("Prefers bullet points.");
+});
+
+// Every connector run of a chat asks for the servers when it shows (code review): asks while one
+// read is on its way share it, and a later ask reads again, for an icon the host learned since.
+test("reads of an agent's servers share the one on its way, and a later one reads again", async () => {
+  const host = fakeHost();
+  const first = host.menu.loadServers("a1");
+  const second = host.menu.loadServers("a1");
+  expect(host.sent("mcpServer/list")).toHaveLength(1);
+  host.sent("mcpServer/list")[0]?.answer({
+    outcome: "result",
+    result: { servers: [server("s1")] },
+  });
+  expect(await first).toBeNull();
+  expect(await second).toBeNull();
+
+  void host.menu.loadServers("a1");
+  expect(host.sent("mcpServer/list")).toHaveLength(2);
+  host.sent("mcpServer/list")[1]?.answer({
+    outcome: "result",
+    result: { servers: [server("s1", { icon: "data:image/png;base64,AAAA" })] },
+  });
+  await settle();
+  expect(host.menu.getState().servers.a1?.[0]?.icon).toBe(
+    "data:image/png;base64,AAAA",
+  );
+});
+
+function routine(id: string, change: Partial<Routine> = {}): Routine {
+  return {
+    id,
+    agentId: "a1",
+    name: `Routine ${id}`,
+    instruction: "List the open invoices.",
+    when: "Every Monday at 9:00",
+    schedule: "0 9 * * 1",
+    timeZone: "Europe/Brussels",
+    report: "every",
+    paused: false,
+    createdAt: 1,
+    nextRunAt: 100,
+    lastRun: null,
+    ...change,
+  };
+}
+
+function run(id: string, change: Partial<RoutineRun> = {}): RoutineRun {
+  return {
+    id,
+    routineId: "r1",
+    at: 50,
+    status: "completed",
+    result: "Nothing is overdue.",
+    threadId: null,
+    message: null,
+    ...change,
+  };
+}
+
+// The host names the run each change is about (`routine/updated`'s `run`): an open history shows a
+// run as it starts and as it ends without reading the list again, and holds one routine's only.
+test("a routine's update keeps its list and its history current, its run once however often it changes", async () => {
+  const host = fakeHost();
+  void host.menu.loadRoutines("a1");
+  host.sent("routine/list")[0]?.answer({
+    outcome: "result",
+    result: { routines: [routine("r1"), routine("r2")] },
+  });
+  void host.menu.loadRuns("r1");
+  host.sent("routine/runs")[0]?.answer({
+    outcome: "result",
+    result: { runs: [run("old")] },
+  });
+  await settle();
+
+  const running = run("new", { status: "running", result: null });
+  host.menu.onNotification({
+    method: "routine/updated",
+    params: { routine: routine("r1", { nextRunAt: 200 }), run: running },
+  });
+  // A time missed while the run still runs is the routine's newest line, and the run ends after it.
+  const missed = run("missed", { status: "missed", result: "Not run." });
+  host.menu.onNotification({
+    method: "routine/updated",
+    params: { routine: routine("r1", { lastRun: missed }), run: missed },
+  });
+  const ended = run("new", { result: "3 invoices are open." });
+  host.menu.onNotification({
+    method: "routine/updated",
+    params: { routine: routine("r1", { lastRun: missed }), run: ended },
+  });
+
+  const state = host.menu.getState();
+  expect(state.runs.r1).toEqual([missed, ended, run("old")]);
+  expect(
+    state.routines.a1?.map(({ id, nextRunAt }) => [id, nextRunAt]),
+  ).toEqual([
+    ["r1", 100],
+    ["r2", 100],
+  ]);
+
+  // Another agent's list replaces this one's; its routines' updates change nothing here.
+  void host.menu.loadRoutines("a2");
+  host.sent("routine/list")[1]?.answer({
+    outcome: "result",
+    result: { routines: [routine("r3", { agentId: "a2" })] },
+  });
+  await settle();
+  expect(Object.keys(host.menu.getState().routines)).toEqual(["a2"]);
+
+  host.menu.onNotification({
+    method: "routine/deleted",
+    params: { agentId: "a2", routineId: "r3" },
+  });
+  expect(host.menu.getState().routines.a2).toEqual([]);
+});
+
+// A failure right after a failure folds into that one's line, which runs until its time: the run's
+// own line leaves the history held (`dropped`).
+test("a run that folded into the line before leaves the history", async () => {
+  const host = fakeHost();
+  void host.menu.loadRuns("r1");
+  host.sent("routine/runs")[0]?.answer({
+    outcome: "result",
+    result: {
+      runs: [
+        run("new", { status: "running", result: null }),
+        run("old", { status: "failed" }),
+      ],
+    },
+  });
+  await settle();
+
+  const folded = run("old", { status: "failed", until: 300 });
+  host.menu.onNotification({
+    method: "routine/updated",
+    params: { routine: routine("r1"), run: folded, dropped: "new" },
+  });
+  expect(host.menu.getState().runs.r1).toEqual([folded]);
+});
+
+// QA of 8 Dec: a failed Test between failures listed above the line they folded into, so the
+// history read as if the Test came last. The history holds the run that ended last first.
+test("a folded line that ends after a Test moves above it", async () => {
+  const host = fakeHost();
+  void host.menu.loadRuns("r1");
+  const failed = run("streak", { status: "failed", at: 100 });
+  const tested = run("test", { status: "failed", at: 200, manual: "test" });
+  host.sent("routine/runs")[0]?.answer({
+    outcome: "result",
+    result: { runs: [tested, failed] },
+  });
+  await settle();
+
+  const folded = { ...failed, until: 300 };
+  host.menu.onNotification({
+    method: "routine/updated",
+    params: { routine: routine("r1"), run: folded },
+  });
+  expect(host.menu.getState().runs.r1).toEqual([folded, tested]);
+});
+
+// QA of 8 Dec: Resume on a routine whose stored schedule no longer reads said only that something
+// unexpected went wrong; the host refuses it, and the app says to ask the agent.
+test("resuming a routine whose schedule no longer reads says to ask the agent", async () => {
+  const host = fakeHost();
+  const resumed = host.menu.pauseRoutine("r1", false);
+  host.sent("routine/update")[0]?.answer({
+    outcome: "error",
+    error: {
+      code: errorCodes.invalid_params,
+      message:
+        "This routine's schedule can't be read any more. Ask the agent in chat to set it again.",
+    },
+  });
+  expect(await resumed).toBe("routines.scheduleUnreadable");
+});

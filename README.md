@@ -1,0 +1,53 @@
+# YourTerms
+
+YourTerms is an AI assistant for small offices. It is made of a desktop app ([`apps/desktop`](apps/desktop/README.md)) where people work with their agents, and an agent host ([`apps/runner`](apps/runner/README.md)) that runs the agents and gives each one an isolated computer of its own. The two speak the protocol in [`packages/protocol`](packages/protocol/README.md).
+
+Until a release appears on this repository's [GitHub Releases](https://github.com/yourterms/yourterms/releases), you build YourTerms from source as below; from the first release on, releases are made as [releasing](docs/releasing.md) describes.
+
+## Licence
+
+YourTerms is under the [Elastic License 2.0](LICENSE). You may use, change and self-host it; you may not "provide the software to third parties as a hosted or managed service, where the service provides users with access to any substantial set of the features or functionality of the software".
+
+## Build and run
+
+What a machine needs, and why, is in [docs/install.md](docs/install.md).
+
+**1. Set up the clone**, on Linux, macOS or Windows (from Git Bash), after installing the [tools](docs/install.md#tools):
+
+```sh
+just setup                        # git hooks and the generated agent files
+pnpm install --frozen-lockfile    # TypeScript tools exactly as locked
+```
+
+**2. Start the agent host**, on Linux only. Once per machine it needs Docker with gVisor and the host firewall that keeps the agents' computers off the machine and its network ([agent host](docs/install.md#agent-host)); both steps need `sudo`. It also needs a model: `just up` passes every model key that is set, and one is enough, such as `openai/api_key` for OpenAI's API; the keys and their secret names are in [configuration](apps/runner/README.md#configuration). Write the key's file by hand as [adding a secret](tools/secret/README.md#adding-a-secret) shows. Without a key the host still starts and listens, says that no model can run, and makes its first agent at its first start with a model it can give one.
+
+The host listens on loopback. If the desktop app is to run on another machine, give the host its private address first, as [its address](docs/install.md#its-address) says, because the host asks for no sign-in and refuses a public address. Then:
+
+```sh
+just secret check    # lists the keys in place
+just up              # runs in the foreground
+```
+
+Leave it running and wait for its line `host listening on <address>:<port>, …`.
+
+**3. Start the desktop app.** On the same Linux machine, after its one-time [Linux steps](docs/install.md#linux), run it in another terminal of the same clone:
+
+```sh
+just desktop
+```
+
+On macOS, Windows or another Linux machine, follow [a laptop on the agent host](docs/install.md#a-laptop-on-the-agent-host) instead.
+
+`just check` runs the checks, `just test` the tests and `just --list` shows every command.
+
+## Reporting
+
+Report bugs and problems as GitHub issues, and bring ideas and questions to Discussions. Report a vulnerability privately as [SECURITY.md](SECURITY.md) says, never in an issue.
+
+## Contributions
+
+We are not accepting outside pull requests yet. Issues and Discussions are welcome.
+
+## For developers and their agents
+
+Most of the work here is done by AI agents. [AGENTS.md](AGENTS.md) holds the rules every agent follows, [docs/](docs/README.md) how this repository works, and [docs/layout.md](docs/layout.md) what each folder holds. Every change reaches `main` through a pull request that passes the one required check, `ci-ok` (green only when every check passes), and is reviewed by a fresh `pr-reviewer` agent against [docs/reviewing.md](docs/reviewing.md).

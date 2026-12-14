@@ -1,0 +1,22 @@
+{
+  "name": "@yourterms/protocol",
+  "private": true,
+  "license": "Elastic-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc && node scripts/schema.ts --check",
+    "schema": "node scripts/schema.ts"
+  },
+  "dependencies": {
+    "marked": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

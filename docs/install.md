@@ -1,0 +1,194 @@
+# Install
+
+What a machine needs to work in this repository, how to set up a clone, and how to change a tool's version. Supported systems are macOS, Linux and Windows, where `just` runs in Git Bash ([Windows](#windows)). The agent host and its commands (`just up`, `just down`) need Linux; a laptop runs the desktop app against the host on the Linux machine ([a laptop on the agent host](#a-laptop-on-the-agent-host)).
+
+## Tools
+
+Node.js, pnpm and Rust have one version each, pinned in their standard files, so every machine and CI run the same one; once installed, they follow their pin. `just` is pinned for CI only, and git, Python and `gh` need only the minimum in the table.
+
+| Tool | Version | Install |
+|---|---|---|
+| git | any recent | your system's package manager; on Windows, [Git for Windows](https://gitforwindows.org), which brings Git Bash |
+| Python 3 | 3.12 or later (CI runs 3.12) | your system's, or Homebrew's on macOS, whose own is older; on Windows the [python.org installer](https://www.python.org/downloads/windows/) with "Add python.exe to PATH". Repository scripts use the standard library only |
+| just | pinned in `tool:` of the install step in `.github/workflows/ci.yml` | `brew install just`, `winget install Casey.Just`, or `cargo install just --locked --version <that version>` |
+| Node.js | pinned in `.nvmrc` | a version manager that reads `.nvmrc`, such as `nvm install` or `fnm install` in the repository (fnm also runs on Windows) |
+| pnpm | pinned in `packageManager` in `package.json` | `npm install -g pnpm`; inside the repository pnpm switches itself to the pinned version |
+| Rust, with rustfmt and clippy | pinned in `rust-toolchain.toml` | rustup from [rustup.rs](https://rustup.rs); the first `cargo` command in the repository installs the pinned toolchain |
+| GitHub CLI (`gh`) | any recent | your system's package manager or [its releases](https://github.com/cli/cli/releases) |
+
+Node.js follows the Node.js line that the current stable Electron bundles, so the tools and the desktop app run on the same Node.js.
+
+The agent harnesses (Claude Code, Codex, opencode) are yours: install and update them however you like.
+
+## Per-machine folder
+
+Settings and secrets for this machine live in `~/.yourterms`, outside every checkout and shared by all of them; set `YOURTERMS_HOME` to use another folder ([layout](layout.md#per-machine-folder)). Create it once per machine, readable only by you:
+
+```sh
+h="${YOURTERMS_HOME:-$HOME/.yourterms}"
+mkdir -p "$h/config" "$h/secrets" && chmod 700 "$h" "$h/config" "$h/secrets"
+```
+
+- `config/personal-terms.txt` (optional): your own identifiers, one per line (name, usernames, machine names); `just check` then fails when a repository file contains one, without printing it. Without the file the check is skipped, as in CI.
+- `config/AGENTS.local.md` (optional): your own notes for agents, such as a wrapper to run in place of a harness; which harness loads it how is in [personal notes](harness-compatibility.md#personal-notes).
+- `secrets/`: one file per secret, written by you by hand ([tools/secret](../tools/secret/README.md)).
+
+## Each clone
+
+`just test` includes the desktop app's end-to-end flows, so on Linux first do the one-time [Linux steps](#linux) the machine needs; on macOS there are none. From the repository root, once per clone or worktree:
+
+```sh
+just setup                        # git hooks, then the generated agent files
+pnpm install --frozen-lockfile    # TypeScript tools exactly as locked
+just check && just test           # the checks and tests CI runs
+```
+
+CI also scans the git history with Betterleaks and, once a `Cargo.toml` exists, runs `cargo deny` ([the workflow](../.github/workflows/ci.yml)).
+
+Run `pnpm install --frozen-lockfile` again after a pull that changes `pnpm-lock.yaml`.
+
+In Codex, trust the project's hooks once per clone with `/hooks`, so it loads your notes; every worktree of the clone reuses that trust ([hook trust](harness-compatibility.md#why-it-is-set-up-this-way)).
+
+Signing in is the developer's own step, because each sign-in is interactive and binds the machine to their account: `gh auth login` for GitHub and `codex login` for Codex. Agents never run them.
+
+## Desktop app
+
+`just desktop` starts the app in `apps/desktop` ([how it is built](../apps/desktop/README.md)) on this worktree's agent host after `just up`, else on the host address the app saved; it needs no model key, because the key stays with the host. `just desktop-debug` packages a debug build and starts it ([the debug build](../apps/desktop/README.md#the-debug-build)). macOS and Windows need nothing more; what Linux needs depends on the host ([Linux](#linux)).
+
+**The first build needs the network.** pnpm installs no Electron binary, because install scripts stay blocked. The first command in a clone that runs or packages the app (`just desktop`, `just e2e`, or `just test`, which runs `just e2e`) downloads Electron's release for the pinned version (about 100 MB) into Electron's download cache (`~/.cache/electron` on Linux, `~/Library/Caches/electron` on macOS) and unpacks it into `node_modules`; a clone on a machine whose cache already holds that version only unpacks it. After that, `just test` runs offline.
+
+### Linux
+
+Two one-time steps depend on the host, and each is needed only where its condition holds.
+
+**A host that restricts unprivileged user namespaces** needs an AppArmor profile for Electron, because Electron's sandbox needs those namespaces. Ubuntu introduced the restriction in 23.10, off by default, and turns it on by default from 24.04 ([24.04 release notes](https://discourse.ubuntu.com/t/ubuntu-24-04-lts-noble-numbat-release-notes/39890)); `sysctl kernel.apparmor_restrict_unprivileged_userns` prints `= 1` where it is on. There, without a profile, the app aborts with "The SUID sandbox helper binary was found, but is not configured correctly". Once per such machine, you add a profile for the Electron binaries pnpm installs (it needs `sudo`):
+
+```sh
+sudo tee /etc/apparmor.d/yourterms-electron >/dev/null <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile yourterms-electron /**/node_modules/.pnpm/electron@*/node_modules/electron/dist/electron flags=(unconfined) {
+  userns,
+}
+EOF
+sudo apparmor_parser -r /etc/apparmor.d/yourterms-electron
+```
+
+The profile covers the Electron binary that `just desktop` and the tests run. On such a host a packaged binary in `apps/desktop/out/`, such as the debug build of `just desktop-debug`, is another path, so it aborts the same way unless a profile of its own names it; add that one the same way, if packaged builds are to run on the machine:
+
+```sh
+sudo tee /etc/apparmor.d/yourterms-desktop-out >/dev/null <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile yourterms-desktop-out "/**/apps/desktop/out/YourTerms*-linux-*/YourTerms*" flags=(unconfined) {
+  userns,
+}
+EOF
+sudo apparmor_parser -r /etc/apparmor.d/yourterms-desktop-out
+```
+
+A host without the restriction needs neither profile.
+
+Do not start the app with `--no-sandbox` instead, because that turns off the renderer sandbox the app's security rests on.
+
+**Linux** needs Xvfb, because the end-to-end flows in `just test` open each app on a virtual screen of its own, with or without a display; install it once per machine with `sudo apt install -y xvfb`. macOS needs nothing for this.
+
+### Trying the app over VNC
+
+On a machine without a display, such as a server reached over SSH, `just desktop-vnc` opens the app on a virtual screen that a VNC viewer on another device shows. It needs TigerVNC's server once per machine (`sudo apt install -y tigervnc-standalone-server`) and `YOURTERMS_VNC_INTERFACE` set to the address it may listen on. The screen is display `:1`, port 5901, shared by every worktree on the machine: an app started from a second worktree opens on the same screen.
+
+The server asks for no password, so the address is the lock: use one that only your own devices reach, such as the machine's address on a private network like a tailnet, never a public or shared one. macOS's built-in Screen Sharing may refuse a server without a password; TigerVNC Viewer or RealVNC Viewer connect. To use it from a browser instead, over HTTPS: install noVNC (`sudo apt install -y novnc websockify`); `just desktop-vnc` then also starts its bridge on `127.0.0.1:6080`. Publish that inside a tailnet once per machine with `tailscale serve --bg --https=<port> http://127.0.0.1:6080` (after `sudo tailscale set --operator=$USER`) and open `https://<machine>.<tailnet>.ts.net:<port>/vnc.html?autoconnect=1&resize=scale`. Tailscale Serve stays inside the tailnet; never use Funnel for this.
+
+Without a window manager the window has no frame and cannot be moved or maximised. Install Openbox once per machine (`sudo apt install -y openbox`); `just desktop-vnc` then starts it on display `:1`.
+
+Install the desktop portal once per machine (`sudo apt install -y xdg-desktop-portal-gtk`; its FileChooser must be version 3 or later, as in Ubuntu 22.04 and newer), because without one the file picker that Add files opens returns nothing for a file opened by a double-click or Enter ([Files](../apps/desktop/README.md#files)). `just desktop-vnc` runs the app on a D-Bus session of its own, where the portal it starts draws on `:1` and ends with the app, leaving your own session as it was; it warns when no portal answers. Restart a running `just desktop-vnc` after installing.
+
+### Windows
+
+Run `just` in Git Bash, which Git for Windows installs, never in PowerShell or the Command Prompt: the recipes are bash, and Windows looks for a program in `System32` before `PATH`, where WSL puts its own `bash.exe`. The `justfile` therefore runs its one-line recipes in Git's `sh` (`windows-shell`), calls Python as `python` (`python3` on Windows can be the Microsoft Store's stand-in), and sets `PYTHONUTF8=1` so the scripts read files as UTF-8. Install Node.js and pnpm so that `node` and `pnpm` are on Git Bash's `PATH`. The laptop recipes (`setup`, `desktop`, `desktop-debug`, `check`, `test`) are built to run there; the git hooks call `python3` and do nothing where it is missing, and the end-to-end flows have run on Linux only so far.
+
+## Agent host
+
+The agent host is the runner started by `just up` in a worktree on the Linux development machine ([the stack](../apps/runner/README.md#the-stack)). It gives each agent a computer of its own: a Docker container under gVisor ([the runner README](../apps/runner/README.md#the-agents-computer)). Once per such machine the computers need the two steps below, each with `sudo`, so the developer runs them, not an agent; `just test-containers` then checks the result ([testing](testing.md#container-tests)). A laptop that only runs the desktop app needs none of them.
+
+### Docker and gVisor
+
+The host needs Docker Engine (Ubuntu's `docker.io`) used without `sudo`, nftables for the [host firewall](#host-firewall), curl and gpg for gVisor's signing key, and gVisor registered in Docker as the runtime `runsc` with `--allow-suid`, from [gVisor's apt repository](https://gvisor.dev/docs/user_guide/install/):
+
+```sh
+sudo apt-get update && sudo apt-get install -y docker.io nftables curl gpg
+sudo usermod -aG docker "$USER"    # then log out and back in
+curl -fsSL https://gvisor.dev/archive.key | sudo gpg --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" | sudo tee /etc/apt/sources.list.d/gvisor.list
+sudo apt-get update && sudo apt-get install -y runsc
+sudo runsc install --runtime=runsc -- --allow-suid
+sudo systemctl reload docker
+```
+
+- **What it changes:** the `docker.io`, `nftables`, `curl` and `gpg` packages (where they are missing), your user in the `docker` group (which, through Docker, amounts to root on this machine), an apt source and its key, the `runsc` package in `/usr/bin`, and a `runsc` entry with `"runtimeArgs": ["--allow-suid"]` in `/etc/docker/daemon.json`. Docker's default runtime stays `runc`, so every other container runs as before. `--allow-suid` lets setuid programs such as `sudo` raise their rights inside gVisor's own kernel only; without it `sudo` in an agent's computer fails with "effective uid is not 0".
+- **Check:** without `sudo`, `docker info --format '{{json .Runtimes.runsc}}'` shows `--allow-suid`, and `command -v nft` prints a path. A permission error from `docker` means the new group is not active yet in this login.
+- **Undo:** `sudo runsc uninstall --runtime=runsc && sudo systemctl reload docker`, then `sudo apt-get remove runsc` and delete `/etc/apt/sources.list.d/gvisor.list` and the key; `sudo gpasswd -d "$USER" docker` takes your user out of the group.
+
+### Host firewall
+
+Docker keeps an agent's computer off other Docker networks, but not off the host: a computer reaches every address of the host, the local network and the tailnet, as a test on the host showed. By default it reaches none of them, so an agent touches nothing on the machine or network it runs on unless that is opened on purpose. `scripts/host-firewall.py` adds the rules that drop it. It loads them with `/usr/sbin/nft`, from the `nftables` package that [Docker and gVisor](#docker-and-gvisor) installs; without that command `apply` fails and no rule is loaded.
+
+```sh
+sudo python3 scripts/host-firewall.py apply     # install, load now and at every boot
+python3 scripts/host-firewall.py status         # installed and loaded? (with sudo it also lists the rules)
+```
+
+- **What it changes:** it writes `/etc/yourterms/agent-firewall.nft` and the systemd unit `yourterms-agent-firewall.service`, which loads that file at every boot before Docker starts. The file is one nftables table of its own, `inet yourterms_agents`. Its one chain runs before every other rule and before Docker forwards a port. It drops what any agent bridge (`ytb-*`) sends to an address of the host (all of them, port forwards included), to `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, the tailnet's `100.64.0.0/10` and link-local `169.254.0.0/16`, and all its IPv6, since agent networks have none. The internet stays open. Nothing else on the host is affected.
+- **Why nftables:** Docker's firewall backend may be iptables over nf_tables (`docker info`, `iptables --version`) or nftables, and ufw may be on or off (`sudo ufw status`). A table of its own works the same in each case, and neither ufw nor a Docker restart removes it. One thing does: enabling `nftables.service`, whose `/etc/nftables.conf` starts with `flush ruleset`. After that, run `apply` again and restart Docker.
+- **Check:** `just up` stops, naming this step, while `yourterms-agent-firewall.service` is not active, and the network tests of `just test-containers` fail until it is applied.
+- **Undo:** `sudo python3 scripts/host-firewall.py remove` stops the unit, which deletes the table, and deletes both files.
+
+### Its address
+
+To reach the host from a laptop, set `YOURTERMS_HOST_INTERFACE` in this machine's shell profile to its address on a private network the laptop is on, such as its LAN address (`ip -4 addr`) or its tailnet address (`tailscale ip -4`), as `YOURTERMS_VNC_INTERFACE` is set for the VNC screen; which addresses the host accepts, and what it then listens on, is in [the agent host](../apps/runner/README.md#the-agent-host). Use only an address that your own devices reach, never a public or shared one, because the host asks for no sign-in ([transport](../packages/protocol/README.md#transport)). Each worktree's host has its own port ([the stack](../apps/runner/README.md#the-stack)).
+
+### Address pools
+
+Not a setup step: only when creating an agent fails because Docker finds no free address pool for its network. Each agent's computer has its own Docker network, and Docker's default pools hold about 30 networks in all, across every stack on the machine. Then add these two keys to `/etc/docker/daemon.json`, next to `runtimes`, and `sudo systemctl restart docker`:
+
+```json
+"bip": "172.17.0.1/16",
+"default-address-pools": [{ "base": "172.24.0.0/13", "size": 24 }]
+```
+
+- **What it changes:** new networks get a `/24` each from `172.24.0.0` to `172.31.255.255`, room for 2048. Existing networks keep their subnets, and `bip` keeps Docker's default bridge at the address it has now. The restart stops every running container; those with a restart policy start again, the others must be started by hand.
+- **Check:** `docker network create yt-pool-check && docker network inspect -f '{{json .IPAM.Config}}' yt-pool-check && docker network rm yt-pool-check` shows a `/24` from that range.
+- **Undo:** delete the two keys and restart Docker.
+
+## A laptop on the agent host
+
+A Windows or macOS laptop runs the desktop app from a checkout and connects to a stack on the Linux machine over a private network both are on, a LAN or a tailnet; it needs no Docker and no secrets, because the model key stays on the host. Once per laptop: install the [tools](#tools) (on Windows used from Git Bash, as [above](#windows); Rust and `gh` are not needed for the app), join that network (for a tailnet, install Tailscale and sign it in yourself, because that is a sign-in to your account), and set up the clone with `just setup` and `pnpm install --frozen-lockfile` as in [each clone](#each-clone). To fetch branches that are not pushed, add the development machine's clone as a remote once, over SSH: `git remote add dev <machine>:<path of its clone>`. Then, for each branch to try:
+
+1. On the Linux machine, with `YOURTERMS_HOST_INTERFACE` set as [its address](#its-address) says, in the branch's worktree: `just up`, and wait for its line `host listening on <address>:<port>, …`. Check that it names the private address, else the host answers on loopback only; the port is the stack's. Leave it running, and use another terminal for anything else on that machine.
+2. On the laptop, get the branch from `<remote>`, `origin` after a push or `dev` without one. When the laptop has no local branch of that name yet: `git fetch <remote> <branch> && git switch --track <remote>/<branch>`. When it has one, such as `main` in a fresh clone, and to bring in new commits later: `git switch <branch> && git pull --ff-only`. Then `pnpm install --frozen-lockfile`.
+3. `just desktop`, or `just desktop-debug` for the packaged debug build, which is built on the laptop itself. With no stack in the laptop's checkout, the app starts without `--host`, and on a fresh profile it asks for the host's address: `<machine>:<port>`, with the machine's name or address on that network. It keeps the address in its user data, so later it connects by itself. To use another worktree's stack, choose Settings › Agent host › Change address and enter that stack's port.
+
+## Requirements for trying changes
+
+What the trying setups above are to become, so the repository supports remote setups without naming anyone's:
+
+- **One screen per worktree.** Each worktree has its own host and data, so its app is to get a virtual screen of its own: a `just` recipe opens the worktree's app there and prints its VNC address, on an interface and port set by environment variables, so a developer's remote setup stays in their [personal notes](harness-compatibility.md#personal-notes).
+- **Preview builds on Windows and macOS,** the simplest setup that tests the real apps on real machines, as Zed and Mattermost do: a `just` recipe, or an agent, has CI build a branch's installers; the developer installs the build beside the real app, and it connects to that worktree's host on the development machine and shows its commit. Previews are unsigned until releases are signed ([releasing](releasing.md#the-windows-app)). Work on a laptop itself uses the native local run. A Windows machine in the browser comes only if previews prove too slow, and a Mac in the browser only with the iOS app.
+
+## Changing a version
+
+Every version is exact, and a new release must be at least 7 days old before it is used, so a compromised or broken release has time to be caught and pulled first. pnpm and Cargo enforce the wait for packages and crates themselves; for the tool pins below, check the release date by hand. Packages and crates are changed as the [dependencies rule](../.agents/rules/dependencies.md) says.
+
+| What | Where | How |
+|---|---|---|
+| GitHub Actions | commit SHAs in `.github/workflows/ci.yml` | Dependabot weekly |
+| Node.js | `.nvmrc` | the newest patch of the Node.js line that the current stable Electron bundles ([releases.electronjs.org](https://releases.electronjs.org)); `.nvmrc` holds only the version |
+| pnpm | `packageManager` in `package.json` | the version and its sha512 in hex: `pnpm view pnpm@<version> dist.integrity \| cut -d- -f2- \| base64 -d \| od -An -v -tx1 \| tr -d ' \n'` |
+| Rust | `rust-toolchain.toml` | a newer stable release in `channel` |
+| just, cargo-deny | `tool:` of the install step in `ci.yml` | the action checks each download against its own checksum list |
+| Betterleaks | `BETTERLEAKS_VERSION` and `BETTERLEAKS_SHA256` in `ci.yml` | the sha256 from the release's `checksums.txt`, cross-checked against the asset digest (`gh api repos/betterleaks/betterleaks/releases/tags/v<version>`) |
+| gVisor in CI | `GVISOR_VERSION` and `GVISOR_SHA512` in `ci.yml` | a dated release from `https://storage.googleapis.com/gvisor/releases/release/<version>/x86_64/`, and the sha512 from `gvisor.tar.zstd.sha512` beside it; the agent host takes gVisor's current release from apt |
+| The agent image's base | `FROM` in `apps/runner/agent-image/Dockerfile` | a dated `debian:trixie-<date>-slim` tag with its digest (`docker pull` prints it); the packages come from Debian's archive at build time |
+

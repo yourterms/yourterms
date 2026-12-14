@@ -1,0 +1,12 @@
+#!/bin/sh
+# Remove AI co-author trailers and "Generated with" lines from the commit message
+# (scripts/strip-ai-trailers.py, docs/harness-compatibility.md). Its own errors never block the commit, and it
+# prints at most one warning line; a missing python3 or script ends up in the else branch.
+script="$(dirname "$0")/../scripts/strip-ai-trailers.py"
+char="$(git config --get core.commentChar 2>/dev/null)" || char="#"
+if warning="$(python3 "$script" "$1" --comment-char "$char" 2>&1)"; then
+  [ -z "$warning" ] || echo "$warning" >&2
+else
+  echo "commit-msg: AI attribution not stripped (python3 scripts/strip-ai-trailers.py exited $?)" >&2
+fi
+exit 0

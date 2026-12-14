@@ -1,0 +1,1 @@
+The instructions from this chat's project have changed. From here on, follow the ones below in place of the project instructions given earlier in this chat, and do not take earlier replies that followed the old ones as an example. The rules given before the project instructions still apply.

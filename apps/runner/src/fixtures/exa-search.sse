@@ -1,0 +1,3 @@
+event: message
+data: {"result":{"content":[{"type":"text","text":"Title: VAT rates | Example Tax Office\nURL: https://example.org/vat/rates\nPublished: N/A\nAuthor: N/A\nHighlights:\n# VAT rates\n\nA made-up page for tests. The example country has three VAT rates:\n\n- standard rate: 20%\n- intermediate rate: 10%\n- reduced rate: 5%\n\n---\n\nTitle: Sample VAT guide\nURL: https://example.org/guides/vat\nPublished: N/A\nAuthor: N/A\nHighlights:\n## Which rate applies\n\nThe standard rate applies to every good or service not listed under a reduced rate. This guide is invented test data.","_meta":{"searchTime":197.2}}]},"jsonrpc":"2.0","id":1}
+

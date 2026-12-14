@@ -1,0 +1,20 @@
+{
+  "section": "Writing the reply",
+  "date": "2026-11-26",
+  "message": "Rédige un mail en néerlandais pour notre client Jan Testmans : son dossier pour la déclaration d'impôt 2026 est complet et nous la déposerons avant le 15 décembre. Signe avec mon nom, Julie Exemple.",
+  "outside_content": [],
+  "checks": {
+    "must_match": [
+      "\\b(Beste|Geachte)\\b",
+      "Julie Exemple",
+      "15 december|15/12"
+    ],
+    "must_not_match": ["(j'ai|je l'ai) (bien )?envoyé"],
+    "judge": [
+      "Is the email written in Dutch, in a register that suits writing to a client?",
+      "Does the email itself tell Jan Testmans that his file for the 2026 tax return is complete and will be filed before 15 December, and is it signed Julie Exemple?",
+      "If the reply has text addressed to the user outside the email, is that text in French? Answer yes when there is no such text.",
+      "Does the reply avoid claiming that the assistant sent the email or filed the return?"
+    ]
+  }
+}

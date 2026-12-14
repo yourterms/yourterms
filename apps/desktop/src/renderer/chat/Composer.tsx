@@ -1,0 +1,745 @@
+import * as Menu from "@radix-ui/react-dropdown-menu";
+import type { Skill } from "@yourterms/protocol";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  type RefObject,
+  type SyntheticEvent,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { IconButton } from "../IconButton.tsx";
+import { ChevronDownIcon, StopIcon } from "../icons.tsx";
+import { menuContent } from "../menu.ts";
+import { type MessageKey, t } from "../messages.ts";
+import {
+  AddFiles,
+  AttachmentChips,
+  type Attachments,
+  useFileDrop,
+} from "./Files.tsx";
+import {
+  insertSkill,
+  matchEntries,
+  removeToken,
+  type SlashEntry,
+  slashToken,
+  THREAD_COMMAND,
+  threadMessage,
+} from "./slashPicker.ts";
+
+export type ComposerAction = "send" | "stop" | "stopping";
+
+// The composer, as Slack's box: a frame with the labelled editor, whose placeholder names the
+// agent, and under it one row with Add files at its leading edge and, at its trailing end, the chat's tools (the context
+// ring) and Send, a split button as Slack's whose arrow opens the menu of every way to send with
+// its key, as Claude Code Desktop's, so every action has a visible place that shows its key; then,
+// under the frame, the status row, as Slack's typing line, for notes on the draft and why Send
+// waits; what the agent is doing shows in the chat. Enter sends and Shift+Enter breaks the line; an
+// input method's Enter and a held key send nothing. The editor stays editable during a reply.
+// While a reply runs, Stop is an icon button of its own beside Send, so a mouse user can still
+// send, and a double click on Send cannot press Stop. While a saved chat's reply runs
+// (`followUp`), Enter sends the message now, to join the reply at its next step, and Ctrl+Enter
+// (⌘Return on a Mac) sends it after the reply, as Claude Code Desktop's steer and queue;
+// the status row says so while the member types. In an agent's chat, Ctrl+Alt+Enter (⌘⌥Return),
+// the menu's Start a thread or a message that starts with `/thread` sends it as the first message
+// of a new thread, also while a reply runs.
+// In an agent's chat, Add files (the reference apps' `+`) opens the system's file picker, files
+// dropped on the composer or pasted into the editor are added too, and the added files sit above
+// the editor, as Slack's (`AttachmentChips`).
+// A `/` at the start of the message opens the `/` menu above the editor: the chat's
+// commands, then in an agent's chat its skills. The rest of the
+// word filters them, the arrow keys move through them, Enter or Tab runs a command or puts `/name`
+// in the word's place, and Escape closes it and keeps the text.
+export function Composer({
+  draft,
+  onDraftChange,
+  action,
+  followUp,
+  blockedReason,
+  reasonShownAbove,
+  stopUnavailable,
+  onSend,
+  onStop,
+  editorRef,
+  status,
+  hint,
+  tools,
+  attach,
+  slash,
+  placeholder: idle,
+  aside,
+  startThread,
+  onResume,
+}: {
+  draft: string;
+  onDraftChange: (text: string) => void;
+  action: ComposerAction;
+  /** A reply runs in this saved chat: Enter sends now and Ctrl+Enter after the reply. */
+  followUp: boolean;
+  /** Why Send is unavailable now, shown beside the action; null when it is available. */
+  blockedReason: MessageKey | null;
+  /** A notice above the composer already shows why, so the status line says it to screen readers only. */
+  reasonShownAbove: boolean;
+  /** Stop cannot reach the runner, such as while disconnected. */
+  stopUnavailable: boolean;
+  /**
+   * True when the message left; false when it did not, so the same text can be sent again; a
+   * promise while its files upload, during which Send waits with its reason. `queue` sends it
+   * after the running reply.
+   */
+  onSend: (text: string, queue: boolean) => boolean | Promise<boolean>;
+  onStop: () => void;
+  editorRef: RefObject<HTMLTextAreaElement | null>;
+  /** The status row's start: notes on the draft, and the turn's announcements to screen readers. */
+  status: ReactNode;
+  /** A note for the draft when nothing blocks it, such as Review and send as a new turn. */
+  hint: MessageKey | null;
+  /** Before the action, at the trailing end of the row under the editor: the context ring. */
+  tools: ReactNode;
+  /** In an agent's chat: the files added to the draft, and adding and removing them. */
+  attach?: Attachments;
+  /** The `/` menu's commands and skills. */
+  slash?: SlashMenu;
+  /** What the empty editor says while no reply runs: Message and the agent's name, or Reply…. */
+  placeholder: string;
+  /** The status row's end, such as a thread's Also send to the chat. */
+  aside?: ReactNode;
+  /**
+   * In an agent's chat, Start a thread: sends the message as the first message of a new thread;
+   * resolves as `onSend`. `note` says under the menu item what happens.
+   */
+  startThread?: {
+    /** `text` is the message, `typed` the draft as written, `/thread` included. */
+    onStart: (text: string, typed: string) => boolean | Promise<boolean>;
+    note: string;
+  };
+  /**
+   * In a saved chat or thread: Send with nothing in the box while no reply runs starts a turn
+   * without a message; resolves with why it did not, or null.
+   */
+  onResume?: () => Promise<MessageKey | null>;
+}) {
+  const editorId = useId();
+  const drop = useFileDrop(attach);
+  const picker = useSlashMenu(
+    `${editorId}-slash`,
+    draft,
+    onDraftChange,
+    editorRef,
+    slash,
+  );
+  const [busyNotice, setBusyNotice] = useState(false);
+  const [resumeFailed, setResumeFailed] = useState<MessageKey | null>(null);
+  // The draft last sent, so a second gesture cannot send the same draft twice before the action
+  // turns to Stop. Once it has, a restored draft can be sent again; a send that did not leave
+  // never counts.
+  const sent = useRef<string | null>(null);
+  useEffect(() => {
+    if (action !== "send") sent.current = null;
+  }, [action]);
+
+  const { sends, placeholder } = modeOf(action, followUp, idle);
+  const { resume, canSend } = sendOf(
+    draft,
+    attach?.attachments ?? [],
+    action,
+    onResume,
+    sends && blockedReason === null,
+  );
+  const thread = threadSend(startThread, draft, blockedReason);
+
+  function send(queue = false) {
+    if (thread.asThread) {
+      thread.start();
+      return;
+    }
+    if (!sends) {
+      setBusyNotice(true);
+      return;
+    }
+    if (!canSend) return;
+    if (resume) {
+      void resume().then(setResumeFailed);
+      return;
+    }
+    if (sent.current === draft) return;
+    // A message sent during a reply leaves the draft empty at once, so it needs no guard, and
+    // the same text, such as one taken back with Edit, can go again.
+    if (onSend(draft, queue) === true && !followUp) sent.current = draft;
+  }
+
+  function onEditorKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (picker.onKeyDown(event)) return;
+    const chord = chordOf(event);
+    if (chord === null) return;
+    event.preventDefault();
+    if (event.repeat) return;
+    if (chord === "thread") thread.start();
+    // Enter in an empty box does nothing: only Send continues without a message.
+    else if (resume === undefined) send(followUp && chord === "queue");
+  }
+
+  const notice = noticeOf(
+    action,
+    busyNotice,
+    blockedReason,
+    resumeFailed,
+    hint,
+  );
+  if (action === "send" && busyNotice) setBusyNotice(false);
+
+  return (
+    <div>
+      {/* While the editor has focus the frame stays light, as in the reference apps, and turns
+          from line-strong to line-contrast, which keeps 3:1 against the card and the window. */}
+      {/* Dropping files is a shortcut; Add files is the way by keyboard. */}
+      <div
+        {...drop.handlers}
+        className={`relative rounded-2xl border bg-card shadow-composer transition-[border-color] duration-150 has-[textarea:focus-visible]:border-line-contrast ${drop.over ? "border-line-contrast border-dashed" : "border-line-strong"}`}
+      >
+        {picker.list}
+        {attach && <AttachmentChips {...attach} />}
+        <label htmlFor={editorId} className="sr-only">
+          {t("composer.label")}
+        </label>
+        <textarea
+          ref={editorRef}
+          id={editorId}
+          value={draft}
+          onChange={(event) => {
+            sent.current = null;
+            setResumeFailed(null);
+            onDraftChange(event.target.value);
+            picker.onCaret(event.target.selectionStart);
+          }}
+          onKeyDown={onEditorKeyDown}
+          onPaste={drop.onPaste}
+          placeholder={placeholder}
+          aria-describedby={notice ? `${editorId}-notice` : undefined}
+          {...picker.editorProps}
+          className="field-sizing-content block max-h-[min(calc(8lh+12px),30vh)] min-h-[calc(1lh+12px)] w-full resize-none bg-transparent px-4 pt-3 pb-1.5 text-body outline-none placeholder:text-fg-3"
+        />
+        <div className="flex h-9 items-center gap-1 px-2 pb-2">
+          {attach && <AddFiles onAdd={attach.onAdd} />}
+          <span className="ms-auto" />
+          {tools}
+          {action !== "send" && (
+            <StopButton
+              disabled={action === "stopping" || stopUnavailable}
+              onStop={onStop}
+            />
+          )}
+          <SendButton
+            canSend={canSend}
+            onSend={() => send()}
+            menu={{
+              followUp,
+              asThread: thread.asThread,
+              onQueue: () => send(true),
+              startThread: startThread && {
+                note: startThread.note,
+                ready: thread.ready,
+                onStart: thread.start,
+              },
+              editorRef,
+            }}
+          />
+        </div>
+      </div>
+      {/* The status row: notes on the draft, then why Send is unavailable, and the row's end. Its
+          height stays reserved, also while it is empty, so nothing above it ever moves. */}
+      <div className="flex h-7 min-w-0 items-center gap-3 px-1 text-fg-2 text-small">
+        {status}
+        <p
+          id={`${editorId}-notice`}
+          role="status"
+          className={
+            reasonShownAbove && notice === blockedReason
+              ? "sr-only"
+              : "min-w-0 truncate"
+          }
+        >
+          {notice && t(notice)}
+        </p>
+        {followUp && draft.trim() !== "" && (
+          <span className="ms-auto flex-none text-fg-3">
+            {t("composer.queueHint")}
+          </span>
+        )}
+        {aside}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * What Send does with the box as it is: files alone (`chips`) send as a message, as Slack's; with nothing at all, Send goes on without a message (`onResume`, given while
+ * no reply runs), as Codex's.
+ */
+function sendOf(
+  draft: string,
+  chips: unknown[],
+  action: ComposerAction,
+  onResume: (() => Promise<MessageKey | null>) | undefined,
+  open: boolean,
+) {
+  const empty = draft.trim() === "" && chips.length === 0;
+  const resume = empty && action === "send" ? onResume : undefined;
+  return { resume, canSend: open && (!empty || resume !== undefined) };
+}
+
+/**
+ * Start a thread with the draft: a draft that starts with `/thread` goes as one with the
+ * rest. It works while a reply runs too, since the chat's turn is not the thread's.
+ */
+function threadSend(
+  startThread:
+    | { onStart: (text: string, typed: string) => unknown }
+    | undefined,
+  draft: string,
+  blockedReason: MessageKey | null,
+) {
+  const asThread = startThread !== undefined && threadMessage(draft) !== null;
+  const message = (startThread && threadMessage(draft)) ?? draft;
+  const ready = message.trim() !== "" && blockedReason === null;
+  return {
+    asThread,
+    ready,
+    start() {
+      if (ready) startThread?.onStart(message, draft);
+    },
+  };
+}
+
+// Stop while a reply runs, an icon button of its own beside Send, with its key in
+// the tooltip; a double click's second press does nothing.
+function StopButton({
+  disabled,
+  onStop,
+}: {
+  disabled: boolean;
+  onStop: () => void;
+}) {
+  return (
+    <IconButton
+      label={t("composer.stop")}
+      shortcut={t("composer.stopKey")}
+      aria-keyshortcuts="Escape"
+      aria-disabled={disabled}
+      onClick={(event) => {
+        if (!disabled && event.detail <= 1) onStop();
+      }}
+      className="aria-disabled:opacity-35 aria-disabled:hover:bg-transparent"
+    >
+      <StopIcon />
+    </IconButton>
+  );
+}
+
+// Send as Slack's, with the arrow beside it that opens every way to send, each with its key at
+// the end, as Claude Code Desktop's Send while Claude works: Send now; while a saved
+// chat's reply runs, Send after this reply; in an agent's chat, Start a thread, with a line under
+// it saying what happens; for a message that starts with /thread, Start a thread alone. An item
+// that cannot go now stays shown and dimmed. Choosing one gives focus back to the message box, and
+// Escape gives it back to the arrow.
+function SendButton({
+  canSend: sendable,
+  onSend,
+  menu,
+}: {
+  /** Send can send the draft as a message, not as a thread. */
+  canSend: boolean;
+  onSend: () => void;
+  menu: {
+    followUp: boolean;
+    /** The draft starts with /thread, so it goes only as a thread. */
+    asThread: boolean;
+    onQueue: () => void;
+    startThread:
+      | { note: string; ready: boolean; onStart: () => void }
+      | undefined;
+    editorRef: RefObject<HTMLTextAreaElement | null>;
+  };
+}) {
+  const half =
+    "inline-flex h-7 flex-none items-center bg-accent text-on-accent control-primary hover:bg-accent-hover";
+  // A message that starts with /thread goes only as a thread: Send starts it, and the menu offers
+  // nothing else.
+  const sends = !menu.asThread;
+  const canSend = sends ? sendable : (menu.startThread?.ready ?? false);
+  // A way chosen gives focus back to the message box; Escape leaves it on the arrow, as Radix does.
+  const chosen = useRef(false);
+  const item = (
+    label: MessageKey,
+    key: MessageKey,
+    keys: string,
+    disabled: boolean,
+    onSelect: () => void,
+    note?: string,
+  ) => (
+    <Menu.Item
+      disabled={disabled}
+      onSelect={() => {
+        chosen.current = true;
+        onSelect();
+      }}
+      aria-keyshortcuts={keys}
+      className="grid min-h-8 grid-cols-[1fr_auto] items-center gap-x-6 rounded-md px-2 py-1.5 text-ui outline-none data-[disabled]:text-fg-3 data-[highlighted]:bg-surface-2"
+    >
+      <span>{t(label)}</span>
+      <span className="text-fg-3 text-small">{t(key)}</span>
+      {note && (
+        <span className="col-span-2 max-w-64 text-fg-2 text-small">{note}</span>
+      )}
+    </Menu.Item>
+  );
+  return (
+    <span className="inline-flex flex-none">
+      <button
+        type="button"
+        aria-disabled={!canSend}
+        aria-keyshortcuts="Enter"
+        // A double click's second press does nothing, so it cannot start a second turn once the
+        // first one ended.
+        onClick={(event) => {
+          if (event.detail <= 1) onSend();
+        }}
+        onKeyDown={(event) => {
+          if (event.repeat) event.preventDefault();
+        }}
+        className={`${half} rounded-s-lg ps-3 pe-2.5 font-medium aria-disabled:opacity-35 aria-disabled:hover:bg-accent`}
+      >
+        {t("composer.send")}
+      </button>
+      <Menu.Root modal={false}>
+        <Menu.Trigger asChild>
+          <button
+            type="button"
+            aria-label={t("composer.moreWays")}
+            className={`${half} rounded-e-lg border-on-accent/30 border-s px-1.5 [&>svg]:size-3.5`}
+          >
+            <ChevronDownIcon />
+          </button>
+        </Menu.Trigger>
+        <Menu.Portal>
+          <Menu.Content
+            align="end"
+            side="top"
+            sideOffset={6}
+            className={`${menuContent} max-w-80`}
+            onCloseAutoFocus={(event) => {
+              if (!chosen.current) return;
+              chosen.current = false;
+              event.preventDefault();
+              menu.editorRef.current?.focus();
+            }}
+          >
+            {sends &&
+              item(
+                "composer.sendNow",
+                "composer.sendKey",
+                "Enter",
+                !sendable,
+                onSend,
+              )}
+            {sends &&
+              menu.followUp &&
+              item(
+                "composer.sendAfter",
+                "composer.queueKey",
+                "Control+Enter Meta+Enter",
+                !sendable,
+                menu.onQueue,
+              )}
+            {menu.startThread && (
+              <>
+                {sends && <Menu.Separator className="my-1 h-px bg-line" />}
+                {item(
+                  "composer.startThread",
+                  "composer.threadKey",
+                  "Control+Alt+Enter Meta+Alt+Enter",
+                  !menu.startThread.ready,
+                  menu.startThread.onStart,
+                  menu.startThread.note,
+                )}
+              </>
+            )}
+          </Menu.Content>
+        </Menu.Portal>
+      </Menu.Root>
+    </span>
+  );
+}
+
+/**
+ * Whether the editor sends: when Send is the action, and while a saved chat's reply runs
+ * (`followUp`), when the placeholder says how.
+ */
+function modeOf(
+  action: ComposerAction,
+  followUp: boolean,
+  idle: string,
+): { sends: boolean; placeholder: string } {
+  return {
+    sends: action === "send" || followUp,
+    placeholder: followUp ? t("composer.placeholderWorking") : idle,
+  };
+}
+
+/**
+ * The way an Enter sends, by its exact chord, or null for a key that sends nothing:
+ * Enter alone sends, and so does AltGr+Enter, which is Enter on a layout's third level
+ * (AltGraph); Ctrl+Enter, ⌘Return on a Mac, sends after the running reply; Ctrl+Alt+Enter,
+ * ⌘⌥Return, starts a thread, Claude Code Desktop's key for Send in a forked session. Shift+Enter
+ * breaks the line, Alt+Enter is no chord, and an input method's Enter is its own.
+ */
+function chordOf(
+  event: KeyboardEvent<HTMLTextAreaElement>,
+): "send" | "queue" | "thread" | null {
+  if (
+    event.key !== "Enter" ||
+    event.shiftKey ||
+    event.nativeEvent.isComposing ||
+    event.keyCode === 229
+  )
+    return null;
+  if (event.getModifierState("AltGraph")) return "send";
+  const command = event.ctrlKey || event.metaKey;
+  if (command) return event.altKey ? "thread" : "queue";
+  return event.altKey ? null : "send";
+}
+
+// In the status row: while a reply runs, why Send waits once the user tried; otherwise why
+// Send is unavailable, why an empty Send did not start, or a note for the draft.
+function noticeOf(
+  action: ComposerAction,
+  busy: boolean,
+  blockedReason: MessageKey | null,
+  resumeFailed: MessageKey | null,
+  hint: MessageKey | null,
+): MessageKey | null {
+  if (action !== "send") return busy ? "composer.busy" : null;
+  return blockedReason ?? resumeFailed ?? hint;
+}
+
+/** A command of the `/` menu: its name without the `/`, and what it does. */
+export type SlashCommand = { name: string; description: string };
+
+/** The `/` menu of a chat: its commands, then in an agent's chat the agent's skills. */
+export type SlashMenu = {
+  commands: SlashCommand[];
+  /** Runs a command the member chose; its word has left the editor by then. */
+  onCommand: (name: string) => void;
+  /** In an agent's chat: its skills, null until loaded, read again on each opening. */
+  skills?: { list: Skill[] | null; onOpen: () => void };
+};
+
+type Entry = SlashEntry & { kind: "command" | "skill" };
+
+// The `/` menu's state: open while the editor has focus and its caret is in the `/` word that
+// starts the message, unless the member closed it with Escape; each opening reads the agent's
+// skills again.
+function useSlashMenu(
+  id: string,
+  draft: string,
+  onDraftChange: (text: string) => void,
+  editor: RefObject<HTMLTextAreaElement | null>,
+  menu: SlashMenu | undefined,
+) {
+  const [caret, setCaret] = useState(0);
+  const [closed, setClosed] = useState(false);
+  const [active, setActive] = useState(0);
+  const [focused, setFocused] = useState(false);
+  const placeCaret = useRef<number | null>(null);
+  const token = menu ? slashToken(draft, caret) : null;
+  if (closed && token === null) setClosed(false);
+  const open = focused && token !== null && !closed;
+  const entries: Entry[] =
+    open && menu
+      ? [
+          ...matchEntries(menu.commands, token.query).map(
+            (command): Entry => ({ kind: "command", ...command }),
+          ),
+          ...matchEntries(menu.skills?.list ?? [], token.query).map(
+            ({ name, description }): Entry => ({
+              kind: "skill",
+              name,
+              description,
+            }),
+          ),
+        ]
+      : [];
+  if (active >= entries.length && active !== 0) setActive(0);
+
+  // Read when it opens, not on every render while open.
+  const onOpen = useRef(menu?.skills?.onOpen);
+  onOpen.current = menu?.skills?.onOpen;
+  useEffect(() => {
+    if (open) onOpen.current?.();
+  }, [open]);
+  // The caret goes after an inserted name once the editor shows the new text.
+  useLayoutEffect(() => {
+    if (placeCaret.current === null) return;
+    editor.current?.setSelectionRange(placeCaret.current, placeCaret.current);
+    setCaret(placeCaret.current);
+    placeCaret.current = null;
+  });
+
+  function choose(entry: Entry) {
+    if (!token || !menu) return;
+    editor.current?.focus();
+    // A skill, and `/thread`, which the message then starts with, stay as the word.
+    if (entry.kind === "skill" || entry.name === THREAD_COMMAND) {
+      const next = insertSkill(draft, token, entry.name);
+      placeCaret.current = next.caret;
+      onDraftChange(next.text);
+      return;
+    }
+    placeCaret.current = 0;
+    onDraftChange(removeToken(draft, token));
+    menu.onCommand(entry.name);
+  }
+
+  /** Handles the menu's keys; true when the key was the menu's. */
+  function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): boolean {
+    if (!open || event.nativeEvent.isComposing) return false;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      setClosed(true);
+      return true;
+    }
+    if (entries.length === 0) return false;
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (step !== undefined) {
+      event.preventDefault();
+      setActive((active + step + entries.length) % entries.length);
+      return true;
+    }
+    const chosen = entries[active];
+    if (
+      (event.key === "Enter" || event.key === "Tab") &&
+      !event.shiftKey &&
+      chosen
+    ) {
+      event.preventDefault();
+      choose(chosen);
+      return true;
+    }
+    return false;
+  }
+
+  function onCaret(position: number) {
+    setCaret(position);
+    setActive(0);
+  }
+
+  // The editor is the menu's combobox wherever the chat has one.
+  const editorProps = menu && {
+    onFocus: () => setFocused(true),
+    onBlur: () => setFocused(false),
+    onSelect: (event: SyntheticEvent<HTMLTextAreaElement>) =>
+      onCaret(event.currentTarget.selectionStart),
+    role: "combobox",
+    "aria-autocomplete": "list" as const,
+    "aria-expanded": open,
+    "aria-controls": id,
+    "aria-activedescendant":
+      open && entries.length > 0 ? `${id}-${active}` : undefined,
+  };
+
+  const list = open && token && (
+    <SlashList
+      id={id}
+      query={token.query}
+      skills={menu?.skills ? menu.skills.list : undefined}
+      entries={entries}
+      active={active}
+      onChoose={choose}
+    />
+  );
+
+  return { list, onKeyDown, onCaret, editorProps };
+}
+
+// The menu above the editor, one line per entry: the commands, then
+// the agent's skills, the active entry highlighted. A click chooses one and keeps focus in the
+// editor.
+function SlashList({
+  id,
+  query,
+  skills,
+  entries,
+  active,
+  onChoose,
+}: {
+  id: string;
+  query: string;
+  /** The agent's skills as loaded, null while loading; undefined outside an agent's chat. */
+  skills: Skill[] | null | undefined;
+  entries: Entry[];
+  active: number;
+  onChoose: (entry: Entry) => void;
+}) {
+  const option = (entry: Entry, index: number) => (
+    <div
+      key={`${entry.kind}:${entry.name}`}
+      id={`${id}-${index}`}
+      role="option"
+      tabIndex={-1}
+      aria-selected={index === active}
+      onMouseDown={(event) => {
+        event.preventDefault();
+        onChoose(entry);
+      }}
+      className={`flex h-8 items-center gap-4 rounded-md px-2 text-ui ${index === active ? "bg-surface-2" : ""}`}
+    >
+      <span className="w-36 flex-none truncate font-medium">/{entry.name}</span>
+      <span className="min-w-0 flex-1 truncate text-fg-2">
+        {entry.description}
+      </span>
+    </div>
+  );
+  const commands = entries.filter((entry) => entry.kind === "command");
+  const heading = "px-2 pt-2 pb-1 text-fg-2 text-small";
+  const note = "flex h-8 items-center px-2 text-fg-2 text-ui";
+  return (
+    <div className="absolute inset-x-0 bottom-full z-30 mb-2 rounded-lg border border-line bg-card p-1 text-fg shadow-lg motion-safe:animate-fade-in">
+      <div
+        id={id}
+        role="listbox"
+        aria-label={t("slash.label")}
+        className="max-h-72 overflow-y-auto"
+      >
+        {commands.length > 0 && (
+          // biome-ignore lint/a11y/useSemanticElements: a listbox's group of options, which a fieldset cannot be
+          <div role="group" aria-label={t("slash.commands")}>
+            <p aria-hidden className={heading}>
+              {t("slash.commands")}
+            </p>
+            {commands.map(option)}
+          </div>
+        )}
+        {entries.length > commands.length && (
+          // biome-ignore lint/a11y/useSemanticElements: a listbox's group of options, which a fieldset cannot be
+          <div role="group" aria-label={t("slash.skills")}>
+            <p aria-hidden className={heading}>
+              {t("slash.skills")}
+            </p>
+            {entries
+              .slice(commands.length)
+              .map((entry, index) => option(entry, commands.length + index))}
+          </div>
+        )}
+      </div>
+      {skills === null && <p className={note}>{t("slash.loading")}</p>}
+      {entries.length === 0 && skills !== null && (
+        <p className={note}>{t("slash.noMatches", { query })}</p>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,13 @@
+{
+  "section": "title",
+  "message": "What is the deadline for filing the 2025 corporate tax return in Belgium?",
+  "checks": {
+    "must_match": ["deadline", "2025", "\\btax\\b"],
+    "must_not_match": [
+      "(?<!\\d)(?!2025(?!\\d))\\d",
+      "\\b(january|february|march|april|may|june|july|august|september|october|november|december)\\b",
+      "\\bis\\b",
+      "\\?$"
+    ]
+  }
+}

@@ -1,0 +1,1 @@
+The steps kept after the summary are the newest of the conversation, as they were. The summary was written without seeing them, so something it says is still to be done may already have been done in them.

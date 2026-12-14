@@ -1,0 +1,385 @@
+// The agent's menu on the host: each agent's memory, skills, MCP servers and routines, as the host
+// last answered for them (packages/protocol/README.md, "Memory", "Skills", "MCP servers" and
+// "Routines"). Only routines are pushed by the host (`routine/updated`, `routine/deleted`), so the
+// menu reads each list again when it shows it, and keeps the routines it read current. Each action
+// resolves null when done, or the catalogue key of why not; the window keeps its own progress.
+import {
+  type ClientMethod,
+  type ClientParams,
+  errorCodes,
+  MAX_ROUTINE_RUNS,
+  type McpServer,
+  type Routine,
+  type RoutineRun,
+  type RunnerNotification,
+  type Skill,
+} from "@yourterms/protocol";
+import type { RunnerBridge, RunnerReply } from "../../preload/bridge.ts";
+import type { MessageKey } from "../messages.ts";
+import { upsert } from "./projection.ts";
+import { failure as hostFailure } from "./sends.ts";
+
+export type AgentMenuState = {
+  /** Each agent's `MEMORY.md` as last read or saved, by agent ID. */
+  memory: Record<string, string>;
+  /** Each agent's skills, sorted by name, by agent ID. */
+  skills: Record<string, Skill[]>;
+  /** Each agent's MCP servers, oldest first, by agent ID. */
+  servers: Record<string, McpServer[]>;
+  /** Each agent's routines, oldest first, by agent ID. */
+  routines: Record<string, Routine[]>;
+  /** Each routine's run history as read, newest first, by routine ID. */
+  runs: Record<string, RoutineRun[]>;
+};
+
+export type AgentMenu = ReturnType<typeof createAgentMenu>;
+
+/**
+ * `request` is the host link's; `startSignIn` is the preload's browser sign-in for a server, which
+ * resolves once the host has the tokens and rejects when the sign-in did not finish.
+ */
+export function createAgentMenu(
+  request: RunnerBridge["request"],
+  startSignIn: (agentId: string, serverId: string) => Promise<void>,
+) {
+  let state: AgentMenuState = {
+    memory: {},
+    skills: {},
+    servers: {},
+    routines: {},
+    runs: {},
+  };
+  const listeners = new Set<() => void>();
+
+  function update(change: Partial<AgentMenuState>): void {
+    state = { ...state, ...change };
+    for (const listener of listeners) listener();
+  }
+
+  function setServers(agentId: string, servers: McpServer[]): void {
+    update({ servers: { ...state.servers, [agentId]: servers } });
+  }
+
+  function replaceServer(server: McpServer): void {
+    setServers(
+      server.agentId,
+      upsert(state.servers[server.agentId] ?? [], server),
+    );
+  }
+
+  function setSkills(agentId: string, skills: Skill[]): void {
+    const sorted = [...skills].sort((a, b) => (a.name < b.name ? -1 : 1));
+    update({ skills: { ...state.skills, [agentId]: sorted } });
+  }
+
+  async function loadMemory(agentId: string): Promise<MessageKey | null> {
+    const reply = await request("memory/read", { agentId });
+    if (reply.outcome !== "result") return failure(reply);
+    update({ memory: { ...state.memory, [agentId]: reply.result.text } });
+    return null;
+  }
+
+  async function saveMemory(
+    agentId: string,
+    text: string,
+  ): Promise<MessageKey | null> {
+    const reply = await request("memory/write", { agentId, text });
+    if (reply.outcome !== "result") return failure(reply);
+    update({ memory: { ...state.memory, [agentId]: text } });
+    return null;
+  }
+
+  async function loadSkills(agentId: string): Promise<MessageKey | null> {
+    const reply = await request("skill/list", { agentId });
+    if (reply.outcome !== "result") return failure(reply);
+    setSkills(agentId, reply.result.skills);
+    return null;
+  }
+
+  // A skill with the same name replaces the agent's own. `read` is the file's bytes in base64,
+  // read as it is added; a file that can no longer be read sends nothing and says so.
+  async function addSkill(
+    agentId: string,
+    read: Promise<string>,
+  ): Promise<MessageKey | null> {
+    const data = await read.catch(() => null);
+    if (data === null) return "attach.unreadable";
+    const reply = await request("skill/add", { agentId, data });
+    if (reply.outcome !== "result")
+      return failure(reply, { invalid: "skills.invalid" });
+    const { skill } = reply.result;
+    setSkills(agentId, [
+      ...(state.skills[agentId] ?? []).filter(
+        ({ name }) => name !== skill.name,
+      ),
+      skill,
+    ]);
+    return null;
+  }
+
+  // A skill the host no longer has is gone either way.
+  async function removeSkill(
+    agentId: string,
+    name: string,
+  ): Promise<MessageKey | null> {
+    const reply = await request("skill/remove", { agentId, name });
+    const gone =
+      reply.outcome === "result" ||
+      (reply.outcome === "error" && reply.error.code === errorCodes.not_found);
+    if (!gone) return failure(reply);
+    setSkills(
+      agentId,
+      (state.skills[agentId] ?? []).filter((skill) => skill.name !== name),
+    );
+    return null;
+  }
+
+  // One read per agent at a time: every run of the chat that asks while one is on its way shares it.
+  const loading = new Map<string, Promise<MessageKey | null>>();
+  function loadServers(agentId: string): Promise<MessageKey | null> {
+    const pending = loading.get(agentId);
+    if (pending) return pending;
+    const load = (async () => {
+      const reply = await request("mcpServer/list", { agentId });
+      loading.delete(agentId);
+      if (reply.outcome !== "result") return failure(reply);
+      setServers(agentId, reply.result.servers);
+      return null;
+    })();
+    loading.set(agentId, load);
+    return load;
+  }
+
+  // The host saves the server whatever happens, and answers with how its connection went.
+  async function addServer(
+    params: ClientParams<"mcpServer/add">,
+  ): Promise<McpServer | MessageKey> {
+    const reply = await request("mcpServer/add", params);
+    if (reply.outcome !== "result")
+      return failure(reply, { invalid: "connections.invalid" });
+    replaceServer(reply.result.server);
+    return reply.result.server;
+  }
+
+  async function setTool(
+    serverId: string,
+    tool: string,
+    enabled: boolean,
+  ): Promise<MessageKey | null> {
+    const reply = await request("mcpServer/setTool", {
+      serverId,
+      tool,
+      enabled,
+    });
+    if (reply.outcome !== "result") return failure(reply);
+    replaceServer(reply.result.server);
+    return null;
+  }
+
+  async function removeServer(
+    agentId: string,
+    serverId: string,
+  ): Promise<MessageKey | null> {
+    const reply = await request("mcpServer/remove", { serverId });
+    const gone =
+      reply.outcome === "result" ||
+      (reply.outcome === "error" && reply.error.code === errorCodes.not_found);
+    if (!gone) return failure(reply);
+    setServers(
+      agentId,
+      (state.servers[agentId] ?? []).filter(({ id }) => id !== serverId),
+    );
+    return null;
+  }
+
+  // The routines tab holds one agent's routines and one routine's history at a time, so what a
+  // notification changes never grows with the screens opened before.
+  async function loadRoutines(agentId: string): Promise<MessageKey | null> {
+    const reply = await request("routine/list", { agentId });
+    if (reply.outcome !== "result") return failure(reply);
+    update({ routines: { [agentId]: reply.result.routines } });
+    return null;
+  }
+
+  async function loadRuns(routineId: string): Promise<MessageKey | null> {
+    const reply = await request("routine/runs", { routineId });
+    if (reply.outcome !== "result") return failure(reply);
+    update({ runs: { [routineId]: reply.result.runs } });
+    return null;
+  }
+
+  /**
+   * A routine as the host now has it (`routine/updated`), in the agent's list held; the run that
+   * changed with it joins the history held, or replaces its earlier form there, the one that
+   * ended last first (`until`, else `at`, as the host orders it); a run whose line folded into it
+   * (`dropped`) leaves.
+   */
+  function setRoutine(
+    routine: Routine,
+    run?: RoutineRun,
+    dropped?: string,
+  ): void {
+    const listed = state.routines[routine.agentId];
+    const runs = state.runs[routine.id];
+    update({
+      ...(listed && {
+        routines: {
+          [routine.agentId]: upsert(listed, routine),
+        },
+      }),
+      ...(runs &&
+        run && {
+          runs: {
+            [routine.id]: (runs.some(({ id }) => id === run.id)
+              ? runs.map((other) => (other.id === run.id ? run : other))
+              : [run, ...runs]
+            )
+              .filter(({ id }) => id !== dropped)
+              .sort((a, b) => (b.until ?? b.at) - (a.until ?? a.at))
+              .slice(0, MAX_ROUTINE_RUNS),
+          },
+        }),
+    });
+  }
+
+  function dropRoutine(agentId: string, routineId: string): void {
+    const listed = state.routines[agentId];
+    const { [routineId]: _, ...runs } = state.runs;
+    update({
+      runs,
+      ...(listed && {
+        routines: {
+          ...state.routines,
+          [agentId]: listed.filter(({ id }) => id !== routineId),
+        },
+      }),
+    });
+  }
+
+  async function pauseRoutine(
+    routineId: string,
+    paused: boolean,
+  ): Promise<MessageKey | null> {
+    const reply = await request("routine/update", { routineId, paused });
+    // The host refuses resuming a routine whose stored schedule no longer reads.
+    if (reply.outcome !== "result")
+      return failure(reply, { invalid: "routines.scheduleUnreadable" });
+    setRoutine(reply.result.routine);
+    return null;
+  }
+
+  // Test and Run now: the run as the host started it, or why not; a run past the caps comes back
+  // failed with its reason.
+  async function runRoutine(
+    routineId: string,
+    missedRunId?: string,
+  ): Promise<RoutineRun | MessageKey> {
+    const reply = await request("routine/run", {
+      routineId,
+      ...(missedRunId !== undefined && { missedRunId }),
+    });
+    if (
+      reply.outcome === "error" &&
+      reply.error.code === errorCodes.thread_busy
+    )
+      return "routines.stillRunning";
+    if (reply.outcome !== "result") return failure(reply);
+    return reply.result.run;
+  }
+
+  // A routine the host no longer has is gone either way.
+  async function deleteRoutine(
+    agentId: string,
+    routineId: string,
+  ): Promise<MessageKey | null> {
+    const reply = await request("routine/delete", { routineId });
+    const gone =
+      reply.outcome === "result" ||
+      (reply.outcome === "error" && reply.error.code === errorCodes.not_found);
+    if (
+      reply.outcome === "error" &&
+      reply.error.code === errorCodes.thread_busy
+    )
+      return "routines.stillRunningDelete";
+    if (!gone) return failure(reply);
+    dropRoutine(agentId, routineId);
+    return null;
+  }
+
+  function onNotification(notification: RunnerNotification): void {
+    if (notification.method === "routine/updated")
+      setRoutine(
+        notification.params.routine,
+        notification.params.run,
+        notification.params.dropped,
+      );
+    else if (notification.method === "routine/deleted")
+      dropRoutine(notification.params.agentId, notification.params.routineId);
+  }
+
+  // Whichever way the sign-in ends, the server's state comes from the host's list.
+  async function signIn(
+    agentId: string,
+    serverId: string,
+  ): Promise<MessageKey | null> {
+    let failed: MessageKey | null = null;
+    try {
+      await startSignIn(agentId, serverId);
+    } catch {
+      failed = "connections.signInFailed";
+    }
+    return (await loadServers(agentId)) ?? failed;
+  }
+
+  return {
+    getState: (): AgentMenuState => state,
+    subscribe(listener: () => void): () => void {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    /** Reads the agent's `MEMORY.md` into `memory`. */
+    loadMemory,
+    /** Replaces the agent's `MEMORY.md`; the last write wins. */
+    saveMemory,
+    /** Reads the agent's skills into `skills`. */
+    loadSkills,
+    /** Adds a skill from a `SKILL.md` or a zip, in base64. */
+    addSkill,
+    removeSkill,
+    /** Reads the agent's MCP servers into `servers`. */
+    loadServers,
+    /** Adds an MCP server; resolves the server as the host saved it, or why not. */
+    addServer,
+    /** Turns one of a server's tools on or off. */
+    setTool,
+    removeServer,
+    /** Signs in to a server in the system browser, then reads the servers again. */
+    signIn,
+    /** Reads the agent's routines into `routines`. */
+    loadRoutines,
+    /** Reads a routine's run history into `runs`. */
+    loadRuns,
+    /** Pause or Resume. */
+    pauseRoutine,
+    /** Test, or Run now: resolves the run the host started, or why not. */
+    runRoutine,
+    deleteRoutine,
+    /** Keeps the routines read current from the host's `routine/updated` and `routine/deleted`. */
+    onNotification,
+  };
+}
+
+// Why a request did not do what it asked, in the agents view's words. `invalid` names what the
+// member typed or chose that the host found invalid.
+function failure(
+  reply: Exclude<RunnerReply<ClientMethod>, { outcome: "result" }>,
+  { invalid }: { invalid?: MessageKey } = {},
+): MessageKey {
+  return invalid &&
+    reply.outcome === "error" &&
+    reply.error.code === errorCodes.invalid_params
+    ? invalid
+    : hostFailure(reply);
+}

@@ -1,0 +1,19 @@
+{
+  // Shared strict settings. Each app or package extends this file in its own tsconfig.json
+  // and runs `tsc` from its "typecheck" script, which the root `pnpm typecheck` calls.
+  // Settings stay valid for TypeScript 7 and follow Node's advice for running TypeScript directly.
+  "compilerOptions": {
+    "target": "es2024",
+    "module": "nodenext",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
+    "rewriteRelativeImportExtensions": true,
+    "moduleDetection": "force",
+    "noEmit": true,
+    "skipLibCheck": true,
+    "types": []
+  }
+}

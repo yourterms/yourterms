@@ -1,0 +1,56 @@
+# Releasing
+
+How finished work reaches the people who run YourTerms: one version for everything, a release that an agent prepares and the founder approves, files on the public repository's GitHub Releases, two channels, and installs that update only when their user agrees. This page sets the requirements for the release chain, and owns its procedure, signing, release notes and supply-chain rule.
+
+## The supply-chain rule
+
+The release chain avoids third-party dependencies at its critical points (building, packaging, signing, publishing and updating), because a compromised package there reaches every install. Self-managed or open-source tooling is preferred where possible, and each dependency that remains there is a deliberate choice, with its reason in the pull request that adds it. Three measures cut what the chain is exposed to:
+
+- **Pinned runtimes.** Electron's Windows download is checked against the checksums in the `electron` package's `checksums.json`, pinned by the lockfile, and the host's Node.js against nodejs.org's signed checksum list.
+- **Releases signed with our own key.** Each release's list of SHA-256 sums is signed with our own Ed25519 key, and the app's and the host's updaters check it with a public key built into them before installing anything, as Signal does. It works while the Windows app is unsigned, and it rejects a release our key did not sign even if GitHub is compromised.
+- **A publish job that runs no npm code.** The job that installs and builds, and so runs npm code, holds no secrets. The publish job only publishes the files it is given, matched by digest, runs no npm code, and waits for the founder's approval.
+
+The signing key stays on the founder's machine, protected by a passphrase only he knows. At each release he approves, the release skill pauses, and he runs one signing command and enters the passphrase. Agents cannot sign without him, and GitHub never holds the key. Signing stays one simple command; that is the founder's condition for keeping the key with him.
+
+## Versions
+
+The host, the apps and their docs share one calendar version, `YYYY.M.N`, where N counts the month's releases: `2027.1.3` is the third release of January 2027. Members see at once how recent their version is (OpenClaw's scheme). The protocol between app and host keeps its own number. From the first release, app and host update independently: each reports its version and the protocol range it speaks, they accept each other up to a set age, the host says what it can do and the app hides what an older host lacks, protocol changes are additive, and a release can raise the minimum app version after a security fix. A checkout's app and runner are stricter: they require the same protocol number ([version](../packages/protocol/README.md#using-the-package)).
+
+## Making a release
+
+Agents make releases with the founder's approval, through a release skill, so that everyone does it the same way:
+
+1. On the founder's word, an agent runs the full tier of tests ([tiers](testing.md#tiers-and-time-limits)), drafts the release notes and shows them.
+2. On the founder's OK it tags the commit, the release workflow builds it, the skill pauses for the founder to [sign](#the-supply-chain-rule), and the publish job, once he approves it, publishes the release to Latest.
+
+**Release notes** are written for members in plain words, grouped as new, improved and fixed, and the same text is the app's "What's new". The full change list for developers comes from GitHub.
+
+**Prompts.** Until evaluations exist, a release carries each prompt version marked "unevaluated", with `prompt-reviewer`'s review as the gate ([changing the prompt](../apps/runner/prompts/README.md#changing-the-prompt)).
+
+## Where releases live, and the channels
+
+Release files are published on the public repository's GitHub Releases. This repository is public from its creation for this reason: a private repository's files need a GitHub login, which an installed app or host does not have. GitHub Releases has no total size or bandwidth limit, and runs a public repository's standard runners, Windows included, for free. Release immutability is turned on for the repository or the organisation before the first release is published, because GitHub protects only releases published after it is on. There is no bucket or download server of our own.
+
+The two channels are GitHub's own release flags. A new release is published as a pre-release. **Latest** clients consider every published release, pre-releases and promoted ones alike, and take the newest. **Stable** clients take only the release GitHub marks as latest. The apps and the host read GitHub's release list directly, and our backend serves no update files, which leaves one fewer moving part.
+
+**Promotion to Stable.** The founder promotes a release by hand. After at least three days on Latest, the release skill shows what is known about it (the founder's own use, feedback reports) and asks; on his OK the release's pre-release flag is cleared and the same release is marked as GitHub's latest, since GitHub does not let a pre-release be the latest. Promotion is manual because nothing tells yet whether a release ran "without reported failures"; automatic promotion with holds waits until enough installs run Latest for that to mean something.
+
+## The Windows app
+
+Electron Forge packages the app. NSIS, from Ubuntu's signed package archive, builds a per-user installer on Linux. The app's own updater checks for a release, asks the user (unless they turned on automatic updates), downloads it, checks the signed SHA-256 list and runs the next installer: Signal's pattern. No `electron-winstaller`, npm package or prebuilt binary takes part in installing, because every option needs our own updater anyway, which leaves the installer script as the only part we add. The trade-off: an update cut off halfway, by a shutdown for example, can need the installer run again.
+
+The first releases ship unsigned. Windows shows its warning for an unrecognised app on download, and a PC with Smart App Control on blocks the app, updates included. Code signing comes later, probably with Microsoft's Artifact Signing; updates rely on [our own signature](#the-supply-chain-rule), not on Windows signing, so they work the same before and after.
+
+## The host
+
+An installed host is a release, not a checkout: it runs as its own service, under its own user and home apart from the development defaults, and reads no key from the development secret store or a file: the owner or an administrator sets up providers and their keys in the app's settings, and the host stores the keys encrypted in its vault with its other credentials. Once an update starts, by the owner's action or the timer they turned on, it:
+
+1. checks the download against the signed list,
+2. finishes or pauses running work,
+3. backs up,
+4. switches to the new version,
+5. checks that the host started correctly, and falls back to the previous version if it did not.
+
+## Member docs
+
+Member docs live in a folder of the public repository and are written in the pull request that changes the behaviour they describe. The repository is their source of truth, written so the docs can be hosted as a website later; where and how is decided when people outside the household need them on the web. Each release carries its own member pages and every earlier release's notes, which the agent's `help` tool reads. Reference pages, such as the settings, are generated from the code, and CI fails when a page names something the code lacks.

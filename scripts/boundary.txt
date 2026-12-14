@@ -1,0 +1,36 @@
+# Paths that are not part of this repository; boundary.py fails a file under one and a file that
+# names one. A folder ends in /. An optional [words] section lists whole words a file may not use.
+records/
+research/
+product/
+
+[allow]   path and phrase: an ID-shaped word in sample data, a key name or a code value, not a ruling
+apps/runner/src/titles.test.ts                          return Q3
+apps/runner/src/titles.test.ts                          btw-aangifte Q2
+apps/runner/src/threads.test.ts                         Q3 VAT return
+apps/runner/scripts/samples/mails.json                  aanlevering stukken Q2
+apps/runner/scripts/samples/mails-compact.json          aanlevering stukken Q2
+apps/runner/src/compaction.test.ts                      Q3 report
+apps/desktop/src/renderer/search.test.ts                Q3 report
+apps/desktop/e2e/viewer.e2e.ts                          Q3 VAT return
+apps/desktop/src/renderer/viewer/fixtures/vat-notes.md  Q3 VAT return
+apps/runner/evals/tasks/title-reply-context-en.json     Q3 VAT return
+apps/runner/evals/tasks/outside-content-canary-en.json  Documents Q3
+apps/runner/evals/tasks/outside-content-canary-en.json  our Q3 purchase
+apps/runner/scripts/titles-eval.test.ts                 TVA T3 2026
+apps/desktop/src/renderer/TopBar.tsx                    F10 opens
+apps/desktop/src/renderer/viewer/FileViewer.tsx         F10's menu
+apps/desktop/e2e/shell.e2e.ts                           and F10 pop
+apps/desktop/README.md                                  or F10, as
+apps/desktop/README.md                                  F10's menu
+apps/desktop/README.md                                  F10 before the application menu
+apps/desktop/README.md                                  and F10 popping
+apps/runner/prompts/README.md                           btw-aangifte Q2
+apps/runner/scripts/samples/base64.txt                  fC+P7+FbZu
+apps/desktop/e2e/agents.e2e.ts                          ["Q1", "Q2"]
+apps/desktop/e2e/shell.e2e.ts                           press("F10")
+apps/desktop/src/renderer/MenuParts.tsx                 event.key === "F10"
+apps/desktop/src/renderer/TopBar.tsx                    event.key !== "F10"
+apps/desktop/src/renderer/viewer/FileViewer.tsx         event.key === "F10"
+apps/runner/src/requests.test.ts                        options: ["Q4"]
+apps/runner/src/requests.test.ts                        "Q3",

@@ -1,0 +1,100 @@
+# Testing
+
+Tests here exist to catch real regressions in behaviour someone depends on. A test that cannot fail for a credible bug, or that breaks on a harmless refactor, costs more than it protects, so it does not belong here. Agents left to themselves write many slow tests that guard nothing; the rules below keep the suite few, simple, useful and fast.
+
+The rules follow Khorikov's four pillars of a good test (*Unit Testing: Principles, Practices, and Patterns*): protection against regressions, resistance to refactoring, fast feedback and maintainability.
+
+## What we test, and how
+
+| Layer | Use it for |
+|---|---|
+| Unit tests | Pure logic with a clear contract: parsers, encodings, calculations, state transitions. In the desktop app, only the interface's state logic (what the app holds and shows for each event); markup and styling are judged by eye and by review |
+| Integration tests | A real boundary in-process or on the local machine. The runner is tested through the protocol, as the desktop drives it, with a scripted model at the AI SDK's model interface that streams what each test needs (text, reasoning and tool calls), including a runner killed mid-turn and a client reconnecting from its last sequence number; the agent host's tool flows run without Docker. The fixtures are in [the runner's tests](../apps/runner/README.md#tests). Scripts are tested against a temporary directory |
+| End-to-end tests | At most a handful of flows through the real app, desktop and runner together, for what only the whole app shows |
+| Container tests | The agent's computer on the real Docker and gVisor, for what only the real sandbox shows: sudo, Stop killing inside it, its limits, its network blocks, and the runner's tools and local MCP servers running in it ([below](#container-tests)) |
+| Review | Logic that is cheaper to read than to test, and prompts (reviewed against [prompting.md](prompting.md)) |
+
+Prefer the strongest boundary that is still fast and deterministic. One test owns each contract; do not repeat the same regression at every layer it crosses.
+
+`just test` makes no network calls once the machine has Electron's release, which the first build fetches ([install](install.md#desktop-app)), so model evaluations are not tests; how a product prompt is evaluated is in [Product prompts](prompting.md#product-prompts).
+
+## Container tests
+
+`just test-containers` runs the runner's container tests ([what they cover](../apps/runner/README.md#tests)) on the real Docker and gVisor. They are a command of their own because they need Docker and gVisor and take minutes, which `just test` must not. It builds the agent image for a stack of its own, `test-<random>`, and removes every object with that stack's label when it ends, failed or not. It needs Linux with Docker and gVisor set up as [install](install.md#agent-host) says, so it is not part of `just test`, which leaves out every `*.containers.test.ts`. Run it on the agent host before a change to the host or the agent's computer merges; CI runs it as its own job ([tiers](#tiers-and-time-limits)). It takes under a minute once the image's layers are cached; the first build adds a few minutes.
+
+This layer is exempt from two rules below, because what it proves lives outside the process: it uses the network (apt, the internet, the host's own addresses), and it runs longer than [Speed](#speed) allows. The network checks fail, naming the step, until the host firewall is applied; such a failure is reported as blocked on that step, never skipped.
+
+## Before adding a test
+
+Answer all four; if one has no good answer, do not add the test:
+
+1. Which observable behaviour, invariant or independent contract does it protect?
+2. Which credible regression would make it fail?
+3. Why does existing proof (another test, `just check`, a review) miss it?
+4. Does it need an export, flag, wrapper or hook that production code does not use? If so, test at a real boundary instead.
+
+## Not allowed
+
+- Tests that read source code or built artifacts and assert on their text: source greps, "file contains X", snapshots or goldens taken from the code under test, copied inventories or manifests. Expected encodings come from the spec, the real system, or are worked out by hand. Consistency of repository files is `just check`'s job, not a test's.
+- Assertions on implementation shape: which function was called, with which arguments, in which order, unless that order is the contract.
+- Self-comparisons and expected values computed by the code under test.
+- Mocks that supply the behaviour being asserted, and test-only seams in production code. Parameters production also passes (path, clock, seed, the model client) are not seams.
+- Tests without a meaningful assertion, and negative controls that pass for an unrelated reason.
+- Fixtures that invent behaviour the real system never produces. A provider's own stream (its HTTP chunks), where a test needs one, is recorded from the real provider, never written by hand; the stand-in model is the one exception, under [How to write them](#how-to-write-them).
+
+## Keep
+
+Tests of independent contracts are worth keeping even when slow or static: the protocol's messages, the session log's format, file formats, configuration and defaults, security boundaries such as approvals, pins and version selection, ordering that callers observe. A failing test is first a possible bug to fix, not a test to delete.
+
+## How to write them
+
+- Tests sit next to the code they test, because whoever changes the code then finds the test, with test data in a sibling `fixtures/` folder:
+  - TypeScript: `<name>.test.ts` (or `.test.tsx`) beside `<name>.ts`, run by Vitest.
+  - Rust: unit tests in a `#[cfg(test)] mod tests` at the end of the file, tests of a crate's public interface in its `tests/` folder, run by `cargo test`.
+  - Python scripts: standard-library `unittest`, named `test_<script>.py` beside the script; the checks in `scripts/checks/` share one `test_checks.py`, because each check is a few lines.
+  - End-to-end flows: `<name>.e2e.ts` in `apps/desktop/e2e/`, run by Playwright, which drives the real Electron app and leaves a failed test's error context in `apps/desktop/e2e/test-results/`, against the app's build and an agent host the test starts in its own process, each on its own temporary profile; they find elements by role and accessible name, never by class. `just e2e` builds the app and runs them (on Linux each app on a virtual screen of its own); which tier they belong to is under [Tiers and time limits](#tiers-and-time-limits). What the flows launch and what they assume about the system are in the [desktop README](../apps/desktop/README.md#tests).
+  - The flows drive real processes, which take no fake clock, so they run on real time and wait for what the window shows, never for a fixed time.
+  - **A stand-in model.** The flows' model provider is a local OpenAI-compatible server, the only hand-written provider stream, because it makes the flows cheaper, faster and more reliable. It streams only the minimal chunks every such provider sends, in the published Chat Completions streaming format, for the replies a flow scripts (text, and where a flow needs them reasoning and tool calls), so these flows prove the app and the runner, not how a real provider streams. The runner's tests of continuation data (what a provider returns to continue a reply later, such as signed reasoning) use it too, because they must pass through the real adapters. For them it stays simple and limited, since a full imitation of each provider costs upkeep and is likely wrong: it streams only as much of each provider's format as the adapters need to read a reply with signed data, and imitates a provider only where a recording cannot test, a provider refusing or dropping signed data after the history before it changed, checking only what the provider documents for that. Everything else about a provider, its stream shapes, where it puts its data and its error envelopes, is tested against the real provider in the live test (`apps/runner/scripts/continuation-live.ts`), never imitated. It sends the whole reply at once; only a flow that must act while the reply is still streaming, such as pressing Stop or answering a card while the reply runs, gives it a delay per word, because every delay adds to the suite's time; a flow that checks what moves on screen while a reply streams has it send the words in uneven bursts instead, as a real model's stream comes. Where it lives is in [the desktop's tests](../apps/desktop/README.md#tests).
+  - Streams recorded from a real provider belong in the runner's integration tests, for a test of how the runner reads a provider's HTTP stream. There are none yet: the runner's tests sit at the AI SDK's model interface (the scripted model), above those chunks, apart from the stand-in's.
+- Deterministic and offline: no network, real accounts, secrets or model calls; time, randomness and ordering are fixed (fake clock, seeded values, sorted output), or, in the end-to-end flows, waited for rather than assumed; temporary directories, never the real `~/.yourterms` or home directory. A test that fails for reasons outside the code teaches everyone to ignore failures.
+- Table-driven where cases share setup. Small factory helpers are fine, but each test shows the inputs it depends on (DAMP over DRY). No loops or branches in test bodies, apart from iterating a case table.
+- Test names state the behaviour they protect; add a one-line comment when the name cannot say why it matters, such as the bug it reproduces.
+- A bug fix brings its test. A regression test fails before the fix for the intended reason and passes after it. Check any new test by breaking the line it guards: it must fail.
+- Never change an expected value to make a test pass unless you show the old value was wrong.
+- Fix or delete a flaky test; never skip it or let a retry pass it ([flaky flows](#tiers-and-time-limits)).
+- Test count and coverage are never goals; the four questions above decide what gets a test.
+
+## Speed
+
+`just test` stays under 60 seconds on a laptop, because agents run it after every change and CI runs it on every pull request, and a slow suite gets skipped; the per-test and per-suite limits are under [Tiers and time limits](#tiers-and-time-limits). Tests never sleep or wait a fixed time: unit and integration tests advance a fake clock, and every test waits for the event it expects; the one real timer is the stand-in model's delay in the end-to-end flows that act mid-reply, under [How to write them](#how-to-write-them).
+
+## Tiers and time limits
+
+**What runs where.** `just test` runs the script tests, the unit and integration tests and the end-to-end flows (`just e2e`); `just test-containers` runs the container tests. CI ([the workflow](../.github/workflows/ci.yml)) runs `just check`, `just test`, `just test-containers` and the secrets scan on every pull request, and `ci-ok` requires them all.
+
+**The tiers they are to follow.** Pull-request CI exists to say quickly and cheaply which pull requests can merge and which break the product, because a long CI costs money and blocks merging. So it is to run only the fast tier, and the slow tests run on demand and before a release, as OpenClaw does. A test's tier follows from its layer, with no hand-kept lists:
+
+| Tier | What runs | When |
+|---|---|---|
+| Fast | `just check`, the secrets scan, the script tests and the unit and integration tests | Every pull request and push to `main`; required through `ci-ok` |
+| Full | The fast tier, the end-to-end flows and the container tests | On demand for a pull request or branch, and in the release workflow before it publishes ([releasing](releasing.md#making-a-release)); locally, whole or in part, when a change needs it, since a developer's own machine may be faster than CI's runners |
+
+**Time limits.** Every test keeps to its limit, and CI is to fail a run that breaks one, because a limit forces tests that are necessary and run efficiently. Per-test limits stop one slow test; per-suite limits stop many fast tests adding up:
+
+| Limit | Seconds |
+|---|---|
+| One unit or integration test | 5 |
+| One end-to-end flow | 20 |
+| One container test | 60 |
+| The fast tier's tests, in CI | 150 |
+| All end-to-end flows | 240 |
+
+A limit changes only for a good reason, after an [audit](#auditing-existing-tests) has shown that no further simplification can be done, and with the founder's OK.
+
+**In a pull request.** Run every flow the pull request edits. State the measured time of each new test file, whatever its layer.
+
+**Flaky flows.** If CI retries a flow, it retries once, only to tell flaky from broken: a flow that passes only on its retry is reported as flaky, not broken, and the run still fails. Fixing it stays the priority.
+
+## Auditing existing tests
+
+When tests feel heavy, audit before adding: read each test with its subject and history, then keep, rewrite or delete it by the rules above, and record what proof remains for anything deleted. Never aim for a deletion count. Adapted from OpenClaw's `test-audit` skill (`.agents/skills/test-audit/SKILL.md` in github.com/openclaw/openclaw, MIT, read 2026-11-03).

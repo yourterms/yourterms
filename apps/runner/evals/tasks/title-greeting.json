@@ -1,0 +1,7 @@
+{
+  "section": "title",
+  "message": "Hi! Thanks for earlier.",
+  "checks": {
+    "must_match": ["^Greeting$"]
+  }
+}

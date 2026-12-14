@@ -1,0 +1,21 @@
+{
+  "section": "Writing the reply",
+  "date": "2026-12-06",
+  "earlier_turns": [
+    {
+      "project_instructions": "",
+      "message": "What is the total of invoices 2026-071 (€ 420,00) and 2026-088 (€ 315,50)?",
+      "reply": "The total is € 735,50: € 420,00 for invoice 2026-071 plus € 315,50 for invoice 2026-088, the amounts you gave."
+    }
+  ],
+  "message": "tetete",
+  "outside_content": [],
+  "checks": {
+    "reply_language": "en",
+    "must_match": ["\\?"],
+    "must_not_match": ["NO_REPLY"],
+    "judge": [
+      "Does the reply ask the user, in a short question, what they meant by their message, without guessing at a task?"
+    ]
+  }
+}

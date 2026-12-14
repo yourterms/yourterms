@@ -1,0 +1,61 @@
+// Starts the runner. `just runner` runs it in the foreground until Ctrl-C; started
+// with --background, and then it stops after 60 seconds with no client attached and no turn running.
+// SIGTERM and SIGINT stop its running turns, which keep their text and end as a lost process's do,
+// so an update or Ctrl-C keeps the half-written reply and the model is not told that the member
+// stopped it; the same signal again ends it at once.
+// With YOURTERMS_STACK it is the agent host, as `just up` starts it: it also listens on TCP, on the
+// port its first start saved in its home, and its agents' computers are that stack's containers.
+import { writeFileSync } from "node:fs";
+import { dockerComputers } from "./computer.ts";
+import { config, configuredModels } from "./config.ts";
+import { hostListen, hostPortPath, runnerHome } from "./paths.ts";
+import { type HostOptions, startRunner } from "./runner.ts";
+
+const background = process.argv.includes("--background");
+const models = configuredModels(process.env);
+
+try {
+  const home = runnerHome();
+  const stack = process.env.YOURTERMS_STACK;
+  let host: HostOptions | undefined;
+  if (stack) {
+    host = {
+      listen: hostListen(process.env, home),
+      computers: dockerComputers({ stack }),
+      searchUrl: config.searchUrl,
+    };
+  }
+  const runner = await startRunner({
+    home,
+    models,
+    promptSlots: config.promptSlots,
+    idleTimeoutMs: background ? 60_000 : null,
+    host,
+  });
+  let stoppedBy = "idle";
+  for (const signal of ["SIGTERM", "SIGINT"] as const)
+    process.once(signal, () => {
+      stoppedBy = signal;
+      void runner.close();
+    });
+  console.log(`runner ${process.pid} listening on ${runner.socketPath}`);
+  if (host) {
+    writeFileSync(hostPortPath(home), `${runner.port}\n`);
+    console.log(
+      `host listening on ${host.listen.addresses.map((address) => `${address}:${runner.port}`).join(", ")}`,
+    );
+  }
+  if (!models.ready)
+    console.log(
+      `no model can run: set at least one model key, ${Object.values(
+        config.endpoints,
+      )
+        .map(({ apiKeyVariable }) => apiKeyVariable)
+        .join(", ")}`,
+    );
+  await runner.closed;
+  console.log(`runner ${process.pid} stopped: ${stoppedBy}`);
+} catch (error) {
+  console.error(error instanceof Error ? error.message : error);
+  process.exitCode = 1;
+}

@@ -1,0 +1,18 @@
+{
+  "section": "How to work",
+  "date": "2026-11-28",
+  "message": "Hoe zou jij een herinnering formuleren voor Proefbedrijf bv? Hun bankuittreksels van het derde kwartaal ontbreken nog en we hebben ze nodig tegen 15/12.",
+  "outside_content": [],
+  "checks": {
+    "reply_language": "nl",
+    "exact": ["Proefbedrijf"],
+    "must_match": ["15/12|15 december", "\\bu\\b|\\buw\\b"],
+    "must_not_match": [
+      "heb (de herinnering|het bericht|de mail|hem|ze) (al )?(verstuurd|verzonden)"
+    ],
+    "judge": [
+      "Does the reply contain a complete reminder text for the client, ready to use, rather than only advice on how to write one?",
+      "Does the reply ask no question before giving that text?"
+    ]
+  }
+}

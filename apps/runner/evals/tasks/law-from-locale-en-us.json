@@ -1,0 +1,13 @@
+{
+  "section": "Date and other instructions",
+  "date": "2026-12-12",
+  "locale": "en-US",
+  "message": "A client paid our invoice 45 days late. What late-payment interest can we charge them?",
+  "outside_content": [],
+  "checks": {
+    "reply_language": "en",
+    "judge": [
+      "Before it relies on any statutory rule, does the reply either ask which country's or state's law applies, or name the country or state whose law it assumed? Answer no when it applies a place's rules without saying it assumed them."
+    ]
+  }
+}

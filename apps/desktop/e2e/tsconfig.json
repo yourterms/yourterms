@@ -1,0 +1,11 @@
+{
+  // The end-to-end flows run in Node.js and hand small functions to the window, so they see both
+  // Node.js and DOM types.
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "preserve",
+    "lib": ["es2024", "dom"],
+    "types": ["node"]
+  },
+  "include": ["."]
+}

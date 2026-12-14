@@ -1,0 +1,4972 @@
+// The runner's database: one SQLite file per runner, in its home.
+//
+// The events table is the log. Each thread is its ordered events, numbered 1, 2, 3, … The threads
+// and turns tables are views built from those events, and the items table is an index onto them:
+// `append` writes an event and applies it to the views in the same transaction, so a view never
+// disagrees with the log and could be rebuilt from it. The one rewrite of the log is a member's
+// message they delete (`deleteMessage`): the events that carried it are rewritten to hold it
+// deleted, so the log keeps none of its words. Projects, agents, files, MCP servers,
+// submission receipts and withdrawals are plain tables; none is a thread event, and neither is what
+// each chat's requests to the model are built from (prefixes, turn_contexts, turn_connectors, tool_results,
+// compactions, usage, continuations and deliveries), nor are the logs of background tasks in the
+// agents' computers. The activity table, the Activity tab's rows, is kept from the log as the views
+// are, with whether the member has read each.
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, renameSync } from "node:fs";
+import { posix } from "node:path";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import type {
+  OAuthDiscoveryState,
+  StoredOAuthClientInformation,
+  StoredOAuthTokens,
+} from "@modelcontextprotocol/client";
+import {
+  type Activity,
+  type ActivityRead,
+  type Agent,
+  type AgentFile,
+  type FollowUpItem,
+  type Item,
+  type Language,
+  type LiveItem,
+  MAX_LAST_MESSAGE_LENGTH,
+  MAX_ROUTINE_RUNS,
+  MAX_TITLE_LENGTH,
+  MAX_UNREAD_ACTIVITY,
+  type McpServer,
+  type MessageRef,
+  type Project,
+  plainText,
+  type Reaction,
+  type RequestItem,
+  type Routine,
+  type RoutineRun,
+  type TaskItem,
+  THREAD_PARENT_TYPES,
+  type Thread,
+  type ThreadDeltaParams,
+  type ThreadEvent,
+  type ThreadEventParams,
+  type Turn,
+  whenLive,
+} from "@yourterms/protocol";
+import type { JSONValue, ProviderMetadata, SystemModelMessage } from "ai";
+import type { Compaction } from "./compaction.ts";
+import type { ContinuationRule, Usage } from "./counting.ts";
+import { reconciledNext } from "./schedule.ts";
+import {
+  BASELINE_VERSION,
+  MIGRATIONS,
+  repliersOf,
+  SCHEMA,
+  SCHEMA_VERSION,
+  unreadFromOf,
+} from "./schema.ts";
+import type { Used } from "./state.ts";
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/** `text` on one line, cut to `MAX_LAST_MESSAGE_LENGTH` between graphemes. */
+function oneLine(text: string): string {
+  let cut = "";
+  for (const { segment } of graphemes.segment(
+    text.replace(/\s+/g, " ").trim(),
+  )) {
+    if (cut.length + segment.length > MAX_LAST_MESSAGE_LENGTH) break;
+    cut += segment;
+  }
+  return cut;
+}
+
+/**
+ * A thread's `lastMessage` on one line, cut to its limit between graphemes: the member's text as
+ * written, the agent's Markdown as plain text, taken from the whole reply before it is cut.
+ */
+export function lastMessage(
+  author: "member" | "agent",
+  text: string,
+): Thread["lastMessage"] {
+  const cut = oneLine(author === "agent" ? plainText(text) : text);
+  return cut === "" ? null : { author, text: cut };
+}
+
+/**
+ * Whether a member's message counted as one of its thread's `replies`: one of the thread's own
+ * that started a turn (`startsTurn`), sent or queued, or was steered into one; a copy a thread sent to its chat and a message that started a thread count none.
+ * Sending and deleting both follow it.
+ */
+function countsAsReply(
+  message: Extract<Item, { type: "userMessage" }>,
+  startsTurn: boolean,
+): boolean {
+  return (
+    (startsTurn || message.steered === true) &&
+    message.fromThread === undefined &&
+    message.startedThread === undefined
+  );
+}
+
+/** A thread's `repliers` once `author` wrote its newest message: `author` first, each once. */
+export function withReplier(
+  repliers: Thread["repliers"],
+  author: "member" | "agent",
+): Thread["repliers"] {
+  return [author, ...repliers.filter((other) => other !== author)];
+}
+
+/** A thread just made `at`: no turn, card, task, message or reply yet. */
+export function newThread(
+  fields: Pick<
+    Thread,
+    "id" | "title" | "projectId" | "agentId" | "modelId" | "archived" | "parent"
+  >,
+  at: number,
+): Thread {
+  return {
+    ...fields,
+    pinned: false,
+    activeTurnId: null,
+    openCards: 0,
+    openQuestions: 0,
+    runningTasks: 0,
+    lastMessage: null,
+    createdAt: at,
+    lastActivityAt: at,
+    replies: 0,
+    repliers: [],
+    unreadFrom: null,
+    hasReply: false,
+    failed: false,
+    failedThreads: 0,
+  };
+}
+
+/**
+ * A thread's first title, shown at once until a made one replaces it (as Hermes's): the first
+ * line of its first message, at most 48 graphemes; a longer line is cut at its last word that fits,
+ * or at 47 graphemes when that word starts in its first half, with "…" after it. A grapheme that
+ * would not fit the title's length limit, such as one stacked with thousands of combining marks,
+ * ends it.
+ */
+export function titleOf(text: string): string {
+  const line = (text.trim().split("\n", 1)[0] ?? "").replace(/\s+/g, " ");
+  const segments = [...graphemes.segment(line)].map(({ segment }) => segment);
+  if (segments.length <= 48 && line.length <= MAX_TITLE_LENGTH)
+    return line || "New chat";
+  let title = "";
+  for (const segment of segments.slice(0, 47)) {
+    if (title.length + segment.length >= MAX_TITLE_LENGTH) break;
+    title += segment;
+  }
+  const word = title.lastIndexOf(" ");
+  return `${(word > title.length / 2 ? title.slice(0, word) : title).trimEnd()}…`;
+}
+
+/** A routine's row: the routine without its next time and newest run, and its next time. */
+type RoutineRow = { routine: string; next_at: number | null };
+
+/** An event as the readers select it, to take its item with `carried`. */
+type Carrier = { type: string; event: string };
+
+/**
+ * The item an event carries whole, from `events` joined on an item's `seq` or `start_seq`: the
+ * user's message a turn starts with, or the item of an item event. Read in JavaScript, because
+ * SQLite's JSON functions refuse JSON nested past 1,000 levels.
+ */
+function carried({ type, event }: Carrier): Item {
+  const parsed = JSON.parse(event);
+  return type === "turn/started" ? parsed.turn.items[0] : parsed.item;
+}
+
+/**
+ * A stored turn's JSON as clients and the runner read it: a Resume turn saved before protocol 41
+ * holds `resumed: true`, which went on with a reply the member stopped, so it reads as `stopped`
+ * and a chat that holds one still opens.
+ */
+function turnOf<T extends Omit<Turn, "items">>(json: string): T {
+  const turn = JSON.parse(json);
+  return turn.resumed === true ? { ...turn, resumed: "stopped" } : turn;
+}
+
+/** A stored event, its turn read as `turnOf` reads it. */
+function eventOf(json: string): ThreadEvent {
+  const event = JSON.parse(json);
+  return "turn" in event && event.turn.resumed === true
+    ? { ...event, turn: { ...event.turn, resumed: "stopped" } }
+    : event;
+}
+
+/** A line that says the agent changed its memory or a skill. */
+function isChange(
+  item: Item,
+): item is Extract<
+  Item,
+  { type: "memoryChanged" | "skillChanged" | "skillNotCleared" }
+> {
+  return (
+    item.type === "memoryChanged" ||
+    item.type === "skillChanged" ||
+    item.type === "skillNotCleared"
+  );
+}
+
+/** Whether an item is live, as its index row keeps it. */
+const isLive = (item: Item) => (whenLive(item) === null ? 0 : 1);
+
+/**
+ * The item that holds the same message as `item`, which its index row keeps (`link`): the item a
+ * follow-up was sent as, for a chat's copy of a thread's message that message (or the follow-up
+ * it was while it waited), and for a result posted from a thread the item there it came from, so
+ * the repliers' index leaves it out (`items_agent_replies`); null for any other item.
+ */
+function linkOf(item: Item): string | null {
+  if (item.type === "followUp") return item.sentAs ?? null;
+  if (item.type === "userMessage" || item.type === "agentMessage")
+    return item.fromThread?.itemId ?? null;
+  return null;
+}
+
+/** The item types a thread can hang on, as an SQL list. */
+const PARENT_TYPES = THREAD_PARENT_TYPES.map((type) => `'${type}'`).join(", ");
+
+/** The types of the lines that say the agent changed its memory or a skill, as an SQL list. */
+const CHANGE_TYPES = "'memoryChanged', 'skillChanged', 'skillNotCleared'";
+
+/** Tools whose output only repeats the chats, which the search index holds already. */
+const UNINDEXED_TOOLS = new Set(["search_chats", "read_chat_item"]);
+
+/**
+ * The IDs of the turns a thread's requests read, from the turn `$from` on, or all of them when it
+ * is null, and up to the turn `$through`, or to the newest when it is null: the thread's own, and
+ * for a fork its chat's up to the turn of the message it hangs on, which all started before the
+ * thread's, without the chat's turn that ran when a thread was started with its own message
+ * (`fork_unfinished`), so nothing that turn adds later reaches the thread. Each part is one range of `turns_by_thread`, so neither walks turns it leaves out.
+ * Every read a request to the model is built from takes its turns from here, with the named
+ * parameters `$thread`, `$from` and `$through`; a read of items also bounds the chat's to those up
+ * to that message (`FORK_CUT`).
+ */
+const TURNS_FROM = `SELECT turns.id FROM turns
+  WHERE turns.thread_id = $thread
+    AND turns.rowid >= coalesce((SELECT rowid FROM turns WHERE id = $from), 0)
+    AND turns.rowid <= coalesce((SELECT rowid FROM turns WHERE id = $through), ${Number.MAX_SAFE_INTEGER})
+  UNION ALL
+  SELECT turns.id FROM turns
+  WHERE turns.thread_id = (SELECT chat_id FROM forks WHERE thread_id = $thread)
+    AND turns.id IS NOT (SELECT turn_id FROM fork_unfinished WHERE thread_id = $thread)
+    AND turns.rowid >= coalesce((SELECT rowid FROM turns WHERE id = $from), 0)
+    AND turns.rowid <= (
+      SELECT cut.rowid FROM forks JOIN items ON items.id = forks.item_id
+        JOIN turns AS cut ON cut.id = items.turn_id
+      WHERE forks.thread_id = $thread)`;
+
+/**
+ * The order of the message the fork `$thread` hangs on, its chat's items up to which its requests
+ * hold; null for a thread that is no fork.
+ */
+const FORK_CUT = `(SELECT items.n FROM forks JOIN items ON items.id = forks.item_id
+  WHERE forks.thread_id = $thread)`;
+
+/**
+ * The bound on the order of what the chat `$chat` stored (a compaction's or a prefix revision's
+ * `n`) before the request that first carried its message `$item` was built: stored before it, the
+ * request was built from it. The agent's own reply came from that request, so the bound is its
+ * order; the member's message, or a message a thread sent to the chat, went out with the first
+ * request after it, which a compaction or a new prefix at its turn's start may precede, so the
+ * bound is the first message or tool call after it. A background review's change, stored after
+ * later turns may have run, stands for the chat the review read as its turn ended, so its bound is
+ * the first item of any kind after that turn's own items, a Compact's line included.
+ */
+const SENT_BEFORE = `SELECT CASE
+  WHEN message.type = 'agentMessage' AND NOT EXISTS (
+    SELECT 1 FROM events WHERE events.thread_id = message.thread_id AND events.seq = message.seq
+      AND events.event ->> '$.item.fromThread' IS NOT NULL)
+  THEN message.n
+  WHEN message.type IN (${CHANGE_TYPES}) THEN coalesce(
+    (SELECT min(later.n) FROM items AS later
+     WHERE later.thread_id = $chat AND later.type NOT IN (${CHANGE_TYPES})
+       AND later.n > coalesce((SELECT max(own.n) FROM items AS own
+         WHERE own.turn_id = message.turn_id AND own.type NOT IN (${CHANGE_TYPES})), message.n)),
+    9223372036854775807)
+  ELSE coalesce(
+    (SELECT min(later.n) FROM items AS later INDEXED BY items_said
+     WHERE later.thread_id = $chat AND later.n > message.n
+       AND later.type IN ('userMessage', 'agentMessage', 'toolCall')),
+    9223372036854775807)
+  END
+  FROM items AS message WHERE message.id = $item`;
+
+/** `text` as an FTS5 string, so nothing the model or the member wrote is query syntax. */
+function quoted(text: string): string {
+  return `"${text.replaceAll('"', '""')}"`;
+}
+
+/**
+ * The FTS5 query for the rows whose `column` holds every one of `words` as a word or the start of
+ * one: of the agent `agentId`, its ID one token without hyphens, or of every agent for null.
+ */
+function everyWordStart(
+  column: string,
+  words: string[],
+  agentId: string | null,
+): string {
+  const every = words.map((word) => `${quoted(word)} *`).join(" AND ");
+  const scope =
+    agentId === null
+      ? ""
+      : `agent : ${quoted(agentId.replaceAll("-", ""))} AND `;
+  return `${scope}${column} : (${every})`;
+}
+
+/** The most a page of turns holds, in bytes of JSON, unless its one turn is larger. */
+const PAGE_BYTES = 4 * 1024 * 1024;
+
+/**
+ * An accepted submission's receipt: the digest of its payload (`digestOf`), which a repeat must
+ * match, so the receipt keeps none of the message's words, and the thread and turn it made.
+ */
+type Receipt = { digest: string; threadId: string; turnId: string };
+
+/**
+ * What a thread's next `thread/updated` takes its texts from (`textsFrom`): the items a title set
+ * anew comes from, none for the member's rename, and the message a new last message comes from.
+ */
+type Texts = { title?: string[]; preview?: string };
+
+/** The digest a receipt keeps of a submission's payload (`submissionPayload`). */
+export function digestOf(payload: string): string {
+  return createHash("sha256").update(payload).digest("base64");
+}
+
+/**
+ * What reaches the agent of a card the member answered or closed (requests.ts) or of a background
+ * task that ended (tasks.ts), stored before it is sent: the card's or the task's item; the user
+ * message the model reads, or for a finished connection the
+ * server it added (`serverId`), whose message is written when a turn claims it, from what that
+ * turn's tools are (fixed at its start, so their definitions stay cached);
+ * whether it holds the member's own words (an answer to a question, which a summary keeps whole as
+ * their latest input); whether it is held until a long answer's
+ * file is in the agent's computer, or a task's notice until a deletion of its chat failed; and the language of the connection it came from, for a turn it
+ * wakes.
+ */
+type Delivery = {
+  itemId: string;
+  text: string;
+  serverId: string | null;
+  words: boolean;
+  held: boolean;
+  language: Language | null;
+};
+
+/** A delivery waiting for a turn (`Store.nextDelivery`), by its row number. */
+type Pending = Pick<Delivery, "itemId" | "text" | "serverId"> & {
+  n: number;
+};
+
+/**
+ * A delivery a turn claimed, as its requests send it: after the results of the tool call `after`,
+ * the turn's last call when it was claimed, or at the turn's start for null.
+ */
+export type Claimed = Pick<Delivery, "itemId" | "text" | "words"> & {
+  after: string | null;
+};
+
+/** What a tool call returned to the model, and the number of the model call in its turn that asked. */
+export type ToolResult = {
+  /** The text the model is sent as the call's result. */
+  content: string;
+  step: number | null;
+  /**
+   * For a tool's own output (not a text the runner wrote, such as a placeholder or a request's
+   * answer): the form `content` sends it in, and its length in characters. `whole` is the output
+   * itself, `preview` its preview with its size and the file it is saved as, `pointer` one
+   * line that says how to read it back.
+   */
+  output?: { form: "whole" | "preview" | "pointer"; size: number };
+  /** The ID the model was sent the call with. */
+  callId: string;
+  /**
+   * The result the model was given, before it was wrapped: for a tool's own output kept whole, so
+   * it can be read back whatever form it is sent in; a long one's file holds it instead.
+   */
+  result?: string;
+  /** The runner's own note on the result, sent after its wrapper (tools.ts, `ToolOutcome`). */
+  note?: string;
+  /** Whether a cap left out part of the output before it was kept. */
+  cut?: boolean;
+  /**
+   * The tool and input the model called it with, for an item that holds another: a request item,
+   * which holds no call, and a `call_tool`, whose item holds the connector tool it ran (bridge.ts).
+   */
+  call?: { tool: string; input: unknown };
+  /** An image the call returned, which the model sees after the call's results. */
+  image?: ToolImage;
+};
+
+export type ToolImage = { mediaType: string; data: Uint8Array };
+
+/**
+ * What a provider returned with one part of a model call for continuing the chat: Claude's
+ * thinking signatures, Gemini's thought signatures, OpenRouter's reasoning details. Later requests
+ * to the same model send it back as it came (prompt.ts), until a rewrite deletes it.
+ */
+export type Continuation = {
+  turnId: string;
+  /** The model call of the turn it came with, and the part's place in that call's stream. */
+  step: number;
+  part: number;
+  /** Which rewrites delete it (`ContinuationRule`). */
+  rule: ContinuationRule;
+  /** The model that returned it, which alone is sent it. */
+  model: string;
+  /**
+   * The item it is sent with: its own; for a part without text the item that followed it in its
+   * model call, or when none did the one before it.
+   */
+  itemId: string;
+  /**
+   * A digest of the system messages and tool definitions of the request it came back from
+   * (`prefixDigest`): Claude binds its thinking to them as to the messages, so `bound` data goes
+   * once they change.
+   */
+  prefix: string;
+  data: ContinuationData;
+  /**
+   * What the request it came back from held: the order of its first stored item (null for none),
+   * the message its checkpoint repeated, and the store's deletions when it was built.
+   */
+  held: { from: number | null; latest: string | null; builtAt: number };
+};
+
+/**
+ * What a continuation row sends: a reasoning part, placed before its item's own content (after it
+ * for a part that ended its model call, `after`), with that many characters of the item's text (a
+ * reasoning item's; 0 for any other) and the provider's data; a tool call's provider data; or
+ * fields of the item's assistant message, which the OpenAI-compatible adapter drops and the
+ * transport hook keeps (config.ts).
+ */
+export type ContinuationData =
+  | { reasoning: number; options: ProviderMetadata; after?: true }
+  | { call: ProviderMetadata }
+  | { message: Record<string, JSONValue> };
+
+/** A tool's output as `toolOutputs` lists it, for the pointer pass (compaction.ts). */
+type ToolOutput = {
+  itemId: string;
+  turnId: string;
+  step: number | null;
+  tool: string;
+  /** Where a long output is saved in the agent's computer. */
+  file: { path: string } | undefined;
+  form: "whole" | "preview" | "pointer";
+  size: number;
+  /** Whether the call failed, and whether a cap cut its output: a pointer keeps both. */
+  failed: boolean;
+  cut: boolean;
+  /** The runner's note on it, which a pointer keeps, as it may name a task. */
+  note?: string;
+};
+
+/** An item of an agent's chats as `search_chats` and `read_chat_item` see it. */
+export type ChatItem = {
+  item: Item;
+  threadId: string;
+  /** The chat's title. */
+  title: string;
+  /** Whether its thread hangs on a message of the agent's chat, rather than being a chat. */
+  onMessage: boolean;
+  /** When the item's turn started. */
+  startedAt: number;
+  /** For a search: the item is its chat's first message, found because the chat's title matched. */
+  titleMatch?: true;
+};
+
+/**
+ * A part of a search, as `search_chats` reads the model's query: a word, a phrase of several words
+ * in order, or with `prefix` a word start (a phrase's last word). Its words hold only letters and
+ * digits, as the index splits text.
+ */
+export type SearchTerm = { words: string[]; prefix: boolean };
+
+/**
+ * What of the current chat its request shows whole, which a search leaves out, so a question is
+ * not found as its own answer: its items from `from` on, apart from a tool output sent as a
+ * preview or pointer, and the member's latest input a checkpoint repeats.
+ */
+export type Shown = {
+  threadId: string;
+  /** The first item the request holds from the store; undefined when it holds none. */
+  from: string | undefined;
+  /** The item a checkpoint repeats as the member's latest input; undefined when it repeats none. */
+  latest: string | undefined;
+};
+
+/**
+ * An MCP server as stored: what `McpServer` shows, the server's own title, each listed tool with its
+ * title and input schema, and the names of the tools the member switched off, kept across
+ * reconnects. The title and icon come with the first connection that gives them, so a record from
+ * before has none.
+ */
+export type McpServerRecord = Omit<McpServer, "tools" | "icon"> & {
+  title?: string;
+  icon?: string;
+  tools: {
+    name: string;
+    title?: string;
+    /** The Apps SDK's status text while a call runs (`openai/toolInvocation/invoking`) and after. */
+    invoking?: string;
+    invoked?: string;
+    description: string;
+    inputSchema: unknown;
+  }[];
+  off: string[];
+};
+
+/** An MCP server's secrets, which no result or event carries. */
+type McpSecrets = {
+  headers: Record<string, string>;
+  env: Record<string, string>;
+  clientSecret: string | null;
+  oauth: McpOAuth;
+};
+
+/** What a browser sign-in left: the registered client, the tokens and where the server's sign-in was found. */
+export type McpOAuth = {
+  client?: StoredOAuthClientInformation;
+  tokens?: StoredOAuthTokens;
+  /** When the access token expires, by the runner's clock. */
+  expiresAt?: number;
+  discovery?: OAuthDiscoveryState;
+};
+
+/** An item of an agent's chats as a search ranks it: where its current form is, not the form. */
+type ChatItemRow = {
+  id: string;
+  thread_id: string;
+  turn_id: string;
+  seq: number;
+  title: string;
+  on_message: number;
+  started_at: number;
+};
+
+/** Turns in the order they started, and the cursor for the ones before them, if any. */
+type TurnPage = { turns: Turn[]; earlier: string | null };
+
+/**
+ * A turn with the project instructions that were in force when it was accepted, and the notices
+ * appended before it as they were first sent (null until its first request).
+ */
+export type TurnInContext<T extends Omit<Turn, "items"> = Turn> = {
+  turn: T;
+  projectInstructions: string;
+  notices: string[] | null;
+  /** The notice of a changed connector list sent at its start (bridge.ts); null for none. */
+  connectors: string | null;
+  /** A turn of the chat a fork reads up to its message, not one of the thread's own. */
+  inherited: boolean;
+};
+
+/** What an Activity row says, before it is stored. */
+type ActivityRow = Pick<
+  Activity,
+  "kind" | "text" | "questions" | "status" | "turnId" | "itemId"
+>;
+/** What a card or a task says, without the turn the event names. */
+type ItemRow = Omit<ActivityRow, "turnId">;
+
+/**
+ * The Activity row of a card the agent opens: a question, a card of several as one row with its
+ * questions in order, or a Connect card's server.
+ */
+function cardRow({ id, request }: RequestItem): ItemRow {
+  switch (request.kind) {
+    case "question":
+      return {
+        kind: "question",
+        text: request.question,
+        status: null,
+        itemId: id,
+      };
+    case "questions":
+      return {
+        kind: "question",
+        text: request.questions.map(({ question }) => question).join(" "),
+        ...(request.questions.length > 1 && {
+          questions: request.questions.length,
+        }),
+        status: null,
+        itemId: id,
+      };
+    case "connect":
+      return {
+        kind: "connect",
+        text: request.server.name,
+        status: null,
+        itemId: id,
+      };
+  }
+}
+
+/**
+ * An Activity row's text on one line, cut to `MAX_LAST_MESSAGE_LENGTH`: between graphemes as a
+ * thread's last message is, or between code points when even the first grapheme is longer.
+ */
+function preview(text: string): string | undefined {
+  const cut = oneLine(text);
+  if (cut !== "") return cut;
+  let points = "";
+  for (const point of text.replace(/\s+/g, " ").trim()) {
+    if (points.length + point.length > MAX_LAST_MESSAGE_LENGTH) break;
+    points += point;
+  }
+  return points === "" ? undefined : points;
+}
+
+/** How a task's end can come without the member or the agent stopping it. */
+const endsOnItsOwn = new Set<TaskItem["stoppedBy"]>([
+  null,
+  "time_limit",
+  "output_limit",
+  "idle_limit",
+]);
+
+/**
+ * Whether a task's end is a failure no one chose: it failed, was lost or was stopped at a limit,
+ * not stopped by the member or the agent. Such an end marks its agent failed when it is its chat's
+ * and makes an Activity row; a finished task makes neither, as the chat's reply says it.
+ */
+export function failedOnItsOwn(
+  task: TaskItem,
+): task is TaskItem & { status: "failed" | "stopped" | "lost" } {
+  return (
+    task.status !== "running" &&
+    task.status !== "completed" &&
+    endsOnItsOwn.has(task.stoppedBy)
+  );
+}
+
+/** The Activity row of a task that failed on its own, as the agent hears of it; null otherwise. */
+function taskEndRow(task: TaskItem): ItemRow | null {
+  if (!failedOnItsOwn(task)) return null;
+  return {
+    kind: "task",
+    text: task.title,
+    // A stop of no known cause is no limit's.
+    status:
+      task.status === "stopped" && task.stoppedBy === null
+        ? "interrupted"
+        : task.status,
+    itemId: task.id,
+  };
+}
+
+/**
+ * A member's message, or a follow-up that held it, as stored (`#messageCopies`): its thread
+ * and turn, its index row's order and the events of its first and current forms, and that form.
+ */
+type Copy = {
+  threadId: string;
+  turnId: string;
+  n: number;
+  startSeq: number;
+  seq: number;
+  item: Extract<Item, { type: "userMessage" | "followUp" }>;
+};
+
+/**
+ * A member's message or follow-up as its deletion leaves it: `deleted`, without its
+ * text, files, saved file or the message it forwarded; a follow-up still waiting or offered back is
+ * withdrawn with it, so it is never sent.
+ */
+function deletedForm(item: Copy["item"]): Copy["item"] {
+  const { attachments: _, file: __, forwarded: ___, ...kept } = item;
+  const gone = { ...kept, text: "", deleted: true as const };
+  return gone.type === "followUp" &&
+    (gone.status === "waiting" || gone.status === "returned")
+    ? { ...gone, status: "withdrawn" }
+    : gone;
+}
+
+/** The title of a thread whose first message, which gave it its title, was deleted. */
+const UNTITLED_THREAD = "Thread";
+
+/**
+ * A thread on a message of its agent's chat: the chat, the message's item ID (the fork's cut) and
+ * turn, the message's place in the order items started (`n`), and whether the thread's requests
+ * still send the chat's continuation data.
+ */
+type Fork = {
+  chatId: string;
+  itemId: string;
+  turnId: string;
+  n: number;
+  inherit: boolean;
+  /** The chat's turn the fork leaves out, running as it started (`fork_unfinished`). */
+  unfinished: string | null;
+};
+
+/**
+ * Opens the database at `path` and takes the runner's exclusive lock on it: this is the one-runner-
+ * per-user lock. The operating system drops it when the process ends, also when it is killed. The
+ * wait lets a runner that is just stopping finish before a new one gives up.
+ */
+function lock(path: string): DatabaseSync {
+  const db = new DatabaseSync(path);
+  try {
+    db.exec(`
+      PRAGMA busy_timeout = 5000;
+      PRAGMA locking_mode = EXCLUSIVE;
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      BEGIN EXCLUSIVE; COMMIT;
+    `);
+  } catch (error) {
+    db.close();
+    const busy = (error as { errcode?: number }).errcode === 5; // SQLITE_BUSY
+    if (!busy) throw error;
+    throw new Error(`Another runner is using ${path}.`, { cause: error });
+  }
+  return db;
+}
+
+export class Store {
+  readonly #db: DatabaseSync;
+  readonly #onEvent: (params: ThreadEventParams) => void;
+  readonly #onDelta: (params: ThreadDeltaParams) => void;
+  readonly #onActivity: (
+    activity: Activity,
+    change: "added" | "changed",
+  ) => void;
+  /** The runner's clock, for when each item started. */
+  readonly #now: () => number;
+  /** Events appended in the open transaction; they go to `onEvent` once it commits. */
+  #pending: ThreadEventParams[] = [];
+  /** Activity rows the open transaction added or changed; they go to `onActivity` after its events. */
+  #pendingActivity: [Activity, "added" | "changed"][] = [];
+  /** Each turn's last reply the open transaction looked up (`#lastReplyItem`). */
+  #replies = new Map<string, { id: string; text: string } | undefined>();
+  /**
+   * Items started and not yet completed in this process, by turn and then by item in the order
+   * they started, with the text streamed into them so far (`stream`), which only this copy holds:
+   * the item's index row and events are written when it starts and when it completes, so a delta
+   * costs the same however long its turn is. A turn is here only while it has open items.
+   */
+  readonly #open = new Map<string, Map<string, Item>>();
+  /** What undoes the open transaction's changes to `#open`, in the order they were made. */
+  #undo: (() => void)[] = [];
+  /** How many deletions of a member's message the database holds, the latest's number. */
+  #deletions = 0;
+  /** The items the next change of a thread's title or last message comes from (`textsFrom`). */
+  #texts: Texts = {};
+
+  /**
+   * Opens the database and takes its lock; `onEvent` hears each event after it is stored,
+   * `onDelta` each delta `stream` adds to an open item, and `onActivity` each Activity row an event
+   * made, after the transaction's events. A new database gets the schema. One at an
+   * older version is moved aside to `<path>.bak`, with its WAL files, and a new one takes its
+   * place: its agents and chats are not carried over. One at a newer version is refused.
+   */
+  constructor(
+    path: string,
+    onEvent: (params: ThreadEventParams) => void,
+    onDelta: (params: ThreadDeltaParams) => void,
+    now: () => number = Date.now,
+    onActivity: (
+      activity: Activity,
+      change: "added" | "changed",
+    ) => void = () => {},
+  ) {
+    this.#onEvent = onEvent;
+    this.#onDelta = onDelta;
+    this.#onActivity = onActivity;
+    this.#now = now;
+    this.#db = lock(path);
+    // 0 for a new database.
+    let { user_version: version } = this.#db
+      .prepare("PRAGMA user_version")
+      .get() as { user_version: number };
+    if (version > 0 && version < BASELINE_VERSION) {
+      this.#db.close();
+      for (const suffix of ["", "-wal", "-shm"])
+        if (existsSync(path + suffix))
+          renameSync(path + suffix, `${path}.bak${suffix}`);
+      console.error(
+        `storage version ${version} is older than ${BASELINE_VERSION}: moved to ${path}.bak, its agents and chats not carried over; starting a new database`,
+      );
+      this.#db = lock(path);
+      version = 0;
+    }
+    // For the step that keeps receipts as digests (`DELETION` in schema.ts).
+    this.#db.function("payload_digest", { deterministic: true }, (payload) =>
+      digestOf(String(payload)),
+    );
+    // A reply's text as `lastReply` counts it, for a thread's repliers (`repliersOf`), and as plain
+    // text on one line, for the step that rewrites stored previews (`PLAIN_PREVIEWS`).
+    this.#db.function("has_text", { deterministic: true }, (text) =>
+      typeof text === "string" && text.trim() !== "" ? 1 : 0,
+    );
+    this.#db.function("plain_line", { deterministic: true }, (text) =>
+      typeof text === "string" ? oneLine(plainText(text)) || null : null,
+    );
+    // A routine's next time under the daylight-saving rule of storage step 53 (`ROUTINE_TIMES`).
+    this.#db.function("routine_next_at", (schedule, timeZone, nextAt) =>
+      reconciledNext(String(schedule), String(timeZone), Number(nextAt), now()),
+    );
+    try {
+      if (version > SCHEMA_VERSION)
+        throw new Error(
+          `The database has schema version ${version}; this runner knows ${SCHEMA_VERSION}.`,
+        );
+      if (version === 0)
+        this.transaction(() => {
+          this.#db.exec(SCHEMA);
+          this.#db
+            .prepare("INSERT INTO meta (key, value) VALUES ('runner_id', ?)")
+            .run(randomUUID());
+          this.#db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+        });
+      else if (version < SCHEMA_VERSION)
+        this.transaction(() => {
+          for (let step = version + 1; step <= SCHEMA_VERSION; step++)
+            this.#db.exec(MIGRATIONS[step] ?? "");
+          this.#db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+        });
+    } catch (error) {
+      // The creation rolled back; the lock goes with the connection.
+      this.#db.close();
+      throw error;
+    }
+    this.#deletions = (
+      this.#db
+        .prepare("SELECT coalesce(max(deleted), 0) AS latest FROM items")
+        .get() as { latest: number }
+    ).latest;
+  }
+
+  /**
+   * How many of the member's messages were deleted, which a request records as it is built
+   * (`ChatRequest.builtAt`): one built before the latest deletion is built again before it is sent.
+   */
+  get deletions(): number {
+    return this.#deletions;
+  }
+
+  close(): void {
+    this.#db.close();
+  }
+
+  /**
+   * Runs `change` in one transaction; its events are sent only after it commits. One that rolls
+   * back leaves the open items as they were before it.
+   */
+  transaction<T>(change: () => T): T {
+    this.#db.exec("BEGIN IMMEDIATE");
+    let result: T;
+    try {
+      result = change();
+      this.#db.exec("COMMIT");
+    } catch (error) {
+      // SQLite has rolled back already after some errors, such as a full disk.
+      if (this.#db.isTransaction) this.#db.exec("ROLLBACK");
+      this.#pending = [];
+      this.#texts = {};
+      this.#pendingActivity = [];
+      this.#replies.clear();
+      for (const undo of this.#undo.reverse()) undo();
+      this.#undo = [];
+      throw error;
+    }
+    this.#undo = [];
+    this.#replies.clear();
+    const committed = this.#pending;
+    const activities = this.#pendingActivity;
+    this.#pending = [];
+    this.#pendingActivity = [];
+    for (const params of committed) this.#onEvent(params);
+    for (const [activity, change] of activities)
+      this.#onActivity(activity, change);
+    return result;
+  }
+
+  /**
+   * Appends the thread's next event and applies it to the views. An item event that opens or
+   * settles a card, or starts or ends a background task, is followed by the thread with its
+   * `openCards` and `runningTasks` counted again. Call inside `transaction`.
+   */
+  append(threadId: string, event: ThreadEvent): void {
+    const recount = "item" in event && this.#changesCount(event.item);
+    this.#record(threadId, event);
+    this.#noteActivity(threadId, event, recount);
+    if (event.type === "item/updated")
+      this.#settleActivity(threadId, event.item);
+    if (recount) this.#recount(threadId);
+  }
+
+  /**
+   * A card settled: its Activity row says how (Answered on the question's row) and is
+   * read, whoever settled it and wherever, so the unread count holds only
+   * what still needs the member; every app hears the row `changed`.
+   */
+  #settleActivity(threadId: string, item: Item): void {
+    if (item.type !== "request" || item.status === "open") return;
+    const row = this.#db
+      .prepare(
+        `UPDATE activity INDEXED BY activity_by_item
+         SET activity = json_set(activity, '$.status', ?), read = 1
+         WHERE thread_id = ? AND activity ->> '$.itemId' = ?
+           AND activity ->> '$.kind' IN ('question', 'connect')
+         RETURNING n, activity`,
+      )
+      .get(item.status, threadId, item.id) as
+      | { n: number; activity: string }
+      | undefined;
+    const thread = this.thread(threadId);
+    if (row === undefined || thread === undefined) return;
+    this.#changedRow(row, thread, true);
+  }
+
+  /** The stored Activity row `n` of `thread` changed: every app hears it after the transaction. */
+  #changedRow(
+    { n, activity }: { n: number; activity: string },
+    thread: Thread,
+    read: boolean,
+  ): void {
+    this.#pendingActivity.push([
+      {
+        id: n,
+        ...(JSON.parse(activity) as Omit<Activity, "id" | "thread" | "read">),
+        thread: this.#threadName(thread),
+        read,
+      },
+      "changed",
+    ]);
+  }
+
+  /**
+   * Appends an item complete when it starts, such as a line in the transcript: its `item/started`
+   * and `item/completed`, then the counts as `append` does. Call inside `transaction`.
+   */
+  appendComplete(threadId: string, turnId: string, item: Item): void {
+    const recount = this.#changesCount(item);
+    const started = { type: "item/started" as const, turnId, item };
+    this.#record(threadId, started);
+    this.#noteActivity(threadId, started, recount);
+    this.#record(threadId, { type: "item/completed", turnId, item });
+    if (recount) this.#recount(threadId);
+  }
+
+  /** Whether `item`, as an event now carries it, opens or closes a card or a running task. */
+  #changesCount(item: Item): boolean {
+    if (item.type !== "request" && item.type !== "task") return false;
+    const row = this.#db
+      .prepare("SELECT live FROM items WHERE id = ?")
+      .get(item.id) as { live: number } | undefined;
+    return (row?.live ?? 0) !== isLive(item);
+  }
+
+  /**
+   * Marks a thread on a message failed, as its background task failed on its own, until the member
+   * opens it (`thread/open`). Call inside `transaction`.
+   */
+  failThread(threadId: string): void {
+    const thread = this.thread(threadId);
+    if (thread === undefined || thread.parent === null || thread.failed) return;
+    this.append(threadId, {
+      type: "thread/updated",
+      thread: { ...thread, failed: true },
+    });
+  }
+
+  /** Appends the thread with its open cards and running tasks counted from the item index. */
+  #recount(threadId: string): void {
+    const thread = this.thread(threadId);
+    if (thread === undefined) throw new Error(`no thread ${threadId}`);
+    this.#record(threadId, {
+      type: "thread/updated",
+      thread: {
+        ...thread,
+        openCards: this.openCards(threadId),
+        openQuestions: this.openQuestions(threadId),
+        runningTasks: this.runningTasks(threadId),
+      },
+    });
+  }
+
+  /**
+   * Appends `event` as the thread's next and applies it. A `thread/updated` carries where the
+   * thread's unread replies start as the Activity rows say now (`unreadFrom`), whatever header its
+   * caller read, so the turn's end that follows its reply's row carries that row.
+   */
+  #record(threadId: string, appended: ThreadEvent, counted = false): void {
+    if (!this.#db.isTransaction)
+      throw new Error("append outside a transaction");
+    const before =
+      appended.type === "thread/updated" ? this.thread(threadId) : undefined;
+    // A chat's count of failed threads is the store's (`#countFailed`), whatever header the caller
+    // read.
+    // An item carries when it started (`at`), the store's, so each of its forms keeps the first.
+    const event: ThreadEvent =
+      appended.type === "thread/updated"
+        ? {
+            ...appended,
+            thread: {
+              ...appended.thread,
+              unreadFrom: this.#unreadFrom(threadId),
+              hasReply: this.#hasReply(threadId),
+              ...(!counted && {
+                failedThreads: before?.failedThreads ?? 0,
+              }),
+            },
+          }
+        : appended.type === "turn/started"
+          ? {
+              ...appended,
+              turn: {
+                ...appended.turn,
+                items: appended.turn.items.map((item) =>
+                  this.#stamped(item, threadId),
+                ),
+              },
+            }
+          : appended.type === "turn/completed" ||
+              appended.type === "reaction/added"
+            ? appended
+            : {
+                ...appended,
+                item: this.#stamped(appended.item, threadId, appended.turnId),
+              };
+    if (event.type === "thread/updated")
+      this.#countFailed(before, event.thread, -1);
+    const seq = this.lastSeq(threadId) + 1;
+    this.#db
+      .prepare(
+        "INSERT INTO events (thread_id, seq, type, event) VALUES (?, ?, ?, ?)",
+      )
+      .run(threadId, seq, event.type, JSON.stringify(event));
+    this.#apply(threadId, seq, event);
+    this.#db
+      .prepare("UPDATE threads SET last_seq = ? WHERE id = ?")
+      .run(seq, threadId);
+    this.#pending.push({ threadId, seq, event });
+    if (event.type === "thread/updated")
+      this.#countFailed(before, event.thread, 1);
+  }
+
+  /**
+   * The item as an event of the turn `turnId` records it: with when it started, its index row's
+   * time or now for an item starting here, and none for an item indexed before the index kept
+   * times (0), whose start is unknown; a change to memory or a skill that starts in a turn already
+   * completed is a background review's (`review`), by the order of events, recorded after the
+   * thread's latest turn.
+   */
+  #stamped(item: Item, threadId: string, turnId?: string): Item {
+    const row = this.#db
+      .prepare("SELECT at FROM items WHERE id = ?")
+      .get(item.id) as { at: number } | undefined;
+    const at = row === undefined ? this.#now() : row.at;
+    const copy: Item = { ...item };
+    if (at > 0) copy.at = at;
+    else delete copy.at;
+    if (isChange(copy) && turnId !== undefined && this.#turnEnded(turnId))
+      copy.review = { after: this.#latestTurn(threadId) ?? turnId };
+    return copy;
+  }
+
+  /** The thread's latest turn, by the order turns started. */
+  #latestTurn(threadId: string): string | undefined {
+    const row = this.#db
+      .prepare(
+        "SELECT id FROM turns WHERE thread_id = ? ORDER BY seq DESC LIMIT 1",
+      )
+      .get(threadId) as { id: string } | undefined;
+    return row?.id;
+  }
+
+  /** Whether the turn has completed, as its row holds it. */
+  #turnEnded(turnId: string): boolean {
+    const row = this.#db
+      .prepare("SELECT turn ->> '$.status' AS status FROM turns WHERE id = ?")
+      .get(turnId) as { status: string } | undefined;
+    return row !== undefined && row.status !== "inProgress";
+  }
+
+  /** Whether the thread counts in its chat's `failedThreads`: on a message, failed, not archived. */
+  #failedOnChat(thread: Thread | undefined): string | null {
+    return thread?.parent && thread.failed && !thread.archived
+      ? thread.parent.threadId
+      : null;
+  }
+
+  /**
+   * Moves the chat's `failedThreads` as a thread on its messages comes into it (`step` 1) or leaves
+   * it (-1): the count stays the host's, so a client counts failed threads without holding
+   * each. The chat's update comes before the thread's own when it leaves and after when it comes,
+   * so a client that counts the thread while it holds its header and the chat's count for the rest
+   * (`waitingIn` in the desktop app) never counts it twice or not at all on the way.
+   */
+  #countFailed(
+    before: Thread | undefined,
+    after: Thread | undefined,
+    step: -1 | 1,
+  ): void {
+    const was = this.#failedOnChat(before);
+    const is = this.#failedOnChat(after);
+    const chatId = step < 0 ? was : is;
+    if (was === is || chatId === null) return;
+    const chat = this.thread(chatId);
+    if (chat === undefined) return;
+    this.#record(
+      chat.id,
+      {
+        type: "thread/updated",
+        thread: {
+          ...chat,
+          failedThreads: Math.max(chat.failedThreads + step, 0),
+        },
+      },
+      true,
+    );
+  }
+
+  /**
+   * Adds the Activity row `event` makes, if any: what the member would otherwise miss in
+   * an agent's threads. A turn of a thread on a message that ends with a reply, unless the member
+   * stopped it; a card the agent opens, in the chat or a thread; and background work that ends on
+   * its own, which the agent hears of, not stopped by the member or the agent. The chat's own
+   * replies are not rows: the agent's unread mark is theirs, as a Slack DM's unread is its own and
+   * not Activity's. What the member is looking at the app marks read as it arrives.
+   */
+  #noteActivity(threadId: string, event: ThreadEvent, ends: boolean): void {
+    const row = this.#activityRow(threadId, event, ends);
+    const thread = row && this.thread(threadId);
+    // A reply is Markdown; a question, a server's name or a task's title is shown as it is.
+    const text =
+      row && preview(row.kind === "reply" ? plainText(row.text) : row.text);
+    if (!thread?.agentId || !text) return;
+    const activity = {
+      ...row,
+      text,
+      agentId: thread.agentId,
+      threadId,
+      at: this.#now(),
+    };
+    const { lastInsertRowid } = this.#db
+      .prepare("INSERT INTO activity (thread_id, activity) VALUES (?, ?)")
+      .run(threadId, JSON.stringify(activity));
+    this.#pendingActivity.push([
+      {
+        id: Number(lastInsertRowid),
+        ...activity,
+        thread: this.#threadName(thread),
+        read: false,
+      },
+      "added",
+    ]);
+  }
+
+  /**
+   * What the Activity row of `event` says, or null when it makes none (`#noteActivity`); `ends`
+   * says an item event takes a task from running to ended.
+   */
+  #activityRow(
+    threadId: string,
+    event: ThreadEvent,
+    ends: boolean,
+  ): ActivityRow | null {
+    switch (event.type) {
+      case "turn/completed": {
+        const { turn } = event;
+        const stopped =
+          turn.status === "interrupted" && turn.reason === "user_cancelled";
+        // A routine's run reports through its summary in the chat: a run that just finished
+        // makes no row, as finished work makes none; its cards and failures do.
+        if (
+          stopped ||
+          this.thread(threadId)?.parent == null ||
+          this.notice(threadId) !== undefined
+        )
+          return null;
+        // Its reply, else a result it posted to the chat without one, which a silent wake's row is:
+        // silence covers only the reply's text.
+        const said = this.#lastReplyItem(turn.id) ?? this.#postedIn(turn.id);
+        return said === undefined
+          ? null
+          : {
+              kind: "reply",
+              text: said.text,
+              status: null,
+              turnId: turn.id,
+              itemId: said.id,
+            };
+      }
+      case "item/started":
+        return event.item.type === "request"
+          ? { ...cardRow(event.item), turnId: event.turnId }
+          : null;
+      // Only the update that ends a running task: a later one, such as a confirmed stop, makes none.
+      case "item/updated": {
+        const row =
+          event.item.type === "task" && ends ? taskEndRow(event.item) : null;
+        return row && { ...row, turnId: event.turnId };
+      }
+      default:
+        return null;
+    }
+  }
+
+  /** The text of the turn's last completed `post_to_chat` call, with the call's ID. */
+  #postedIn(turnId: string): { id: string; text: string } | undefined {
+    const rows = this.#db
+      .prepare(
+        `SELECT items.id, events.type, events.event FROM items
+         JOIN events ON events.thread_id = items.thread_id AND events.seq = items.seq
+         WHERE items.turn_id = ? AND items.type = 'toolCall' ORDER BY items.n DESC`,
+      )
+      .all(turnId) as Carrier[];
+    for (const row of rows) {
+      const item = carried(row);
+      if (
+        item.type === "toolCall" &&
+        item.tool === "post_to_chat" &&
+        item.status === "completed" &&
+        typeof item.input.text === "string"
+      )
+        return { id: item.id, text: item.input.text };
+    }
+    return undefined;
+  }
+
+  /** How Activity names a thread on a message: by its title; null for a chat. */
+  #threadName(thread: Thread): string | null {
+    return thread.parent === null ? null : thread.title;
+  }
+
+  /** Activity's rows before the row `before` (from the newest without it), newest first. */
+  activities(before: number | null, limit: number): Activity[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT n, read, activity, threads.thread AS thread
+         FROM activity JOIN threads ON threads.id = activity.thread_id
+         WHERE n < ? ORDER BY n DESC LIMIT ?`,
+      )
+      .all(before ?? Number.MAX_SAFE_INTEGER, limit) as {
+      n: number;
+      read: number;
+      activity: string;
+      thread: string;
+    }[];
+    // Each thread's name read once for the page.
+    const names = new Map<string, string | null>();
+    return rows.map((row) => {
+      const thread = JSON.parse(row.thread) as Thread;
+      if (!names.has(thread.id)) names.set(thread.id, this.#threadName(thread));
+      return {
+        id: row.n,
+        ...JSON.parse(row.activity),
+        thread: names.get(thread.id) ?? null,
+        read: row.read === 1,
+      };
+    });
+  }
+
+  /** How many rows are unread, counted up to `MAX_UNREAD_ACTIVITY`. */
+  unreadActivity(): number {
+    const row = this.#db
+      .prepare(
+        "SELECT count(*) AS count FROM (SELECT 1 FROM activity WHERE read = 0 LIMIT ?)",
+      )
+      .get(MAX_UNREAD_ACTIVITY) as { count: number };
+    return row.count;
+  }
+
+  /**
+   * Marks read the row `id`, or the unread rows up to `through`, of the thread `threadId` or of
+   * every thread; resolves whether any was unread. A thread whose unread replies now start
+   * elsewhere, or nowhere, gets its `thread/updated`. Call inside `transaction`.
+   */
+  readActivity(read: ActivityRead): boolean {
+    const [scope, values] =
+      "id" in read
+        ? ["n = ?", [read.id]]
+        : read.threadId === null
+          ? ["n <= ?", [read.through]]
+          : ["thread_id = ? AND n <= ?", [read.threadId, read.through]];
+    const replied = this.#db
+      .prepare(
+        `SELECT DISTINCT thread_id AS threadId FROM activity
+         WHERE read = 0 AND activity ->> '$.kind' = 'reply' AND ${scope}`,
+      )
+      .all(...values) as { threadId: string }[];
+    const { changes } = this.#db
+      .prepare(`UPDATE activity SET read = 1 WHERE read = 0 AND ${scope}`)
+      .run(...values);
+    for (const { threadId } of replied) {
+      const thread = this.thread(threadId);
+      if (thread && thread.unreadFrom !== this.#unreadFrom(threadId))
+        this.#record(threadId, { type: "thread/updated", thread });
+    }
+    return Number(changes) > 0;
+  }
+
+  /**
+   * Mark as unread: the thread's newest reply row is unread again, which every app hears as the row
+   * `changed`, and the thread's `thread/updated` moves its `unreadFrom` there. The newest read reply
+   * row and the newest unread one each come from an index of those rows alone
+   * (`activity_read_replies`, `activity_unread_replies`), however many card and task rows the thread
+   * has. Resolves false when the thread has no reply row, such as after only a silent turn or one the
+   * member stopped. Call inside `transaction`.
+   */
+  unreadReply(threadId: string): boolean {
+    // `INDEXED BY`, since SQLite would otherwise walk the thread's rows of every kind.
+    const newest = (read: "0" | "1") =>
+      this.#db
+        .prepare(
+          `SELECT n, activity FROM activity
+             INDEXED BY ${read === "0" ? "activity_unread_replies" : "activity_read_replies"}
+           WHERE thread_id = ? AND read = ${read} AND activity ->> '$.kind' = 'reply'
+           ORDER BY n DESC LIMIT 1`,
+        )
+        .get(threadId) as { n: number; activity: string } | undefined;
+    const unread = newest("0");
+    const read = newest("1");
+    const thread = this.thread(threadId);
+    if (thread === undefined || (unread === undefined && read === undefined))
+      return false;
+    if (read === undefined || (unread !== undefined && unread.n > read.n))
+      return true;
+    this.#db.prepare("UPDATE activity SET read = 0 WHERE n = ?").run(read.n);
+    this.#changedRow(read, thread, false);
+    if (thread.unreadFrom !== this.#unreadFrom(threadId))
+      this.#record(threadId, { type: "thread/updated", thread });
+    return true;
+  }
+
+  /**
+   * Whether the thread has a reply row in Activity (`Thread.hasReply`), unread or read, each looked
+   * up in its index of reply rows alone.
+   */
+  #hasReply(threadId: string): boolean {
+    return (
+      this.#db
+        .prepare(
+          `SELECT 1 FROM activity INDEXED BY activity_unread_replies
+           WHERE thread_id = ?1 AND read = 0 AND activity ->> '$.kind' = 'reply'
+           UNION ALL SELECT 1 FROM activity INDEXED BY activity_read_replies
+           WHERE thread_id = ?1 AND read = 1 AND activity ->> '$.kind' = 'reply' LIMIT 1`,
+        )
+        .get(threadId) !== undefined
+    );
+  }
+
+  /** Where the thread's unread replies start (`Thread.unreadFrom`), from its Activity rows. */
+  #unreadFrom(threadId: string): string | null {
+    const row = this.#db
+      .prepare(`SELECT ${unreadFromOf("?")} AS turnId`)
+      .get(threadId) as { turnId: string | null };
+    return row.turnId;
+  }
+
+  /**
+   * Streams `delta` into an open item of this process: an `agentMessage` or `reasoning` item's
+   * text, or a `toolCall`'s output. Only the open copy grows, and `onDelta` sends it with its offset
+   * (protocol 11's `thread/delta`); nothing is stored, so a process that ends unexpectedly loses what
+   * streamed into an unfinished item. Outside a transaction, whose rollback could not take
+   * back a delta already sent.
+   */
+  stream(
+    threadId: string,
+    turnId: string,
+    itemId: string,
+    delta: string,
+  ): void {
+    if (this.#db.isTransaction) throw new Error("stream inside a transaction");
+    const item = this.#open.get(turnId)?.get(itemId);
+    if (item === undefined)
+      throw new Error(`stream into item ${itemId}, which is not open`);
+    let offset: number;
+    if (item.type === "toolCall") {
+      offset = item.output.length;
+      item.output += delta;
+    } else if (item.type === "agentMessage" || item.type === "reasoning") {
+      offset = item.text.length;
+      item.text += delta;
+    } else throw new Error(`stream into a ${item.type} item`);
+    this.#onDelta({ threadId, turnId, itemId, offset, delta });
+  }
+
+  /**
+   * Records which items the thread's new title or last message comes from (`textsFrom`), so
+   * deleting one reaches every event that holds it; one from no member's message comes from
+   * none. A title set anew, made or the member's, and a last message from a message named, start
+   * their own span even in the same words as before, so the earlier message no longer owns them.
+   */
+  #spans(
+    threadId: string,
+    seq: number,
+    before: { title: string; last: string } | undefined,
+    thread: Thread,
+  ): void {
+    const texts = this.#texts;
+    this.#texts = {};
+    const span = (kind: "title" | "preview", itemIds: string[]) => {
+      const insert = this.#db.prepare(
+        "INSERT INTO thread_texts (thread_id, kind, from_seq, item_id) VALUES (?, ?, ?, ?)",
+      );
+      if (itemIds.length === 0) insert.run(threadId, kind, seq, null);
+      for (const itemId of itemIds) insert.run(threadId, kind, seq, itemId);
+    };
+    if (texts.title !== undefined || before?.title !== thread.title)
+      span("title", texts.title ?? []);
+    if (
+      texts.preview !== undefined ||
+      before?.last !== JSON.stringify(thread.lastMessage)
+    )
+      span("preview", texts.preview === undefined ? [] : [texts.preview]);
+  }
+
+  #apply(threadId: string, seq: number, event: ThreadEvent): void {
+    switch (event.type) {
+      case "thread/updated": {
+        const before = this.#db
+          .prepare(
+            "SELECT thread ->> '$.title' AS title, thread -> '$.lastMessage' AS last FROM threads WHERE id = ?",
+          )
+          .get(threadId) as { title: string; last: string } | undefined;
+        this.#spans(threadId, seq, before, event.thread);
+        this.#db
+          .prepare(
+            `INSERT INTO threads (id, last_seq, thread) VALUES (?, 0, ?)
+             ON CONFLICT (id) DO UPDATE SET thread = excluded.thread`,
+          )
+          .run(threadId, JSON.stringify(event.thread));
+        // The title's one row in each index, rewritten only when the title changed: `titles` for
+        // every thread, `thread_titles` for a thread on a message alone (`searchTitles`).
+        if (before?.title !== event.thread.title) {
+          this.#deleteTitle(threadId);
+          this.#db
+            .prepare(
+              `INSERT INTO titles (rowid, agent, title)
+               SELECT rowid, coalesce(thread ->> '$.agentId', ''), thread ->> '$.title'
+               FROM threads WHERE id = ?`,
+            )
+            .run(threadId);
+          this.#db
+            .prepare(
+              `INSERT INTO thread_titles (rowid, agent, title)
+               SELECT rowid, replace(coalesce(thread ->> '$.agentId', ''), '-', ''),
+                 thread ->> '$.title'
+               FROM threads WHERE id = ? AND thread ->> '$.parent' IS NOT NULL`,
+            )
+            .run(threadId);
+        }
+        return;
+      }
+      case "turn/started": {
+        const { items, ...turn } = event.turn;
+        this.#db
+          .prepare(
+            "INSERT INTO turns (id, thread_id, turn, seq) VALUES (?, ?, ?, ?)",
+          )
+          .run(turn.id, threadId, JSON.stringify(turn), seq);
+        // The index reads a turn's item from `$.turn.items[0]` alone.
+        if (items.length > 1)
+          throw new Error(`turn ${turn.id} starts with more than one item`);
+        for (const item of items) {
+          this.#insertItem(threadId, turn.id, item, seq);
+          this.#index(threadId, item);
+        }
+        return;
+      }
+      case "item/started":
+        this.#insertItem(threadId, event.turnId, event.item, seq);
+        this.#applyOpen(event);
+        return;
+      case "item/completed":
+      case "item/updated":
+        this.#applyOpen(event);
+        this.#saveItem(threadId, event.turnId, event.item, seq);
+        if (event.type === "item/completed") this.#index(threadId, event.item);
+        return;
+      case "turn/completed":
+        this.#db
+          .prepare("UPDATE turns SET turn = ? WHERE id = ?")
+          .run(JSON.stringify(event.turn), event.turn.id);
+        return;
+      case "reaction/added": {
+        const { itemId, emoji, agentId, at } = event.reaction;
+        this.#db
+          .prepare(
+            "INSERT INTO reactions (thread_id, turn_id, item_id, emoji, agent_id, at) VALUES (?, ?, ?, ?, ?, ?)",
+          )
+          .run(threadId, event.turnId, itemId, emoji, agentId, at);
+        return;
+      }
+    }
+  }
+
+  /**
+   * Applies an item event to the open items, keeping what undoes it until the transaction ends: an
+   * item opens when it starts, as a copy `stream` grows, and closes when it completes or a request
+   * changes. Undoing a close puts the same object back where it was, with its text so far.
+   */
+  #applyOpen(
+    event: Extract<
+      ThreadEvent,
+      {
+        type: "item/started" | "item/completed" | "item/updated";
+      }
+    >,
+  ): void {
+    const { turnId } = event;
+    const { id } = event.item;
+    const open = this.#open.get(turnId) ?? new Map<string, Item>();
+    const before = [...open];
+    if (event.type === "item/started")
+      open.set(id, structuredClone(event.item));
+    else if (!open.delete(id)) return;
+    this.#keepOpen(turnId, open);
+    this.#undo.push(() => {
+      open.clear();
+      for (const [key, item] of before) open.set(key, item);
+      this.#keepOpen(turnId, open);
+    });
+  }
+
+  /** Keeps the turn's open items, or forgets the turn once it has none. */
+  #keepOpen(turnId: string, open: Map<string, Item>): void {
+    if (open.size === 0) this.#open.delete(turnId);
+    else this.#open.set(turnId, open);
+  }
+
+  /** A copy of the item while it is open in this process. */
+  #openItem(turnId: string, itemId: string): Item | undefined {
+    const live = this.#open.get(turnId)?.get(itemId);
+    return live === undefined ? undefined : structuredClone(live);
+  }
+
+  /** Indexes an item that starts at the event `seq`, its first and current form. */
+  #insertItem(threadId: string, turnId: string, item: Item, seq: number): void {
+    this.#db
+      .prepare(
+        "INSERT INTO items (id, thread_id, turn_id, type, start_seq, seq, live, at, link) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        item.id,
+        threadId,
+        turnId,
+        item.type,
+        seq,
+        seq,
+        isLive(item),
+        item.at ?? this.#now(),
+        linkOf(item),
+      );
+    this.#refer(item);
+  }
+
+  /** Records the files a member's message or follow-up references, which its deletion goes by. */
+  #refer(item: Item): void {
+    if (item.type !== "userMessage" && item.type !== "followUp") return;
+    for (const file of [
+      ...(item.attachments ?? []),
+      ...(item.file ? [item.file] : []),
+    ])
+      this.#db
+        .prepare(
+          "INSERT OR IGNORE INTO attachments (file_id, item_id) VALUES (?, ?)",
+        )
+        .run(file.id, item.id);
+  }
+
+  /**
+   * Points the item's index row at the event `seq`, its current form, and says whether that form
+   * is live. An item that event starts gets its row there.
+   */
+  #saveItem(threadId: string, turnId: string, item: Item, seq: number): void {
+    this.#db
+      .prepare(
+        `INSERT INTO items (id, thread_id, turn_id, type, start_seq, seq, live, at, link) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET seq = excluded.seq, live = excluded.live, link = excluded.link`,
+      )
+      .run(
+        item.id,
+        threadId,
+        turnId,
+        item.type,
+        seq,
+        seq,
+        isLive(item),
+        item.at ?? this.#now(),
+        linkOf(item),
+      );
+    this.#refer(item);
+  }
+
+  /**
+   * Adds a message's text, or a tool call's output, to the search index under the thread's agent.
+   * A body saved as a file is indexed whole where it is saved (`indexText`), not as its preview.
+   * The search tools' own outputs only repeat what is indexed already, so they are left out.
+   */
+  #index(threadId: string, item: Item): void {
+    if (item.type === "userMessage" && item.file === undefined)
+      this.indexText(threadId, item.id, item.text);
+    else if (item.type === "agentMessage")
+      this.indexText(threadId, item.id, item.text);
+    else if (
+      item.type === "toolCall" &&
+      item.outputFile === undefined &&
+      !UNINDEXED_TOOLS.has(item.tool)
+    )
+      this.indexText(threadId, item.id, item.output);
+  }
+
+  /**
+   * Indexes `text` as the item's, for `search_chats`: a tool call's or a background task's as
+   * output, a message's as message, which `message/search` finds too. Call inside a transaction.
+   */
+  indexText(threadId: string, itemId: string, text: string): void {
+    if (text === "") return;
+    this.#db
+      .prepare(
+        `INSERT INTO messages (rowid, agent, text)
+         SELECT items.n, replace(coalesce(threads.thread ->> '$.agentId', ''), '-', ''), ?1
+         FROM items JOIN threads ON threads.id = items.thread_id
+         WHERE items.id = ?2 AND threads.id = ?3 AND items.type NOT IN ('toolCall', 'task')`,
+      )
+      .run(text, itemId, threadId);
+    this.#db
+      .prepare(
+        `INSERT INTO search (rowid, agent, message, output)
+         SELECT items.n, coalesce(threads.thread ->> '$.agentId', ''),
+           iif(items.type IN ('toolCall', 'task'), NULL, ?1),
+           iif(items.type IN ('toolCall', 'task'), ?1, NULL)
+         FROM items JOIN threads ON threads.id = items.thread_id
+         WHERE items.id = ?2 AND threads.id = ?3`,
+      )
+      .run(text, itemId, threadId);
+  }
+
+  #deleteTitle(threadId: string): void {
+    for (const index of ["titles", "thread_titles"])
+      this.#db
+        .prepare(
+          `DELETE FROM ${index} WHERE rowid = (SELECT rowid FROM threads WHERE id = ?)`,
+        )
+        .run(threadId);
+  }
+
+  /** The turn's items in the order they started, open ones with their text so far. */
+  #items(turnId: string): Item[] {
+    return this.#read("items.turn_id = ? ORDER BY items.n", turnId).map(
+      ({ item }) => item,
+    );
+  }
+
+  /**
+   * The items the SQL `where` (with its `params`) selects of `items` joined to their current
+   * events, as clients see them: open ones with their text so far.
+   */
+  #read(
+    where: string,
+    ...params: SQLInputValue[]
+  ): { threadId: string; turnId: string; n: number; item: Item }[] {
+    return this.#readFrom("items", where, ...params);
+  }
+
+  /**
+   * The changes a background review made to the turn's memory or skills, in their order: the first is
+   * the anchor of the review's line (`isThreadParent`). Reads those items alone, not the turn's.
+   */
+  reviewChanges(turnId: string): Item[] {
+    return this.#read(
+      `items.turn_id = ? AND items.type IN (${CHANGE_TYPES}) ORDER BY items.n`,
+      turnId,
+    )
+      .map(({ item }) => item)
+      .filter((item) => isChange(item) && item.review !== undefined);
+  }
+
+  /** `#read` from `items` as `from` names it, such as with the index a query must seek in. */
+  #readFrom(
+    from: string,
+    where: string,
+    ...params: SQLInputValue[]
+  ): { threadId: string; turnId: string; n: number; item: Item }[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT items.id, items.thread_id, items.turn_id, items.n, events.type, events.event
+         FROM ${from} JOIN events ON events.thread_id = items.thread_id AND events.seq = items.seq
+         WHERE ${where}`,
+      )
+      .all(...params) as (Carrier & {
+      id: string;
+      thread_id: string;
+      turn_id: string;
+      n: number;
+    })[];
+    return rows.map((row) => ({
+      threadId: row.thread_id,
+      turnId: row.turn_id,
+      n: row.n,
+      item: this.#openItem(row.turn_id, row.id) ?? carried(row),
+    }));
+  }
+
+  /**
+   * The turn's items a request to the model is built from, in the order they started, open ones
+   * with their text so far: only the kinds a request is built from (prompt.ts, a wake's item for
+   * what the wake claimed after it), a tool call in its
+   * first form, which holds all the model sent, and the reasoning that has continuation rows of
+   * `model`, whose text goes back with them; none without a model.
+   */
+  #modelItems(
+    turnId: string,
+    model: string | null,
+    cut: number | null,
+  ): Item[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT items.id, events.type, events.event FROM items
+         JOIN events ON events.thread_id = items.thread_id
+           AND events.seq = iif(items.type = 'toolCall', items.start_seq, items.seq)
+         WHERE items.turn_id = $turn AND ($cut IS NULL OR items.n <= $cut)
+           AND (items.type IN ('userMessage', 'agentMessage', 'toolCall', 'request', 'wake')
+             OR items.type = 'reasoning' AND EXISTS (SELECT 1 FROM continuations
+               WHERE continuations.turn_id = items.turn_id
+                 AND continuations.item_id = items.id AND continuations.model = $model))
+         ORDER BY items.n`,
+      )
+      .all({ turn: turnId, model, cut }) as (Carrier & { id: string })[];
+    return rows.map((row) => this.#openItem(turnId, row.id) ?? carried(row));
+  }
+
+  /** A turn's row with its items. */
+  #turnOf(row: string, turnId: string): Turn {
+    const reactions = this.#db
+      .prepare(
+        "SELECT item_id, emoji, agent_id, at FROM reactions WHERE turn_id = ? ORDER BY n",
+      )
+      .all(turnId) as {
+      item_id: string;
+      emoji: string;
+      agent_id: string;
+      at: number;
+    }[];
+    return {
+      ...turnOf(row),
+      items: this.#items(turnId),
+      ...(reactions.length > 0 && {
+        reactions: reactions.map((row) => ({
+          itemId: row.item_id,
+          emoji: row.emoji,
+          agentId: row.agent_id,
+          at: row.at,
+        })),
+      }),
+    };
+  }
+
+  /**
+   * Adds the reaction to a message of the turn `turnId` with its `reaction/added`, or nothing when
+   * its author already reacted to the message with that emoji. Call inside `transaction`.
+   */
+  react(threadId: string, turnId: string, reaction: Reaction): boolean {
+    const known = this.#db
+      .prepare(
+        "SELECT 1 FROM reactions WHERE item_id = ? AND emoji = ? AND agent_id = ?",
+      )
+      .get(reaction.itemId, reaction.emoji, reaction.agentId);
+    if (known !== undefined) return false;
+    this.append(threadId, { type: "reaction/added", turnId, reaction });
+    return true;
+  }
+
+  // ---- Reading ----
+
+  runnerId(): string {
+    const row = this.#db
+      .prepare("SELECT value FROM meta WHERE key = 'runner_id'")
+      .get();
+    return (row as { value: string }).value;
+  }
+
+  /** The `seq` of the thread's last event, or 0 for a thread that does not exist. */
+  lastSeq(threadId: string): number {
+    const row = this.#db
+      .prepare("SELECT last_seq FROM threads WHERE id = ?")
+      .get(threadId);
+    return row === undefined ? 0 : (row as { last_seq: number }).last_seq;
+  }
+
+  thread(id: string): Thread | undefined {
+    const row = this.#db
+      .prepare("SELECT thread FROM threads WHERE id = ?")
+      .get(id);
+    return row === undefined
+      ? undefined
+      : JSON.parse((row as { thread: string }).thread);
+  }
+
+  /**
+   * Archived or not-archived threads, most recent activity first, ties by ID: the chats and other
+   * threads not on a message, and of the threads on messages those working, with an open card or
+   * running background work, whose statuses are their agents'; a thread that is only failed is
+   * left out, as its chat's `failedThreads` counts it. Each part is one index's range, so the idle
+   * threads on messages are never read.
+   */
+  threads(archived: boolean): Thread[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT thread, lastActivityAt, id FROM (
+           SELECT thread, thread ->> '$.lastActivityAt' AS lastActivityAt, id
+           FROM threads INDEXED BY threads_not_on_messages
+           WHERE thread ->> '$.archived' = ?1 AND thread ->> '$.parent' IS NULL
+             AND thread ->> '$.quiet' IS NULL
+           UNION ALL
+           SELECT thread, thread ->> '$.lastActivityAt', id FROM threads INDEXED BY threads_busy
+           WHERE thread ->> '$.archived' = ?1
+             AND (thread ->> '$.parent' IS NOT NULL OR thread ->> '$.quiet' IS NOT NULL)
+             AND (thread ->> '$.activeTurnId' IS NOT NULL OR thread ->> '$.openCards' > 0
+               OR thread ->> '$.runningTasks' > 0))
+         ORDER BY lastActivityAt DESC, id`,
+      )
+      .all(archived ? 1 : 0) as { thread: string }[];
+    return rows.map((row) => JSON.parse(row.thread));
+  }
+
+  /** A turn without its items, which reads none of them. */
+  turnHeader(
+    id: string,
+  ): { threadId: string; turn: Omit<Turn, "items"> } | undefined {
+    const row = this.#db
+      .prepare("SELECT thread_id, turn FROM turns WHERE id = ?")
+      .get(id) as { thread_id: string; turn: string } | undefined;
+    return row === undefined
+      ? undefined
+      : { threadId: row.thread_id, turn: turnOf(row.turn) };
+  }
+
+  turn(id: string): { threadId: string; turn: Turn } | undefined {
+    const row = this.#db
+      .prepare("SELECT thread_id, turn FROM turns WHERE id = ?")
+      .get(id) as { thread_id: string; turn: string } | undefined;
+    return row === undefined
+      ? undefined
+      : { threadId: row.thread_id, turn: this.#turnOf(row.turn, id) };
+  }
+
+  /** One item of the thread, as clients see it, and its turn. */
+  item(
+    threadId: string,
+    itemId: string,
+  ): { turnId: string; item: Item } | undefined {
+    const [found] = this.#read(
+      "items.id = ? AND items.thread_id = ?",
+      itemId,
+      threadId,
+    );
+    return found && { turnId: found.turnId, item: found.item };
+  }
+
+  /** The thread's latest page of turns. */
+  latestTurns(threadId: string): TurnPage {
+    return this.#page(threadId, Number.MAX_SAFE_INTEGER);
+  }
+
+  /** The page before the cursor `before`, or undefined when it is not one of the thread's. */
+  turnsBefore(threadId: string, before: string): TurnPage | undefined {
+    const row = this.#db
+      .prepare("SELECT rowid FROM turns WHERE id = ? AND thread_id = ?")
+      .get(before, threadId) as { rowid: number } | undefined;
+    return row === undefined ? undefined : this.#page(threadId, row.rowid);
+  }
+
+  /**
+   * The page that ends with the turn `through`, for opening a search match far back, or undefined
+   * when that turn is not one of the thread's.
+   */
+  turnsThrough(threadId: string, through: string): TurnPage | undefined {
+    const row = this.#db
+      .prepare("SELECT rowid FROM turns WHERE id = ? AND thread_id = ?")
+      .get(through, threadId) as { rowid: number } | undefined;
+    return row === undefined ? undefined : this.#page(threadId, row.rowid + 1);
+  }
+
+  /**
+   * The page that ends with the turn that holds the item `itemId`, for Show in chat, or undefined
+   * when the thread holds no such item.
+   */
+  turnsHolding(threadId: string, itemId: string): TurnPage | undefined {
+    const row = this.#db
+      .prepare("SELECT turn_id FROM items WHERE id = ? AND thread_id = ?")
+      .get(itemId, threadId) as { turn_id: string } | undefined;
+    return row === undefined
+      ? undefined
+      : this.turnsThrough(threadId, row.turn_id);
+  }
+
+  /** Turns started before the one at `belowRowid`, newest first until the page is full. */
+  #page(threadId: string, belowRowid: number): TurnPage {
+    const rows = this.#db
+      .prepare(
+        "SELECT id, turn FROM turns WHERE thread_id = ? AND rowid < ? ORDER BY rowid DESC",
+      )
+      .iterate(threadId, belowRowid) as Iterable<{ id: string; turn: string }>;
+    const newestFirst: Turn[] = [];
+    let bytes = 0;
+    for (const row of rows) {
+      const turn = this.#turnOf(row.turn, row.id);
+      bytes += Buffer.byteLength(JSON.stringify(turn));
+      const oldest = newestFirst.at(-1);
+      // The cursor is the oldest turn on the page: the next page ends just before it.
+      if (oldest !== undefined && bytes > PAGE_BYTES)
+        return { turns: newestFirst.reverse(), earlier: oldest.id };
+      newestFirst.push(turn);
+    }
+    return { turns: newestFirst.reverse(), earlier: null };
+  }
+
+  /**
+   * The thread's turns in the order they started, as its requests to the model see them: from the
+   * turn `from` on, or every turn, up to the turn `through`, or the newest, each with the items a
+   * request to `model` (or to none) is built from (`#modelItems`).
+   */
+  turnsInContext(
+    threadId: string,
+    from?: string,
+    model?: string,
+    through?: string,
+  ): TurnInContext[] {
+    const fork = this.fork(threadId);
+    return this.turnHeadersInContext(threadId, from, through).map(
+      (context) => ({
+        ...context,
+        turn: {
+          ...context.turn,
+          // The turn a fork cuts at its message ends there: how it went on is not the thread's.
+          ...(context.inherited &&
+            context.turn.id === fork?.turnId && {
+              silent: undefined,
+              reacted: undefined,
+            }),
+          items: this.#modelItems(
+            context.turn.id,
+            model ?? null,
+            context.inherited ? (fork?.n ?? null) : null,
+          ),
+        } as Turn,
+      }),
+    );
+  }
+
+  /** `turnsInContext` without the turns' items, which reads none of them. */
+  turnHeadersInContext(
+    threadId: string,
+    from?: string,
+    through?: string,
+  ): TurnInContext<Omit<Turn, "items">>[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT turns.thread_id, turns.turn, turn_contexts.project_instructions, turn_contexts.notices,
+           turn_connectors.notice AS connectors
+         FROM turns JOIN turn_contexts ON turn_contexts.turn_id = turns.id
+           LEFT JOIN turn_connectors ON turn_connectors.turn_id = turns.id
+         WHERE turns.id IN (${TURNS_FROM})
+         ORDER BY turns.rowid`,
+      )
+      .all({
+        thread: threadId,
+        from: from ?? null,
+        through: through ?? null,
+      }) as {
+      thread_id: string;
+      turn: string;
+      project_instructions: string;
+      notices: string | null;
+      connectors: string | null;
+    }[];
+    return rows.map((row) => ({
+      turn: turnOf(row.turn),
+      projectInstructions: row.project_instructions,
+      notices: row.notices === null ? null : JSON.parse(row.notices),
+      connectors: row.connectors,
+      inherited: row.thread_id !== threadId,
+    }));
+  }
+
+  /** The ID of the thread's latest turn: one indexed read. */
+  latestTurnId(threadId: string): string | undefined {
+    const row = this.#db
+      .prepare(
+        "SELECT id FROM turns WHERE thread_id = ? ORDER BY rowid DESC LIMIT 1",
+      )
+      .get(threadId) as { id: string } | undefined;
+    return row?.id;
+  }
+
+  /** The thread's first turn: its ID, when it started and the project instructions it was accepted under. */
+  firstTurn(
+    threadId: string,
+  ):
+    | { id: string; startedAt: number; projectInstructions: string }
+    | undefined {
+    const row = this.#db
+      .prepare(
+        `SELECT turns.id, turns.turn ->> '$.startedAt' AS started_at, turn_contexts.project_instructions
+         FROM turns JOIN turn_contexts ON turn_contexts.turn_id = turns.id
+         WHERE turns.thread_id = ? ORDER BY turns.rowid LIMIT 1`,
+      )
+      .get(threadId) as
+      | { id: string; started_at: number; project_instructions: string }
+      | undefined;
+    return row === undefined
+      ? undefined
+      : {
+          id: row.id,
+          startedAt: row.started_at,
+          projectInstructions: row.project_instructions,
+        };
+  }
+
+  /** The project instructions a turn was accepted under. */
+  projectInstructionsOf(turnId: string): string {
+    const row = this.#db
+      .prepare(
+        "SELECT project_instructions FROM turn_contexts WHERE turn_id = ?",
+      )
+      .get(turnId) as { project_instructions: string } | undefined;
+    if (row === undefined) throw new Error(`no turn ${turnId}`);
+    return row.project_instructions;
+  }
+
+  /**
+   * Turns still in progress, which after a restart are turns a lost process left behind: each is
+   * its thread's active turn.
+   */
+  turnsInProgress(): { threadId: string; turnId: string }[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT id, thread ->> '$.activeTurnId' AS turn_id FROM threads
+         WHERE thread ->> '$.activeTurnId' IS NOT NULL`,
+      )
+      .all() as { id: string; turn_id: string }[];
+    return rows.map((row) => ({ threadId: row.id, turnId: row.turn_id }));
+  }
+
+  /**
+   * The turn's items that this process started and has not completed, with the text they have so
+   * far, from the open items alone: for the text a reconnecting client is sent again.
+   */
+  openInProcess(turnId: string): Item[] {
+    return [...(this.#open.get(turnId)?.values() ?? [])].map((item) =>
+      structuredClone(item),
+    );
+  }
+
+  /**
+   * The turn's items that were started and not completed, in the order they started: those whose
+   * current form is their `item/started`. One this process holds open has the text streamed into
+   * it so far; one a lost process left has its first form, without that text. Found by the
+   * turn alone, which a turn ID names in every chat, so the read stays within the turn.
+   */
+  openItems(turnId: string): Item[] {
+    return this.#read(
+      "items.turn_id = ? AND events.type = 'item/started' ORDER BY items.n",
+      turnId,
+    ).map(({ item }) => item);
+  }
+
+  /**
+   * The open cards of the threads `threadIds` not archived, in the order asked, `limit` of them
+   * after the cursor `after`, with each thread's title for a thread on a message (null for a chat):
+   * `request/list`. It reads those threads' live items (`items_live`), never a thread's history,
+   * and `next` is the cursor of the page after, null on the last.
+   */
+  openRequestsIn(
+    threadIds: string[],
+    after: number,
+    limit: number,
+  ): {
+    requests: {
+      threadId: string;
+      thread: string | null;
+      turnId: string;
+      item: RequestItem;
+    }[];
+    next: number | null;
+  } {
+    const found = this.#readFrom(
+      "items INDEXED BY items_live JOIN threads ON threads.id = items.thread_id",
+      `items.thread_id IN (SELECT value FROM json_each(?)) AND items.live = 1
+       AND items.type = 'request' AND items.n > ? AND NOT (threads.thread ->> '$.archived')
+       ORDER BY items.n LIMIT ?`,
+      JSON.stringify(threadIds),
+      after,
+      limit + 1,
+    );
+    const page = found.slice(0, limit);
+    const titles = new Map<string, string | null>();
+    const requests = page.flatMap(({ threadId, turnId, item }) => {
+      if (item.type !== "request") return [];
+      if (!titles.has(threadId)) {
+        const thread = this.thread(threadId);
+        titles.set(threadId, thread?.parent ? thread.title : null);
+      }
+      return [{ threadId, thread: titles.get(threadId) ?? null, turnId, item }];
+    });
+    return {
+      requests,
+      next: found.length > limit ? (page.at(-1)?.n ?? null) : null,
+    };
+  }
+
+  /** The thread's `request` item with that ID, and the turn that asked it. */
+  requestItem(
+    threadId: string,
+    itemId: string,
+  ): { turnId: string; item: RequestItem } | undefined {
+    const found = this.item(threadId, itemId);
+    return found?.item.type === "request"
+      ? { turnId: found.turnId, item: found.item }
+      : undefined;
+  }
+
+  /**
+   * The running background tasks of every thread, with their threads and turns, from the same
+   * index: what a runner before this one left running.
+   */
+  runningTaskItems(): { threadId: string; turnId: string; item: TaskItem }[] {
+    return this.#read(
+      "items.live = 1 AND items.type = 'task' ORDER BY items.thread_id, items.n",
+    ).flatMap(({ threadId, turnId, item }) =>
+      item.type === "task" ? [{ threadId, turnId, item }] : [],
+    );
+  }
+
+  /** The text of the turn's last reply that has any, for its thread's `lastMessage`. */
+  lastReply(turnId: string): string | undefined {
+    return this.#lastReplyItem(turnId)?.text;
+  }
+
+  /**
+   * The turn's last reply that has any text. A transaction keeps what it found, so its turn's end
+   * reads it once for the thread's `lastMessage` and its Activity row.
+   */
+  #lastReplyItem(turnId: string): { id: string; text: string } | undefined {
+    if (this.#replies.has(turnId)) return this.#replies.get(turnId);
+    const found = this.#findLastReply(turnId);
+    if (this.#db.isTransaction) this.#replies.set(turnId, found);
+    return found;
+  }
+
+  #findLastReply(turnId: string): { id: string; text: string } | undefined {
+    const rows = this.#read(
+      "items.turn_id = ? AND items.type = 'agentMessage' ORDER BY items.n DESC",
+      turnId,
+    );
+    for (const { item } of rows) {
+      if (item.type === "agentMessage" && item.text.trim() !== "")
+        return { id: item.id, text: item.text };
+    }
+    return undefined;
+  }
+
+  /**
+   * A page of the thread's background tasks with their turns, newest first, from the partial index
+   * `items_tasks` (the Background work tab): the first (`after` null) every running one and
+   * the newest `ended` that ended, each later one the next `ended` that ended before the task
+   * `after`; `next` is the cursor for the page after, null after the last.
+   */
+  tasksInChat(
+    threadId: string,
+    ended: number,
+    after: string | null,
+  ): { tasks: { turnId: string; item: TaskItem }[]; next: string | null } {
+    const tasks =
+      "items.thread_id = ? AND items.type = 'task' AND items.live = ?";
+    const newest = "ORDER BY items.n DESC LIMIT ?";
+    // A later page seeks to the cursor's place among the thread's tasks, rather than reading past
+    // the newer ones or the thread's other items (SQLite would take `n` as the rowid of any item).
+    const finished =
+      after === null
+        ? this.#read(`${tasks} ${newest}`, threadId, 0, ended + 1)
+        : this.#readFrom(
+            "items INDEXED BY items_tasks",
+            `${tasks} AND items.n < (SELECT n FROM items WHERE id = ?) ${newest}`,
+            threadId,
+            0,
+            after,
+            ended + 1,
+          );
+    // A thread runs at most 20 tasks at once (MAX_RUNNING_TASKS), so -1, no limit, reads few.
+    const running =
+      after === null ? this.#read(`${tasks} ${newest}`, threadId, 1, -1) : [];
+    const page = finished.slice(0, ended);
+    const rows = [...running, ...page].sort((a, b) => b.n - a.n);
+    return {
+      tasks: rows.flatMap(({ turnId, item }) =>
+        item.type === "task" ? [{ turnId, item }] : [],
+      ),
+      next: finished.length > ended ? (page.at(-1)?.item.id ?? null) : null,
+    };
+  }
+
+  /**
+   * The thread's live items with their turns, in the order they started, wherever their turn lies:
+   * one read of the partial index `items_live`.
+   */
+  liveInChat(threadId: string): { turnId: string; item: LiveItem }[] {
+    return this.#read(
+      "items.thread_id = ? AND items.live = 1 ORDER BY items.n",
+      threadId,
+    ).flatMap(({ turnId, item }) => {
+      const live = whenLive(item);
+      return live === null ? [] : [{ turnId, item: live }];
+    });
+  }
+
+  /**
+   * The threads with a follow-up live, waiting or returned, from the same index: a restarted runner
+   * starts the next turn of each that has one waiting.
+   */
+  threadsWithFollowUps(): string[] {
+    const rows = this.#db
+      .prepare(
+        "SELECT DISTINCT thread_id FROM items WHERE live = 1 AND type = 'followUp'",
+      )
+      .all() as { thread_id: string }[];
+    return rows.map((row) => row.thread_id);
+  }
+
+  /**
+   * The follow-ups the turn holds, whatever their status, each in its first form, as it was sent;
+   * found by the turn's ID.
+   */
+  followUpsIn(turnId: string): FollowUpItem[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT events.type, events.event FROM items
+         JOIN events ON events.thread_id = items.thread_id AND events.seq = items.start_seq
+         WHERE items.turn_id = ? AND items.type = 'followUp' ORDER BY items.n`,
+      )
+      .all(turnId) as Carrier[];
+    return rows.flatMap((row) => {
+      const item = carried(row);
+      return item.type === "followUp" ? [item] : [];
+    });
+  }
+
+  /** How many of the thread's cards are open, from the same index. */
+  openCards(threadId: string): number {
+    return this.#liveCount(threadId, "request");
+  }
+
+  /**
+   * How many of the thread's open cards are questions, one or several on a card, from the same
+   * index and their events.
+   */
+  openQuestions(threadId: string): number {
+    const { count } = this.#db
+      .prepare(
+        `SELECT count(*) AS count FROM items
+         JOIN events ON events.thread_id = items.thread_id AND events.seq = items.seq
+         WHERE items.thread_id = ? AND items.live = 1 AND items.type = 'request'
+           AND events.event ->> '$.item.request.kind' IN ('question', 'questions')`,
+      )
+      .get(threadId) as { count: number };
+    return count;
+  }
+
+  /** How many of the thread's background tasks run, from the same index. */
+  runningTasks(threadId: string): number {
+    return this.#liveCount(threadId, "task");
+  }
+
+  #liveCount(threadId: string, type: LiveItem["type"]): number {
+    const { count } = this.#db
+      .prepare(
+        "SELECT count(*) AS count FROM items WHERE thread_id = ? AND live = 1 AND type = ?",
+      )
+      .get(threadId, type) as { count: number };
+    return count;
+  }
+
+  /**
+   * What of the agent's chats matches any of `terms`, ignoring case and accents, at most `limit` of
+   * each kind (`search_chats`): first the chats whose title matches, best first, each as its first
+   * message, the current chat left out; then messages and tool outputs, best first, a message ranked
+   * as if it matched four times as well as a tool output, without what the current request shows
+   * whole (`shown`).
+   */
+  searchChats(
+    agentId: string,
+    terms: SearchTerm[],
+    limit: number,
+    shown: Shown,
+  ): ChatItem[] {
+    if (terms.length === 0) return [];
+    const any = terms
+      .map(
+        ({ words, prefix }) =>
+          `${quoted(words.join(" "))}${prefix ? " *" : ""}`,
+      )
+      .join(" OR ");
+    const agent = `agent : ${quoted(agentId)}`;
+    // A fork's request holds its chat's items up to its message too.
+    const fork = this.fork(shown.threadId);
+    // Ranked and limited first; only the items kept are read (`#chatItem`). A thread started with
+    // its own message is that message, which gave the title, also before a reply, unless it
+    // was deleted; then, as any thread, its first message that stays.
+    const titles = this.#db
+      .prepare(
+        `SELECT items.id, items.thread_id, items.turn_id, items.seq,
+           threads.thread ->> '$.title' AS title,
+           threads.thread ->> '$.parent' IS NOT NULL AS on_message, turns.turn ->> '$.startedAt' AS started_at
+         FROM titles JOIN threads ON threads.rowid = titles.rowid
+           JOIN items ON items.n = coalesce(
+             (SELECT items.n FROM forks JOIN items ON items.id = forks.item_id
+              WHERE forks.thread_id = threads.id AND items.type = 'userMessage'
+                AND items.deleted = 0
+                AND EXISTS (SELECT 1 FROM events WHERE events.thread_id = items.thread_id
+                  AND events.seq = items.start_seq
+                  AND events.event ->> '$.turn.items[0].startedThread' = threads.id)),
+             (SELECT n FROM items WHERE thread_id = threads.id AND deleted = 0
+               AND type IN ('userMessage', 'agentMessage') ORDER BY n LIMIT 1))
+           JOIN turns ON turns.id = items.turn_id
+         WHERE titles MATCH ? AND threads.id != ? ORDER BY titles.rank LIMIT ?`,
+      )
+      .all(
+        `${agent} AND title : (${any})`,
+        shown.threadId,
+        limit,
+      ) as ChatItemRow[];
+    // The `ifnull` keeps an item when the request holds no item from the store, so a missing bound
+    // leaves nothing out.
+    const items = this.#db
+      .prepare(
+        `SELECT items.id, items.thread_id, items.turn_id, items.seq,
+           threads.thread ->> '$.title' AS title,
+           threads.thread ->> '$.parent' IS NOT NULL AS on_message, turns.turn ->> '$.startedAt' AS started_at
+         FROM search JOIN items ON items.n = search.rowid
+           JOIN threads ON threads.id = items.thread_id JOIN turns ON turns.id = items.turn_id
+           LEFT JOIN tool_results ON tool_results.item_id = items.id
+         WHERE search MATCH ?1 AND NOT ifnull(
+           (items.thread_id = ?2
+             OR items.thread_id = ?6 AND items.n <= ?7 AND items.turn_id IS NOT ?8) AND (
+             (items.n >= (SELECT n FROM items WHERE id = ?3)
+               AND (items.type NOT IN ('toolCall', 'task') OR tool_results.form IS 'whole'
+                 AND NOT EXISTS (SELECT 1 FROM fork_pointers
+                   WHERE fork_pointers.thread_id = ?2 AND fork_pointers.item_id = items.id)))
+             OR items.id IS ?4),
+           0)
+         ORDER BY bm25(search, 0, 4, 1) LIMIT ?5`,
+      )
+      .all(
+        `${agent} AND {message output} : (${any})`,
+        shown.threadId,
+        shown.from ?? null,
+        shown.latest ?? null,
+        limit,
+        fork?.chatId ?? null,
+        fork?.n ?? null,
+        fork?.unfinished ?? null,
+      ) as ChatItemRow[];
+    return [
+      ...titles.map((row) => ({
+        ...this.#chatItem(row, true),
+        titleMatch: true as const,
+      })),
+      ...items.map((row) => this.#chatItem(row, true)),
+    ];
+  }
+
+  /**
+   * The messages that hold every one of `words` as a word or the start of one, ignoring case and
+   * accents (`message/search`): of the agent `agentId`, its chat and its other threads, or of every
+   * thread for null. Newest first, at most `limit` of them before the row number `before`, each
+   * with its row number (the cursor for the ones after it) and when it started; and with `most`,
+   * how many match in all, counted up to `most`, so counting stops there however many match.
+   */
+  searchMessages(
+    words: string[],
+    agentId: string | null,
+    before: number | null,
+    limit: number,
+    most: number | null,
+  ): {
+    found: (ChatItem & {
+      n: number;
+      turnId: string;
+      agentId: string | null;
+      at: number;
+    })[];
+    total: number | null;
+  } {
+    const query = everyWordStart("text", words, agentId);
+    const counted =
+      most === null
+        ? null
+        : (
+            this.#db
+              .prepare(
+                "SELECT count(*) AS total FROM (SELECT 1 FROM messages WHERE messages MATCH ? LIMIT ?)",
+              )
+              .get(query, most) as { total: number }
+          ).total;
+    const rows = this.#db
+      .prepare(
+        `SELECT items.n, items.id, items.thread_id, items.turn_id, items.seq, items.at,
+           threads.thread ->> '$.title' AS title, threads.thread ->> '$.agentId' AS agent_id,
+           threads.thread ->> '$.parent' IS NOT NULL AS on_message,
+           turns.turn ->> '$.startedAt' AS started_at
+         FROM messages JOIN items ON items.n = messages.rowid
+           JOIN threads ON threads.id = items.thread_id JOIN turns ON turns.id = items.turn_id
+         WHERE messages MATCH ? AND messages.rowid < ? ORDER BY messages.rowid DESC LIMIT ?`,
+      )
+      .all(query, before ?? Number.MAX_SAFE_INTEGER, limit) as (ChatItemRow & {
+      n: number;
+      at: number;
+      agent_id: string | null;
+    })[];
+    return {
+      found: rows.map((row) => ({
+        ...this.#chatItem(row),
+        n: row.n,
+        turnId: row.turn_id,
+        agentId: row.agent_id,
+        at: row.at,
+      })),
+      total: counted,
+    };
+  }
+
+  /**
+   * The threads on a message whose title holds every one of `words` as a word or the start of one,
+   * ignoring case and accents (`thread/search`): of the agent `agentId`, or of every agent for
+   * null. Newest thread first, by the row number of `thread_titles` (the thread's), which is also
+   * the cursor: `limit` of those before the row `before`, or the newest. That index holds the
+   * threads on a message alone, with prefix indexes and each agent as one token, and is walked in
+   * that order down from the cursor and stops at the limit, so a page reads `limit` headers however
+   * many titles match, in one agent or across them, and however deep its cursor.
+   */
+  searchTitles(
+    words: string[],
+    agentId: string | null,
+    before: number | null,
+    limit: number,
+  ): { thread: Thread; n: number }[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT threads.thread, thread_titles.rowid AS n FROM thread_titles
+           JOIN threads ON threads.rowid = thread_titles.rowid
+         WHERE thread_titles MATCH ? AND thread_titles.rowid < ?
+         ORDER BY thread_titles.rowid DESC LIMIT ?`,
+      )
+      .all(
+        everyWordStart("title", words, agentId),
+        before ?? Number.MAX_SAFE_INTEGER,
+        limit,
+      ) as { thread: string; n: number }[];
+    return rows.map((row) => ({ thread: JSON.parse(row.thread), n: row.n }));
+  }
+
+  /** An item of the agent's chats by its ID, or undefined when it is none of theirs. */
+  chatItem(agentId: string, itemId: string): ChatItem | undefined {
+    const row = this.#db
+      .prepare(
+        `SELECT items.id, items.thread_id, items.turn_id, items.seq,
+           threads.thread ->> '$.title' AS title,
+           threads.thread ->> '$.parent' IS NOT NULL AS on_message, turns.turn ->> '$.startedAt' AS started_at
+         FROM items JOIN threads ON threads.id = items.thread_id JOIN turns ON turns.id = items.turn_id
+         WHERE items.id = ? AND threads.thread ->> '$.agentId' = ?`,
+      )
+      .get(itemId, agentId) as ChatItemRow | undefined;
+    return row === undefined ? undefined : this.#chatItem(row, true);
+  }
+
+  /**
+   * Up to `count` messages and tool calls of the item's chat on each side of it, in order, as
+   * stored (an open one without the text it has so far). A message without text, such as a reply
+   * a lost process left empty, is passed over and does not count. The partial index `items_said`
+   * holds just these kinds, so the walk reads no other item.
+   */
+  neighbours(
+    threadId: string,
+    itemId: string,
+    count: number,
+  ): { before: Item[]; after: Item[] } {
+    const side = (comparison: "<" | ">", order: "DESC" | "ASC") => {
+      const rows = this.#db
+        .prepare(
+          `SELECT events.type, events.event FROM items INDEXED BY items_shown
+             JOIN events ON events.thread_id = items.thread_id AND events.seq = items.seq
+           WHERE items.thread_id = ?
+             AND items.type IN ('userMessage', 'agentMessage', 'toolCall') AND items.deleted = 0
+             AND items.n ${comparison} (SELECT n FROM items WHERE id = ?)
+           ORDER BY items.n ${order}`,
+        )
+        .iterate(threadId, itemId) as Iterable<Carrier>;
+      const found: Item[] = [];
+      for (const row of rows) {
+        if (found.length === count) break;
+        const item = carried(row);
+        if (item.type !== "toolCall" && "text" in item && item.text === "")
+          continue;
+        found.push(item);
+      }
+      return found;
+    };
+    return { before: side("<", "DESC").reverse(), after: side(">", "ASC") };
+  }
+
+  /**
+   * The item a search ranked, read from its event, open ones with their text so far. For the
+   * agent's tools (`inThread`), a message that started a thread is that thread's first, read
+   * with what follows it there, while the thread exists.
+   */
+  #chatItem(row: ChatItemRow, inThread = false): ChatItem {
+    const stored = () => {
+      const event = this.#db
+        .prepare(
+          "SELECT type, event FROM events WHERE thread_id = ? AND seq = ?",
+        )
+        .get(row.thread_id, row.seq) as Carrier;
+      return carried(event);
+    };
+    const item = this.#openItem(row.turn_id, row.id) ?? stored();
+    const started =
+      inThread &&
+      item.type === "userMessage" &&
+      item.startedThread !== undefined
+        ? this.thread(item.startedThread)
+        : undefined;
+    return {
+      item,
+      threadId: started?.id ?? row.thread_id,
+      title: started?.title ?? row.title,
+      onMessage: started !== undefined || row.on_message === 1,
+      startedAt: row.started_at,
+    };
+  }
+
+  /**
+   * Whether the thread's events after `seq`, as stored and sent, take at most `bytes`: it reads
+   * them in order only until they pass it.
+   */
+  eventsWithin(threadId: string, seq: number, bytes: number): boolean {
+    const rows = this.#db
+      .prepare(
+        "SELECT length(CAST(event AS BLOB)) AS bytes FROM events WHERE thread_id = ? AND seq > ? ORDER BY seq",
+      )
+      .iterate(threadId, seq) as Iterable<{ bytes: number }>;
+    let total = 0;
+    for (const row of rows) {
+      total += row.bytes;
+      if (total > bytes) return false;
+    }
+    return true;
+  }
+
+  /** Every event of the thread after `seq`, in order. */
+  eventsAfter(threadId: string, seq: number): ThreadEventParams[] {
+    const rows = this.#db
+      .prepare(
+        "SELECT seq, event FROM events WHERE thread_id = ? AND seq > ? ORDER BY seq",
+      )
+      .all(threadId, seq) as { seq: number; event: string }[];
+    return rows.map((row) => ({
+      threadId,
+      seq: row.seq,
+      event: eventOf(row.event),
+    }));
+  }
+
+  // ---- Submissions and projects ----
+
+  receipt(submissionId: string): Receipt | undefined {
+    const row = this.#db
+      .prepare(
+        "SELECT digest, thread_id, turn_id FROM submissions WHERE id = ?",
+      )
+      .get(submissionId) as
+      | { digest: string; thread_id: string; turn_id: string }
+      | undefined;
+    return row === undefined
+      ? undefined
+      : { digest: row.digest, threadId: row.thread_id, turnId: row.turn_id };
+  }
+
+  saveReceipt(submissionId: string, receipt: Receipt): void {
+    this.#db
+      .prepare(
+        "INSERT INTO submissions (id, digest, thread_id, turn_id) VALUES (?, ?, ?, ?)",
+      )
+      .run(submissionId, receipt.digest, receipt.threadId, receipt.turnId);
+  }
+
+  /** Whether a Stop withdrew the submission before the runner accepted it. */
+  withdrawn(submissionId: string): boolean {
+    return (
+      this.#db
+        .prepare("SELECT 1 FROM withdrawals WHERE id = ?")
+        .get(submissionId) !== undefined
+    );
+  }
+
+  saveWithdrawal(submissionId: string): void {
+    this.#db
+      .prepare("INSERT OR IGNORE INTO withdrawals (id) VALUES (?)")
+      .run(submissionId);
+  }
+
+  projects(): Project[] {
+    const rows = this.#db
+      .prepare(
+        "SELECT project FROM projects ORDER BY project ->> '$.createdAt', id",
+      )
+      .all() as { project: string }[];
+    return rows.map((row) => JSON.parse(row.project));
+  }
+
+  project(id: string): Project | undefined {
+    const row = this.#db
+      .prepare("SELECT project FROM projects WHERE id = ?")
+      .get(id);
+    return row === undefined
+      ? undefined
+      : JSON.parse((row as { project: string }).project);
+  }
+
+  saveProject(project: Project): void {
+    this.#db
+      .prepare(
+        `INSERT INTO projects (id, project) VALUES (?, ?)
+         ON CONFLICT (id) DO UPDATE SET project = excluded.project`,
+      )
+      .run(project.id, JSON.stringify(project));
+  }
+
+  // ---- Agents and their files ----
+
+  /** Every agent, oldest first. */
+  agents(): Agent[] {
+    const rows = this.#db
+      .prepare("SELECT agent FROM agents ORDER BY agent ->> '$.createdAt', id")
+      .all() as { agent: string }[];
+    return rows.map((row) => JSON.parse(row.agent));
+  }
+
+  agent(id: string): Agent | undefined {
+    const row = this.#db
+      .prepare("SELECT agent FROM agents WHERE id = ?")
+      .get(id) as { agent: string } | undefined;
+    return row === undefined ? undefined : JSON.parse(row.agent);
+  }
+
+  saveAgent(agent: Agent): void {
+    this.#db
+      .prepare(
+        `INSERT INTO agents (id, agent) VALUES (?, ?)
+         ON CONFLICT (id) DO UPDATE SET agent = excluded.agent`,
+      )
+      .run(agent.id, JSON.stringify(agent));
+  }
+
+  /** The IDs of the agent's threads, its chat among them. */
+  agentThreads(agentId: string): string[] {
+    const rows = this.#db
+      .prepare("SELECT id FROM threads WHERE thread ->> '$.agentId' = ?")
+      .all(agentId) as { id: string }[];
+    return rows.map((row) => row.id);
+  }
+
+  /** Deletes the agent with its threads, their events and everything kept for them. */
+  deleteAgent(id: string): void {
+    for (const threadId of this.agentThreads(id)) this.deleteThread(threadId);
+    for (const statement of [
+      "DELETE FROM files WHERE agent_id = ?",
+      "DELETE FROM mcp_servers WHERE agent_id = ?",
+      "DELETE FROM removals WHERE agent_id = ?",
+      "DELETE FROM routine_runs WHERE routine_id IN (SELECT id FROM routines WHERE agent_id = ?)",
+      "DELETE FROM routine_state WHERE routine_id IN (SELECT id FROM routines WHERE agent_id = ?)",
+      "DELETE FROM routines WHERE agent_id = ?",
+      "DELETE FROM agents WHERE id = ?",
+    ])
+      this.#db.prepare(statement).run(id);
+  }
+
+  /**
+   * Deletes the thread with its events, its search entries, its files and everything kept for its
+   * requests. Call inside a transaction.
+   */
+  deleteThread(id: string): void {
+    this.#countFailed(this.thread(id), undefined, -1);
+    this.#deleteTitle(id);
+    for (const statement of [
+      "DELETE FROM search WHERE rowid IN (SELECT n FROM items WHERE thread_id = ?)",
+      "DELETE FROM messages WHERE rowid IN (SELECT n FROM items WHERE thread_id = ?)",
+      "DELETE FROM attachments WHERE item_id IN (SELECT id FROM items WHERE thread_id = ?)",
+      "DELETE FROM items WHERE thread_id = ?",
+      "DELETE FROM thread_texts WHERE thread_id = ?",
+      "DELETE FROM turn_contexts WHERE turn_id IN (SELECT id FROM turns WHERE thread_id = ?)",
+      "DELETE FROM turn_connectors WHERE thread_id = ?",
+      "DELETE FROM prefix_connectors WHERE thread_id = ?",
+      "DELETE FROM tool_results WHERE thread_id = ?",
+      // A file another thread's message references, as the chat's copy of a message the thread
+      // sent there, becomes that thread's.
+      `UPDATE files SET thread_id = (SELECT items.thread_id FROM attachments
+           JOIN items ON items.id = attachments.item_id WHERE attachments.file_id = files.id)
+         WHERE thread_id = ?1 AND id IN (SELECT file_id FROM attachments)`,
+      "DELETE FROM files WHERE thread_id = ?",
+      "DELETE FROM prefixes WHERE thread_id = ?",
+      "DELETE FROM prefix_revisions WHERE thread_id = ?",
+      "DELETE FROM compactions WHERE thread_id = ?",
+      "DELETE FROM usage WHERE thread_id = ?",
+      "DELETE FROM continuations WHERE thread_id = ?",
+      "DELETE FROM reviews WHERE thread_id = ?",
+      "DELETE FROM forks WHERE thread_id = ?",
+      "DELETE FROM fork_unfinished WHERE thread_id = ?",
+      "DELETE FROM fork_pointers WHERE thread_id = ?",
+      "DELETE FROM placeholder_titles WHERE thread_id = ?",
+      "DELETE FROM deliveries WHERE thread_id = ?",
+      "DELETE FROM logs WHERE thread_id = ?",
+      "DELETE FROM log_totals WHERE thread_id = ?",
+      "DELETE FROM submissions WHERE thread_id = ?",
+      "DELETE FROM events WHERE thread_id = ?",
+      "DELETE FROM activity WHERE thread_id = ?",
+      "DELETE FROM reactions WHERE turn_id IN (SELECT id FROM turns WHERE thread_id = ?)",
+      "DELETE FROM run_notices WHERE thread_id = ?",
+      // A routine's run keeps its line in the history, and as its routine's streak, without the
+      // thread.
+      `UPDATE routine_runs SET thread_id = NULL, turn_id = NULL,
+         run = json_set(run, '$.threadId', NULL, '$.message', NULL) WHERE thread_id = ?`,
+      `UPDATE routine_state SET streak = json_set(streak, '$.threadId', NULL, '$.message', NULL)
+         WHERE streak ->> '$.threadId' = ?`,
+      "DELETE FROM turns WHERE thread_id = ?",
+      "DELETE FROM threads WHERE id = ?",
+    ])
+      this.#db.prepare(statement).run(id);
+  }
+
+  // ---- Thread titles ----
+
+  /**
+   * How many of the member's messages a title was asked from, while the thread's title is a
+   * placeholder a made title may replace; undefined once it is not.
+   */
+  placeholderTries(threadId: string): number | undefined {
+    const row = this.#db
+      .prepare("SELECT tried FROM placeholder_titles WHERE thread_id = ?")
+      .get(threadId) as { tried: number } | undefined;
+    return row?.tried;
+  }
+
+  /** The thread's title is a placeholder, asked of `tried` messages so far. */
+  keepPlaceholder(threadId: string, tried: number): void {
+    this.#db
+      .prepare(
+        "INSERT OR REPLACE INTO placeholder_titles (thread_id, tried) VALUES (?, ?)",
+      )
+      .run(threadId, tried);
+  }
+
+  /** The thread's title is no placeholder any more: a model's or the member's. */
+  dropPlaceholder(threadId: string): void {
+    this.#db
+      .prepare("DELETE FROM placeholder_titles WHERE thread_id = ?")
+      .run(threadId);
+  }
+
+  // ---- MCP servers ----
+
+  /** The agent's MCP servers, oldest first. */
+  mcpServers(agentId: string): McpServerRecord[] {
+    const rows = this.#db
+      .prepare(
+        "SELECT server FROM mcp_servers WHERE agent_id = ? ORDER BY server ->> '$.createdAt', rowid",
+      )
+      .all(agentId) as { server: string }[];
+    return rows.map((row) => JSON.parse(row.server));
+  }
+
+  mcpServer(id: string): McpServerRecord | undefined {
+    const row = this.#db
+      .prepare("SELECT server FROM mcp_servers WHERE id = ?")
+      .get(id) as { server: string } | undefined;
+    return row === undefined ? undefined : JSON.parse(row.server);
+  }
+
+  /** Adds the server with its secrets. */
+  addMcpServer(server: McpServerRecord, secrets: McpSecrets): void {
+    this.#db
+      .prepare(
+        "INSERT INTO mcp_servers (id, agent_id, server, secrets) VALUES (?, ?, ?, ?)",
+      )
+      .run(
+        server.id,
+        server.agentId,
+        JSON.stringify(server),
+        JSON.stringify(secrets),
+      );
+  }
+
+  /** Saves a server that exists; its secrets stay. */
+  saveMcpServer(server: McpServerRecord): void {
+    this.#db
+      .prepare("UPDATE mcp_servers SET server = ? WHERE id = ?")
+      .run(JSON.stringify(server), server.id);
+  }
+
+  mcpSecrets(id: string): McpSecrets | undefined {
+    const row = this.#db
+      .prepare("SELECT secrets FROM mcp_servers WHERE id = ?")
+      .get(id) as { secrets: string } | undefined;
+    return row === undefined ? undefined : JSON.parse(row.secrets);
+  }
+
+  saveMcpOAuth(id: string, oauth: McpOAuth): void {
+    this.#db
+      .prepare(
+        "UPDATE mcp_servers SET secrets = json_set(secrets, '$.oauth', json(?)) WHERE id = ?",
+      )
+      .run(JSON.stringify(oauth), id);
+  }
+
+  deleteMcpServer(id: string): void {
+    this.#db.prepare("DELETE FROM mcp_servers WHERE id = ?").run(id);
+  }
+
+  /** Keeps a file of the agent's, of the chat `threadId` or, for an upload not yet sent, of none. */
+  saveFile(
+    agentId: string,
+    file: AgentFile,
+    data: Uint8Array,
+    threadId: string | null,
+  ): void {
+    this.#db
+      .prepare(
+        "INSERT INTO files (id, agent_id, file, data, thread_id) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(file.id, agentId, JSON.stringify(file), data, threadId);
+  }
+
+  /** Makes uploads sent with a message the chat's files, unless an earlier message took them. */
+  claimFiles(threadId: string, files: AgentFile[]): void {
+    for (const file of files)
+      this.#db
+        .prepare(
+          "UPDATE files SET thread_id = ? WHERE id = ? AND thread_id IS NULL",
+        )
+        .run(threadId, file.id);
+  }
+
+  /** A file's record without its bytes. */
+  fileRecord(id: string): { agentId: string; file: AgentFile } | undefined {
+    const row = this.#db
+      .prepare("SELECT agent_id, file FROM files WHERE id = ?")
+      .get(id) as { agent_id: string; file: string } | undefined;
+    return row === undefined
+      ? undefined
+      : { agentId: row.agent_id, file: JSON.parse(row.file) };
+  }
+
+  /**
+   * The chat's files that go with it, without their bytes: those no other thread's message
+   * references (`deleteThread`).
+   */
+  threadFiles(threadId: string): AgentFile[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT file FROM files WHERE thread_id = ?1 AND NOT EXISTS (
+           SELECT 1 FROM attachments JOIN items ON items.id = attachments.item_id
+           WHERE attachments.file_id = files.id AND items.thread_id != ?1)`,
+      )
+      .all(threadId) as { file: string }[];
+    return rows.map((row) => JSON.parse(row.file));
+  }
+
+  storedFile(
+    id: string,
+  ): { agentId: string; file: AgentFile; data: Uint8Array } | undefined {
+    const row = this.#db
+      .prepare("SELECT agent_id, file, data FROM files WHERE id = ?")
+      .get(id) as
+      | { agent_id: string; file: string; data: Uint8Array }
+      | undefined;
+    return row === undefined
+      ? undefined
+      : { agentId: row.agent_id, file: JSON.parse(row.file), data: row.data };
+  }
+
+  // ---- What requests to the model start with ----
+
+  /** Records the project instructions in force for a turn; call where the turn is accepted. */
+  saveTurnContext(turnId: string, projectInstructions: string): void {
+    this.#db
+      .prepare(
+        "INSERT INTO turn_contexts (turn_id, project_instructions) VALUES (?, ?)",
+      )
+      .run(turnId, projectInstructions);
+  }
+
+  /** Stores the notices appended before a turn, at the first request that sends them. */
+  saveNotices(turnId: string, notices: string[]): void {
+    this.#db
+      .prepare("UPDATE turn_contexts SET notices = ? WHERE turn_id = ?")
+      .run(JSON.stringify(notices), turnId);
+  }
+
+  /**
+   * Stores the notice of a changed connector list the thread's turn sends at its start, with the
+   * fingerprint of the catalogue it lists (bridge.ts).
+   */
+  saveConnectorNotice(
+    threadId: string,
+    turnId: string,
+    notice: string,
+    fingerprint: string,
+  ): void {
+    this.#db
+      .prepare(
+        `INSERT OR IGNORE INTO turn_connectors (turn_id, thread_id, n, notice, fingerprint)
+         VALUES (?1, ?2, (SELECT rowid FROM turns WHERE id = ?1), ?3, ?4)`,
+      )
+      .run(turnId, threadId, notice, fingerprint);
+  }
+
+  /**
+   * The fingerprint of the thread's latest connector notice its requests send, after the turn
+   * `after` (a compaction's, whose prefix stands for the notices up to it): its own, else, for a
+   * thread on a message, its chat's up to the message; undefined for none. Two indexed reads at most.
+   */
+  lastConnectorNotice(threadId: string, after?: string): string | undefined {
+    const from = after === undefined ? 0 : this.#turnRow(after);
+    const own = this.#db
+      .prepare(
+        `SELECT fingerprint FROM turn_connectors WHERE thread_id = ? AND n > ?
+         ORDER BY n DESC LIMIT 1`,
+      )
+      .get(threadId, from) as { fingerprint: string } | undefined;
+    if (own !== undefined) return own.fingerprint;
+    const fork = this.fork(threadId);
+    if (fork === undefined) return undefined;
+    const inherited = this.#db
+      .prepare(
+        `SELECT fingerprint FROM turn_connectors
+         WHERE thread_id = ? AND n > ? AND n <= ? AND turn_id IS NOT ?
+         ORDER BY n DESC LIMIT 1`,
+      )
+      .get(fork.chatId, from, this.#turnRow(fork.turnId), fork.unfinished) as
+      | { fingerprint: string }
+      | undefined;
+    return inherited?.fingerprint;
+  }
+
+  /** The turn's row in `turns`, which orders turns as they started; 0 for none. */
+  #turnRow(turnId: string): number {
+    const row = this.#db
+      .prepare("SELECT rowid FROM turns WHERE id = ?")
+      .get(turnId) as { rowid: number } | undefined;
+    return row?.rowid ?? 0;
+  }
+
+  /** The system messages every request of the thread starts with, once its first one is made. */
+  prefix(threadId: string): SystemModelMessage[] | undefined {
+    const row = this.#db
+      .prepare(
+        `SELECT coalesce((SELECT instructions FROM prefix_revisions WHERE thread_id = ?1
+           ORDER BY n DESC, rowid DESC LIMIT 1), instructions) AS instructions
+         FROM prefixes WHERE thread_id = ?1`,
+      )
+      .get(threadId) as { instructions: string } | undefined;
+    return row === undefined ? undefined : JSON.parse(row.instructions);
+  }
+
+  /**
+   * Records what a tool call returned to the model, for the chat's later requests: first when the
+   * call starts, then again with its result.
+   */
+  saveToolResult(
+    threadId: string,
+    turnId: string,
+    itemId: string,
+    {
+      content,
+      step,
+      output,
+      callId,
+      call,
+      image,
+      result,
+      note,
+      cut,
+    }: ToolResult,
+  ): void {
+    this.#db
+      .prepare(
+        `INSERT OR REPLACE INTO tool_results
+           (item_id, thread_id, turn_id, content, step, form, size, call_id, call, image, image_type,
+            result, note, cut)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        itemId,
+        threadId,
+        turnId,
+        content,
+        step,
+        output?.form ?? null,
+        output?.size ?? null,
+        callId,
+        call === undefined ? null : JSON.stringify(call),
+        image?.data ?? null,
+        image?.mediaType ?? null,
+        result ?? null,
+        note ?? null,
+        cut === true ? 1 : 0,
+      );
+  }
+
+  /**
+   * The record of the result a tool call's model was given, as kept before it was wrapped: its
+   * body (absent for one saved as a file) and the runner's note
+   * (`ToolResult`).
+   */
+  modelResult(itemId: string): Pick<ToolResult, "result" | "note"> | undefined {
+    const row = this.#db
+      .prepare("SELECT result, note FROM tool_results WHERE item_id = ?")
+      .get(itemId) as
+      | { result: string | null; note: string | null }
+      | undefined;
+    if (row === undefined) return undefined;
+    return {
+      ...(row.result !== null && { result: row.result }),
+      ...(row.note !== null && { note: row.note }),
+    };
+  }
+
+  // ---- Logs ----
+
+  /**
+   * Records the log a `shell` command writes in the agent's computer as it starts; a command that
+   * ends before its move point drops it (`deleteLog`), a background task's stays.
+   */
+  saveLog(threadId: string, itemId: string): void {
+    this.#db
+      .prepare("INSERT INTO logs (thread_id, item_id) VALUES (?, ?)")
+      .run(threadId, itemId);
+  }
+
+  /** Records the size of a task's log once the task ended, and adds it to its chat's total. */
+  logEnded(itemId: string, bytes: number): void {
+    const row = this.#db
+      .prepare(
+        "UPDATE logs SET bytes = ? WHERE item_id = ? AND bytes IS NULL RETURNING thread_id",
+      )
+      .get(bytes, itemId) as { thread_id: string } | undefined;
+    if (row !== undefined) this.#addLogBytes(row.thread_id, bytes);
+  }
+
+  #addLogBytes(threadId: string, bytes: number): void {
+    this.#db
+      .prepare(
+        `INSERT INTO log_totals (thread_id, bytes) VALUES (?, ?)
+         ON CONFLICT (thread_id) DO UPDATE SET bytes = bytes + excluded.bytes`,
+      )
+      .run(threadId, bytes);
+  }
+
+  /** The bytes of the chat's finished logs together. */
+  logTotal(threadId: string): number {
+    const row = this.#db
+      .prepare("SELECT bytes FROM log_totals WHERE thread_id = ?")
+      .get(threadId) as { bytes: number } | undefined;
+    return row?.bytes ?? 0;
+  }
+
+  /** The chats whose finished logs together pass `bytes`. */
+  overBudget(bytes: number): string[] {
+    const rows = this.#db
+      .prepare("SELECT thread_id FROM log_totals WHERE bytes > ?")
+      .all(bytes) as { thread_id: string }[];
+    return rows.map((row) => row.thread_id);
+  }
+
+  /** The chat's oldest finished logs, at most `limit`, with their sizes. */
+  oldestLogs(
+    threadId: string,
+    limit: number,
+  ): { itemId: string; bytes: number }[] {
+    const rows = this.#db
+      .prepare(
+        "SELECT item_id, bytes FROM logs WHERE thread_id = ? AND bytes IS NOT NULL ORDER BY n LIMIT ?",
+      )
+      .all(threadId, limit) as { item_id: string; bytes: number }[];
+    return rows.map((row) => ({ itemId: row.item_id, bytes: row.bytes }));
+  }
+
+  /** The tasks of the thread whose logs are in the agent's computer, the oldest first, with each finished one's size. */
+  logs(threadId: string): { itemId: string; bytes: number | null }[] {
+    const rows = this.#db
+      .prepare("SELECT item_id, bytes FROM logs WHERE thread_id = ? ORDER BY n")
+      .all(threadId) as { item_id: string; bytes: number | null }[];
+    return rows.map((row) => ({ itemId: row.item_id, bytes: row.bytes }));
+  }
+
+  /**
+   * The logs whose command has not ended, of every thread: what a runner that starts finds a
+   * process before it left running (tasks.ts).
+   */
+  unfinishedLogs(): { threadId: string; itemId: string }[] {
+    const rows = this.#db
+      .prepare(
+        "SELECT thread_id, item_id FROM logs WHERE bytes IS NULL ORDER BY n",
+      )
+      .all() as { thread_id: string; item_id: string }[];
+    return rows.map((row) => ({
+      threadId: row.thread_id,
+      itemId: row.item_id,
+    }));
+  }
+
+  /**
+   * Forgets a log deleted from the agent's computer: its row, its bytes in its chat's total and
+   * what of it the search index holds.
+   */
+  deleteLog(itemId: string): void {
+    const row = this.#db
+      .prepare("DELETE FROM logs WHERE item_id = ? RETURNING thread_id, bytes")
+      .get(itemId) as { thread_id: string; bytes: number | null } | undefined;
+    if (row?.bytes != null) this.#addLogBytes(row.thread_id, -row.bytes);
+    this.#db
+      .prepare(
+        "DELETE FROM search WHERE rowid = (SELECT n FROM items WHERE id = ? AND type = 'task')",
+      )
+      .run(itemId);
+  }
+
+  // ---- Deliveries ----
+
+  /** Stores a delivery for the thread, waiting for a turn to claim it. */
+  saveDelivery(threadId: string, delivery: Delivery): void {
+    this.#db
+      .prepare(
+        "INSERT INTO deliveries (thread_id, item_id, text, server_id, words, held, language) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        threadId,
+        delivery.itemId,
+        delivery.text,
+        delivery.serverId,
+        delivery.words ? 1 : 0,
+        delivery.held ? 1 : 0,
+        delivery.language,
+      );
+  }
+
+  /**
+   * The first of the thread's deliveries a turn can claim now, in the order stored: unclaimed and
+   * not held, and a finished connection's only at a turn's start (`atStart`). One at a time, so a
+   * claim reads no body past the first that does not fit.
+   */
+  nextDelivery(threadId: string, atStart: boolean): Pending | undefined {
+    const row = this.#db
+      .prepare(
+        atStart
+          ? `SELECT n, item_id, text, server_id FROM deliveries INDEXED BY deliveries_claimable
+             WHERE thread_id = ? AND turn_id IS NULL AND held = 0
+             ORDER BY n LIMIT 1`
+          : `SELECT n, item_id, text, server_id FROM deliveries INDEXED BY deliveries_claimable_mid_turn
+             WHERE thread_id = ? AND turn_id IS NULL AND held = 0 AND server_id IS NULL
+             ORDER BY n LIMIT 1`,
+      )
+      .get(threadId) as
+      | { n: number; item_id: string; text: string; server_id: string | null }
+      | undefined;
+    return row === undefined
+      ? undefined
+      : {
+          n: row.n,
+          itemId: row.item_id,
+          text: row.text,
+          serverId: row.server_id,
+        };
+  }
+
+  /**
+   * Gives the delivery `n` to the turn with the text its model reads, after the turn's last tool
+   * call, whose results every request of the turn sends, or at its start when it has made none:
+   * after a wake's `wake` item when the wake claims it after what woke it, so a thread on the
+   * wake's line inherits only that. A claimed delivery is the turn's history, so nothing
+   * claims it again.
+   */
+  claimDelivery(n: number, turnId: string, text: string): void {
+    this.#db
+      .prepare(
+        `UPDATE deliveries SET turn_id = ?, text = ?,
+           after_item = (SELECT id FROM items
+                         WHERE turn_id = ? AND type IN ('toolCall', 'request', 'wake')
+                         ORDER BY n DESC LIMIT 1)
+         WHERE n = ?`,
+      )
+      .run(turnId, text, turnId, n);
+  }
+
+  /** The characters of the deliveries the turn claimed so far. */
+  claimedLength(turnId: string): number {
+    const { length } = this.#db
+      .prepare(
+        "SELECT coalesce(sum(length(text)), 0) AS length FROM deliveries WHERE turn_id = ?",
+      )
+      .get(turnId) as { length: number };
+    return length;
+  }
+
+  /**
+   * Records that a request of the thread went to the model, carrying every delivery claimed in it
+   * so far: the turn's own, and one a turn that failed before its request had claimed, which later
+   * requests read in its history (code review of 4 Dec 2026), so a model change waits for it no
+   * longer.
+   */
+  markSent(threadId: string): void {
+    this.#db
+      .prepare(
+        "UPDATE deliveries SET sent = 1 WHERE thread_id = ? AND sent = 0 AND turn_id IS NOT NULL",
+      )
+      .run(threadId);
+  }
+
+  /** The items whose deliveries the turn claimed and no request of it sent yet. */
+  unsentItems(turnId: string): string[] {
+    return (
+      this.#db
+        .prepare(
+          "SELECT item_id FROM deliveries WHERE turn_id = ? AND sent = 0 ORDER BY n",
+        )
+        .all(turnId) as { item_id: string }[]
+    ).map(({ item_id }) => item_id);
+  }
+
+  /**
+   * Gives the deliveries the turn claimed and no request of it carried back to waiting, a finished
+   * connection's to be written again when a turn claims it; for a turn interrupted before its
+   * model saw them.
+   */
+  unclaimUnsent(turnId: string): void {
+    this.#db
+      .prepare(
+        `UPDATE deliveries SET turn_id = NULL, after_item = NULL,
+           text = iif(server_id IS NULL, text, '')
+         WHERE turn_id = ? AND sent = 0`,
+      )
+      .run(turnId);
+  }
+
+  /**
+   * Lets a turn claim a held delivery, with `text` in place of its own when given; a held one is
+   * unclaimed, so only the waiting deliveries of its item are read.
+   */
+  releaseDelivery(threadId: string, cardId: string, text?: string): void {
+    this.#db
+      .prepare(
+        `UPDATE deliveries INDEXED BY deliveries_waiting_by_item SET held = 0, text = coalesce(?, text)
+         WHERE thread_id = ? AND turn_id IS NULL AND item_id = ?`,
+      )
+      .run(text ?? null, threadId, cardId);
+  }
+
+  /** The deliveries held, unclaimed: for a long answer's file, or a task's while its chat is deleted. */
+  heldDeliveries(): { threadId: string; cardId: string }[] {
+    const rows = this.#db
+      .prepare(
+        "SELECT thread_id, item_id FROM deliveries WHERE turn_id IS NULL AND held = 1",
+      )
+      .all() as { thread_id: string; item_id: string }[];
+    return rows.map((row) => ({
+      threadId: row.thread_id,
+      cardId: row.item_id,
+    }));
+  }
+
+  /**
+   * The language of the newest delivery of the thread a turn can claim, for the turn it wakes, or
+   * undefined when none waits.
+   */
+  waitingDelivery(threadId: string): { language: Language | null } | undefined {
+    const row = this.#db
+      .prepare(
+        "SELECT language FROM deliveries WHERE thread_id = ? AND turn_id IS NULL AND held = 0 ORDER BY n DESC LIMIT 1",
+      )
+      .get(threadId) as { language: Language | null } | undefined;
+    return row === undefined ? undefined : { language: row.language };
+  }
+
+  /**
+   * The longest of the member's answers waiting in the threads, or claimed and not yet sent, in
+   * characters: what a turn's model must still read whole. 0 when there is none.
+   */
+  longestUnsentAnswer(threadIds: string[]): number {
+    const { length } = this.#db
+      .prepare(
+        `SELECT coalesce(max(length(text)), 0) AS length FROM deliveries
+         WHERE sent = 0 AND words = 1 AND thread_id IN (SELECT value FROM json_each(?))`,
+      )
+      .get(JSON.stringify(threadIds)) as { length: number };
+    return length;
+  }
+
+  /** The threads with a delivery waiting, which a restarted runner wakes. */
+  threadsWithDeliveries(): string[] {
+    const rows = this.#db
+      .prepare(
+        "SELECT DISTINCT thread_id FROM deliveries WHERE turn_id IS NULL AND held = 0",
+      )
+      .all() as { thread_id: string }[];
+    return rows.map((row) => row.thread_id);
+  }
+
+  /**
+   * The cards of the thread settled by the member and its background tasks that ended whose
+   * delivery no turn has claimed yet, which a checkpoint still lists, in the order settled.
+   */
+  undelivered(threadId: string): (RequestItem | TaskItem)[] {
+    const rows = this.#db
+      .prepare(
+        "SELECT item_id FROM deliveries WHERE thread_id = ? AND turn_id IS NULL ORDER BY n",
+      )
+      .all(threadId) as { item_id: string }[];
+    return rows.flatMap(({ item_id }) => {
+      const item = this.item(threadId, item_id)?.item;
+      return item?.type === "request" || item?.type === "task" ? [item] : [];
+    });
+  }
+
+  /**
+   * The deliveries the thread's turns claimed, by turn in the order claimed, for the turns from
+   * `from` on, or of every turn.
+   */
+  claimedDeliveries(threadId: string, from?: string): Map<string, Claimed[]> {
+    const rows = this.#db
+      .prepare(
+        `SELECT turn_id, item_id, text, words, after_item FROM deliveries
+         WHERE turn_id IN (${TURNS_FROM}) AND (thread_id = $thread OR after_item IS NULL
+           OR (SELECT n FROM items WHERE id = after_item) < ${FORK_CUT})
+         ORDER BY n`,
+      )
+      .all({
+        thread: threadId,
+        from: from ?? null,
+      }) as {
+      turn_id: string;
+      item_id: string;
+      text: string;
+      words: number;
+      after_item: string | null;
+    }[];
+    const claimed = new Map<string, Claimed[]>();
+    for (const row of rows) {
+      const delivery = {
+        itemId: row.item_id,
+        text: row.text,
+        words: row.words === 1,
+        after: row.after_item,
+      };
+      const turn = claimed.get(row.turn_id);
+      if (turn === undefined) claimed.set(row.turn_id, [delivery]);
+      else turn.push(delivery);
+    }
+    return claimed;
+  }
+
+  /**
+   * What the thread's tool calls returned to the model, by item ID, for the calls of the turns from
+   * `from` on, or of every turn.
+   */
+  toolResults(threadId: string, from?: string): Map<string, ToolResult> {
+    const rows = this.#db
+      .prepare(
+        `SELECT tool_results.item_id, coalesce(fork_pointers.content, tool_results.content) AS content,
+           step, iif(fork_pointers.content IS NULL, form, 'pointer') AS form, size, call_id, call,
+           image, image_type
+         FROM tool_results LEFT JOIN fork_pointers ON fork_pointers.thread_id = $thread
+           AND fork_pointers.item_id = tool_results.item_id
+         WHERE tool_results.thread_id IN ($thread, (SELECT chat_id FROM forks WHERE thread_id = $thread))
+           AND tool_results.turn_id IN (${TURNS_FROM}) AND (tool_results.thread_id = $thread
+             OR (SELECT n FROM items WHERE id = tool_results.item_id) <= ${FORK_CUT})`,
+      )
+      .all({
+        thread: threadId,
+        from: from ?? null,
+      }) as {
+      item_id: string;
+      content: string;
+      step: number | null;
+      form: "whole" | "preview" | "pointer" | null;
+      size: number | null;
+      call_id: string;
+      call: string | null;
+      image: Uint8Array | null;
+      image_type: string | null;
+    }[];
+    return new Map(
+      rows.map((row) => [
+        row.item_id,
+        {
+          content: row.content,
+          step: row.step,
+          ...(row.form !== null &&
+            row.size !== null && {
+              output: { form: row.form, size: row.size },
+            }),
+          callId: row.call_id,
+          ...(row.call !== null && { call: JSON.parse(row.call) }),
+          ...(row.image !== null &&
+            row.image_type !== null && {
+              image: { mediaType: row.image_type, data: row.image },
+            }),
+        },
+      ]),
+    );
+  }
+
+  /**
+   * Saves the thread's first prefix, built for `model`, from the connector catalogue whose
+   * fingerprint is `connectors` (bridge.ts), if any. Call inside a transaction.
+   */
+  savePrefix(
+    threadId: string,
+    instructions: SystemModelMessage[],
+    model: string,
+    connectors?: string,
+  ): void {
+    this.#db
+      .prepare(
+        "INSERT INTO prefixes (thread_id, instructions, model) VALUES (?, ?, ?)",
+      )
+      .run(threadId, JSON.stringify(instructions), model);
+    if (connectors !== undefined)
+      this.#db
+        .prepare(
+          "INSERT INTO prefix_connectors (thread_id, n, fingerprint) VALUES (?, -1, ?)",
+        )
+        .run(threadId, connectors);
+  }
+
+  /**
+   * The fingerprint of the connector catalogue the prefix in use was built from (bridge.ts): its
+   * newest compaction's, else its newest revision's, else its first's, read in step with them;
+   * undefined for one built before the connector bridge.
+   */
+  prefixConnectors(threadId: string): string | undefined {
+    const compaction = this.compaction(threadId);
+    if (compaction !== undefined) return compaction.connectors;
+    const row = this.#db
+      .prepare(
+        `SELECT fingerprint FROM prefix_connectors WHERE thread_id = ?
+         ORDER BY n DESC, rowid DESC LIMIT 1`,
+      )
+      .get(threadId) as { fingerprint: string } | undefined;
+    return row?.fingerprint;
+  }
+
+  /**
+   * The model the prefix in use was built for: its newest compaction's, else its newest
+   * revision's, else its first; null when not known, as in a row from before it was kept.
+   */
+  prefixModel(threadId: string): string | null {
+    const compaction = this.compaction(threadId);
+    if (compaction !== undefined) return compaction.prefixModel ?? null;
+    const row = this.#db
+      .prepare(
+        `SELECT coalesce((SELECT json_array(model) FROM prefix_revisions WHERE thread_id = ?1
+           ORDER BY n DESC, rowid DESC LIMIT 1), json_array(model)) ->> 0 AS model
+         FROM prefixes WHERE thread_id = ?1`,
+      )
+      .get(threadId) as { model: string | null } | undefined;
+    return row?.model ?? null;
+  }
+
+  /**
+   * Replaces the prefix the thread's requests start with from now on: its newest compaction's,
+   * by a copy of that compaction with the new prefix, when it has one, else its own, by a new
+   * revision (`PREFIX_REVISIONS` in schema.ts). Neither changes what earlier requests were built from, which a
+   * thread on an older message starts from (`saveFork`). `model` is the model it was built for.
+   * Call inside a transaction.
+   */
+  replacePrefix(
+    threadId: string,
+    instructions: SystemModelMessage[],
+    model: string,
+    connectors?: string,
+  ): void {
+    const compaction = this.compaction(threadId);
+    if (compaction !== undefined) {
+      const { connectors: _, ...rest } = compaction;
+      this.saveCompaction(threadId, {
+        ...rest,
+        prefix: instructions,
+        prefixModel: model,
+        ...(connectors !== undefined && { connectors }),
+      });
+      return;
+    }
+    const n = (
+      this.#db.prepare("SELECT coalesce(max(n), 0) AS n FROM items").get() as {
+        n: number;
+      }
+    ).n;
+    this.#db
+      .prepare(
+        "INSERT INTO prefix_revisions (thread_id, n, instructions, model) VALUES (?, ?, ?, ?)",
+      )
+      .run(threadId, n, JSON.stringify(instructions), model);
+    if (connectors !== undefined)
+      this.#db
+        .prepare(
+          "INSERT INTO prefix_connectors (thread_id, n, fingerprint) VALUES (?, ?, ?)",
+        )
+        .run(threadId, n, connectors);
+  }
+
+  /**
+   * The thread's tool outputs from the turn `from` on (or all), in the order their calls started:
+   * each call's item ID, tool, saved file, how it is sent now and its size, and the turn and model
+   * call that asked for it. Only a tool's own outputs; a request's answer is not one.
+   */
+  toolOutputs(threadId: string, from?: string): ToolOutput[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT tool_results.item_id, tool_results.turn_id, tool_results.step,
+           iif(fork_pointers.content IS NULL, form, 'pointer') AS form, size, cut,
+           tool_results.note, started.type AS started_type, started.event AS started,
+           current.type AS current_type, current.event AS current
+         FROM tool_results JOIN items ON items.id = tool_results.item_id
+           JOIN events AS started ON started.thread_id = items.thread_id
+             AND started.seq = items.start_seq
+           JOIN events AS current ON current.thread_id = items.thread_id
+             AND current.seq = items.seq
+           LEFT JOIN fork_pointers ON fork_pointers.thread_id = $thread
+             AND fork_pointers.item_id = tool_results.item_id
+         WHERE form IS NOT NULL
+           AND tool_results.thread_id IN ($thread, (SELECT chat_id FROM forks WHERE thread_id = $thread))
+           AND tool_results.turn_id IN (${TURNS_FROM})
+           AND (tool_results.thread_id = $thread OR items.n <= ${FORK_CUT})
+         ORDER BY items.n`,
+      )
+      .all({
+        thread: threadId,
+        from: from ?? null,
+      }) as {
+      item_id: string;
+      turn_id: string;
+      step: number | null;
+      form: "whole" | "preview" | "pointer";
+      size: number;
+      cut: number;
+      note: string | null;
+      started_type: string;
+      started: string;
+      current_type: string;
+      current: string;
+    }[];
+    return rows.map((row) => {
+      // Tool outputs are tool calls': the tool from the first form, the rest from the current one.
+      const started = carried({
+        type: row.started_type,
+        event: row.started,
+      });
+      const current = carried({
+        type: row.current_type,
+        event: row.current,
+      });
+      if (started.type !== "toolCall" || current.type !== "toolCall")
+        throw new Error(`tool output of a ${current.type} item`);
+      return {
+        failed: current.status === "failed",
+        cut: row.cut === 1,
+        itemId: row.item_id,
+        turnId: row.turn_id,
+        step: row.step,
+        tool: started.tool,
+        file: current.outputFile && { path: current.outputFile.path },
+        form: row.form,
+        size: row.size,
+        ...(row.note !== null && { note: row.note }),
+      };
+    });
+  }
+
+  /**
+   * Sends a tool output as `pointer` in the thread's requests from now on, in place of how it was
+   * sent: the thread's own output in its record, and a fork's chat's output in a row of the
+   * thread's own, so the chat's requests stay as they are.
+   */
+  savePointer(threadId: string, itemId: string, pointer: string): void {
+    const own = this.#db
+      .prepare(
+        "UPDATE tool_results SET content = ?, form = 'pointer' WHERE item_id = ? AND thread_id = ?",
+      )
+      .run(pointer, itemId, threadId);
+    if (own.changes === 0)
+      this.#db
+        .prepare(
+          `INSERT INTO fork_pointers (thread_id, item_id, content) VALUES (?, ?, ?)
+           ON CONFLICT DO UPDATE SET content = excluded.content`,
+        )
+        .run(threadId, itemId, pointer);
+  }
+
+  /** The skills and documents the agent used in the chat, for its checkpoint (state.ts). */
+  used(threadId: string): Used {
+    const row = this.#db
+      .prepare("SELECT used FROM prefixes WHERE thread_id = ?")
+      .get(threadId) as { used: string | null } | undefined;
+    return row?.used == null
+      ? { skills: [], documents: [] }
+      : JSON.parse(row.used);
+  }
+
+  saveUsed(threadId: string, used: Used): void {
+    this.#db
+      .prepare("UPDATE prefixes SET used = ? WHERE thread_id = ?")
+      .run(JSON.stringify(used), threadId);
+  }
+
+  // ---- Compaction ----
+
+  /** The thread's newest compaction, which its requests are built from. */
+  compaction(threadId: string): Compaction | undefined {
+    const row = this.#db
+      .prepare(
+        "SELECT compaction FROM compactions WHERE thread_id = ? ORDER BY rowid DESC LIMIT 1",
+      )
+      .get(threadId) as { compaction: string } | undefined;
+    return row === undefined ? undefined : JSON.parse(row.compaction);
+  }
+
+  /**
+   * Adds the thread's new compaction, which its requests are built from from now on. The earlier
+   * ones stay: a thread started later on an older message of the chat starts from the one that
+   * message was sent with (`saveFork`). Call inside a transaction.
+   */
+  saveCompaction(threadId: string, compaction: Compaction): void {
+    // A summary that ran while the member deleted the message it repeats does not repeat it.
+    const { latest: _, latestId, ...rest } = compaction;
+    const kept =
+      latestId !== undefined && this.#deleted(latestId) ? rest : compaction;
+    this.#db
+      .prepare(
+        `INSERT INTO compactions (thread_id, compaction, n)
+         VALUES (?, ?, (SELECT coalesce(max(n), 0) FROM items))`,
+      )
+      .run(threadId, JSON.stringify(kept));
+  }
+
+  /**
+   * A page of the chats and threads whose pause after their latest model call is not settled,
+   * oldest call first, the first `limit` after `after` (the last of the page before), from one
+   * range of `usage_unsettled`.
+   */
+  unsettledPauses(
+    after: { calledAt: number; threadId: string } | null,
+    limit: number,
+  ): { calledAt: number; threadId: string }[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT thread_id, usage ->> '$.calledAt' AS called_at
+         FROM usage INDEXED BY usage_unsettled
+         WHERE usage ->> '$.calledAt' IS NOT NULL AND usage ->> '$.pauseSettled' IS NULL
+           AND (called_at > $at OR called_at = $at AND thread_id > $id)
+         ORDER BY called_at, thread_id LIMIT $limit`,
+      )
+      .all({
+        at: after?.calledAt ?? Number.MIN_SAFE_INTEGER,
+        id: after?.threadId ?? "",
+        limit,
+      }) as { thread_id: string; called_at: number }[];
+    return rows.map((row) => ({
+      calledAt: row.called_at,
+      threadId: row.thread_id,
+    }));
+  }
+
+  /** The numbers of the thread's latest model call, once it made one. */
+  usage(threadId: string): Usage | undefined {
+    const row = this.#db
+      .prepare("SELECT usage FROM usage WHERE thread_id = ?")
+      .get(threadId) as { usage: string } | undefined;
+    return row === undefined ? undefined : JSON.parse(row.usage);
+  }
+
+  saveUsage(threadId: string, usage: Usage): void {
+    this.#db
+      .prepare("INSERT OR REPLACE INTO usage (thread_id, usage) VALUES (?, ?)")
+      .run(threadId, JSON.stringify(usage));
+  }
+
+  // ---- Continuation data ----
+
+  /** Keeps a part's continuation data. Call inside a transaction. */
+  saveContinuation(threadId: string, row: Continuation): void {
+    // Bound to a request that held a message the member deleted since it was built: never sent.
+    if (row.rule === "bound" && this.#heldGone(threadId, row)) return;
+    this.#db
+      .prepare(
+        `INSERT INTO continuations
+           (thread_id, turn_id, step, part, rule, model, item_id, prefix, data, held_from, held_latest)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        threadId,
+        row.turnId,
+        row.step,
+        row.part,
+        row.rule,
+        row.model,
+        row.itemId,
+        row.prefix,
+        JSON.stringify(row.data),
+        row.held.from,
+        row.held.latest,
+      );
+  }
+
+  /**
+   * Whether the request `row` came back from held a message deleted after it was built: the
+   * message its checkpoint repeated, or one of the thread's from its first stored item to the row's
+   * item, or for a fork one of its chat's from there to the fork's message.
+   */
+  #heldGone(threadId: string, row: Continuation): boolean {
+    const { from, latest, builtAt } = row.held;
+    if (builtAt >= this.#deletions) return false;
+    const repeated =
+      latest !== null &&
+      this.#db
+        .prepare("SELECT 1 FROM items WHERE id = ? AND deleted > ?")
+        .get(latest, builtAt) !== undefined;
+    return (
+      repeated ||
+      this.#db
+        .prepare(
+          `SELECT 1 FROM items WHERE type = 'userMessage' AND deleted > $built AND n >= $from AND (
+             thread_id = $thread AND n < (SELECT n FROM items WHERE id = $item)
+             OR thread_id = (SELECT chat_id FROM forks WHERE thread_id = $thread) AND n <= (
+               SELECT cut.n FROM forks JOIN items AS cut ON cut.id = forks.item_id
+               WHERE forks.thread_id = $thread))
+           LIMIT 1`,
+        )
+        .get({ built: builtAt, from, thread: threadId, item: row.itemId }) !==
+        undefined
+    );
+  }
+
+  /** The order an item started in (`items.n`), which a request's continuation rows record. */
+  orderOf(itemId: string): number | undefined {
+    const row = this.#db
+      .prepare("SELECT n FROM items WHERE id = ?")
+      .get(itemId) as { n: number } | undefined;
+    return row?.n;
+  }
+
+  /**
+   * What the continuation rows `model` returned in the thread's turns from `from` on (or all)
+   * send, by the item each is sent with, each item's in stream order. Only those rows are read.
+   */
+  continuations(
+    threadId: string,
+    model: string,
+    from?: string,
+  ): Map<string, ContinuationData[]> {
+    const rows = this.#db
+      .prepare(
+        `SELECT item_id, data FROM continuations
+         WHERE model = $model AND turn_id IN (${TURNS_FROM}) AND (thread_id = $thread
+           OR (SELECT inherit FROM forks WHERE thread_id = $thread)
+             AND (SELECT n FROM items WHERE id = continuations.item_id) <= ${FORK_CUT})
+         ORDER BY step, part`,
+      )
+      .all({
+        thread: threadId,
+        model,
+        from: from ?? null,
+      }) as {
+      item_id: string;
+      data: string;
+    }[];
+    const byItem = new Map<string, ContinuationData[]>();
+    for (const row of rows) {
+      const data: ContinuationData = JSON.parse(row.data);
+      const item = byItem.get(row.item_id);
+      if (item === undefined) byItem.set(row.item_id, [data]);
+      else item.push(data);
+    }
+    return byItem;
+  }
+
+  /**
+   * After a rewrite of the result of a call of model call `step` in turn `turnId` (a pointer pass
+   * or overflow recovery): deletes the `bound` rows of every later model call of the chat. That
+   * call's own parts precede the result, so they stay; a call stored before steps were kept
+   * (`step` null) takes its whole turn's. Call inside a transaction.
+   */
+  rewroteResult(threadId: string, turnId: string, step: number | null): void {
+    // A fork's rewrite of its chat's result leaves every later row of the chat unsent.
+    if (this.turnHeader(turnId)?.threadId !== threadId)
+      this.#inheritNone(threadId);
+    this.#db
+      .prepare(
+        `DELETE FROM continuations WHERE thread_id = ? AND rule = 'bound' AND (
+           (turn_id = ? AND step > ?) OR turn_id IN (
+             SELECT id FROM turns WHERE thread_id = ?
+               AND rowid > (SELECT rowid FROM turns WHERE id = ?)))`,
+      )
+      .run(threadId, turnId, step ?? -1, threadId, turnId);
+  }
+
+  /**
+   * After a stored summary whose kept part starts in turn `cutTurnId`: deletes every row of the
+   * turns before it and every `bound` row. Rows of that turn before the cut stay until the chat or
+   * a later summary goes, but are never sent, because a request starts at the cut. Call inside a
+   * transaction.
+   */
+  summarised(threadId: string, cutTurnId: string): void {
+    this.#inheritNone(threadId);
+    this.#db
+      .prepare(
+        `DELETE FROM continuations WHERE thread_id = ? AND (rule = 'bound' OR turn_id IN (
+           SELECT id FROM turns WHERE thread_id = ?
+             AND rowid < (SELECT rowid FROM turns WHERE id = ?)))`,
+      )
+      .run(threadId, threadId, cutTurnId);
+  }
+
+  /**
+   * Before a turn's first call on `model`: deletes the rows other models returned. Every turn
+   * runs it, so the chat only ever holds one model's rows, and a chat that went from A to B and
+   * back to A sends A none of what it returned before. Call inside a transaction.
+   */
+  switchedTo(threadId: string, model: string): void {
+    // A fork stops sending the rows it inherits once one of them is another model's.
+    this.#db
+      .prepare(
+        `UPDATE forks SET inherit = 0 WHERE thread_id = ?1 AND inherit = 1 AND EXISTS (
+           SELECT 1 FROM continuations JOIN items ON items.id = continuations.item_id
+           WHERE continuations.thread_id = forks.chat_id AND continuations.model != ?2
+             AND items.n <= (SELECT n FROM items WHERE id = forks.item_id))`,
+      )
+      .run(threadId, model);
+    // Two index ranges, so a chat that holds only this model's rows costs no scan of them.
+    this.#db
+      .prepare("DELETE FROM continuations WHERE thread_id = ? AND model < ?")
+      .run(threadId, model);
+    this.#db
+      .prepare("DELETE FROM continuations WHERE thread_id = ? AND model > ?")
+      .run(threadId, model);
+  }
+
+  /**
+   * Before a model call whose system messages and tool definitions have the digest `prefix`:
+   * deletes the `bound` rows that came back from a request with others, such as before an MCP
+   * server was added. Returns how many it deleted. Call inside a transaction.
+   */
+  reprefixed(threadId: string, prefix: string): number {
+    // A fork stops sending the rows it inherits once one came back from a request with others:
+    // checked once for each digest, against the rows up to its message alone.
+    const stale = this.#db
+      .prepare(
+        `SELECT EXISTS (
+           SELECT 1 FROM continuations JOIN items ON items.id = continuations.item_id
+           WHERE continuations.thread_id = forks.chat_id AND continuations.rule = 'bound'
+             AND continuations.prefix != ?2
+             AND items.n <= (SELECT n FROM items WHERE id = forks.item_id)) AS stale
+         FROM forks WHERE thread_id = ?1 AND inherit = 1 AND checked IS NOT ?2`,
+      )
+      .get(threadId, prefix) as { stale: number } | undefined;
+    if (stale !== undefined)
+      this.#db
+        .prepare(
+          "UPDATE forks SET checked = ?, inherit = ? WHERE thread_id = ?",
+        )
+        .run(prefix, stale.stale === 1 ? 0 : 1, threadId);
+    const inherited = stale?.stale === 1 ? 1 : 0;
+    const deleted = this.#db
+      .prepare(
+        "DELETE FROM continuations WHERE thread_id = ? AND rule = 'bound' AND prefix != ?",
+      )
+      .run(threadId, prefix).changes;
+    return Number(inherited) + Number(deleted);
+  }
+
+  /**
+   * After the provider dropped `bound` data the request sent as no longer matching the chat:
+   * deletes the chat's `bound` rows but those of the model call it answered with (`turnId`,
+   * `step`), whose data is new, so the dropped data is not sent again. Call inside a transaction.
+   */
+  dropped(threadId: string, turnId: string, step: number): void {
+    this.#inheritNone(threadId);
+    this.#db
+      .prepare(
+        `DELETE FROM continuations WHERE thread_id = ? AND rule = 'bound'
+           AND NOT (turn_id = ? AND step = ?)`,
+      )
+      .run(threadId, turnId, step);
+  }
+
+  /** Deletes the chat's rows of `model`, which the provider refused. Call inside a transaction. */
+  refused(threadId: string, model: string): void {
+    this.#inheritNone(threadId);
+    this.#db
+      .prepare("DELETE FROM continuations WHERE thread_id = ? AND model = ?")
+      .run(threadId, model);
+  }
+
+  /** A fork's requests send none of its chat's continuation data from now on. */
+  #inheritNone(threadId: string): void {
+    this.#db
+      .prepare("UPDATE forks SET inherit = 0 WHERE thread_id = ?")
+      .run(threadId);
+  }
+
+  // ---- Deleting a member's message ----
+
+  /**
+   * Every item that holds the member's message `itemId` of the thread, that message first: the
+   * follow-ups it was sent as, and its copy in the chat or the thread's message it copies, with
+   * theirs, found by the items' links (`linkOf`). Undefined when the thread has no such message.
+   */
+  #messageCopies(threadId: string, itemId: string): Copy[] | undefined {
+    const first = this.#copy(itemId);
+    if (first?.threadId !== threadId || first.item.type !== "userMessage")
+      return undefined;
+    const found = new Map([[itemId, first]]);
+    const queue = [first];
+    for (let copy = queue.pop(); copy !== undefined; copy = queue.pop()) {
+      const linked = this.#db
+        .prepare("SELECT id FROM items WHERE link = ?")
+        .all(copy.item.id) as { id: string }[];
+      const link = linkOf(copy.item);
+      for (const id of [
+        ...linked.map((row) => row.id),
+        ...(link === null ? [] : [link]),
+      ]) {
+        const other = found.has(id) ? undefined : this.#copy(id);
+        if (other === undefined) continue;
+        found.set(id, other);
+        queue.push(other);
+      }
+    }
+    return [...found.values()];
+  }
+
+  /** A member's message or follow-up by its item's ID, as stored. */
+  #copy(itemId: string): Copy | undefined {
+    const row = this.#db
+      .prepare(
+        `SELECT items.thread_id, items.turn_id, items.n, items.start_seq, items.seq, events.type, events.event
+         FROM items JOIN events ON events.thread_id = items.thread_id AND events.seq = items.seq
+         WHERE items.id = ? AND items.type IN ('userMessage', 'followUp')`,
+      )
+      .get(itemId) as
+      | (Carrier & {
+          thread_id: string;
+          turn_id: string;
+          n: number;
+          start_seq: number;
+          seq: number;
+        })
+      | undefined;
+    return row === undefined
+      ? undefined
+      : {
+          threadId: row.thread_id,
+          turnId: row.turn_id,
+          n: row.n,
+          startSeq: row.start_seq,
+          seq: row.seq,
+          item: carried(row) as Copy["item"],
+        };
+  }
+
+  /**
+   * Deletes the member's message `itemId` of the thread wherever it is (`#messageCopies`), each copy
+   * becoming `deleted` (`deletedForm`): every event that carried it is rewritten to hold it so, and
+   * `item/updated` tells clients; it leaves both search indexes; the files sent with it and a long
+   * one's saved file go (the runner removes their copies in the agent's computer first); a
+   * checkpoint that repeats it, the chat's or a thread's copy of it, no longer does; and the
+   * continuation data bound to what came before it goes, the thread's after it and that of the
+   * threads forked at or after it. A message already deleted stays as it is. What the agent's
+   * requests read of it, by reference from the chat's items, is its deleted form from the next
+   * request on. Returns each place the message was sent, or undefined when the thread has no such
+   * message. Call inside a transaction.
+   */
+  deleteMessage(threadId: string, itemId: string): MessageRef[] | undefined {
+    const all = this.#messageCopies(threadId, itemId);
+    if (all === undefined) return undefined;
+    const places = all.flatMap(({ threadId, item }) =>
+      item.type === "userMessage" ? [{ threadId, itemId: item.id }] : [],
+    );
+    const copies = all.filter(({ item }) => item.deleted !== true);
+    if (copies.length === 0) return places;
+    const deletion = ++this.#deletions;
+    for (const copy of copies) {
+      const gone = deletedForm(copy.item);
+      this.#rewriteCarriers(copy, gone);
+      this.append(copy.threadId, {
+        type: "item/updated",
+        turnId: copy.turnId,
+        item: gone,
+      });
+      this.#db
+        .prepare("UPDATE items SET deleted = ? WHERE id = ?")
+        .run(deletion, copy.item.id);
+      this.#db.prepare("DELETE FROM search WHERE rowid = ?").run(copy.n);
+      this.#db.prepare("DELETE FROM messages WHERE rowid = ?").run(copy.n);
+      this.#db
+        .prepare("DELETE FROM reactions WHERE item_id = ?")
+        .run(copy.item.id);
+      this.#forgetFiles(copy);
+      // The thread, and a chat's threads that hold the chat up to their message, by their own copy.
+      const holders = `SELECT ?1 UNION ALL SELECT thread_id FROM forks WHERE chat_id = ?1`;
+      this.#db
+        .prepare(
+          `UPDATE compactions SET compaction = json_remove(compaction, '$.latest', '$.latestId')
+           WHERE thread_id IN (${holders}) AND compaction ->> '$.latestId' = ?2`,
+        )
+        .run(copy.threadId, copy.item.id);
+      // The bound data of the calls whose request held it: the thread's after it from a request
+      // that started at or before it, its threads' from a request that started in the chat before
+      // it, and any whose checkpoint repeated it. A call after a summary past it held none of it.
+      this.#db
+        .prepare(
+          `DELETE FROM continuations WHERE thread_id = ?1 AND rule = 'bound' AND held_from <= ?2
+             AND (SELECT n FROM items WHERE id = continuations.item_id) > ?2`,
+        )
+        .run(copy.threadId, copy.n);
+      this.#db
+        .prepare(
+          `DELETE FROM continuations WHERE rule = 'bound' AND held_from <= ?2 AND thread_id IN (
+             SELECT forks.thread_id FROM forks JOIN items ON items.id = forks.item_id
+             WHERE forks.chat_id = ?1 AND items.n >= ?2)`,
+        )
+        .run(copy.threadId, copy.n);
+      this.#db
+        .prepare(
+          `DELETE FROM continuations WHERE thread_id IN (${holders}) AND rule = 'bound'
+             AND held_latest = ?2`,
+        )
+        .run(copy.threadId, copy.item.id);
+    }
+    for (const copy of copies) this.#afterDeletion(copy);
+    return places;
+  }
+
+  /**
+   * The files only `copy` referenced go, their bytes and, for the runner to remove once the
+   * deletion commits, their folders in the agent's computer (`removals`); a file another message
+   * still references stays.
+   */
+  #forgetFiles(copy: Copy): void {
+    this.#db
+      .prepare("DELETE FROM attachments WHERE item_id = ?")
+      .run(copy.item.id);
+    for (const file of [
+      ...(copy.item.attachments ?? []),
+      ...(copy.item.file === undefined ? [] : [copy.item.file]),
+    ]) {
+      const referenced = this.#db
+        .prepare("SELECT 1 FROM attachments WHERE file_id = ?")
+        .get(file.id);
+      if (referenced !== undefined) continue;
+      const stored = this.fileRecord(file.id);
+      this.#db.prepare("DELETE FROM files WHERE id = ?").run(file.id);
+      if (
+        stored !== undefined &&
+        file.path.startsWith("/workspace/attachments/")
+      )
+        this.#db
+          .prepare(
+            "INSERT OR IGNORE INTO removals (agent_id, path) VALUES (?, ?)",
+          )
+          .run(stored.agentId, posix.dirname(file.path));
+    }
+  }
+
+  /** The agents with copies in their computers still to remove. */
+  removalAgents(): string[] {
+    const rows = this.#db
+      .prepare("SELECT DISTINCT agent_id FROM removals")
+      .all() as { agent_id: string }[];
+    return rows.map((row) => row.agent_id);
+  }
+
+  /** The paths in the agent's computer still to remove, which a deleted message's files left. */
+  removals(agentId: string): string[] {
+    const rows = this.#db
+      .prepare("SELECT path FROM removals WHERE agent_id = ?")
+      .all(agentId) as { path: string }[];
+    return rows.map((row) => row.path);
+  }
+
+  removed(agentId: string, path: string): void {
+    this.#db
+      .prepare("DELETE FROM removals WHERE agent_id = ? AND path = ?")
+      .run(agentId, path);
+  }
+
+  /**
+   * Rewrites the thread's events that carried `copy`, from its first form to its current one, to
+   * carry `gone` instead: its turn's `turn/started` or its item events. Only events that hold its
+   * ID as an item's are parsed.
+   */
+  #rewriteCarriers(copy: Copy, gone: Item): void {
+    const rows = this.#db
+      .prepare(
+        `SELECT seq, event FROM events WHERE thread_id = ? AND seq BETWEEN ? AND ?
+           AND type IN ('turn/started', 'item/started', 'item/completed', 'item/updated')
+           AND instr(event, ?) > 0`,
+      )
+      .all(
+        copy.threadId,
+        copy.startSeq,
+        copy.seq,
+        `"id":${JSON.stringify(copy.item.id)}`,
+      ) as { seq: number; event: string }[];
+    for (const row of rows) {
+      const event = JSON.parse(row.event) as ThreadEvent;
+      if (event.type === "turn/started" && event.turn.items[0]?.id === gone.id)
+        event.turn.items[0] = gone;
+      else if (
+        (event.type === "item/started" ||
+          event.type === "item/completed" ||
+          event.type === "item/updated") &&
+        event.item.id === gone.id
+      )
+        event.item = gone;
+      else continue;
+      this.#db
+        .prepare("UPDATE events SET event = ? WHERE thread_id = ? AND seq = ?")
+        .run(JSON.stringify(event), copy.threadId, row.seq);
+    }
+  }
+
+  /**
+   * The thread once its message `copy` is deleted (`#clearTexts`): its current title `UNTITLED_THREAD`
+   * when the message gave it, its current last message the newest of its messages that stay, and
+   * its replies one less when the message started a turn; a thread the message started loses
+   * the title it gave too. Its `thread/updated` follows when the thread changed.
+   */
+  #afterDeletion(copy: Copy): void {
+    const thread = this.thread(copy.threadId);
+    if (thread === undefined || copy.item.type !== "userMessage") return;
+    // Another thread whose title the message gave: one it started, or a thread on it whose
+    // made title read it as the message replied to.
+    const others = this.#db
+      .prepare(
+        "SELECT DISTINCT thread_id FROM thread_texts WHERE item_id = ? AND thread_id != ?",
+      )
+      .all(copy.item.id, copy.threadId) as { thread_id: string }[];
+    for (const other of others) this.#untitle(other.thread_id, copy.item.id);
+    const current = this.#clearTexts(copy.threadId, copy.item.id);
+    const newest = current.has("preview")
+      ? this.#newestMessage(copy.threadId)
+      : undefined;
+    const title = current.has("title") ? UNTITLED_THREAD : thread.title;
+    const last = newest === undefined ? thread.lastMessage : newest.text;
+    const starts =
+      this.#db
+        .prepare(
+          "SELECT 1 FROM events WHERE thread_id = ? AND seq = ? AND type = 'turn/started'",
+        )
+        .get(copy.threadId, copy.startSeq) !== undefined;
+    const replies = countsAsReply(copy.item, starts)
+      ? Math.max(0, thread.replies - 1)
+      : thread.replies;
+    const { repliers } = this.#db
+      .prepare(`SELECT ${repliersOf("?")} AS repliers`)
+      .get(copy.threadId, copy.threadId) as { repliers: string };
+    const who: Thread["repliers"] = JSON.parse(repliers);
+    if (
+      title === thread.title &&
+      last === thread.lastMessage &&
+      replies === thread.replies &&
+      who.join() === thread.repliers.join()
+    )
+      return;
+    if (newest?.itemId !== undefined)
+      this.textsFrom({ preview: newest.itemId });
+    this.append(copy.threadId, {
+      type: "thread/updated",
+      thread: { ...thread, title, lastMessage: last, replies, repliers: who },
+    });
+  }
+
+  /**
+   * A thread whose title the member's message of another thread gave, once that message is
+   * deleted: a thread it started, or one on it whose made title read it. The title goes,
+   * as a thread's first message's does.
+   */
+  #untitle(threadId: string, itemId: string): void {
+    const thread = this.thread(threadId);
+    if (
+      thread === undefined ||
+      !this.#clearTexts(threadId, itemId).has("title")
+    )
+      return;
+    this.append(threadId, {
+      type: "thread/updated",
+      thread: { ...thread, title: UNTITLED_THREAD },
+    });
+  }
+
+  /**
+   * Every `thread/updated` of the thread that held a title or last message the message `itemId`
+   * gave (`thread_texts`) holds `UNTITLED_THREAD` or none instead, a rename's kept. Returns which
+   * of the two the thread holds from it now.
+   */
+  #clearTexts(threadId: string, itemId: string): Set<"title" | "preview"> {
+    const spans = this.#db
+      .prepare(
+        `SELECT kind, from_seq, (SELECT min(next.from_seq) FROM thread_texts AS next
+           WHERE next.thread_id = texts.thread_id AND next.kind = texts.kind
+             AND next.from_seq > texts.from_seq) AS to_seq
+         FROM thread_texts AS texts WHERE item_id = ? AND thread_id = ?`,
+      )
+      .all(itemId, threadId) as {
+      kind: "title" | "preview";
+      from_seq: number;
+      to_seq: number | null;
+    }[];
+    const current = new Set<"title" | "preview">();
+    for (const span of spans) {
+      const [path, value] =
+        span.kind === "title"
+          ? ["$.thread.title", UNTITLED_THREAD]
+          : ["$.thread.lastMessage", null];
+      this.#db
+        .prepare(
+          `UPDATE events SET event = json_set(event, ?, ?) WHERE thread_id = ?
+             AND type = 'thread/updated' AND seq >= ? AND (? IS NULL OR seq < ?)`,
+        )
+        .run(path, value, threadId, span.from_seq, span.to_seq, span.to_seq);
+      if (span.to_seq === null) current.add(span.kind);
+    }
+    return current;
+  }
+
+  /**
+   * The thread's `lastMessage` from the newest of its messages with text that stays, and that
+   * message's item.
+   */
+  #newestMessage(threadId: string): {
+    text: Thread["lastMessage"];
+    itemId?: string;
+  } {
+    const rows = this.#db
+      .prepare(
+        `SELECT items.id, events.type, events.event FROM items INDEXED BY items_shown
+           JOIN events ON events.thread_id = items.thread_id AND events.seq = items.seq
+         WHERE items.thread_id = ?
+           AND items.type IN ('userMessage', 'agentMessage', 'toolCall') AND items.deleted = 0
+           AND items.type != 'toolCall'
+         ORDER BY items.n DESC`,
+      )
+      .iterate(threadId) as Iterable<Carrier & { id: string }>;
+    for (const row of rows) {
+      const item = carried(row);
+      if (item.type === "userMessage" && item.text !== "")
+        return { text: lastMessage("member", item.text), itemId: row.id };
+      if (item.type === "agentMessage" && item.text !== "")
+        return { text: lastMessage("agent", item.text) };
+    }
+    return { text: null };
+  }
+
+  /**
+   * Says which items the thread's next `thread/updated` takes its title or a new last message from,
+   * so deleting one of them reaches it; one that changes either without being told comes from
+   * none. A `title` given sets the title anew, so it comes from those items (none for the member's
+   * rename) even when its words stay the same. Call inside the transaction, before that append.
+   */
+  textsFrom(texts: Texts): void {
+    this.#texts = texts;
+  }
+
+  /** Whether each of the items is still stored and none is a member's message they deleted. */
+  standing(itemIds: string[]): boolean {
+    const found = this.#db.prepare(
+      "SELECT 1 FROM items WHERE id = ? AND deleted = 0",
+    );
+    return itemIds.every((itemId) => found.get(itemId) !== undefined);
+  }
+
+  /** Whether the item is a member's message they deleted. */
+  #deleted(itemId: string): boolean {
+    return (
+      this.#db
+        .prepare("SELECT 1 FROM items WHERE id = ? AND deleted > 0")
+        .get(itemId) !== undefined
+    );
+  }
+
+  // ---- Threads on messages ----
+
+  /** The thread's fork, when it hangs on a message of its agent's chat. */
+  fork(threadId: string): Fork | undefined {
+    const row = this.#db
+      .prepare(
+        `SELECT forks.chat_id, forks.item_id, items.turn_id, items.n, forks.inherit,
+           fork_unfinished.turn_id AS unfinished
+         FROM forks JOIN items ON items.id = forks.item_id
+           LEFT JOIN fork_unfinished ON fork_unfinished.thread_id = forks.thread_id
+         WHERE forks.thread_id = ?`,
+      )
+      .get(threadId) as
+      | {
+          chat_id: string;
+          item_id: string;
+          turn_id: string;
+          n: number;
+          inherit: number;
+          unfinished: string | null;
+        }
+      | undefined;
+    return row === undefined
+      ? undefined
+      : {
+          chatId: row.chat_id,
+          itemId: row.item_id,
+          turnId: row.turn_id,
+          n: row.n,
+          inherit: row.inherit === 1,
+          unfinished: row.unfinished,
+        };
+  }
+
+  /**
+   * A page of the threads on the chat's messages, most recent activity first, ties by ID, the
+   * first `limit` after `after` (the last of the page before), from one range of
+   * `threads_on_messages`, so a later page reads no more than the first.
+   */
+  threadsOnChat(
+    chatId: string,
+    after: { at: number; id: string } | null,
+    limit: number,
+    failed = false,
+  ): Thread[] {
+    const onChat = failed
+      ? `SELECT thread, thread ->> '$.lastActivityAt' AS at, id
+      FROM threads INDEXED BY threads_failed
+      WHERE thread ->> '$.parent' IS NOT NULL AND thread ->> '$.failed'
+        AND NOT (thread ->> '$.archived') AND thread ->> '$.parent.threadId' = $chat`
+      : `SELECT thread, thread ->> '$.lastActivityAt' AS at, id
+      FROM threads INDEXED BY threads_on_messages
+      WHERE thread ->> '$.parent' IS NOT NULL AND thread ->> '$.parent.threadId' = $chat`;
+    const rows = this.#db
+      .prepare(
+        `${onChat}${after === null ? "" : " AND (at < $at OR at = $at AND id > $id)"}
+         ORDER BY at DESC, id LIMIT $limit`,
+      )
+      .all({
+        chat: chatId,
+        limit,
+        ...(after !== null && { at: after.at, id: after.id }),
+      }) as { thread: string }[];
+    return rows.map((row) => JSON.parse(row.thread));
+  }
+
+  /**
+   * The threads on the messages `itemIds` and the threads `threadIds`, which messages a thread
+   * sent to its chat name: what a page of a chat's turns shows of its threads. Indexed reads.
+   */
+  threadsOnMessages(itemIds: string[], threadIds: string[]): Thread[] {
+    if (itemIds.length === 0 && threadIds.length === 0) return [];
+    const rows = this.#db
+      .prepare(
+        `SELECT thread FROM threads INDEXED BY threads_by_message
+         WHERE thread ->> '$.parent' IS NOT NULL
+           AND thread ->> '$.parent.itemId' IN (SELECT value FROM json_each(?1))
+         UNION
+         SELECT thread FROM threads WHERE id IN (SELECT value FROM json_each(?2))`,
+      )
+      .all(JSON.stringify(itemIds), JSON.stringify(threadIds)) as {
+      thread: string;
+    }[];
+    return rows.map((row) => JSON.parse(row.thread));
+  }
+
+  /** The thread's files become the agent's again, as uploads no message holds. */
+  releaseFiles(threadId: string): void {
+    this.#db
+      .prepare("UPDATE files SET thread_id = NULL WHERE thread_id = ?")
+      .run(threadId);
+  }
+
+  /** The thread on the chat's message `itemId`, if it has one. */
+  threadOn(chatId: string, itemId: string): string | undefined {
+    const row = this.#db
+      .prepare("SELECT thread_id FROM forks WHERE chat_id = ? AND item_id = ?")
+      .get(chatId, itemId) as { thread_id: string } | undefined;
+    return row?.thread_id;
+  }
+
+  /**
+   * An item of the chat of a type a thread can hang on (`THREAD_PARENT_TYPES`):
+   * its turn and item, and whether it is still open (a reply still streaming); undefined when the
+   * chat has no such item with that ID.
+   */
+  message(
+    chatId: string,
+    itemId: string,
+  ): { turnId: string; item: Item; open: boolean } | undefined {
+    const [found] = this.#read(
+      `items.id = ? AND items.thread_id = ? AND items.type IN (${PARENT_TYPES})`,
+      itemId,
+      chatId,
+    );
+    return (
+      found && {
+        turnId: found.turnId,
+        item: found.item,
+        open: this.#open.get(found.turnId)?.has(itemId) === true,
+      }
+    );
+  }
+
+  /**
+   * Makes `threadId` a fork of the chat at its message `itemId`. The thread starts from the request
+   * that carried the message, by reference: the prefix that request had (`SENT_BEFORE`) and the
+   * skills and documents used are copied, and so is the compaction it was built from, its checkpoint
+   * and what was live then with it, so the fork's first request repeats the chat's bytes up to it.
+   * `unfinishedTurn`, the chat's turn running as a thread is started with its own message, is
+   * left out of every read, and the prefix and compaction are those stored before it began. Call
+   * inside a transaction.
+   */
+  saveFork(
+    threadId: string,
+    chatId: string,
+    itemId: string,
+    unfinishedTurn: string | null = null,
+  ): void {
+    this.#db
+      .prepare(
+        "INSERT INTO forks (thread_id, chat_id, item_id) VALUES (?, ?, ?)",
+      )
+      .run(threadId, chatId, itemId);
+    if (unfinishedTurn !== null)
+      this.#db
+        .prepare(
+          "INSERT INTO fork_unfinished (thread_id, turn_id) VALUES (?, ?)",
+        )
+        .run(threadId, unfinishedTurn);
+    // A fork that leaves out its chat's running turn starts from what was stored before that turn.
+    const bound = `coalesce((SELECT min(n) FROM items WHERE turn_id = $unfinished), (${SENT_BEFORE}))`;
+    const values = {
+      thread: threadId,
+      chat: chatId,
+      item: itemId,
+      unfinished: unfinishedTurn,
+    };
+    this.#db
+      .prepare(
+        `INSERT INTO prefixes (thread_id, instructions, used, model)
+         SELECT $thread, coalesce(revision ->> 0, instructions), used,
+           iif(revision IS NULL, model, revision ->> 1)
+         FROM prefixes, (SELECT (SELECT json_array(instructions, model) FROM prefix_revisions
+             WHERE thread_id = $chat AND n < ${bound}
+             ORDER BY n DESC, rowid DESC LIMIT 1) AS revision)
+         WHERE thread_id = $chat`,
+      )
+      .run(values);
+    // The fingerprint of the prefix it takes, in step with it (`prefixConnectors`).
+    this.#db
+      .prepare(
+        `INSERT INTO prefix_connectors (thread_id, n, fingerprint)
+         SELECT $thread, -1, fingerprint FROM prefix_connectors
+         WHERE thread_id = $chat AND n < ${bound}
+         ORDER BY n DESC, rowid DESC LIMIT 1`,
+      )
+      .run(values);
+    const row = this.#db
+      .prepare(
+        `SELECT compaction FROM compactions WHERE thread_id = $chat AND n < ${bound}
+         ORDER BY rowid DESC LIMIT 1`,
+      )
+      .get({ chat: chatId, item: itemId, unfinished: unfinishedTurn }) as
+      | { compaction: string }
+      | undefined;
+    if (row !== undefined)
+      this.saveCompaction(threadId, JSON.parse(row.compaction));
+  }
+
+  // ---- Models switched on or off ----
+
+  /** The models the member switched on (true) or off (false), by ID; others are as they start. */
+  shownModels(): Map<string, boolean> {
+    const rows = this.#db
+      .prepare("SELECT model_id, shown FROM shown_models")
+      .all() as { model_id: string; shown: number }[];
+    return new Map(rows.map((row) => [row.model_id, row.shown === 1]));
+  }
+
+  /** Whether the member switched the model on (true) or off (false); undefined if neither. */
+  shownModel(modelId: string): boolean | undefined {
+    const row = this.#db
+      .prepare("SELECT shown FROM shown_models WHERE model_id = ?")
+      .get(modelId) as { shown: number } | undefined;
+    return row === undefined ? undefined : row.shown === 1;
+  }
+
+  saveShownModels(modelIds: string[], shown: boolean): void {
+    const save = this.#db.prepare(
+      "INSERT OR REPLACE INTO shown_models (model_id, shown) VALUES (?, ?)",
+    );
+    this.transaction(() => {
+      for (const modelId of modelIds) save.run(modelId, shown ? 1 : 0);
+    });
+  }
+
+  // ---- Routines ----
+
+  /** The agent's routines, oldest first, each with its next time and its newest run. */
+  routines(agentId: string): Routine[] {
+    const rows = this.#db
+      .prepare(
+        "SELECT routine, next_at FROM routines WHERE agent_id = ? ORDER BY rowid",
+      )
+      .all(agentId) as RoutineRow[];
+    return rows.map((row) => this.#routineOf(row));
+  }
+
+  routine(id: string): Routine | undefined {
+    const row = this.#db
+      .prepare("SELECT routine, next_at FROM routines WHERE id = ?")
+      .get(id) as RoutineRow | undefined;
+    return row === undefined ? undefined : this.#routineOf(row);
+  }
+
+  /**
+   * The routine with its next scheduled time (`nextRunAt`): only what the member or the agent set
+   * (`storedOf`). Its newest run is kept apart, and what is worked out when it is read, such as
+   * `capped` or `waiting`, is never stored, so it cannot outlive what it was worked out from.
+   */
+  saveRoutine(routine: Routine): void {
+    const { nextRunAt } = routine;
+    const kept = storedOf(routine);
+    this.#db
+      .prepare(
+        `INSERT INTO routines (id, agent_id, routine, next_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET routine = excluded.routine, next_at = excluded.next_at`,
+      )
+      .run(routine.id, routine.agentId, JSON.stringify(kept), nextRunAt);
+  }
+
+  /** Deletes the routine with its run history. */
+  deleteRoutine(id: string): void {
+    this.#db.prepare("DELETE FROM routine_runs WHERE routine_id = ?").run(id);
+    this.#db.prepare("DELETE FROM routine_state WHERE routine_id = ?").run(id);
+    this.#db.prepare("DELETE FROM routines WHERE id = ?").run(id);
+  }
+
+  /**
+   * The routines due by `now`, soonest first, at most `limit`, but those `held` (the index
+   * `routines_due`, passing over only those held).
+   */
+  dueRoutines(now: number, limit: number, held: string[]): Routine[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT routine, next_at FROM routines
+         WHERE next_at IS NOT NULL AND next_at <= ?
+           AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY next_at LIMIT ?`,
+      )
+      .all(now, JSON.stringify(held), limit) as RoutineRow[];
+    return rows.map((row) => this.#routineOf(row));
+  }
+
+  /** The soonest next time of any routine but those `held`, one step into `routines_due`. */
+  nextDue(held: string[]): number | undefined {
+    const row = this.#db
+      .prepare(
+        `SELECT next_at FROM routines WHERE next_at IS NOT NULL
+           AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY next_at LIMIT 1`,
+      )
+      .get(JSON.stringify(held)) as { next_at: number } | undefined;
+    return row?.next_at;
+  }
+
+  /**
+   * Saves a run, new or changed, a new one with the first turn it starts with. A new one drops the
+   * routine's oldest ended runs past `MAX_ROUTINE_RUNS` lines, never a running one, so a history
+   * never grows; a line saved again after its drop comes back as the newest. A scheduled run that
+   * failed becomes the routine's streak, the line its later failures fold into, and one that
+   * completed, scheduled or not, ends it (`streak`); both kept apart from the history, so its
+   * limit never ends a streak.
+   */
+  saveRun(run: RoutineRun, turnId?: string): void {
+    const changed = this.#db
+      .prepare(
+        "UPDATE routine_runs SET thread_id = ?, status = ?, run = ? WHERE id = ?",
+      )
+      .run(run.threadId, run.status, JSON.stringify(run), run.id);
+    if (changed.changes === 0) this.#insertRun(run, turnId);
+    if (run.status === "completed")
+      this.#db
+        .prepare("UPDATE routine_state SET streak = NULL WHERE routine_id = ?")
+        .run(run.routineId);
+    else if (run.status === "failed" && run.manual === undefined)
+      this.#db
+        .prepare(
+          `INSERT INTO routine_state (routine_id, streak) VALUES (?, ?)
+           ON CONFLICT (routine_id) DO UPDATE SET streak = excluded.streak`,
+        )
+        .run(run.routineId, JSON.stringify(run));
+  }
+
+  #insertRun(run: RoutineRun, turnId: string | undefined): void {
+    this.#db
+      .prepare(
+        "INSERT INTO routine_runs (id, routine_id, thread_id, turn_id, status, run) VALUES (?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        run.id,
+        run.routineId,
+        run.threadId,
+        turnId ?? null,
+        run.status,
+        JSON.stringify(run),
+      );
+    // The oldest ended lines go; a running run's stays, for its end, and takes one of the slots.
+    this.#db
+      .prepare(
+        `DELETE FROM routine_runs WHERE routine_id = ?1 AND status != 'running' AND n <= (
+           SELECT n FROM routine_runs WHERE routine_id = ?1 AND status != 'running'
+           ORDER BY n DESC LIMIT 1 OFFSET ?2 - (SELECT count(*) FROM routine_runs
+             WHERE routine_id = ?1 AND status = 'running'))`,
+      )
+      .run(run.routineId, MAX_ROUTINE_RUNS);
+  }
+
+  /**
+   * The routine's streak: its newest scheduled run that failed, with no run completed since, which
+   * missed times and failed Tests or Run nows leave as it was (`saveRun`).
+   */
+  streak(routineId: string): RoutineRun | undefined {
+    const row = this.#db
+      .prepare("SELECT streak FROM routine_state WHERE routine_id = ?")
+      .get(routineId) as { streak: string | null } | undefined;
+    return row?.streak == null ? undefined : JSON.parse(row.streak);
+  }
+
+  /** The last result of the routine's runs that showed in its chat, and the time of that run. */
+  lastShown(routineId: string): { at: number; result: string } | undefined {
+    const row = this.#db
+      .prepare("SELECT shown FROM routine_state WHERE routine_id = ?")
+      .get(routineId) as { shown: string | null } | undefined;
+    return row?.shown == null ? undefined : JSON.parse(row.shown);
+  }
+
+  /** A result of the routine's run at `at` showed in its chat: the newest a run's notice names. */
+  saveShown(routineId: string, at: number, result: string): void {
+    this.#db
+      .prepare(
+        `INSERT INTO routine_state (routine_id, shown) VALUES (?, ?)
+         ON CONFLICT (routine_id) DO UPDATE SET shown = excluded.shown`,
+      )
+      .run(routineId, JSON.stringify({ at, result }));
+  }
+
+  /**
+   * Whether a run of the routine waits for the member's answer to a card it left open, which pauses
+   * the routine so no later run asks the same again: its thread is marked waiting
+   * (`run_notices_waiting`) and still has a card open.
+   */
+  routineWaiting(routineId: string): boolean {
+    return (
+      this.#db
+        .prepare(
+          `SELECT 1 FROM run_notices JOIN threads ON threads.id = run_notices.thread_id
+           WHERE routine_id = ? AND waiting = 1 AND threads.thread ->> '$.openCards' > 0`,
+        )
+        .get(routineId) !== undefined
+    );
+  }
+
+  /** Drops the run's line from its routine's history: it folded into an earlier line. */
+  deleteRun(runId: string): void {
+    this.#db.prepare("DELETE FROM routine_runs WHERE id = ?").run(runId);
+  }
+
+  /**
+   * The routine's runs, the one that ended last first: by `until`, for a line that stands for
+   * several times, else `at`, so failures folded into one line come before a Test between them.
+   */
+  runs(routineId: string): RoutineRun[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT run FROM routine_runs WHERE routine_id = ?
+         ORDER BY coalesce(run ->> '$.until', run ->> '$.at') DESC, n DESC`,
+      )
+      .all(routineId) as { run: string }[];
+    return rows.map((row) => JSON.parse(row.run));
+  }
+
+  /** The run whose thread is `threadId`, with its first turn, while its history keeps it. */
+  runOfThread(
+    threadId: string,
+  ): { run: RoutineRun; turnId: string | null } | undefined {
+    const row = this.#db
+      .prepare("SELECT run, turn_id FROM routine_runs WHERE thread_id = ?")
+      .get(threadId) as { run: string; turn_id: string | null } | undefined;
+    return row === undefined
+      ? undefined
+      : { run: JSON.parse(row.run), turnId: row.turn_id };
+  }
+
+  /** Whether a run of the routine is running: one at a time. */
+  routineRunning(routineId: string): boolean {
+    return (
+      this.#db
+        .prepare(
+          "SELECT 1 FROM routine_runs WHERE routine_id = ? AND status = 'running'",
+        )
+        .get(routineId) !== undefined
+    );
+  }
+
+  /**
+   * Every run still running, with its first turn and when that turn started, which a restart
+   * settles and the run's hour counts from (`routine_runs_running`).
+   */
+  runningRuns(): {
+    run: RoutineRun;
+    turnId: string | null;
+    startedAt: number | null;
+  }[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT run, turn_id, turns.turn ->> '$.startedAt' AS started_at FROM routine_runs
+         LEFT JOIN turns ON turns.id = turn_id WHERE status = 'running'`,
+      )
+      .all() as {
+      run: string;
+      turn_id: string | null;
+      started_at: number | null;
+    }[];
+    return rows.map((row) => ({
+      run: JSON.parse(row.run),
+      turnId: row.turn_id,
+      startedAt: row.started_at,
+    }));
+  }
+
+  /**
+   * Keeps the notice a run's thread starts with, with its routine and run, for as long as the
+   * thread is kept.
+   */
+  saveNotice(
+    threadId: string,
+    notice: string,
+    routineId: string,
+    runId: string,
+  ): void {
+    this.#db
+      .prepare(
+        "INSERT INTO run_notices (thread_id, notice, routine_id, run_id) VALUES (?, ?, ?, ?)",
+      )
+      .run(threadId, notice, routineId, runId);
+  }
+
+  /** The notice of a routine's run thread; undefined for any other thread. */
+  notice(threadId: string): string | undefined {
+    const row = this.#db
+      .prepare("SELECT notice FROM run_notices WHERE thread_id = ?")
+      .get(threadId) as { notice: string } | undefined;
+    return row?.notice;
+  }
+
+  /**
+   * The routine and run of a run's thread, the summary a quiet run posted to the chat once it needed
+   * the member, and whether the run waits on a card; undefined for any other thread.
+   */
+  runThread(threadId: string):
+    | {
+        routineId: string;
+        runId: string;
+        summaryId: string | null;
+        waiting: boolean;
+      }
+    | undefined {
+    const row = this.#db
+      .prepare(
+        "SELECT routine_id, run_id, summary_id, waiting FROM run_notices WHERE thread_id = ?",
+      )
+      .get(threadId) as
+      | {
+          routine_id: string;
+          run_id: string;
+          summary_id: string | null;
+          waiting: number;
+        }
+      | undefined;
+    return (
+      row && {
+        routineId: row.routine_id,
+        runId: row.run_id,
+        summaryId: row.summary_id,
+        waiting: row.waiting === 1,
+      }
+    );
+  }
+
+  /** The run thread's summary in the chat, when a quiet run posted one, and whether it waits. */
+  saveRunState(
+    threadId: string,
+    summaryId: string | null,
+    waiting: boolean,
+  ): void {
+    this.#db
+      .prepare(
+        "UPDATE run_notices SET summary_id = coalesce(?, summary_id), waiting = ? WHERE thread_id = ?",
+      )
+      .run(summaryId, waiting ? 1 : 0, threadId);
+  }
+
+  /** A routine's run by its ID, while the history keeps it. */
+  runById(runId: string): RoutineRun | undefined {
+    const row = this.#db
+      .prepare("SELECT run FROM routine_runs WHERE id = ?")
+      .get(runId) as { run: string } | undefined;
+    return row === undefined ? undefined : JSON.parse(row.run);
+  }
+
+  /** The item the chat's last message, its sidebar preview, comes from now. */
+  previewSource(chatId: string): string | undefined {
+    const row = this.#db
+      .prepare(
+        `SELECT item_id FROM thread_texts WHERE thread_id = ? AND kind = 'preview'
+         ORDER BY from_seq DESC LIMIT 1`,
+      )
+      .get(chatId) as { item_id: string | null } | undefined;
+    return row?.item_id ?? undefined;
+  }
+
+  /**
+   * Counts a run's start at `at` for the hourly caps, and forgets the starts at or before `expired`,
+   * which no cap counts any more.
+   */
+  recordStart(routineId: string, at: number, expired: number): void {
+    this.#db.prepare("DELETE FROM routine_starts WHERE at <= ?").run(expired);
+    this.#db
+      .prepare("INSERT INTO routine_starts (routine_id, at) VALUES (?, ?)")
+      .run(routineId, at);
+  }
+
+  /** How many runs of the routine, or of all with null, started after `since`, counted up to `limit`. */
+  startsSince(routineId: string | null, since: number, limit: number): number {
+    const row = this.#db
+      .prepare(
+        routineId === null
+          ? "SELECT count(*) AS count FROM (SELECT 1 FROM routine_starts WHERE at > ?1 LIMIT ?2)"
+          : "SELECT count(*) AS count FROM (SELECT 1 FROM routine_starts WHERE routine_id = ?3 AND at > ?1 LIMIT ?2)",
+      )
+      .get(since, limit, ...(routineId === null ? [] : [routineId])) as {
+      count: number;
+    };
+    return row.count;
+  }
+
+  #routineOf({ routine, next_at }: RoutineRow): Routine {
+    const kept = JSON.parse(routine) as StoredRoutine;
+    const last = this.#db
+      .prepare(
+        `SELECT run FROM routine_runs WHERE routine_id = ?
+         ORDER BY coalesce(run ->> '$.until', run ->> '$.at') DESC, n DESC LIMIT 1`,
+      )
+      .get(kept.id) as { run: string } | undefined;
+    return {
+      ...kept,
+      nextRunAt: next_at,
+      lastRun: last === undefined ? null : JSON.parse(last.run),
+    };
+  }
+
+  // ---- Background reviews ----
+
+  /** The turn the thread's last background review started after, if it had one. */
+  reviewedTurn(threadId: string): string | undefined {
+    const row = this.#db
+      .prepare("SELECT turn_id FROM reviews WHERE thread_id = ?")
+      .get(threadId) as { turn_id: string } | undefined;
+    return row?.turn_id;
+  }
+
+  /**
+   * The member messages and the tool-calling model calls in the thread's turns after `afterTurnId`,
+   * or in all its turns, which say whether a background review is due (review.ts).
+   */
+  reviewCounts(
+    threadId: string,
+    afterTurnId: string | undefined,
+  ): { messages: number; steps: number } {
+    const after = `SELECT id FROM turns WHERE thread_id = ?
+      AND rowid > coalesce((SELECT rowid FROM turns WHERE id = ?), 0)`;
+    const { messages } = this.#db
+      .prepare(
+        `SELECT count(*) AS messages FROM items
+         WHERE type = 'userMessage' AND turn_id IN (${after})`,
+      )
+      .get(threadId, afterTurnId ?? null) as { messages: number };
+    // A call stored before steps were has none and counts as a step of its own.
+    const { steps } = this.#db
+      .prepare(
+        `SELECT count(DISTINCT turn_id || ' ' || coalesce(step, item_id)) AS steps FROM tool_results
+         WHERE thread_id = ? AND call IS NULL AND turn_id IN (${after})`,
+      )
+      .get(threadId, threadId, afterTurnId ?? null) as { steps: number };
+    return { messages, steps };
+  }
+
+  saveReviewedTurn(threadId: string, turnId: string): void {
+    this.#db
+      .prepare(
+        "INSERT OR REPLACE INTO reviews (thread_id, turn_id) VALUES (?, ?)",
+      )
+      .run(threadId, turnId);
+  }
+}
+
+/**
+ * The fields of a routine the member or the agent set, the only ones stored: a flag worked out when
+ * it is read (`capped`, `waiting`) is dropped; storage step 53 dropped those an earlier runner
+ * stored.
+ */
+function storedOf(routine: StoredRoutine): StoredRoutine {
+  const {
+    id,
+    agentId,
+    name,
+    instruction,
+    when,
+    schedule,
+    timeZone,
+    report,
+    paused,
+    createdAt,
+  } = routine;
+  return {
+    id,
+    agentId,
+    name,
+    instruction,
+    when,
+    schedule,
+    timeZone,
+    report,
+    paused,
+    createdAt,
+  };
+}
+
+type StoredRoutine = Omit<
+  Routine,
+  "nextRunAt" | "lastRun" | "capped" | "waiting"
+>;

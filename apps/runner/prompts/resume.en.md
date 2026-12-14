@@ -1,0 +1,1 @@
+Runner notice: the user stopped your previous turn before it was finished, then pressed Send with the message box empty, to ask you to continue it. Go on from where you stopped, without starting over or repeating what you already said or did. A tool call that was stopped may have partly run, so check what it did before you run it again.

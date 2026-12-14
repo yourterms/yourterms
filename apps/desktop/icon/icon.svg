@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>YourTerms</title>
+  <!-- The app icon for Windows and Linux, 64 px and up: the logo (ink tile, chalk brackets, tomato
+       dot), its drawing on its 16-unit grid at scale 41, centred. -->
+  <rect width="1024" height="1024" rx="128" fill="#171715"/>
+  <g transform="translate(184 184) scale(41)">
+    <path fill="#f4f4f1" d="M1 2H5V4H3V12H5V14H1Z"/>
+    <path fill="#f4f4f1" d="M15 2H11V4H13V12H11V14H15Z"/>
+    <circle fill="#f26b4b" cx="8" cy="8" r="2.25"/>
+  </g>
+</svg>

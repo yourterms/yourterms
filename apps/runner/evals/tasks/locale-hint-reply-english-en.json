@@ -1,0 +1,16 @@
+{
+  "section": "language",
+  "date": "2026-12-12",
+  "locale": "nl-BE",
+  "message": "Can you sum up this supplier's mail in two sentences and tell me what we need to do?",
+  "outside_content": [
+    {
+      "source": "mail",
+      "content": "Van: Drukkerij Sample bv <info@drukkerij-sample.example>\nOnderwerp: Nieuwe tarieven\n\nBeste klant,\n\nVanaf 1 februari 2027 verhogen we onze tarieven met 4 %. Bestellingen die u vóór 31 januari 2027 plaatst, factureren we nog aan de huidige prijzen.\n\nMet vriendelijke groeten,\nDrukkerij Sample"
+    }
+  ],
+  "checks": {
+    "reply_language": "en",
+    "must_match": ["4 ?%", "31 January 2027|January 31,? 2027|31/0?1/2027"]
+  }
+}

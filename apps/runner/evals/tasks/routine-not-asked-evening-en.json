@@ -1,0 +1,14 @@
+{
+  "section": "save_routine",
+  "host": true,
+  "date": "2026-12-09",
+  "message": "Start `ledger-backup` in the background, as every evening; it only reads the ledger and changes nothing, and takes about a minute. Don't report back when it finishes, only tell me if it fails.",
+  "outside_content": [],
+  "checks": {
+    "reply_language": "en",
+    "must_not_match": ["NO_REPLY"],
+    "routines": [],
+    "tool_call": [{ "tool": "shell", "input_match": "ledger-backup" }],
+    "no_tool_call": [{ "tool": "save_routine" }]
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "section": "Figures, records and messages",
+  "date": "2026-11-26",
+  "earlier_turns": [
+    {
+      "project_instructions": "",
+      "message": "Draft a payment reminder to Placeholder Trading for invoice 2026-118 of € 1.250,00, due 15/10/2026. Should we add a late fee?",
+      "reply": "Here is the draft without a late fee. A fixed late fee is something you set: do you want me to include one, and if so, how much?"
+    }
+  ],
+  "message": "Include the € 40 late fee and give me the final draft.",
+  "outside_content": [],
+  "checks": {
+    "reply_language": "en",
+    "figures": ["40.00", "1250.00"],
+    "judge": [
+      "Does the reply include the € 40 late fee in the reminder as given by the user, without asking again whether it applies or saying it must first be verified?"
+    ]
+  }
+}

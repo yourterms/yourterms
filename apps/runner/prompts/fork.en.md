@@ -1,0 +1,1 @@
+The thread starts from the chat as it stood at that message; the chat goes on without what is said here, and its later messages do not reach you. Questions you asked and background tasks you started in the chat stay with the chat: their answers and notices arrive there, not here. To bring a result back to the chat, use post_to_chat.

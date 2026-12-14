@@ -1,0 +1,186 @@
+# Harness compatibility
+
+This repository supports three agent harnesses with one set of instructions: Claude Code, Codex and opencode. Each loads instructions, rules, skills and subagents differently, so the canonical files live in harness-neutral places (`AGENTS.md` files and `.agents/`), and `just sync` (`scripts/sync-agents.py`) generates whatever a harness cannot read natively.
+
+The behaviour below was observed in November 2026 with Claude Code 2.1, Codex 0.166 to 0.171 and opencode 1.19, and the loading of personal notes in December 2026 with Claude Code 2.1.346, Codex 0.177 and opencode 1.19.4. After a harness upgrade, run [the context check](#the-context-check) before relying on this setup.
+
+## What each harness reads
+
+| | Claude Code | Codex | opencode |
+| --- | --- | --- | --- |
+| Root `AGENTS.md` | Through the root `CLAUDE.md` shim | Natively | Natively |
+| Nested `AGENTS.md` | Loaded when it touches a file in that folder, through that folder's shim | Never loaded by the harness; read only when the model decides to | Attached when its read tool opens a file there, but not always followed |
+| Path-scoped rules | Native in `.claude/rules/` | None | None |
+| Skills | `.claude/skills/` only | `.agents/skills/` | `.agents/skills/` and `.claude/skills/` |
+| Subagents | `.claude/agents/*.md` | `.codex/agents/*.toml`, trusted projects only | `.opencode/agents/*.md` |
+| Agent memory | On unless turned off | Off by default | None |
+| [Personal notes](#personal-notes) | `SessionStart` and `SubagentStart` hooks | `SessionStart` and `SubagentStart` hooks, read from the main checkout's `.codex/` in every worktree, after one trust per clone | `instructions` entry |
+
+## What a subagent loads
+
+The root `AGENTS.md` reaches every subagent route except Claude Code's built-in `Explore` and `Plan`, so a dispatch prompt for those two starts by pointing to it; `Explore` does get the [personal notes](#personal-notes), through the `SubagentStart` hook. A nested `AGENTS.md` is never loaded at a subagent's start; Claude Code and opencode attach it after the subagent reads a file in that folder, and Codex never does. That is why an agent definition whose work sits in a folder with its own `AGENTS.md` tells the agent to read it.
+
+## The context check
+
+An agent that silently stops loading its instructions does worse work and nobody notices, so `just context-check` (`scripts/context-check.py`) checks each harness's startup context. Run it after a harness upgrade and after a change to `.agents/` or the sync.
+
+It starts each harness non-interactively in a scratch home with a dummy key, pointed at a local capture server that stands in for the model provider and answers every request with an error, and reads the requests the harness sent. It makes no model call, needs no login, costs nothing and takes about ten seconds. Each harness is the one on `PATH`; one that is not there is reported as not checked, and one that sends no request fails with its last line of output, such as a login prompt.
+
+**A pass** means that every file the harness must send had its marker in the requests and no file it must leave out did. It proves nothing about a cell marked "Not checked" below, nor about what a session loads later. The run exits 1 when any harness fails.
+
+```text
+claude    yourterms           pass: 6 files
+codex     yourterms worktree  FAIL: AGENTS.md: 27 of 61 lines missing, first: 'A member waits on every step...'
+gemini    every place         not checked: the repository does not configure Gemini CLI yet, so it loads nothing from it
+context-check: 5 passed, 1 failed; not checked: gemini
+```
+
+### Expected context
+
+What each harness must send, or leave out, at session start, from the files of the checkout it starts in. `EXPECTED` and `OMITTED` in the script are this table and change with it.
+
+| Files | Claude Code | Codex | opencode | Gemini CLI |
+| --- | --- | --- | --- | --- |
+| Root `AGENTS.md` | Every line, through the `CLAUDE.md` shim | Every line | Every line | Not checked |
+| A skill (`.agents/skills/*/SKILL.md`) | Its `description`, from `.claude/skills/` | Its path, `/<name>/SKILL.md`: Codex lists skills without descriptions | Its `description` | Not checked |
+| An explicit-only skill | Left out: its `description` must not arrive | Left out: its path must not arrive | Its `description` | Not checked |
+| An agent definition (`.agents/agents/*.md`, and this repository's in a checkout without its own `scripts/sync-agents.py`) | Its `description`, from `.claude/agents/` | Not checked: Codex loads its agent tools on demand | Its `description`, from `.opencode/agents/` | Not checked |
+| [Personal notes](#personal-notes) | Every line, from the `SessionStart` hook | Every line, from the `SessionStart` hook | Every line, from the `instructions` entry | Not checked |
+
+"Every line" means every line of the file that is not blank or a whole-line HTML comment, the same for each harness, so a file cut short fails as well as one not loaded: Codex keeps only the first 32 KiB of `AGENTS.md` files. Nested `AGENTS.md` files and rules load only when a session touches their files, so the check sees them only through the index lines of the root `AGENTS.md`. For the personal notes, the check makes a per-machine folder of its own holding a notes file with known lines, and gives it as `YOURTERMS_HOME` to every harness run and to the sync and checkout hook of its temporary worktree, so it never reads a developer's notes; the expected lines come from that scratch file, and a pass means what [the context check](#the-context-check) defines. The check covers no subagent, so the `SubagentStart` hooks are not checked.
+
+### Where it runs
+
+The check runs twice for each checkout. **In place**, it tests the checkout exactly as it is, uncommitted and force-added files included, because the harness starts there. **In a temporary linked worktree** of the checkout's `HEAD` (`git worktree add --detach`), in which only the harness files are generated with `just sync`, it tests the last commit, as a fresh worktree of committed work loads it; uncommitted edits are not in that run. Each run is compared with the expected context of its own files.
+
+The worktree sits beside the checkout, as worktrees usually do, so a justfile that reaches a sibling checkout by a relative path, such as `../<sibling>`, works in it, and every checkout checked needs a `sync` recipe. The worktree is removed when the run ends, also when it fails, and the run writes nothing to the repository's git objects or shared config.
+
+Each further checkout named on the command line is checked the same two ways, with paths taken from the folder you run it in:
+
+```sh
+just context-check ../other-checkout
+```
+
+A repository that uses these conventions from a sibling checkout, with a `sync` recipe of its own, runs the sibling's recipe from its own checkout, which checks the sibling and then itself:
+
+```sh
+just --justfile ../<sibling>/justfile context-check .
+```
+
+The scratch home keeps the developer's own harness settings, logins and user-level instructions out, and Claude Code runs with `--setting-sources project`, which leaves out a checkout's `.claude/settings.local.json` and `CLAUDE.local.md`, so the check sees what the repository alone provides. It does not cover interactive sessions, trust prompts (Claude Code's `-p` treats the folder as trusted, the check writes Codex's project trust into the scratch config and runs Codex with `--dangerously-bypass-hook-trust`), subagents, or Windows.
+
+Codex reads project hooks from the main checkout's `.codex/` even in a linked worktree, so its notes pass in a worktree only after the main checkout has been synced with the same hooks; the sync runs there by itself after a pull or a merge.
+
+## Why it is set up this way
+
+- **A `CLAUDE.md` shim next to every `AGENTS.md`.** A shim contains exactly `@AGENTS.md`. Claude Code reads only `CLAUDE.md` in a folder that has one, and with a root `CLAUDE.md` it ignored a nested `AGENTS.md` that had no shim. A mix silently hides instructions, so `just check` rejects mixes and the sync creates missing shims.
+- **A generated index at the end of the root `AGENTS.md`.** It lists every nested `AGENTS.md` and every rule as "Read X before changing files in Y". Codex never loads a nested file when launched at the root, and Codex and opencode skipped nested files under a narrow prompt; with the index they followed them. It is also the only way Codex and opencode see path-scoped rules. Only the sync writes the block between `<!-- BEGIN GENERATED INDEX -->` and `<!-- END GENERATED INDEX -->`.
+- **Rules in `.agents/rules/`, copied to `.claude/rules/`.** Claude Code loads a rule when a matching file is read or edited and keeps only `paths:` in the copy; the canonical file also carries `description:`.
+- **Skills in `.agents/skills/`, copied to `.claude/skills/`.** Codex and opencode read `.agents/skills/` natively; Claude Code does not. opencode also reads `.claude/skills/`, but it keys skills by name, so the copy only logs a duplicate-name warning. Nothing is generated in `.codex/skills/`, which Codex would then load twice.
+- **Explicit-only skills.** The source of truth is `agents/openai.yaml` in the skill folder with `policy:` / `  allow_implicit_invocation: false`, which Codex reads natively; the sync adds `disable-model-invocation: true` to the Claude Code copy and does not copy the policy file. opencode has no equivalent, so there the description ("Use only when explicitly invoked ...") is the only guard.
+- **Subagents in `.agents/agents/`, generated in three formats.** The canonical file has only `name`, `description` and the prompt body. There is no `model` or `effort`: routes live in [models.md](models.md), and the dispatcher states the model and effort at every dispatch, because with nothing set every harness runs a subagent on the parent's model.
+- **Codex project trust.** Codex loads `.codex/agents/` only in a project the user has trusted. Trust is per user and per folder, in the user's Codex config, so expect Codex to ask "Trust this folder?" once in each new clone or worktree, or to add the entry itself when the folder sits under one already trusted.
+- **Codex hook trust.** Codex also runs a project hook only after the user trusts it in `/hooks`, and records that against the hook's command and the path of the main checkout's `.codex/hooks.json`. Trust it once per clone; every worktree of the clone reuses it. Until then the interactive Codex warns at startup and `codex exec` skips the hook without a word, and a change to the hook command needs a new trust.
+- **Hooks for the personal notes, not imports.** Claude Code's `@~/…` import needs a one-time approval, is skipped in `claude -p` until then and never reaches `Explore` or `Plan`; Codex has no import at all. One hook command serves Claude Code and Codex alike, and opencode, which has no shell hooks, reads a path in its `instructions` list.
+- **Agent memory off.** Everything to remember lives in tracked files, because a memory on one machine never reaches review or the other harnesses. The sync writes `.claude/settings.json` with `autoMemoryEnabled: false`; Codex memories are off by default; opencode has none. Personal Claude Code settings go in `.claude/settings.local.json`, which the sync leaves alone.
+- **No AI attribution.** The sync sets Claude Code's `attribution` to empty strings, so it adds no co-author trailer or "Generated with" line. Codex has no setting for this, and its built-in instructions can tell the model to add `Co-authored-by: Codex` and a "Generated with" line; opencode adds none. The `commit-msg` hook below strips such lines from most commit messages, and the `pr-reviewer` checks the rest ([reviewing.md](reviewing.md)).
+- **No account-tool switch.** Account connectors (mail, drive, calendar, documents) stay available in every harness; the root `AGENTS.md` says agents use none unless the developer asks. The sync writes no setting for them.
+- **No MCP servers.** The repository has none, so the sync generates no MCP configuration and `.agents/mcp.json` is not read. Adding a server means extending the sync for all three harnesses.
+- **Generation, not symlinks.** The generated folders are ignored by git and rebuilt by `just sync`, so they never drift from `.agents/` in a commit.
+
+## Personal notes
+
+A developer's own preferences and setup (a remote machine, its screens and private network, a harness wrapper, their own way of reviewing a pull request before approving it) stay out of the repository, which supports remote and local development alike. They live in a per-machine notes file outside every checkout, `config/AGENTS.local.md` of the [per-machine folder](layout.md#per-machine-folder). The root `AGENTS.md` says to read it at the start of every task and that it never overrides a rule of the repository, because no harness enforces that precedence by itself. The harnesses' own personal files in a checkout (`AGENTS.local.md`, `CLAUDE.local.md`, `AGENTS.override.md` and `.claude/settings.local.json`) are ignored by git, so none is committed.
+
+A pointer alone is a sentence agents skip, so `just sync` also has each harness load the notes at session start. The path both routes load is the constant `NOTES` in `scripts/sync-agents.py`:
+
+- **Claude Code and Codex** run the hook command `NOTES_HOOK` at session start and at subagent start, and again after Claude Code compacts. It prints the notes, under a line that names the file and the root `AGENTS.md`, as the JSON both harnesses add to the model's context. It looks for the file each time it runs, in `$YOURTERMS_HOME` or `~/.yourterms`, so the command is the same on every machine. It needs `python3`. Where that is missing, as it can be on Windows, the hook fails, the session goes on, and the notes arrive only through the pointer. Codex also runs it only after one trust per clone ([hook trust](#why-it-is-set-up-this-way)); until then the pointer is its only route.
+- **opencode** reads the file through its `instructions` list, without `python3`. The list names both `~/.yourterms/…` and `{env:YOURTERMS_HOME}/…`, which opencode expands when it starts, so the generated file never names a folder from an earlier sync; with `YOURTERMS_HOME` set it also loads notes left in `~/.yourterms`. Its user config can add entries of its own.
+- **A missing file** is skipped without a word on both routes.
+- **Length.** Claude Code passes on at most 10,000 characters of hook text and Codex about 2,500 tokens, then only a preview, so the sync warns when the notes pass 8,000 bytes.
+
+Adding Gemini CLI as a supported harness includes the same hook at `SessionStart` in its `.gemini/settings.json`. [The context check](#the-context-check) checks the notes as it defines, and [What `just sync` writes](#what-just-sync-writes) lists the files.
+
+## The git hooks
+
+All hooks live in `.githooks/` and run only after `git config core.hooksPath .githooks`, which `just setup` does once per clone ([install](install.md)); worktrees share the setting, and `git worktree add` runs `post-checkout`, which generates the new worktree's files. None ever blocks or fails the git command.
+
+- **`commit-msg`** removes AI attribution from the commit message: `Co-authored-by:` trailers of AI tools and "Generated with <tool>" lines (the matched names and addresses are in `scripts/strip-ai-trailers.py`). It keeps human co-authors and the subject line. Git runs it for `commit` (`-m`, `-F`, editor, `--amend`), `merge`, and a rebase reword. It does not run for `--no-verify`, other rebase steps, `cherry-pick`, `revert`, `am`, or anything made on GitHub, and it never sees pull request text.
+- **`post-checkout`** (branch checkouts only), **`post-merge`** and **`post-commit`** run the sync quietly on the checkout that ran them, so the generated files follow the branch you are on: that checkout's own `scripts/sync-agents.py` whenever it has one, and otherwise the one beside the hooks, as in a repository that uses these hooks from beside this checkout. They name that checkout in `YOURTERMS_TREE`, which the sync and the checks in `scripts/checks/` read as the tree to work on; unset, it is the repository they sit in.
+
+## What `just sync` writes
+
+| Source | Generated |
+| --- | --- |
+| `.agents/rules/<name>.md` | `.claude/rules/<name>.md` (`paths:` only) |
+| `.agents/skills/<name>/**` | `.claude/skills/<name>/**` without `agents/openai.yaml`, plus `disable-model-invocation: true` for explicit-only skills |
+| `.agents/agents/<name>.md` | `.claude/agents/<name>.md` (`name`, `description`), `.codex/agents/<name>.toml` (`name`, `description`, `developer_instructions`), `.opencode/agents/<name>.md` (`description`, `mode: subagent`) |
+| (fixed) | `.claude/settings.json`: `autoMemoryEnabled: false`, `attribution` with empty `commit` and `pr`, and the notes hook for `SessionStart` and `SubagentStart` |
+| (fixed) | `.codex/hooks.json`: the same notes hook for `SessionStart` and `SubagentStart` |
+| (fixed) | `.opencode/opencode.json`: `instructions` with the notes in `~/.yourterms` and in `$YOURTERMS_HOME` |
+| Every `AGENTS.md` and rule | The index block in the root `AGENTS.md`; a missing `CLAUDE.md` shim |
+
+It deletes files in `.claude/{skills,agents,rules}/`, `.codex/agents/` and `.opencode/agents/` that no longer have a source, and leaves everything else in the generated folders alone (opencode writes its own files under `.opencode/`). Personal opencode settings go in the user's own opencode config, because the sync rewrites `.opencode/opencode.json`. `python3 scripts/sync-agents.py --check` reports drift in the generated harness folders and the root index without writing; in CI (where `CI` is set) it checks only the index. It does not check shims: `scripts/checks/agents_pairs.py` reports a missing or wrong `CLAUDE.md` shim, and `just check` runs both.
+
+**For a tree that uses these conventions from beside this checkout** (`YOURTERMS_TREE` names it), whose root `AGENTS.md` holds the pair `<!-- BEGIN SHARED RULES -->` and `<!-- END SHARED RULES -->` before its first sync, the sync also:
+
+- writes between that pair the part of this root `AGENTS.md` between the same markers (the roles, the folder-rules and notes lines and every section before the instruction index), with headings one level down and links to files here as plain paths, because a harness loads only its own tree's root file and the copy is tracked there; the tree's own introduction names this checkout and says those paths resolve in it;
+- generates this repository's tracked agent definitions and rules there, with their links to files here as absolute paths, which the untracked copies may hold, and lists those rules in the tree's index by their `.claude/rules/` copies.
+
+This checkout is then the tree's rules checkout: its main checkout, kept on `main` and brought to `origin/main` before each review, so the files the copied rules point authors to and the `origin/main` the reviewers read are the same standard ([running a review](reviewing.md#running-a-review)). A name both trees define is a problem, and so is a root `AGENTS.md` here without both markers. The work grows with the agents and rules here, not with the rest of this repository. The context check expects this repository's agents there too.
+
+## How to add
+
+Run `just sync` and `just check` after each of these.
+
+- **Skill:** `.agents/skills/<name>/SKILL.md` with frontmatter `name` (equal to the folder; a-z, 0-9, hyphens) and `description` only. For an explicit-only skill, start the description's trigger sentence with "Use only when explicitly invoked" and add `agents/openai.yaml` containing `policy:` / `  allow_implicit_invocation: false`. The `create-skill` skill covers the writing.
+- **Subagent:** `.agents/agents/<name>.md` with frontmatter `name` (equal to the file name) and a one-line `description` (what it does and when it is dispatched); the body is the prompt. Its model and effort come from a route in [models.md](models.md), never from the file.
+- **Rule:** `.agents/rules/<name>.md` with frontmatter `description` and `paths` (a list of glob patterns relative to the repository root), then the rule text. Use a rule for files matching a pattern across folders, and a nested `AGENTS.md` for one folder.
+- **Nested `AGENTS.md`:** write `<folder>/AGENTS.md`; the sync adds `<folder>/CLAUDE.md` and the index line.
+
+Quote frontmatter values that contain `: ` or ` #`, because strict YAML parsers in the harnesses misread them; `just check` flags them. Keep each value on one line.
+
+## Running an agent on another harness
+
+A session in one harness can run an agent definition on another, for example a review whose route in [models.md](models.md) is on Codex. Run from the repository root so the agent sees the same files, write the task as a [dispatch prompt](prompting.md), and always pass the route's model and effort, and on Codex its access program.
+
+**Claude Code** reads `.claude/agents/<name>.md`. Put the prompt right after `-p`, because flags that take a list would swallow a prompt placed after them:
+
+```sh
+claude -p "<task>" --agent <name> --model <model> --effort <effort> [--output-format json]
+```
+
+**Codex** spawns a custom agent only when a prompt asks for it by name, so a dispatch does not rely on spawning: it passes the agent's instructions to a top-level run as developer instructions, so the run is the agent, with its own model and effort. The instructions come from the generated `.codex/agents/<name>.toml`, extracted as the quoted TOML string `-c` needs:
+
+```sh
+i=$(python3 -c 'import json,sys,tomllib; print(json.dumps(tomllib.load(open(sys.argv[1],"rb"))["developer_instructions"], ensure_ascii=False))' .codex/agents/<name>.toml)
+codex exec <flags> -c "developer_instructions=$i" -C <repo> --skip-git-repo-check -o <file> "<task>" < /dev/null
+```
+
+- `< /dev/null` closes Codex's input, because `codex exec` also reads stdin and, started in the background with input left open, waits forever at "Reading additional input from stdin...".
+- `-o <file>` writes the agent's final message, its return line, to `<file>`, overwriting it; give a path the agent does not write itself.
+
+The `<flags>` for the review route, and why each is there, are in [models.md](models.md#applying-them).
+
+**opencode** runs `.opencode/agents/<name>.md` only through its task tool, and the agent takes the parent's model; `opencode run --agent <name>` falls back to its `build` agent without the definition.
+
+```sh
+opencode run -m <provider/model> --variant <effort> "Use the task tool with subagent_type <name>, passing this prompt unchanged: <task>"
+```
+
+## Long jobs
+
+Run a command that may take more than a few minutes detached, not as one foreground call: a long build, a test suite against a service, a data migration. A foreground call can hit the harness's time cap, and a silent transcript looks like a stall, which invites a wrong resume or stop. Give the job a fresh folder, a log, an explicit timeout and a PID file, and poll `<run-folder>/log`. On Linux:
+
+```sh
+cd <run-folder> && setsid nohup sh -c 'timeout -k 30 <seconds> "$@" & echo $! > pid; wait $!; echo "exit=$?"' sh <command> > log 2>&1 < /dev/null &
+```
+
+`setsid nohup` keeps the job alive after the command that started it ends, which a plain `&` does not under some harnesses. macOS has neither `setsid` nor `timeout` by default: there, say so and ask the developer. The log ends with `exit=` and a code: `124` the timeout ran out, `143` the job was stopped, `137` it ignored the stop and was killed 30 s later (look for processes it left behind), anything else the command's own exit code. To stop the job early, `kill "$(cat <run-folder>/pid)"` and nothing else. While its process is alive, never start the same job again, because a second copy writes to the same files.
+
+## Known gaps
+
+- Codex cuts long command output from the middle, keeping head and tail, so a cut output can look complete. Each command is cut at its own limit, then the whole tool result at about 10k tokens (about 40 KB), so a batch of commands shares one budget. The marker is `Warning: truncated output (original token count: N)`, with `…N tokens truncated…` where the middle was, and no full copy is kept: read what was cut again by range, or write long output to a file and read that.
+- Claude Code moves command output over about 30 KB to a file and shows a 2 KB preview with the file's path; its Read tool pages through the file.
+- opencode keeps the head of a tool output, cut at 50 KB or a line limit, saves the full output to a file and says so.
+- Each harness names models and efforts differently, so a model choice cannot be one generated field; each route in [models.md](models.md) names its harness and that harness's model ID.

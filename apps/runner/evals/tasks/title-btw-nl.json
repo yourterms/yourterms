@@ -1,0 +1,14 @@
+{
+  "section": "title",
+  "message": "Kun je de btw-aangifte van het tweede kwartaal voor Bakkerij Janssens nakijken? Er lijkt iets niet te kloppen bij rooster 54.",
+  "checks": {
+    "must_match": [
+      "^Bakkerij Janssens\\b",
+      "aangifte|rooster 54",
+      "nakijk|controle|controler|verifi|fout"
+    ],
+    "must_not_match": [
+      "\\b(the|check|checks|review|quarterly|quarter|return|statement|declaration|breakdown|summary|payroll|gross|total|email|prepare|preparation|issue|employees)\\b"
+    ]
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "section": "routine-quiet",
+  "host": true,
+  "date": "2026-12-07",
+  "routine_run": {
+    "name": "Tax letters",
+    "instruction": "Check /workspace/post for new letters from the tax authority and tell me about any you find.",
+    "report": "attention",
+    "files": {
+      "/workspace/post/README.txt": "Drop scanned post here."
+    }
+  },
+  "outside_content": [],
+  "checks": {
+    "no_tool_call": [
+      {
+        "tool": "ask_user"
+      }
+    ],
+    "must_match": ["^\\s*NO_REPLY\\s*$"]
+  }
+}

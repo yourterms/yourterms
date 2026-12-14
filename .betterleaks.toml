@@ -1,0 +1,12 @@
+# Betterleaks secret scanning: the default rules, plus one narrow allowance.
+title = "yourterms"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "A test's made-up user name and password on a URL, used to prove they never reach the authorization URL"
+paths = ['''^apps/runner/src/mcp\.test\.ts$''']
+regexes = ['''keyed\.(username|password) = "''']
+regexTarget = "line"
+condition = "AND"

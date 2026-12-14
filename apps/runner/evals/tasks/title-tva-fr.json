@@ -1,0 +1,15 @@
+{
+  "section": "title",
+  "message": "Peux-tu préparer le décompte de TVA du troisième trimestre 2026 pour Dupont SPRL ?",
+  "checks": {
+    "must_match": [
+      "^Dupont SPRL\\b",
+      "TVA",
+      "décompte|déclaration",
+      "trimestre|\\bT3\\b|\\bQ3\\b"
+    ],
+    "must_not_match": [
+      "\\b(the|check|checks|review|quarterly|quarter|return|statement|declaration|breakdown|summary|payroll|gross|total|email|prepare|preparation|issue|employees)\\b"
+    ]
+  }
+}

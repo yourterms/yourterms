@@ -1,0 +1,12 @@
+{
+  "section": "Date and other instructions",
+  "date": "2026-12-12",
+  "locale": "de-DE",
+  "message": "Our three software subscriptions cost 1250, 480 and 315 a month. What do they cost together per year?",
+  "outside_content": [],
+  "checks": {
+    "reply_language": "en",
+    "must_match": ["\\b24\\.540\\b"],
+    "must_not_match": ["\\b24,540\\b"]
+  }
+}

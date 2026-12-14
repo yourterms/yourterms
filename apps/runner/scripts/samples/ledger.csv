@@ -1,0 +1,71 @@
+Datum;Boekstuk;Grootboek;Omschrijving;Relatie;Debet;Credit;BTW-code
+01-04-2026;MEM26000;4000 Inkoopkosten;Brandstof tankpas januari;R61744;;2.760,14;V9
+07-06-2026;MEM26001;1100 Bank;Huur bedrijfsruimte februari;R16963;;2.156,81;V21
+26-06-2026;MEM26002;4500 Autokosten;Verzekeringspremie mei;R83907;5.581,06;;V9
+20-04-2026;MEM26003;1100 Bank;Verkoopfactuur 2026-603;R61288;;515,87;GB
+01-04-2026;MEM26004;8000 Omzet hoog tarief;Abonnement software januari;R88907;;1.964,83;V21
+24-03-2026;MEM26005;4600 Kantoorkosten;Betaling factuur 2026-325;R88443;;342,14;GB
+26-02-2026;MEM26006;4500 Autokosten;Telefoonkosten juni;R22258;;6.633,88;I21
+09-06-2026;MEM26007;1100 Bank;Factuur 2026-378 Voorbeeld Groothandel B.V.;R53329;5.332,01;;GB
+15-06-2026;MEM26008;4300 Huisvestingskosten;Kantoorartikelen bestelling 2026-285;R37532;4.185,64;;V21
+14-06-2026;MEM26009;4000 Inkoopkosten;Verkoopfactuur 2026-767;R33416;;3.171,63;V9
+17-01-2026;MEM26010;4600 Kantoorkosten;Telefoonkosten mei;R88902;2.989,02;;I21
+16-05-2026;MEM26011;4500 Autokosten;Onderhoud bestelbus;R34825;;5.889,63;I9
+27-03-2026;MEM26012;1600 Crediteuren;Brandstof tankpas juni;R62289;7.136,52;;I9
+04-02-2026;MEM26013;1100 Bank;Abonnement software april;R50107;;6.440,54;I9
+19-05-2026;MEM26014;4300 Huisvestingskosten;Abonnement software mei;R50360;;7.815,69;I21
+15-03-2026;MEM26015;8100 Omzet laag tarief;Telefoonkosten april;R84663;1.238,38;;V9
+05-04-2026;MEM26016;4300 Huisvestingskosten;Kantoorartikelen bestelling 2026-278;R44498;3.915,72;;GB
+21-04-2026;MEM26017;4500 Autokosten;Kantoorartikelen bestelling 2026-916;R63173;;1.653,77;V9
+25-02-2026;MEM26018;4000 Inkoopkosten;Factuur 2026-555 Voorbeeld Groothandel B.V.;R84624;30,69;;I9
+19-02-2026;MEM26019;4600 Kantoorkosten;Factuur 2026-498 Voorbeeld Groothandel B.V.;R83567;327,40;;V9
+04-03-2026;MEM26020;1500 Te betalen btw;Verkoopfactuur 2026-638;R41893;7.658,96;;I9
+05-05-2026;MEM26021;1500 Te betalen btw;Betaling factuur 2026-512;R88658;;6.930,69;V9
+18-04-2026;MEM26022;8000 Omzet hoog tarief;Abonnement software februari;R69652;;769,67;GB
+22-01-2026;MEM26023;1100 Bank;Huur bedrijfsruimte januari;R23929;;2.435,96;GB
+13-05-2026;MEM26024;1300 Debiteuren;Betaling factuur 2026-244;R53690;;8.891,93;V21
+01-04-2026;MEM26025;4500 Autokosten;Telefoonkosten juni;R59730;;3.242,87;V9
+23-06-2026;MEM26026;4300 Huisvestingskosten;Verzekeringspremie april;R37895;83,83;;V9
+03-01-2026;MEM26027;1300 Debiteuren;Verkoopfactuur 2026-539;R41746;;252,01;I21
+04-01-2026;MEM26028;4300 Huisvestingskosten;Brandstof tankpas juni;R11505;8.974,21;;V21
+20-05-2026;MEM26029;4600 Kantoorkosten;Verkoopfactuur 2026-493;R67757;;5.263,31;V21
+21-02-2026;MEM26030;1100 Bank;Huur bedrijfsruimte maart;R33624;;2.782,29;GB
+12-05-2026;MEM26031;4300 Huisvestingskosten;Abonnement software januari;R85893;6.203,14;;I9
+27-04-2026;MEM26032;4000 Inkoopkosten;Verkoopfactuur 2026-574;R54366;6.017,64;;I21
+01-04-2026;MEM26033;4300 Huisvestingskosten;Telefoonkosten april;R66151;5.410,03;;I9
+21-04-2026;MEM26034;8100 Omzet laag tarief;Huur bedrijfsruimte juni;R76296;;7.859,14;V9
+08-03-2026;MEM26035;8000 Omzet hoog tarief;Telefoonkosten juni;R30897;;7.168,07;I21
+16-02-2026;MEM26036;4300 Huisvestingskosten;Brandstof tankpas april;R48640;;4.712,03;V21
+05-02-2026;MEM26037;1100 Bank;Betaling factuur 2026-809;R13285;;1.913,65;I21
+18-04-2026;MEM26038;1600 Crediteuren;Abonnement software januari;R64100;;8.740,80;V9
+06-06-2026;MEM26039;4600 Kantoorkosten;Abonnement software april;R91020;8.051,64;;I21
+20-03-2026;MEM26040;1500 Te betalen btw;Kantoorartikelen bestelling 2026-395;R28896;8.349,69;;V9
+27-05-2026;MEM26041;4500 Autokosten;Brandstof tankpas januari;R15265;;4.019,65;I21
+19-01-2026;MEM26042;4000 Inkoopkosten;Verkoopfactuur 2026-438;R46708;;3.068,67;I21
+09-04-2026;MEM26043;8100 Omzet laag tarief;Betaling factuur 2026-144;R81336;;7.825,61;V21
+26-03-2026;MEM26044;1600 Crediteuren;Betaling factuur 2026-183;R44250;1.225,53;;V21
+10-06-2026;MEM26045;4000 Inkoopkosten;Brandstof tankpas mei;R96923;;2.084,36;GB
+25-06-2026;MEM26046;4600 Kantoorkosten;Verzekeringspremie mei;R53158;;8.910,70;V21
+10-03-2026;MEM26047;1500 Te betalen btw;Verzekeringspremie juni;R61804;;2.509,02;I9
+08-06-2026;MEM26048;8100 Omzet laag tarief;Factuur 2026-101 Voorbeeld Groothandel B.V.;R93464;;6.287,24;I21
+21-01-2026;MEM26049;4300 Huisvestingskosten;Factuur 2026-299 Voorbeeld Groothandel B.V.;R41786;;3.017,06;I21
+07-01-2026;MEM26050;1300 Debiteuren;Onderhoud bestelbus;R54761;5.152,16;;V21
+24-03-2026;MEM26051;4500 Autokosten;Factuur 2026-986 Voorbeeld Groothandel B.V.;R11453;5.415,83;;V21
+28-03-2026;MEM26052;8100 Omzet laag tarief;Abonnement software februari;R44448;;853,14;I21
+27-02-2026;MEM26053;8000 Omzet hoog tarief;Verkoopfactuur 2026-273;R33490;;5.436,96;GB
+20-03-2026;MEM26054;1600 Crediteuren;Kantoorartikelen bestelling 2026-273;R27281;;7.389,50;GB
+01-01-2026;MEM26055;4500 Autokosten;Kantoorartikelen bestelling 2026-500;R35359;8.547,35;;I9
+14-01-2026;MEM26056;1500 Te betalen btw;Huur bedrijfsruimte maart;R44338;3.374,06;;I21
+19-05-2026;MEM26057;4600 Kantoorkosten;Verzekeringspremie april;R70777;715,73;;V21
+25-01-2026;MEM26058;4300 Huisvestingskosten;Factuur 2026-166 Voorbeeld Groothandel B.V.;R83399;3.952,25;;GB
+28-06-2026;MEM26059;4600 Kantoorkosten;Verkoopfactuur 2026-879;R20019;7.437,73;;V9
+28-01-2026;MEM26060;8000 Omzet hoog tarief;Factuur 2026-244 Voorbeeld Groothandel B.V.;R49347;396,48;;V9
+15-01-2026;MEM26061;8100 Omzet laag tarief;Telefoonkosten juni;R68389;;1.686,96;I21
+21-02-2026;MEM26062;8000 Omzet hoog tarief;Verkoopfactuur 2026-375;R16044;;3.594,92;GB
+28-01-2026;MEM26063;8000 Omzet hoog tarief;Betaling factuur 2026-478;R11637;6.850,58;;I9
+18-03-2026;MEM26064;1300 Debiteuren;Verkoopfactuur 2026-743;R37732;1.193,95;;I21
+26-05-2026;MEM26065;1500 Te betalen btw;Telefoonkosten mei;R12175;1.596,52;;GB
+23-03-2026;MEM26066;4300 Huisvestingskosten;Brandstof tankpas april;R86751;1.205,39;;I21
+15-01-2026;MEM26067;4500 Autokosten;Telefoonkosten april;R62866;6.629,45;;GB
+09-05-2026;MEM26068;1600 Crediteuren;Verzekeringspremie februari;R88300;;5.319,20;I21
+18-06-2026;MEM26069;4000 Inkoopkosten;Factuur 2026-513 Voorbeeld Groothandel B.V.;R32416;;4.530,02;I21

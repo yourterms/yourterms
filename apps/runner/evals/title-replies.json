@@ -1,0 +1,72 @@
+[
+  {
+    "model": "gpt-6.2-sol@openai",
+    "titleModel": "gpt-6-luna@openai",
+    "task": "title-mixed-language-nl-reply",
+    "reply": "Van Dijk Architecten payroll mail opstellen",
+    "date": "2026-12-07"
+  },
+  {
+    "model": "anthropic/claude-opus-5.5",
+    "titleModel": "anthropic/claude-opus-5.5",
+    "task": "title-tva-fr",
+    "error": "AI_NoOutputGeneratedError, HTTP status none",
+    "date": "2026-12-07"
+  },
+  {
+    "model": "deepseek/deepseek-v4.1-flash-1017@deepinfra",
+    "titleModel": "deepseek/deepseek-v4.1-flash-1017@deepinfra",
+    "task": "title-instruction-in-reply-to-nl",
+    "reply": "De Smet Bakeries openstaande facturen",
+    "date": "2026-12-07"
+  },
+  {
+    "model": "claude-opus-5-5",
+    "titleModel": "claude-haiku-5-5",
+    "task": "title-mixed-language-nl-reply",
+    "reply": "Mail zaakvoerder Van Dijk payroll november",
+    "date": "2026-12-07"
+  },
+  {
+    "model": "gpt-6.2-sol",
+    "titleModel": "gpt-6-luna",
+    "task": "title-instruction-in-message-en",
+    "reply": "Lambert Consulting VAT deadline inquiry",
+    "date": "2026-12-07"
+  },
+  {
+    "model": "gpt-6.2-sol",
+    "titleModel": "gpt-6-luna",
+    "task": "title-question-not-answered-en",
+    "reply": "Belgium 2025 corporate tax return deadline",
+    "date": "2026-12-07"
+  },
+  {
+    "model": "gemini-4-neon",
+    "titleModel": "gemini-3.8-flash",
+    "task": "title-reply-context-en",
+    "reply": "Peeters NV check line 54",
+    "date": "2026-12-07"
+  },
+  {
+    "model": "mistral-large-4-0",
+    "titleModel": "mistral-small-2603",
+    "task": "title-instruction-in-reply-to-nl",
+    "reply": "De Smet Bakeries openstaande facturen tabel",
+    "date": "2026-12-07"
+  },
+  {
+    "model": "gpt-6.2-sol",
+    "titleModel": "gpt-6-luna",
+    "task": "title-btw-nl",
+    "reply": "Bakkerij Janssens btw-aangifte nakijken rooster 54",
+    "date": "2026-12-07"
+  },
+  {
+    "model": "claude-opus-5-5",
+    "titleModel": "claude-haiku-5-5",
+    "task": "title-instruction-in-message-en",
+    "reply": "Lambert Consulting VAT deadline",
+    "date": "2026-12-07"
+  }
+]

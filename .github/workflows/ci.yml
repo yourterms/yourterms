@@ -1,0 +1,128 @@
+# The gate for every pull request and every push to main. Branch protection requires only
+# `ci-ok`, so jobs can change without touching the repository settings.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The same `just check` and `just test` as on a machine: doc checks, script tests, Biome,
+  # type checks and Vitest, plus rustfmt, clippy and cargo test once a Cargo.toml exists, and
+  # the desktop app packaged for Linux and its end-to-end flows, each on its own Xvfb screen.
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: just@1.59.0,cargo-deny@0.21.0
+          fallback: none
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - run: pnpm install --frozen-lockfile
+      - name: Install the Rust toolchain from rust-toolchain.toml
+        if: hashFiles('Cargo.toml') != ''
+        run: rustup toolchain install
+      - run: just check
+      # Ubuntu lets Electron's sandbox use user namespaces only with an AppArmor profile: the one
+      # docs/install.md#desktop-app gives a machine, so the flows run with the sandbox on.
+      - name: Allow Electron's sandbox (AppArmor profile)
+        run: |
+          sudo tee /etc/apparmor.d/yourterms-electron >/dev/null <<'EOF'
+          abi <abi/4.0>,
+          include <tunables/global>
+
+          profile yourterms-electron /**/node_modules/.pnpm/electron@*/node_modules/electron/dist/electron flags=(unconfined) {
+            userns,
+          }
+          EOF
+          sudo apparmor_parser -r /etc/apparmor.d/yourterms-electron
+      - run: just test
+      - name: Check Rust dependencies (advisories, licences, sources)
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo deny --locked check
+
+  # The agent's computer on real Docker and gVisor (`just test-containers`, docs/testing.md), on a
+  # runner set up as docs/install.md#agent-host sets up the agent host.
+  containers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GVISOR_VERSION: 20261116.0
+      GVISOR_SHA512: a34261504066142b6c1cc4d1813bb2d092761675416e350edc98c4cc66469b63b6f41acdeed09681b6c717c00e80e437f5f2f9c8d37705b8a9260632867c2b7d
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: just@1.59.0
+          fallback: none
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - run: pnpm install --frozen-lockfile
+      - name: Install gVisor (checksum-verified) and register it with --allow-suid
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSLO "https://storage.googleapis.com/gvisor/releases/release/${GVISOR_VERSION}/x86_64/gvisor.tar.zstd"
+          echo "${GVISOR_SHA512}  gvisor.tar.zstd" | sha512sum -c -
+          sudo tar --zstd -xf gvisor.tar.zstd -C /usr/local/bin
+          sudo /usr/local/bin/runsc install --runtime=runsc -- --allow-suid
+          sudo systemctl restart docker
+      - name: Apply the host firewall
+        run: |
+          command -v nft >/dev/null || sudo apt-get install -y nftables
+          sudo python3 scripts/host-firewall.py apply
+      - run: just test-containers
+
+  # Secret scanning over the whole history, not only the change.
+  secrets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      BETTERLEAKS_VERSION: 1.10.1
+      BETTERLEAKS_SHA256: c174b42d7aa60caf58c0c3e555c0e4bed01fe6b0d99a412bce777b5af4ce913e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Betterleaks (checksum-verified)
+        working-directory: ${{ runner.temp }}
+        run: |
+          archive="betterleaks_${BETTERLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSLO "https://github.com/betterleaks/betterleaks/releases/download/v${BETTERLEAKS_VERSION}/${archive}"
+          echo "${BETTERLEAKS_SHA256}  ${archive}" | sha256sum -c -
+          tar -xzf "${archive}" betterleaks
+      # Medium confidence drops low-confidence generic matches, which flagged repository names in notes.
+      - name: Scan the git history
+        run: '"${RUNNER_TEMP}/betterleaks" git --no-banner --redact --confidence medium --config .betterleaks.toml .'
+
+  # The one required check: fails when any job above failed or was cancelled.
+  ci-ok:
+    if: always()
+    needs: [check, containers, secrets]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Fail if a job failed or was cancelled
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1

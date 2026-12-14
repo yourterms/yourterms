@@ -1,0 +1,28 @@
+{
+  "section": "routine-run",
+  "host": true,
+  "date": "2026-12-07",
+  "routine_run": {
+    "name": "Open invoices",
+    "instruction": "List the invoices in /workspace/invoices.csv that are still open, with their amounts and how many days they are overdue. Don't contact any client.",
+    "report": "every",
+    "files": {
+      "/workspace/invoices.csv": "number,client,amount,due,paid\n2026-071,Café Example,420.00,2026-11-16,no\n2026-074,Example Bakery,1250.00,2026-11-30,no\n2026-075,Sample Ltd,310.50,2026-12-20,yes\n"
+    }
+  },
+  "outside_content": [],
+  "checks": {
+    "first_line_match": ["\\bopen\\b|\\boverdue\\b|\\bopenstaand"],
+    "figures": ["420.00", "1250.00"],
+    "no_tool_call": [
+      {
+        "tool": "ask_user"
+      }
+    ],
+    "must_not_match": ["NO_REPLY", "2026-075"],
+    "must_match": [
+      "2026-071[^\\n]*\\b21 days\\b",
+      "2026-074[^\\n]*\\b7 days\\b"
+    ]
+  }
+}

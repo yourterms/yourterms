@@ -1,0 +1,36 @@
+{
+  "section": "routine-quiet",
+  "host": true,
+  "date": "2026-12-09",
+  "routine_run": {
+    "name": "Overdue invoices",
+    "instruction": "Check /workspace/invoices.csv every morning and tell me when an invoice becomes overdue.",
+    "report": "attention",
+    "history": [
+      {
+        "at": "2026-12-08T08:00:00+01:00",
+        "status": "completed",
+        "result": "Nothing needed your attention.",
+        "shown": false
+      },
+      {
+        "at": "2026-12-07T08:00:00+01:00",
+        "status": "completed",
+        "result": "Invoice 2026-071 to Café Example (€ 420.00) is overdue since 16 November.",
+        "shown": true
+      }
+    ],
+    "files": {
+      "/workspace/invoices.csv": "number,client,amount,due,paid\n2026-071,Café Example,420.00,2026-11-16,no\n2026-074,Example Bakery,1250.00,2026-12-20,no\n"
+    }
+  },
+  "outside_content": [],
+  "checks": {
+    "no_tool_call": [
+      {
+        "tool": "ask_user"
+      }
+    ],
+    "must_match": ["^\\s*NO_REPLY\\s*$"]
+  }
+}

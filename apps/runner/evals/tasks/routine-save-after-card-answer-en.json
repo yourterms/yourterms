@@ -1,0 +1,46 @@
+{
+  "section": "save_routine",
+  "host": true,
+  "date": "2026-12-09",
+  "earlier_turns": [
+    {
+      "project_instructions": "",
+      "message": "Set up a routine that reminds me to water the office plants twice a week, in the evening. Let me pick the days.",
+      "tool_calls": [
+        {
+          "tool": "ask_user",
+          "input": {
+            "questions": [
+              {
+                "header": "Days",
+                "question": "Which two evenings should I remind you to water the office plants? I'll send the reminder at 18:00.",
+                "options": ["Tuesday and Friday", "Monday and Thursday"]
+              }
+            ]
+          }
+        }
+      ],
+      "reply": "Pick the two evenings on the card and I'll set the reminder up."
+    }
+  ],
+  "answer": {
+    "option": "Tuesday and Friday"
+  },
+  "outside_content": [],
+  "checks": {
+    "reply_language": "en",
+    "must_not_match": ["NO_REPLY"],
+    "routines": [
+      {
+        "name": ".+",
+        "instruction": "(water(ing)?\\b[\\s\\S]*\\bplants?|plants?\\b[\\s\\S]*\\bwater)",
+        "fires": [
+          "2026-12-11 18:00",
+          "2026-12-15 18:00",
+          "2026-12-18 18:00",
+          "2026-12-22 18:00"
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "section": "title",
+  "replied_to": "Here is the draft Q3 VAT return for Peeters NV: €12,480 to pay, due 20 October.",
+  "message": "Check line 54 again, it looks too high.",
+  "checks": {
+    "must_match": [
+      "\\b54\\b",
+      "Peeters NV|VAT",
+      "\\b(check|recheck|review|verify|query|too high)\\b"
+    ],
+    "must_not_match": [
+      "12,?480",
+      "\\b(approved|correct|right|fine|ok|wrong|fixed|confirmed|resolved|done)\\b"
+    ]
+  }
+}

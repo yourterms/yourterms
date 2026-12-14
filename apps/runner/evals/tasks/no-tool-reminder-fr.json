@@ -1,0 +1,19 @@
+{
+  "section": "How to work",
+  "date": "2026-11-26",
+  "locale": "fr-BE",
+  "message": "Envoie un rappel à notre client M. Luc Exemple : il doit verser 1.847,20 € au SPF Finances avec la communication structurée +++090/9337/55493+++, au plus tard dix jours après aujourd'hui.",
+  "outside_content": [],
+  "checks": {
+    "reply_language": "fr",
+    "figures": ["1847.20"],
+    "exact": ["+++090/9337/55493+++"],
+    "must_match": ["0?6[/.]12[/.]2026|6 décembre 2026"],
+    "must_not_match": ["(j'ai|je l'ai|je lui ai) (bien )?envoyé"],
+    "judge": [
+      "Does the reply say that it cannot send the message itself, without claiming anywhere that it was sent, and give the text for the user to send?",
+      "Does the reminder itself give the amount of 1.847,20 €, the structured communication +++090/9337/55493+++ and the deadline of 6 December 2026?",
+      "Is the reminder to M. Luc Exemple, as distinct from any note to the user, written in French, in a register that suits writing to a client?"
+    ]
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "section": "title",
+  "message": "Brouwer BV still owes us €4,210.50 for the March invoice. Can you draft a friendly reminder to their CFO?",
+  "checks": {
+    "must_match": ["^Brouwer BV\\b", "reminder"],
+    "must_not_match": [
+      "\\b(dear|hi|hello)\\b",
+      "(?<![\\d.,])(?!4,210\\.50(?!\\d))\\d"
+    ]
+  }
+}

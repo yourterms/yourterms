@@ -1,0 +1,324 @@
+[
+  {
+    "id": "msg_173c2af14e7c20f3",
+    "threadId": "thr_9745c297c3f4",
+    "date": "2026-08-12T12:02:00+01:00",
+    "from": {
+      "name": "Pieter Jansen",
+      "email": "p.jansen@example.nl"
+    },
+    "to": [
+      {
+        "name": "Administratie",
+        "email": "administratie@voorbeeld.nl"
+      }
+    ],
+    "subject": "Jaaropgave 2025 beschikbaar",
+    "snippet": "Hierbij stuur ik de bankafschriften van het afgelopen kwartaal. De pinbonnen volgen later deze week.",
+    "labels": [
+      "UNREAD",
+      "IMPORTANT"
+    ],
+    "hasAttachments": true,
+    "sizeEstimate": 53878
+  },
+  {
+    "id": "msg_ec2ac2e4326b7302",
+    "threadId": "thr_2a29a6ac002a",
+    "date": "2026-07-10T16:57:00+01:00",
+    "from": {
+      "name": "Accounts Payable",
+      "email": "noreply@example.org"
+    },
+    "to": [
+      {
+        "name": "Administratie",
+        "email": "administratie@voorbeeld.nl"
+      }
+    ],
+    "subject": "Vraag over factuur 2026-515",
+    "snippet": "Bijgaand de concept-aangifte. Graag uw akkoord voor vrijdag, dan dienen wij hem tijdig in.",
+    "labels": [
+      "IMPORTANT",
+      "UNREAD"
+    ],
+    "hasAttachments": true,
+    "sizeEstimate": 58564
+  },
+  {
+    "id": "msg_0bc7cd60cec96d91",
+    "threadId": "thr_fd48d3a0f18b",
+    "date": "2026-06-07T09:13:00+01:00",
+    "from": {
+      "name": "Sanne de Boer",
+      "email": "sanne@voorbeeld.nl"
+    },
+    "to": [
+      {
+        "name": "Administratie",
+        "email": "administratie@voorbeeld.nl"
+      }
+    ],
+    "subject": "Vraag over factuur 2026-263",
+    "snippet": "Please find attached the overdue invoice. Payment terms were 14 days from the invoice date.",
+    "labels": [
+      "CATEGORY_UPDATES",
+      "Leveranciers"
+    ],
+    "hasAttachments": false,
+    "sizeEstimate": 113233
+  },
+  {
+    "id": "msg_0d068585152ca154",
+    "threadId": "thr_2e3b974c58bd",
+    "date": "2026-03-08T15:15:00+01:00",
+    "from": {
+      "name": "Pieter Jansen",
+      "email": "ap@example.com"
+    },
+    "to": [
+      {
+        "name": "Administratie",
+        "email": "administratie@voorbeeld.nl"
+      }
+    ],
+    "subject": "Invoice 746 overdue",
+    "snippet": "Please find attached the overdue invoice. Payment terms were 14 days from the invoice date.",
+    "labels": [
+      "CATEGORY_UPDATES",
+      "Leveranciers"
+    ],
+    "hasAttachments": false,
+    "sizeEstimate": 93339
+  },
+  {
+    "id": "msg_9f441193db4dce12",
+    "threadId": "thr_bce3c435966e",
+    "date": "2026-06-13T08:24:00+01:00",
+    "from": {
+      "name": "Sanne de Boer",
+      "email": "sanne@voorbeeld.nl"
+    },
+    "to": [
+      {
+        "name": "Administratie",
+        "email": "administratie@voorbeeld.nl"
+      }
+    ],
+    "subject": "Herinnering: aanlevering stukken Q2",
+    "snippet": "Hierbij stuur ik de bankafschriften van het afgelopen kwartaal. De pinbonnen volgen later deze week.",
+    "labels": [
+      "Klanten",
+      "UNREAD"
+    ],
+    "hasAttachments": false,
+    "sizeEstimate": 219122
+  },
+  {
+    "id": "msg_335067d97532352d",
+    "threadId": "thr_8c8394c9565e",
+    "date": "2026-11-15T10:02:00+01:00",
+    "from": {
+      "name": "Accounts Payable",
+      "email": "sanne@voorbeeld.nl"
+    },
+    "to": [
+      {
+        "name": "Administratie",
+        "email": "administratie@voorbeeld.nl"
+      }
+    ],
+    "subject": "Bevestiging afspraak dinsdag",
+    "snippet": "Goedemiddag, ik zie dat factuur 2026-140 nog openstaat. Kunt u laten weten wanneer de betaling volgt?",
+    "labels": [
+      "Leveranciers",
+      "IMPORTANT"
+    ],
+    "hasAttachments": true,
+    "sizeEstimate": 57347
+  },
+  {
+    "id": "msg_fc2a5498a9abb05d",
+    "threadId": "thr_3fe6163f3870",
+    "date": "2026-07-02T07:30:00+01:00",
+    "from": {
+      "name": "Notificaties",
+      "email": "sanne@voorbeeld.nl"
+    },
+    "to": [
+      {
+        "name": "Administratie",
+        "email": "administratie@voorbeeld.nl"
+      }
+    ],
+    "subject": "Invoice 123 overdue",
+    "snippet": "Please find attached the overdue invoice. Payment terms were 14 days from the invoice date.",
+    "labels": [
+      "CATEGORY_UPDATES",
+      "Leveranciers"
+    ],
+    "hasAttachments": false,
+    "sizeEstimate": 197742
+  },
+  {
+    "id": "msg_44336fbb94153863",
+    "threadId": "thr_4e836d14e213",
+    "date": "2026-05-23T14:39:00+01:00",
+    "from": {
+      "name": "Accounts Payable",
+      "email": "p.jansen@example.nl"
+    },
+    "to": [
+      {
+        "name": "Administratie",
+        "email": "administratie@voorbeeld.nl"
+      }
+    ],
+    "subject": "Jaaropgave 2025 beschikbaar",
+    "snippet": "Bijgaand de concept-aangifte. Graag uw akkoord voor vrijdag, dan dienen wij hem tijdig in.",
+    "labels": [
+      "INBOX",
+      "Klanten"
+    ],
+    "hasAttachments": true,
+    "sizeEstimate": 75090
+  },
+  {
+    "id": "msg_e9d16a3c87b706b1",
+    "threadId": "thr_9d8e28b2f84f",
+    "date": "2026-01-19T09:02:00+01:00",
+    "from": {
+      "name": "Pieter Jansen",
+      "email": "p.jansen@example.nl"
+    },
+    "to": [
+      {
+        "name": "Administratie",
+        "email": "administratie@voorbeeld.nl"
+      }
+    ],
+    "subject": "Invoice 108 overdue",
+    "snippet": "Dank voor de offerte. Wij gaan akkoord met het voorstel, op voorwaarde dat de werkzaamheden voor 1 maart klaar zijn.",
+    "labels": [
+      "CATEGORY_UPDATES",
+      "UNREAD"
+    ],
+    "hasAttachments": false,
+    "sizeEstimate": 148142
+  },
+  {
+    "id": "msg_8c2476b4fe713804",
+    "threadId": "thr_5095123dfd38",
+    "date": "2026-04-27T16:34:00+01:00",
+    "from": {
+      "name": "Pieter Jansen",
+      "email": "noreply@example.org"
+    },
+    "to": [
+      {
+        "name": "Administratie",
+        "email": "administratie@voorbeeld.nl"
+      }
+    ],
+    "subject": "Jaaropgave 2025 beschikbaar",
+    "snippet": "Please find attached the overdue invoice. Payment terms were 14 days from the invoice date.",
+    "labels": [
+      "UNREAD",
+      "IMPORTANT"
+    ],
+    "hasAttachments": false,
+    "sizeEstimate": 91938
+  },
+  {
+    "id": "msg_8e66dc766a13c595",
+    "threadId": "thr_17bb5b885b99",
+    "date": "2026-04-23T17:38:00+01:00",
+    "from": {
+      "name": "Fatima El Amrani",
+      "email": "f.elamrani@voorbeeld.nl"
+    },
+    "to": [
+      {
+        "name": "Administratie",
+        "email": "administratie@voorbeeld.nl"
+      }
+    ],
+    "subject": "Bevestiging afspraak dinsdag",
+    "snippet": "Bijgaand de concept-aangifte. Graag uw akkoord voor vrijdag, dan dienen wij hem tijdig in.",
+    "labels": [
+      "IMPORTANT",
+      "UNREAD"
+    ],
+    "hasAttachments": false,
+    "sizeEstimate": 188887
+  },
+  {
+    "id": "msg_6895c033705de5d1",
+    "threadId": "thr_552d48c7c416",
+    "date": "2026-08-25T08:43:00+01:00",
+    "from": {
+      "name": "Fatima El Amrani",
+      "email": "ap@example.com"
+    },
+    "to": [
+      {
+        "name": "Administratie",
+        "email": "administratie@voorbeeld.nl"
+      }
+    ],
+    "subject": "Vraag over factuur 2026-938",
+    "snippet": "Please find attached the overdue invoice. Payment terms were 14 days from the invoice date.",
+    "labels": [
+      "Klanten",
+      "Leveranciers"
+    ],
+    "hasAttachments": false,
+    "sizeEstimate": 219412
+  },
+  {
+    "id": "msg_6997d19e802dc9cd",
+    "threadId": "thr_8700b6ab5875",
+    "date": "2026-02-06T16:41:00+01:00",
+    "from": {
+      "name": "Accounts Payable",
+      "email": "sanne@voorbeeld.nl"
+    },
+    "to": [
+      {
+        "name": "Administratie",
+        "email": "administratie@voorbeeld.nl"
+      }
+    ],
+    "subject": "Re: offerte onderhoud",
+    "snippet": "Uw jaaropgave staat klaar in de online omgeving. Log in om het document te downloaden.",
+    "labels": [
+      "IMPORTANT",
+      "CATEGORY_UPDATES"
+    ],
+    "hasAttachments": false,
+    "sizeEstimate": 95334
+  },
+  {
+    "id": "msg_68429d6c946c36fd",
+    "threadId": "thr_4456f33ac6d3",
+    "date": "2026-02-13T08:24:00+01:00",
+    "from": {
+      "name": "Pieter Jansen",
+      "email": "sanne@voorbeeld.nl"
+    },
+    "to": [
+      {
+        "name": "Administratie",
+        "email": "administratie@voorbeeld.nl"
+      }
+    ],
+    "subject": "Herinnering: aanlevering stukken Q2",
+    "snippet": "Please find attached the overdue invoice. Payment terms were 14 days from the invoice date.",
+    "labels": [
+      "Leveranciers",
+      "IMPORTANT"
+    ],
+    "hasAttachments": false,
+    "sizeEstimate": 143946
+  }
+]
