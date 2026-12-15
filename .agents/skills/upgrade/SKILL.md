@@ -7,7 +7,7 @@ description: "Upgrades npm packages, Rust crates, GitHub Actions and tool pins t
 
 Outcome, for a routine run: one pull request with every minor and patch update that is due, one commit per package, and the run's summary; one pull request per major update; every update left out held with its reason; `just check` and `just test` passing on each. A run that finds nothing to change ends without a branch and says so.
 
-Given an advisory ID (`/upgrade GHSA-…` or `RUSTSEC-…`), the run triages only that advisory, as [Security fixes](../../rules/dependencies.md#security-fixes) says. If its deadline calls for a fix now, make it on a branch `upgrade/<ID>` and finish as step 5 says, with no routine updates; otherwise report the triage and which run will fix it.
+Given an advisory ID (`/upgrade GHSA-…` or `RUSTSEC-…`), the run triages only that advisory, as [Security fixes](../../rules/dependencies.md#security-fixes) says. If its deadline calls for a fix now, make it on a branch `upgrade/<ID>` and finish as step 5 says, with no routine updates and no run summary: its check results go in its pull request description, and none of its commits carries an `Upgrade-Cutoff` trailer, because the next routine run reads the holds from the last summary that does; otherwise report the triage and which run will fix it.
 
 The founder merges on the review and the commit messages without reading every changelog, so a wrong "nothing we use" ships a break to members. Say what you checked; a part you could not check is stated as unchecked, which is a valid result.
 
@@ -40,7 +40,14 @@ Triage each open advisory under the rule. A fix due before the next run goes in 
 
 The target is the newest version due at the cutoff. A routine run never adds an exception to the 7-day wait. Pins that move together (Electron, `.nvmrc` and `@types/node`, as the Node.js row says) are one update in one pull request, a major's when any of them changes major. A pin without semantic versions, such as a dated image or release, goes in the minor-and-patch pull request.
 
-**Holds.** An update left out is held with its reason and the condition for taking it. Where the pin's file takes comments (YAML, TOML, a Dockerfile, a workflow), the hold is a comment on the pin's line, so it disappears with the pin and no list drifts: `example-lib: 3.1.0 # held: 3.2 changes how saved drafts load; revisit when 3.2.1 fixes it`. A pin in a file without comments (`.nvmrc`, `packageManager` in `package.json`) is held in the run summary, and each run copies the holds it keeps into its own. Read both kinds, re-check each condition and lift the holds whose condition is met.
+**Holds.** An update left out is held with its reason and the condition for taking it, as a comment on its own line directly above the pin, so it sits with the pin and no list drifts; in a Dockerfile, above the whole instruction that holds the pin, because Docker reads a `#` after an instruction as part of it. It goes when its pin goes.
+
+```yaml
+  # held: 3.2 changes how saved drafts load; revisit when 3.2.1 fixes it
+  example-lib: 3.1.0
+```
+
+A pin in a file without comments (`.nvmrc`, `packageManager` in `package.json`) is held in the run summary, and each run copies the holds it keeps into its own. Read both kinds, re-check each condition and lift the holds whose condition is met.
 
 ## 3. Each changelog against our code
 
@@ -52,13 +59,13 @@ These messages are the logbook. The repository squash-merges, and GitHub writes 
 
 - **Minor and patch updates:** one pull request per run, one commit per package, so a bad update can be dropped alone. Subject `Upgrade <package> <from> → <to>`; the body gives the ecosystem, the release date and age at the cutoff, patch or minor, the changelog link, what it changes for us ("nothing we use" when that is what step 3 found) and the code changed, if any.
 - **Lockfile refresh,** a commit after the updates, so transitive dependencies do not age and their fixes arrive: regenerate `pnpm-lock.yaml` (delete it and run `pnpm install`) and run `cargo update`; both respect the 7-day wait. The body lists the transitive packages that changed and each new one with its licence.
-- **Run summary,** the last commit, with the hold comments added or lifted: the sources read, the holds kept, added or lifted with their reasons (all of them for pins without comments), the advisories seen and where each went, and the check results; it ends with the trailer `Upgrade-Cutoff: <cutoff>`. It goes in the minor-and-patch pull request, which a run opens whenever it changes anything, even with no minor or patch update.
+- **Run summary,** the last commit, written once after step 5's checks with `git commit --allow-empty`, because it may change no file: it carries the hold comments added or lifted, and its message gives the sources read, the holds kept, added or lifted with their reasons (all of them for pins without comments) and the advisories seen and where each went; it ends with the trailer `Upgrade-Cutoff: <cutoff>`. It goes in the minor-and-patch pull request, which a run opens whenever it changes anything, even with no minor or patch update.
 - **Each major update:** its own pull request on `upgrade/<cutoff>-<package>`, with commits in the same form.
-- **The pull request description** shows the updates as a table (package, from → to, age, kind, what it changes for us), then the held updates and the advisories.
+- **The pull request description** shows the updates as a table (package, from → to, age, kind, what it changes for us), then the held updates, the advisories and the check results.
 
 ## 5. Finish
 
-1. Run `just check` and `just test` on each branch. Fix what fails; an update that cannot be made to pass is dropped and held, not left as a failing commit. Then write the results into the run summary's message (`git commit --amend`).
+1. Run `just check` and `just test` on each branch. Fix what fails; an update that cannot be made to pass is dropped and held, not left as a failing commit. Then, on a routine run, commit the run summary (step 4).
 2. Push each branch and open its pull request. For an Electron major, then run the full tier on the pushed branch (`gh workflow run full.yml --ref <branch>`), wait for that run with `gh run watch <run id> --exit-status`, and put its result in the pull request description; after a fix, push and run it again.
 3. Each pull request is reviewed as every change is ([reviewing](../../../docs/reviewing.md)), and the founder merges.
 4. Report: the pull requests, the holds, the advisories and the questions for the founder.
