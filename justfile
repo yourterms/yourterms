@@ -48,16 +48,7 @@ check:
     pnpm run lint || failed=1
     echo "==> pnpm run typecheck"
     pnpm run typecheck || failed=1
-    if [ -f Cargo.toml ]; then
-        echo "==> cargo fmt --check"
-        cargo fmt --all --check || failed=1
-        # Lint levels sit here, not in Cargo.toml, so every crate gets them without opting in (docs/code-style.md#rust).
-        echo "==> cargo clippy"
-        cargo clippy --workspace --all-targets --locked -- -D warnings -W clippy::pedantic \
-            -F clippy::too_many_lines -D clippy::allow_attributes -D clippy::allow_attributes_without_reason || failed=1
-        echo "==> cargo deny"
-        cargo deny --locked check || failed=1
-    fi
+    {{ python }} scripts/rust.py check || failed=1
     if [ "$failed" -ne 0 ]; then echo "check: FAILED"; exit 1; fi
     echo "check: all passed"
 
@@ -72,10 +63,7 @@ test:
     done
     echo "==> pnpm run test"
     pnpm run test
-    if [ -f Cargo.toml ]; then
-        echo "==> cargo test"
-        cargo test --workspace --locked
-    fi
+    {{ python }} scripts/rust.py test
 
 # Run the container tests on real agent computers under gVisor, on a stack of their own (Linux with Docker and gVisor, docs/testing.md).
 test-containers:
@@ -96,10 +84,8 @@ e2e *args:
 
 # Format TypeScript and the rest with Biome, and Rust with rustfmt when Cargo.toml exists.
 fmt:
-    #!/usr/bin/env bash
-    set -euo pipefail
     pnpm run format
-    if [ -f Cargo.toml ]; then cargo fmt --all; fi
+    {{ python }} scripts/rust.py fmt
 
 # Start this worktree's desktop app with live reload, on its stack after `just up` here, else on the host address saved in the app (apps/desktop/README.md#running-it).
 desktop:

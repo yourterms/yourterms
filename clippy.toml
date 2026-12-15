@@ -1,5 +1,5 @@
-# Clippy's settings for every crate; which lints fail is set where `just check` runs clippy
-# (docs/code-style.md#rust).
+# Clippy's settings for every crate; which lints fail is set in scripts/rust.py, which passes
+# this file to clippy (docs/code-style.md#rust).
 
 # A function longer than this many lines of code (blank and comment lines not counted) fails
 # `clippy::too_many_lines`, which `just check` forbids, because a long function is hard to read,
