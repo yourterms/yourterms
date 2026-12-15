@@ -69,7 +69,11 @@ test("Show more reaches every agent, a forward waits while another name is typed
 
   // Bea's turn fails; Forward again, pressed twice, sends the forward once more.
   await expect(title).toHaveText("Bea");
-  await transcript.getByRole("button", { name: "Forward again" }).dblclick();
+  const again = transcript.getByRole("button", { name: "Forward again" });
+  // Pressed once the failed turn has placed the view (`settled`).
+  await expect(again).toBeVisible();
+  await settled(transcript);
+  await again.dblclick();
   await expect(transcript).toContainText("Got it all.");
 
   // While the file's upload is on its way, Close and Escape leave the Share dialog as it is.

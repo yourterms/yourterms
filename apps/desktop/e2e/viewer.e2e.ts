@@ -275,6 +275,8 @@ test("a new query in a PDF shows its match, from the match's own page and from f
   await pick(window, [pdf]);
   await send.click();
   await expect(transcript).toContainText("Got the accounts.");
+  // Clicked once the reply's move of the view has ended (`settled`).
+  await settled(transcript);
   await transcript
     .getByRole("button", { name: "Open annual-accounts.pdf" })
     .click();
