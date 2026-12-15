@@ -12,7 +12,8 @@ explicitly, so a tree needs no copy of them and its own cannot change them: the 
 components from rust-toolchain.toml, rustfmt.toml through rustfmt's --config-path, clippy.toml
 through CLIPPY_CONF_DIR, .cargo/config.toml through --config after the cargo subcommand (where
 Clippy's own cargo run sees it too), and deny.toml through `cargo deny --config`. cargo deny gets
-no .cargo/config.toml: with --locked it resolves no versions, which is all that file governs.
+no .cargo/config.toml: with --locked it cannot create or change the lockfile, and versions
+already locked are what it checks.
 Each step runs even when one before it failed; exits 1 if any failed.
 """
 
