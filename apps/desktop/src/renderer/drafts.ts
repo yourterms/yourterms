@@ -78,13 +78,14 @@ export function createDrafts(
       for (const listener of listeners) listener();
     },
     /**
-     * Puts `text` in the draft, keeping the draft it replaces as the newest recovery copy, also an
-     * empty one when it has files (`withFiles`), which go with it. Returns whether it kept one.
+     * Puts `text` in the draft, keeping the draft it replaces as the newest recovery copy, unless
+     * that is empty or the same words; one with files (`withFiles`), which go with it, is always
+     * kept. Returns whether it kept one.
      */
     replace(key: string, text: string, withFiles = false): boolean {
       const previous = get(key);
       const changes: [string, string][] = [[key, text]];
-      const kept = (previous.trim() !== "" || withFiles) && previous !== text;
+      const kept = withFiles || (previous.trim() !== "" && previous !== text);
       if (kept) changes.push(keepCopies(key, [previous, ...copies(key)]));
       saveNow(changes);
       return kept;

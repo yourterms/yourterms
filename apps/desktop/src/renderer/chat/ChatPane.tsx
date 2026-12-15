@@ -274,6 +274,11 @@ export type ChatPaneProps = {
   onDraftChange: (text: string) => void;
   /** Puts a recovered prompt in the draft, keeping the draft it replaces as a recovery copy. */
   onReplaceDraft: (text: string) => void;
+  /**
+   * Use again's text in place of the whole draft, its text and files, which becomes the newest
+   * recovery copy, files and all.
+   */
+  onUseAgainText: (text: string) => void;
   /** The newest draft a recovered prompt replaced, which Restore earlier draft brings back. */
   recoveryCopy: string | null;
   /** Brings back the newest recovery copy, keeping a draft it replaces as a copy. */
@@ -864,7 +869,7 @@ function MessagesPanel(
  * says why one did not go back, until the draft or its files change, for good.
  */
 function usePutBack(
-  { agent, draft, draftBox }: ChatPaneProps,
+  { agent, draftBox, onUseAgainText }: ChatPaneProps,
   restore: (text: string, replace: boolean) => void,
   editor: RefObject<HTMLTextAreaElement | null>,
 ) {
@@ -884,10 +889,17 @@ function usePutBack(
     setFailed(why && { reason: why, revision: draftBox.now(), files });
     if (why === null) restore(text, replace);
   }
+  // The caret goes to the text's end with nothing selected, also when the words were there already.
   const onUseAgain = useStable((item: UserItem) => {
-    restore(item.text, draft.trim() !== "");
+    onUseAgainText(item.text);
+    const end = item.text.length;
+    const place = () => {
+      editor.current?.focus();
+      editor.current?.setSelectionRange(end, end);
+    };
+    place();
     // Again once the menu it was chosen in has given focus back to its button.
-    requestAnimationFrame(() => editor.current?.focus());
+    requestAnimationFrame(place);
   });
   return {
     failed: failed?.revision === draftBox.revision ? failed.reason : null,

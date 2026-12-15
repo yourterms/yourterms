@@ -16,6 +16,13 @@ import {
 // Past the longest text a message holds, so the host keeps it as a file.
 const long = `January agenda ${"apple ".repeat(5500)}closing line`;
 
+/** A file to drop on the message box. */
+const notes = {
+  name: "notes.txt",
+  mimeType: "text/plain",
+  bytes: [...Buffer.from("x")],
+};
+
 /**
  * The first agent's chat with `texts` sent to it by another app, each answered, beside the agents
  * `others`; the window open on the chat, and that app still connected, to act meanwhile.
@@ -383,9 +390,7 @@ test("a file added while Up shows a message ends its place for good, also once r
   ]);
   await editor.press("ArrowUp");
   await expect(chat).toContainText("Earlier message 1 of 2");
-  await deliver(editor, "drop", [
-    { name: "notes.txt", mimeType: "text/plain", bytes: [...Buffer.from("x")] },
-  ]);
+  await deliver(editor, "drop", [notes]);
   await chat.getByRole("button", { name: "Remove notes.txt" }).click();
   await expect(
     chat.getByRole("button", { name: "Remove notes.txt" }),
@@ -404,9 +409,7 @@ test("a send whose files upload clears the draft only while it is the one sent, 
   ]);
   const upload = await profile.holdReplies(["file/upload"]);
   await editor.fill("Same");
-  await deliver(editor, "drop", [
-    { name: "notes.txt", mimeType: "text/plain", bytes: [...Buffer.from("x")] },
-  ]);
+  await deliver(editor, "drop", [notes]);
   profile.model.replies.push({ text: "Got the notes." });
   await editor.press("Enter");
   await expect.poll(upload.held).toBe(1);
@@ -459,5 +462,88 @@ test("a turn sent to the conversation ends Up's place, also once its message is 
   await editor.press("ArrowDown");
   await expect(editor).toHaveValue("Latest");
   await expect(chat).not.toContainText("Earlier message");
+  await client.close();
+});
+
+test("Use again takes the place of the whole draft, its files too, and Restore earlier draft brings both back", async ({
+  profile,
+}) => {
+  const { window, client, chat, editor } = await chatWith(profile, ["Latest"]);
+  const chip = chat.getByRole("button", { name: "Remove notes.txt" });
+  await editor.fill("Original");
+  await deliver(editor, "drop", [notes]);
+  await expect(chip).toBeVisible();
+  await useAgainOn(window, mine(window, "Latest"));
+  await expect(editor).toHaveValue("Latest");
+  await expect(chip).toHaveCount(0);
+  await chat.getByRole("button", { name: "Restore earlier draft" }).click();
+  await window
+    .getByRole("menuitem", { name: /^Replace draft with earlier draft/ })
+    .click();
+  await expect(editor).toHaveValue("Original");
+  await expect(chip).toBeVisible();
+  await client.close();
+});
+
+test("New message, also back on the same recipient, ends Up's place and the `/` menu of what the member typed before", async ({
+  profile,
+}) => {
+  const { window, client, chat, editor } = await chatWith(profile, [
+    "Oldest",
+    "Latest",
+  ]);
+  const find = window.getByRole("combobox", { name: "Find an agent" });
+  const chip = window.getByRole("button", { name: "Remove Assistant" });
+  async function sameRecipientAgain() {
+    await window.keyboard.press("Control+n");
+    await find.press("Backspace");
+    await find.press("Backspace");
+    await expect(chip).toHaveCount(0);
+    await find.fill("Assistant");
+    await find.press("Enter");
+    await expect(chip).toBeVisible();
+  }
+
+  await editor.press("ArrowUp");
+  await expect(chat).toContainText("Earlier message 1 of 2");
+  await sameRecipientAgain();
+  await expect(chat).not.toContainText("Earlier message");
+  await window.getByRole("button", { name: "Close new message" }).click();
+  await editor.press("ArrowDown");
+  await expect(editor).toHaveValue("Latest");
+
+  await editor.fill("/mem");
+  await expect(editor).toHaveAttribute("aria-expanded", "true");
+  await sameRecipientAgain();
+  await editor.focus();
+  await expect(editor).toHaveAttribute("aria-expanded", "false");
+  await client.close();
+});
+
+test("after Escape closes the `/` menu, the member's next keystroke opens it again, also on text Use again put there", async ({
+  profile,
+}) => {
+  const { window, client, editor } = await chatWith(profile, ["/me"]);
+  await editor.pressSequentially("/th");
+  await expect(editor).toHaveAttribute("aria-expanded", "true");
+  await editor.press("Escape");
+  await expect(editor).toHaveAttribute("aria-expanded", "false");
+  await useAgainOn(window, mine(window, "/me"));
+  await expect(editor).toHaveValue("/me");
+  await editor.pressSequentially("m");
+  await expect(editor).toHaveValue("/mem");
+  await expect(editor).toHaveAttribute("aria-expanded", "true");
+  await client.close();
+});
+
+test("Use again of the words already in the box leaves the caret at their end and nothing selected", async ({
+  profile,
+}) => {
+  const { window, client, editor } = await chatWith(profile, ["Same"]);
+  await editor.fill("Same");
+  await editor.selectText();
+  await useAgainOn(window, mine(window, "Same"));
+  await editor.pressSequentially("!");
+  await expect(editor).toHaveValue("Same!");
   await client.close();
 });

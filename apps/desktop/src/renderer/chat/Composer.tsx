@@ -553,13 +553,14 @@ function noticeOf(
 
 /**
  * Why the box's last action did not work, said while the draft is the one it was about (`revision`),
- * so any change to the box (typed, sent, replaced or brought back) ends it for good.
+ * so any change to the box (typed, sent, replaced, brought back or another draft) ends it for good.
  */
 function useFailure(box: DraftBox) {
   const [failed, setFailed] = useState<{
     reason: MessageKey;
     revision: number;
   } | null>(null);
+  if (failed !== null && failed.revision !== box.revision) setFailed(null);
   return {
     reason: failed?.revision === box.revision ? failed.reason : null,
     fail: (reason: MessageKey | null, revision = box.now()) =>
@@ -596,8 +597,14 @@ function useRecall(
     revision: number;
     up: boolean;
   } | null>(null);
-  // A file added ends it for good, also once removed.
-  if (browse !== null && files) setBrowse(null);
+  // Any other revision of the box (another draft too, as New message's recipient changing), a file
+  // added, or no earlier messages here end it for good, so the same revision coming back later does
+  // not revive it.
+  if (
+    browse !== null &&
+    (browse.revision !== box.revision || files || !earlier)
+  )
+    setBrowse(null);
   const current = browse?.revision === box.revision && !files ? browse : null;
   // From a step until the box shows its message the caret waits; then it is placed.
   const stepping = useRef(false);
@@ -688,12 +695,24 @@ export type SlashMenu = {
 
 type Entry = SlashEntry & { kind: "command" | "skill" };
 
+/**
+ * A mark on the box's draft as it is now (`set`), on while that revision lasts and gone for good
+ * once it changes, so the same revision coming back later does not bring it back.
+ */
+function useRevisionMark(box: DraftBox) {
+  const [mark, setMark] = useState<number | null>(null);
+  if (mark !== null && mark !== box.revision) setMark(null);
+  return { on: mark === box.revision, set: () => setMark(box.now()) };
+}
+
 // The `/` menu's state: open while the editor has focus and its caret is in the `/` word that
-// starts the message, unless the member closed it with Escape; each opening reads the agent's
-// skills again. It opens only on the text the member last typed (`typed`, by the draft's
-// revision): never on a text the app put in the box (an earlier message Up brought back, Use
-// again, a message put back, a recovery copy or a draft loaded with its chat), so Enter on it sends
-// it rather than choosing a command.
+// starts the message, unless the member closed it with Escape, until their next keystroke
+// (`closed`); each opening reads the agent's skills again. It opens only on the text the member
+// typed with their last keystroke (`typed`): never on a text the app put in the box (an earlier
+// message Up brought back, Use again, a message put back, a recovery copy, a draft loaded with its
+// chat or moved to another recipient's), so Enter on it sends it rather than choosing a command.
+// Both are kept by the draft's revision and end for good once it changes, so the same revision
+// coming back later revives neither.
 function useSlashMenu(
   id: string,
   draft: string,
@@ -703,14 +722,13 @@ function useSlashMenu(
   box: DraftBox,
 ) {
   const [caret, setCaret] = useState(0);
-  const [closed, setClosed] = useState(false);
-  const [typed, setTyped] = useState<number | null>(null);
+  const closed = useRevisionMark(box);
+  const typed = useRevisionMark(box);
   const [active, setActive] = useState(0);
   const [focused, setFocused] = useState(false);
   const placeCaret = useRef<number | null>(null);
   const token = menu ? slashToken(draft, caret) : null;
-  if (closed && token === null) setClosed(false);
-  const open = focused && token !== null && !closed && typed === box.revision;
+  const open = focused && token !== null && !closed.on && typed.on;
   const entries: Entry[] =
     open && menu
       ? [
@@ -763,7 +781,7 @@ function useSlashMenu(
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      setClosed(true);
+      closed.set();
       return true;
     }
     if (entries.length === 0) return false;
@@ -793,7 +811,7 @@ function useSlashMenu(
 
   /** The member has just typed into the box. */
   function onTyped() {
-    setTyped(box.now());
+    typed.set();
   }
 
   // The editor is the menu's combobox wherever the chat has one.

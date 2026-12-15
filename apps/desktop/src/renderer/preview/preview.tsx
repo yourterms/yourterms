@@ -508,6 +508,10 @@ function Preview() {
             nextRevision();
             setDrafts((all) => ({ ...all, [draftKey]: text }));
           }}
+          onUseAgainText={(text) => {
+            nextRevision();
+            setDrafts((all) => ({ ...all, [draftKey]: text }));
+          }}
           recoveryCopy={null}
           onRestoreRecoveryCopy={() => {}}
           onDismissRecoveryCopy={() => {}}

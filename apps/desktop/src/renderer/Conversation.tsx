@@ -524,6 +524,7 @@ export function Conversation({
           now: () => drafts.revision(key),
         }}
         onDraftChange={(text) => drafts.set(key, text)}
+        onUseAgainText={(text) => replaceDraft(key, text)}
         onReplaceDraft={(text) => {
           // The recovered message comes with its own files; the newest copy holds none set aside.
           drafts.replace(key, text);
