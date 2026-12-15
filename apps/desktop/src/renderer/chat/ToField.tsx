@@ -175,11 +175,8 @@ export function RecipientField({
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     const empty = event.currentTarget.selectionEnd === 0;
     const keys: Record<string, (() => void) | undefined> = {
-      // biome-ignore lint/correctness/noComponentHookFactories: the name of a key, not a component
       ArrowDown: () => move(1),
-      // biome-ignore lint/correctness/noComponentHookFactories: the name of a key, not a component
       ArrowUp: () => move(-1),
-      // biome-ignore lint/correctness/noComponentHookFactories: the name of a key, not a component
       Enter: () => {
         if (listed && active === matches.length) return showMore();
         const agent = listed ? matches[active] : undefined;
