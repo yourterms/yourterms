@@ -950,6 +950,36 @@ test.each([
   },
 );
 
+// The preview promised whole graphemes, yet one grapheme longer than the bound is cut between its
+// code points, the only cut that keeps any of it.
+test("a typed answer whose first grapheme passes the bound is cut between code points", async () => {
+  const { model, nextCall } = scriptedModel();
+  const { client, agentId } = await startHost(model);
+  const { threadId, turnId } = await send(client, agentId, "Plan the move");
+  const first = await nextCall();
+  first.toolCall("ask_user", {
+    questions: [
+      { header: "Question", question: "Which day?", options: ["Any"] },
+    ],
+  });
+  first.finish("tool-calls");
+  await reply(nextCall, "I'll wait.");
+  await client.turnCompleted(turnId);
+  const [day] = cardsOf(client, threadId).map(({ id }) => String(id));
+  const long = `a${"\u0301".repeat(250)}`;
+  await client.request("request/answer", {
+    threadId,
+    requestId: String(day),
+    answer: { type: "text", text: long },
+  });
+  const answered = await client.otherTurn(threadId, [turnId]);
+  await reply(nextCall, "Noted.");
+  await client.turnCompleted(answered);
+  expect(latest(client, threadId).card).toMatchObject({
+    answer: long.slice(0, 200),
+  });
+});
+
 /** Three related questions on one card: one of them allows several answers. */
 const REMINDER = [
   {

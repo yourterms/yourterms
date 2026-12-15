@@ -383,6 +383,7 @@ async function start(
       },
       testModel("large", "Large", 10_000_000),
       testModel("twin", "Twin", budget.contextWindow, budget.maxTokens),
+      testModel("roomy", "Roomy", HOST.contextWindow, HOST.maxTokens),
     ],
     clock,
   });
@@ -1282,6 +1283,43 @@ describe("the summary after a pause", () => {
       modelId: "large",
     });
     expect(summary.aborted()).toBe(true);
+  });
+
+  // A chat due early whose summary waited behind another's was measured again when its turn came, so
+  // a switch to a model it no longer filled three quarters of dropped it until the hour.
+  test("a chat due early keeps its summary while it waits behind another's, through a model switch", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, send, ended, clock, thread } = await start(model);
+    await longChat(send, nextCall, ended);
+    const before = thread().context?.tokens ?? 0;
+    const { agent: other } = await client.request("agent/create", {
+      name: "Other",
+    });
+    await setModel(client, other.id, "scripted");
+    await client.request("thread/subscribe", {
+      threadId: other.chatId,
+      afterSeq: null,
+    });
+    const sendOther = async (text: string) =>
+      (
+        await client.request("turn/start", {
+          submissionId: crypto.randomUUID(),
+          threadId: other.chatId,
+          text,
+        })
+      ).turnId;
+    await longChat(sendOther, nextCall, (turnId) => client.endedTurn(turnId));
+    clock.advance(0);
+    const first = await nextCall();
+    expect(isSummaryRequest(first)).toBe(true);
+    // The other chat waits; its agent moves to a model it fills less than three quarters of.
+    await setModel(client, other.id, "roomy");
+    const stored = meterFalls(client, before - 5_000);
+    first.text(headed("The user sent three long messages."));
+    first.finish();
+    await stored;
+    await send("Next.");
+    expect(isSummaryRequest(await nextCall())).toBe(true);
   });
 
   // A model switch that stopped a summary lost the chat's pause, so a chat as full on the new model
