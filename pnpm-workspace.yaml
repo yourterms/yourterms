@@ -30,7 +30,7 @@ catalog:
   "@vitejs/plugin-react": 6.3.1
   ai: 7.1.1
   ajv: 8.20.0
-  croner: 11.0.1
+  croner: 11.0.1 # held: 11.1 reads some valid saved expressions differently, so stored routines' next runs would change; revisit with a plan for stored schedules
   electron: 45.6.1
   marked: 18.4.0
   pdfjs-dist: 6.5.438

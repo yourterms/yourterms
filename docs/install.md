@@ -190,7 +190,7 @@ What the trying setups above are to become, so the repository supports remote se
 
 ## Changing a version
 
-Every version is exact, and a new release must be at least 7 days old before it is used, so a compromised or broken release has time to be caught and pulled first. pnpm and Cargo enforce the wait for packages and crates themselves; for the tool pins below, check the release date by hand. Packages and crates are changed as the [dependencies rule](../.agents/rules/dependencies.md) says. The [upgrade skill](../.agents/skills/upgrade/SKILL.md) brings everything below up to date as well, on request or weekly.
+Every version is exact. Packages and crates are changed as the [dependencies rule](../.agents/rules/dependencies.md) says, including its 7-day wait for a new release, which pnpm and Cargo enforce themselves, and who runs the upgrades. Each pin below is a release at least 7 days old, with its release date checked by hand, so a compromised or broken release has time to be caught and pulled first.
 
 | What | Where | How |
 |---|---|---|
