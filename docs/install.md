@@ -195,7 +195,7 @@ Every version is exact, and a new release must be at least 7 days old before it 
 | What | Where | How |
 |---|---|---|
 | GitHub Actions | commit SHAs in `.github/workflows/` | Dependabot weekly |
-| Node.js | `.nvmrc` | the newest patch of the Node.js line that the current stable Electron bundles ([releases.electronjs.org](https://releases.electronjs.org)); `.nvmrc` holds only the version |
+| Node.js | `.nvmrc` | the newest patch of the Node.js line that the current stable Electron bundles ([releases.electronjs.org](https://releases.electronjs.org)); `.nvmrc` holds only the version. A new Node.js line also moves `@types/node` in `pnpm-workspace.yaml` to that line's major, by hand, since Dependabot skips its majors |
 | pnpm | `packageManager` in `package.json` | the version and its sha512 in hex: `pnpm view pnpm@<version> dist.integrity \| cut -d- -f2- \| base64 -d \| od -An -v -tx1 \| tr -d ' \n'` |
 | Rust | `rust-toolchain.toml` | a newer stable release in `channel` |
 | just, cargo-deny | `tool:` of the install steps in `.github/workflows/` (cargo-deny only in `ci.yml`) | the action checks each download against its own checksum list |
