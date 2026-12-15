@@ -15,6 +15,7 @@ import {
   type Profile,
   parts,
   sendFrom,
+  settled,
   test,
   threadFrom,
 } from "./app.ts";
@@ -39,24 +40,6 @@ const below = (transcript: Locator) =>
     (element) =>
       element.scrollHeight - element.scrollTop - element.clientHeight,
   );
-
-/** The transcript's scroll position once it has held for a few frames. */
-function settled(transcript: Locator): Promise<number> {
-  return transcript.evaluate(
-    (element) =>
-      new Promise<number>((resolve) => {
-        let last = element.scrollTop;
-        let held = 0;
-        const step = () => {
-          held = element.scrollTop === last ? held + 1 : 0;
-          last = element.scrollTop;
-          if (held === 5) resolve(last);
-          else requestAnimationFrame(step);
-        };
-        requestAnimationFrame(step);
-      }),
-  );
-}
 
 /** A reply of 30 lines, each naming `name`, taller than the window. */
 const tall = (name: string) =>
