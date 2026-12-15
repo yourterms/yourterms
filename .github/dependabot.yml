@@ -9,6 +9,11 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+    # @types/node describes one Node.js major: it follows .nvmrc by hand, because types for a
+    # newer Node would let code call APIs the pinned runtime lacks.
+    ignore:
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       npm:
         patterns: ["*"]
