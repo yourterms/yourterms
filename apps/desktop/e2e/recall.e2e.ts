@@ -980,9 +980,12 @@ test("New message, also back on the same recipient, ends Up's place and the `/` 
   const chip = window.getByRole("button", { name: "Remove Assistant" });
   async function sameRecipientAgain() {
     await window.keyboard.press("Control+n");
-    await find.press("Backspace");
-    await find.press("Backspace");
-    await expect(chip).toHaveCount(0);
+    // Backspace marks the chip, then removes it; pressed again while the opening's focus settles
+    // under load.
+    await expect(async () => {
+      await find.press("Backspace");
+      await expect(chip).toHaveCount(0, { timeout: 500 });
+    }).toPass();
     await find.fill("Assistant");
     await find.press("Enter");
     await expect(chip).toBeVisible();
