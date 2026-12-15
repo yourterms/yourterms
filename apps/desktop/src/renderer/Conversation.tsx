@@ -234,10 +234,17 @@ function placeOf(inThread: boolean, agentName: string): string {
     : t("viewer.inChat", { name: agentName });
 }
 
-/** Puts a returned message's files into the draft `key`, or says why they do not fit. */
-function restoreFiles(key: string, files: SentFile[]): MessageKey | null {
+/**
+ * Puts a returned message's files into the draft `key` once `withText` put its text there, or says
+ * why they do not fit, before either changes; none go in when the text did not.
+ */
+function restoreFiles(
+  key: string,
+  files: SentFile[],
+  withText: () => boolean,
+): MessageKey | null {
   if (!fitsBeside(key, files)) return "followUp.noRoom";
-  attachments.restore(key, files);
+  if (withText()) attachments.restore(key, files);
   return null;
 }
 
@@ -486,7 +493,8 @@ export function Conversation({
           sendingFiles,
           onAddFiles: (files: File[]) => attachments.add(key, files),
           onRemoveAttachment: (id: string) => attachments.remove(key, id),
-          onRestoreFiles: (files: SentFile[]) => restoreFiles(key, files),
+          onRestoreFiles: (files: SentFile[], withText: () => boolean) =>
+            restoreFiles(key, files, withText),
           find,
           // The header's More menu: the agent's row items.
           onUpdateAgent: (change: AgentChange) =>
@@ -553,8 +561,9 @@ export function Conversation({
         onReplaceDraft={(text) => {
           // The recovered message comes with its own files, added to the draft's, so the copy
           // keeps none.
-          if (drafts.replace(key, text) === "kept")
-            attachments.setAside(key, false);
+          const kept = drafts.replace(key, text);
+          if (kept === "kept") attachments.setAside(key, false);
+          return kept !== "full";
         }}
         recoveryCopy={recoveryCopy}
         draftNotKept={notKept}

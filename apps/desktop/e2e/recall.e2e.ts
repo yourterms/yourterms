@@ -717,6 +717,37 @@ test("Use again's caret placement after the menu closes leaves another chat's bo
   await client.close();
 });
 
+// Putting back a withdrawn send with Replace added its files before its text, which the full
+// storage then refused: half the action happened.
+test("with the storage full, putting back a withdrawn send over a draft does nothing, not even its files", async ({
+  profile,
+}) => {
+  const host = await profile.startHost();
+  const window = await profile.launch({ host });
+  const { chat, editor, send, stop } = parts(window);
+  await profile.holdSends();
+  await editor.fill("Check the accounts");
+  await deliver(editor, "drop", [notes]);
+  await send.click();
+  await expect(
+    chat.getByRole("button", { name: "Remove notes.txt" }),
+  ).toHaveCount(0);
+  await editor.fill("My draft");
+  await stop.click();
+  await expect(chat).toContainText("Send cancelled");
+  await expect(editor).toHaveValue("My draft");
+  await fillStorage(window);
+  await chat.getByRole("button", { name: "Put back in message box" }).click();
+  await window
+    .getByRole("menuitem", { name: /^Replace draft with earlier message/ })
+    .click();
+  await expect(chat).toContainText("Not enough space to keep your draft");
+  await expect(editor).toHaveValue("My draft");
+  await expect(
+    chat.getByRole("button", { name: "Remove notes.txt" }),
+  ).toHaveCount(0);
+});
+
 test("an archived chat's messages offer no Use again, as it has no message box", async ({
   profile,
 }) => {

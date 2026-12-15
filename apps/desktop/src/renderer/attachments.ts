@@ -3,6 +3,7 @@ import {
   MAX_ATTACHMENTS,
   MAX_FILE_BYTES,
 } from "@yourterms/protocol";
+import { MAX_RECOVERY_COPIES } from "./drafts.ts";
 import type { MessageKey } from "./messages.ts";
 import type { SentFile } from "./viewer/store.ts";
 
@@ -102,6 +103,8 @@ export function createAttachments(newId: () => string) {
     setAside(key: string, withFiles = true): void {
       const list = aside[key] ?? [];
       list.push(withFiles ? get(key) : none);
+      // The oldest copy, which the drafts drop past their cap, goes with its files.
+      if (list.length > MAX_RECOVERY_COPIES) list.shift();
       aside[key] = list;
       if (withFiles) change(key, () => none);
     },

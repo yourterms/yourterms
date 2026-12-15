@@ -134,10 +134,13 @@ export type AgentChat = {
   onAddFiles: (files: File[]) => void;
   onRemoveAttachment: (id: string) => void;
   /**
-   * Puts the files of a message that came back into the draft, as uploaded; why not when they do
-   * not fit beside the draft's.
+   * Puts the files of a message that came back into the draft, as uploaded, once `withText` put
+   * its text there; why not when they do not fit beside the draft's, before either changes.
    */
-  onRestoreFiles: (files: SentFile[]) => MessageKey | null;
+  onRestoreFiles: (
+    files: SentFile[],
+    withText: () => boolean,
+  ) => MessageKey | null;
   /**
    * Opens the agent's menu on a tab: from the header, and from the lines that say it changed; focus
    * goes back to `from` when it closes.
@@ -272,8 +275,11 @@ export type ChatPaneProps = {
   /** The draft by identity, for the writes that wait on a read (`DraftBox`). */
   draftBox: DraftBox;
   onDraftChange: (text: string) => void;
-  /** Puts a recovered prompt in the draft, keeping the draft it replaces as a recovery copy. */
-  onReplaceDraft: (text: string) => void;
+  /**
+   * Puts a recovered prompt in the draft, keeping the draft it replaces as a recovery copy; false,
+   * changing nothing, when the storage refused the copy (`draftNotKept`).
+   */
+  onReplaceDraft: (text: string) => boolean;
   /**
    * Use again's text in place of the whole draft, its text and files, which becomes the newest
    * recovery copy, files and all.
@@ -587,11 +593,12 @@ function MessagesPanel(
   }
 
   // Puts a recovered prompt into the message box and focuses it, the caret after the text;
-  // `replace` keeps the draft it replaces as the recovery copy.
-  function restore(text: string, replace = false) {
-    if (replace) props.onReplaceDraft(text);
-    else props.onDraftChange(text);
+  // `replace` keeps the draft it replaces as the recovery copy. False when the storage refused it.
+  function restore(text: string, replace = false): boolean {
     editor.current?.focus();
+    if (replace) return props.onReplaceDraft(text);
+    props.onDraftChange(text);
+    return true;
   }
 
   const putBack = usePutBack(props, restore, editor);
@@ -881,7 +888,7 @@ function MessagesPanel(
  */
 function usePutBack(
   { agent, draftBox, onUseAgainText }: ChatPaneProps,
-  restore: (text: string, replace: boolean) => void,
+  restore: (text: string, replace: boolean) => boolean,
   editor: RefObject<HTMLTextAreaElement | null>,
 ) {
   const files = agent.attachments.length;
@@ -896,9 +903,9 @@ function usePutBack(
   )
     setFailed(null);
   function restoreSend(text: string, replace: boolean, sent: SentFile[]) {
-    const why = agent.onRestoreFiles(sent);
+    // All or nothing: its files go in only once its text did.
+    const why = agent.onRestoreFiles(sent, () => restore(text, replace));
     setFailed(why && { reason: why, revision: draftBox.now(), files });
-    if (why === null) restore(text, replace);
   }
   // The caret goes to the text's end with nothing selected, also when the words were there already,
   // and only while the box holds the draft Use again wrote (`revision`): a later placement, as the

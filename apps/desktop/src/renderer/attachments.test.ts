@@ -1,6 +1,7 @@
 import { type AgentFile, MAX_FILE_BYTES } from "@yourterms/protocol";
 import { expect, test } from "vitest";
 import { createAttachments } from "./attachments.ts";
+import { MAX_RECOVERY_COPIES } from "./drafts.ts";
 import type { MessageKey } from "./messages.ts";
 import type { SentFile } from "./viewer/store.ts";
 
@@ -208,6 +209,23 @@ test("each recovery copy keeps its own files, also under newer copies, until it 
   expect(shown(files.get("d1"))).toEqual([["first.txt", "added"]]);
   files.bringBack("d1", false);
   expect(shown(files.get("d1"))).toEqual([["second.txt", "added"]]);
+});
+
+// Files set aside stayed for every copy the drafts had already dropped past their cap.
+test("keeping a 21st copy's files drops the oldest copy's", () => {
+  const files = setup();
+  for (let at = 0; at <= MAX_RECOVERY_COPIES; at++) {
+    files.add("d1", [text(`f${at}.txt`)]);
+    files.setAside("d1");
+  }
+  const back: string[] = [];
+  for (let at = 0; at <= MAX_RECOVERY_COPIES; at++) {
+    files.bringBack("d1", false);
+    back.push(...files.get("d1").map((chip) => chip.name));
+  }
+  expect(back).toHaveLength(MAX_RECOVERY_COPIES);
+  expect(back[0]).toBe(`f${MAX_RECOVERY_COPIES}.txt`);
+  expect(back.at(-1)).toBe("f1.txt");
 });
 
 test("a deleted thread's draft and copies lose their files", () => {

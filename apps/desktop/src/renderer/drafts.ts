@@ -21,6 +21,12 @@ const recoveryKey = (key: string) => `recovery-copies:${key}`;
 // The newest copy, as JSON, since a draft of files alone keeps an empty one.
 const slotKey = (key: string) => `recovery-copy:${key}`;
 
+/**
+ * How many recovery copies each draft keeps at most, the newest; keeping one more drops the
+ * oldest, so reading or rewriting the list costs the same however long the window is used.
+ */
+export const MAX_RECOVERY_COPIES = 20;
+
 /** What became of the draft an action replaced: kept as the newest copy, not kept, or `full`. */
 export type Kept = "kept" | "none" | "full";
 
@@ -100,9 +106,11 @@ export function createDrafts(
     return JSON.parse(storage.getItem(recoveryKey(key)) || "[]");
   }
 
-  // The change that keeps `list` as the older copies of `key`.
+  // The change that keeps `list` as the older copies of `key`: the newest of them, beside the
+  // slot's, up to `MAX_RECOVERY_COPIES` in all.
   function keepOlder(key: string, list: string[]): [string, string] {
-    return [recoveryKey(key), list.length > 0 ? JSON.stringify(list) : ""];
+    const kept = list.slice(0, MAX_RECOVERY_COPIES - 1);
+    return [recoveryKey(key), kept.length > 0 ? JSON.stringify(kept) : ""];
   }
 
   // The changes that put `text` in the slot, the copy there moving to the older ones first.

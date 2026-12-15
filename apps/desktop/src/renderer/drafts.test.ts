@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { createDrafts, draftKey } from "./drafts.ts";
+import { createDrafts, draftKey, MAX_RECOVERY_COPIES } from "./drafts.ts";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -202,6 +202,25 @@ test("a save the full storage refuses throws to no caller, and the draft waits i
   storage.full.clear();
   drafts.save();
   expect(createDrafts(storage).get(chat)).toBe("A long draft");
+});
+
+// The list of copies grew with every replaced draft, and with it what each keeping read and wrote.
+test("a draft keeps its 20 newest recovery copies, a 21st dropping the oldest", () => {
+  const drafts = createDrafts(memoryStorage());
+  const chat = draftKey("r1", "t1");
+  for (let at = 0; at <= MAX_RECOVERY_COPIES; at++) {
+    drafts.set(chat, `Draft ${at}`);
+    drafts.replace(chat, "Latest", true);
+  }
+  const kept: string[] = [];
+  for (let copy = drafts.recoveryCopy(chat); copy !== null; ) {
+    kept.push(copy);
+    drafts.dismissRecoveryCopy(chat);
+    copy = drafts.recoveryCopy(chat);
+  }
+  expect(kept).toHaveLength(MAX_RECOVERY_COPIES);
+  expect(kept[0]).toBe(`Draft ${MAX_RECOVERY_COPIES}`);
+  expect(kept.at(-1)).toBe("Draft 1");
 });
 
 // Up's place, the `/` menu and a send's clearing go by the draft's revision: the same words written
