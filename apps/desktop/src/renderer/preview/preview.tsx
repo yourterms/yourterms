@@ -331,6 +331,11 @@ function Preview() {
   const thread = threads.find((t) => t.id === selected) ?? threads[0];
   const agent = agents.find((a) => a.chatId === thread?.id);
   const draftKey = thread?.id ?? "";
+  // Every write to the draft, a new revision each; the preview keeps no recovery copies.
+  const putDraft = (text: string) => {
+    nextRevision();
+    setDrafts((all) => ({ ...all, [draftKey]: text }));
+  };
 
   function send(text: string): boolean {
     if (!thread) return false;
@@ -500,18 +505,11 @@ function Preview() {
             revision: revision.current,
             now: () => revision.current,
           }}
-          onDraftChange={(text) => {
-            nextRevision();
-            setDrafts((all) => ({ ...all, [draftKey]: text }));
-          }}
-          onReplaceDraft={(text) => {
-            nextRevision();
-            setDrafts((all) => ({ ...all, [draftKey]: text }));
-          }}
-          onUseAgainText={(text) => {
-            nextRevision();
-            setDrafts((all) => ({ ...all, [draftKey]: text }));
-          }}
+          onDraftChange={putDraft}
+          onReplaceDraft={putDraft}
+          onUseAgainText={putDraft}
+          onRecallOver={putDraft}
+          onRecallBack={() => putDraft("")}
           recoveryCopy={null}
           onRestoreRecoveryCopy={() => {}}
           onDismissRecoveryCopy={() => {}}

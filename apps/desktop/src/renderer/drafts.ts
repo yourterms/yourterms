@@ -79,13 +79,13 @@ export function createDrafts(
     },
     /**
      * Puts `text` in the draft, keeping the draft it replaces as the newest recovery copy, unless
-     * that is empty or the same words; one with files (`withFiles`), which go with it, is always
-     * kept. Returns whether it kept one.
+     * that is empty or the same words; with `always` it is kept anyway: one with files, which go
+     * with it, or one Up puts aside to bring back. Returns whether it kept one.
      */
-    replace(key: string, text: string, withFiles = false): boolean {
+    replace(key: string, text: string, always = false): boolean {
       const previous = get(key);
       const changes: [string, string][] = [[key, text]];
-      const kept = withFiles || (previous.trim() !== "" && previous !== text);
+      const kept = always || (previous.trim() !== "" && previous !== text);
       if (kept) changes.push(keepCopies(key, [previous, ...copies(key)]));
       saveNow(changes);
       return kept;
@@ -97,14 +97,17 @@ export function createDrafts(
     },
     /**
      * Brings the newest recovery copy back as the draft; a draft it replaces becomes the newest
-     * copy, so no text is lost.
+     * copy, so no text is lost, unless `keepDraft` is false: Down past the newest drops the earlier
+     * message Up showed.
      */
-    restoreRecoveryCopy(key: string): void {
+    restoreRecoveryCopy(key: string, keepDraft = true): void {
       const [copy, ...older] = copies(key);
       if (copy === undefined) return;
       const current = get(key);
       const kept =
-        current.trim() !== "" && current !== copy ? [current, ...older] : older;
+        keepDraft && current.trim() !== "" && current !== copy
+          ? [current, ...older]
+          : older;
       saveNow([[key, copy], keepCopies(key, kept)]);
     },
     /** Drops the newest recovery copy; the next one, if any, shows in its place. */

@@ -525,6 +525,14 @@ export function Conversation({
         }}
         onDraftChange={(text) => drafts.set(key, text)}
         onUseAgainText={(text) => replaceDraft(key, text)}
+        onRecallOver={(text) => {
+          drafts.replace(key, text, true);
+          attachments.setAside(key);
+        }}
+        onRecallBack={() => {
+          drafts.restoreRecoveryCopy(key, false);
+          attachments.swapAside(key);
+        }}
         onReplaceDraft={(text) => {
           // The recovered message comes with its own files; the newest copy holds none set aside.
           drafts.replace(key, text);

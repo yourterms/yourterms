@@ -1,7 +1,8 @@
-// Up and Down for earlier messages, as Claude Desktop and ChatGPT desktop: Up in an empty message
-// box brings back the member's last message in this chat or thread, further Up older and Down
-// newer, never over a draft; an edit makes it a draft sent as a new message; and Use again on the
-// member's message puts its text in the box, a draft there kept as the recovery copy.
+// Up and Down for earlier messages, as a shell's history: Up in the message box brings back the
+// member's last message in this chat or thread, further Up older and Down newer, a draft kept aside
+// until Down past the newest brings it back, or as the recovery copy once the message shown is sent
+// or edited; an edit makes it a draft sent as a new message; and Use again on the member's message
+// puts its text in the box, a draft there kept as the recovery copy.
 import type { Locator, Page } from "@playwright/test";
 import {
   agentRow,
@@ -81,7 +82,14 @@ async function awayAndBack(window: Page) {
   await expect(title).toContainText("Assistant");
 }
 
-test("Up in an empty box steps back through this conversation's messages and Down forward, never over a draft", async ({
+/** The status row's Restore earlier draft, which offers the newest recovery copy. */
+function restoreDraft(window: Page): Locator {
+  return parts(window).chat.getByRole("button", {
+    name: "Restore earlier draft",
+  });
+}
+
+test("Up in an empty box steps back through this conversation's messages and Down forward", async ({
   profile,
 }) => {
   const host = await profile.startHost();
@@ -117,19 +125,14 @@ test("Up in an empty box steps back through this conversation's messages and Dow
   await expect(editor).toHaveValue(hotel);
   await editor.press("ArrowUp");
   await expect(editor).toHaveValue("Plan the trip");
-  // Down past the newest empties the box again.
+  // Down past the newest empties the box again, with no draft kept.
   await editor.press("ArrowDown");
   await editor.press("ArrowDown");
   await expect(editor).toHaveValue("");
   await expect(chat).not.toContainText("Earlier message");
-
-  // Never over a draft.
-  await editor.fill("Pack light");
-  await editor.press("ArrowUp");
-  await expect(editor).toHaveValue("Pack light");
+  await expect(restoreDraft(window)).toHaveCount(0);
 
   // An edit makes it a draft: Up moves the caret, and it sends as a new message, the newest.
-  await editor.fill("");
   await editor.press("ArrowUp");
   await expect(editor).toHaveValue(hotel);
   await editor.press("Control+End");
@@ -262,6 +265,85 @@ test("Use again puts a message's text in the box to send as it is, Up reads the 
   await parent.getByRole("button", { name: "More actions" }).click();
   await useAgain.click();
   await expect(paneEditor).toHaveValue("Keep this");
+});
+
+test("Up over a draft keeps it aside, and Down past the newest brings it back as it was, its files too, the caret at its end", async ({
+  profile,
+}) => {
+  const { window, client, chat, editor } = await chatWith(profile, [
+    "Oldest",
+    "Latest",
+  ]);
+  const chip = chat.getByRole("button", { name: "Remove notes.txt" });
+  await editor.fill("My draft");
+  await editor.press("ArrowUp");
+  await expect(editor).toHaveValue("Latest");
+  await expect(chat).toContainText("Earlier message 1 of 2");
+  await expect(restoreDraft(window)).toHaveCount(0);
+  await editor.press("ArrowUp");
+  await expect(editor).toHaveValue("Oldest");
+  await editor.press("ArrowDown");
+  await editor.press("ArrowDown");
+  await expect(editor).toHaveValue("My draft");
+  await expect(chat).not.toContainText("Earlier message");
+  await expect(restoreDraft(window)).toHaveCount(0);
+  await editor.pressSequentially("!");
+  await expect(editor).toHaveValue("My draft!");
+
+  // With a file: it goes aside with the text and comes back with it.
+  await deliver(editor, "drop", [notes]);
+  await expect(chip).toBeVisible();
+  await editor.press("ArrowUp");
+  await expect(editor).toHaveValue("Latest");
+  await expect(chip).toHaveCount(0);
+  await editor.press("ArrowDown");
+  await expect(editor).toHaveValue("My draft!");
+  await expect(chip).toBeVisible();
+  await editor.pressSequentially("?");
+  await expect(editor).toHaveValue("My draft!?");
+  await client.close();
+});
+
+test("Up over a draft, then the message shown sent, keeps the draft as the recovery copy", async ({
+  profile,
+}) => {
+  const { window, client, transcript, editor } = await chatWith(profile, [
+    "Latest",
+  ]);
+  await editor.fill("My draft");
+  await editor.press("ArrowUp");
+  await expect(editor).toHaveValue("Latest");
+  profile.model.replies.push({ text: "Sent again." });
+  await editor.press("Enter");
+  await expect(transcript).toContainText("Sent again.");
+  await expect(editor).toHaveValue("");
+  await restoreDraft(window).click();
+  await expect(editor).toHaveValue("My draft");
+  await client.close();
+});
+
+test("Up over a draft, then the message shown edited, keeps the draft as the recovery copy", async ({
+  profile,
+}) => {
+  const { window, client, chat, editor } = await chatWith(profile, [
+    "Oldest",
+    "Latest",
+  ]);
+  await editor.fill("My draft");
+  await editor.press("ArrowUp");
+  await expect(editor).toHaveValue("Latest");
+  await editor.press("End");
+  await editor.pressSequentially(" now");
+  await expect(chat).not.toContainText("Earlier message");
+  // The edit is an ordinary draft: Down leaves it, and the draft kept aside waits to be restored.
+  await editor.press("ArrowDown");
+  await expect(editor).toHaveValue("Latest now");
+  await restoreDraft(window).click();
+  await window
+    .getByRole("menuitem", { name: /^Replace draft with earlier draft/ })
+    .click();
+  await expect(editor).toHaveValue("My draft");
+  await client.close();
 });
 
 test("an archived chat's messages offer no Use again, as it has no message box", async ({

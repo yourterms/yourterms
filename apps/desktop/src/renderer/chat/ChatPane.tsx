@@ -73,7 +73,7 @@ import {
 } from "./Notices.tsx";
 import { type ChosenCard, RequestBox, useBoxFold } from "./RequestBox.tsx";
 import type { RequestHandlers } from "./RequestCard.tsx";
-import { type DraftBox, earlierMessages } from "./recall.ts";
+import { type DraftBox, earlierMessages, type Recall } from "./recall.ts";
 import { Starters } from "./Starters.tsx";
 import { SystemLine } from "./SystemLine.tsx";
 import { THREAD_COMMAND } from "./slashPicker.ts";
@@ -279,6 +279,10 @@ export type ChatPaneProps = {
    * recovery copy, files and all.
    */
   onUseAgainText: (text: string) => void;
+  /** Up over a draft: as `onUseAgainText`, the draft kept also when it holds the same words. */
+  onRecallOver: (text: string) => void;
+  /** Down past the newest: the newest recovery copy back as the draft, the box's text dropped. */
+  onRecallBack: () => void;
   /** The newest draft a recovered prompt replaced, which Restore earlier draft brings back. */
   recoveryCopy: string | null;
   /** Brings back the newest recovery copy, keeping a draft it replaces as a copy. */
@@ -819,27 +823,27 @@ function MessagesPanel(
               onStop={props.onStop}
               editorRef={editor}
               status={
-                <>
-                  <StatusAnnouncement
-                    status={status}
-                    name={props.agent.agent.name}
-                    threadId={threadId}
-                    turns={turns}
-                    pending={pending}
+                <StatusAnnouncement
+                  status={status}
+                  name={props.agent.agent.name}
+                  threadId={threadId}
+                  turns={turns}
+                  pending={pending}
+                />
+              }
+              notes={
+                status === null && (
+                  <DraftNotes
+                    {...props}
+                    onRestore={(text, replace) =>
+                      restoreSend(text, replace, props.withdrawn?.files ?? [])
+                    }
+                    onRestoreRecoveryCopy={() => {
+                      props.onRestoreRecoveryCopy();
+                      editor.current?.focus();
+                    }}
                   />
-                  {status === null && (
-                    <DraftNotes
-                      {...props}
-                      onRestore={(text, replace) =>
-                        restoreSend(text, replace, props.withdrawn?.files ?? [])
-                      }
-                      onRestoreRecoveryCopy={() => {
-                        props.onRestoreRecoveryCopy();
-                        editor.current?.focus();
-                      }}
-                    />
-                  )}
-                </>
+                )
               }
               hint={
                 retried !== null && draft === retried ? "recover.review" : null
@@ -1056,9 +1060,18 @@ function asTurn(pending: PendingSend): Turn {
  * Up's earlier messages: this conversation's, read from the turns the window holds. None in New
  * message, whose box starts a message rather than going on with the chat it shows.
  */
-function recallOf({ newMessage, turns }: ChatPaneProps) {
+function recallOf({
+  newMessage,
+  turns,
+  onRecallOver,
+  onRecallBack,
+}: ChatPaneProps): Recall | undefined {
   if (newMessage) return undefined;
-  return () => earlierMessages(turns ?? []);
+  return {
+    earlier: () => earlierMessages(turns ?? []),
+    over: onRecallOver,
+    back: onRecallBack,
+  };
 }
 
 // Add files, except in New message before a recipient is chosen, since files go to an agent.

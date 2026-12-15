@@ -1,5 +1,5 @@
-// Up in an empty message box brings back the member's earlier messages in this chat or thread, as
-// Claude Desktop and ChatGPT desktop do: read from the turns the window holds at each press, so
+// Up in the message box brings back the member's earlier messages in this chat or thread, as a
+// shell's history does: read from the turns the window holds at each press, so
 // there is no store of its own. Only messages whose text the window holds count: a long one the
 // host keeps as a file is passed over, as Use again does not offer it.
 import type { Item, Turn } from "@yourterms/protocol";
@@ -57,6 +57,19 @@ export function stepTo(
   if (from < 0) return null;
   return from + (up ? 1 : -1);
 }
+
+/** What Up and Down use in a chat or thread. */
+export type Recall = {
+  /** The member's earlier messages there as they are now, read at each press. */
+  earlier: () => Earlier;
+  /**
+   * The first Up over a draft: `text` in its place, the draft, text and files, kept as the newest
+   * recovery copy, also when it holds the same words, so nothing typed is lost.
+   */
+  over: (text: string) => void;
+  /** Down past the newest: that copy comes back as the draft, in place of the message shown. */
+  back: () => void;
+};
 
 /** The draft a message box edits, told apart by identity rather than by its words. */
 export type DraftBox = {

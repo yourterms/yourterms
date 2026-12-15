@@ -121,6 +121,21 @@ test("a draft with files and no text is kept as an empty recovery copy when repl
   );
 });
 
+// Up over a draft keeps it aside, also one with the words of the message Up shows, and Down past
+// the newest brings it back without keeping the shown message as a copy of its own.
+test("a draft Up puts aside comes back as it was, the message shown dropped", () => {
+  const drafts = createDrafts(memoryStorage());
+  const chat = draftKey("r1", "t1");
+  drafts.set(chat, "Older draft");
+  drafts.replace(chat, "Used again");
+  drafts.set(chat, "Status?");
+  expect(drafts.replace(chat, "Status?", true)).toBe(true);
+  drafts.set(chat, "Plan the trip");
+  drafts.restoreRecoveryCopy(chat, false);
+  expect(drafts.get(chat)).toBe("Status?");
+  expect(drafts.recoveryCopy(chat)).toBe("Older draft");
+});
+
 // Up's place, the `/` menu and a send's clearing go by the draft's revision: the same words written
 // by something else must not pass for the text they knew.
 test("each change to a draft gives it a revision never seen before, also for the same words", () => {

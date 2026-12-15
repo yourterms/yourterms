@@ -21,7 +21,7 @@ import {
   type Attachments,
   useFileDrop,
 } from "./Files.tsx";
-import { type DraftBox, type Earlier, stepTo } from "./recall.ts";
+import { type DraftBox, type Earlier, type Recall, stepTo } from "./recall.ts";
 import {
   insertSkill,
   matchEntries,
@@ -55,8 +55,8 @@ export type ComposerAction = "send" | "stop" | "stopping";
 // commands, then in an agent's chat its skills. The rest of the
 // word filters them, the arrow keys move through them, Enter or Tab runs a command or puts `/name`
 // in the word's place, and Escape closes it and keeps the text.
-// In a chat or thread, Up in the empty box brings back the member's last message there and Down a
-// newer one (`useRecall`).
+// In a chat or thread, Up brings back the member's last message there and Down a newer one, a
+// draft kept aside meanwhile (`useRecall`).
 export function Composer({
   draft,
   onDraftChange,
@@ -69,6 +69,7 @@ export function Composer({
   onStop,
   editorRef,
   status,
+  notes,
   hint,
   tools,
   attach,
@@ -99,8 +100,13 @@ export function Composer({
   onSend: (text: string, queue: boolean) => boolean | Promise<boolean>;
   onStop: () => void;
   editorRef: RefObject<HTMLTextAreaElement | null>;
-  /** The status row's start: notes on the draft, and the turn's announcements to screen readers. */
+  /** The status row's start: the turn's announcements to screen readers. */
   status: ReactNode;
+  /**
+   * After `status`: notes on the draft, such as Restore earlier draft; none while Up shows an
+   * earlier message, the draft it kept aside coming back with Down.
+   */
+  notes?: ReactNode;
   /** A note for the draft when nothing blocks it, such as Review and send as a new turn. */
   hint: MessageKey | null;
   /** Before the action, at the trailing end of the row under the editor: the context ring. */
@@ -127,11 +133,8 @@ export function Composer({
    * without a message; resolves with why it did not, or null.
    */
   onResume?: () => Promise<MessageKey | null>;
-  /**
-   * In a chat or thread: the member's earlier messages there as they are now, read at each press
-   * of Up or Down.
-   */
-  recall?: () => Earlier;
+  /** In a chat or thread: the member's earlier messages there, for Up and Down. */
+  recall?: Recall;
   /** The draft the box edits, by identity: what Up wrote or the member typed. */
   box: DraftBox;
 }) {
@@ -146,6 +149,7 @@ export function Composer({
     recall,
     attach?.attachments.length,
     box,
+    notes,
   );
   const picker = useSlashMenu(
     `${editorId}-slash`,
@@ -278,6 +282,7 @@ export function Composer({
           height stays reserved, also while it is empty, so nothing above it ever moves. */}
       <div className="flex h-7 min-w-0 items-center gap-3 px-1 text-fg-2 text-small">
         {status}
+        {earlier.notes}
         <p
           id={`${editorId}-notice`}
           role="status"
@@ -569,105 +574,135 @@ function useFailure(box: DraftBox) {
 }
 
 /**
- * Up and Down for earlier messages, as Claude Desktop and ChatGPT desktop: Up in an empty box,
- * without files, shows the member's last message here, each further Up an earlier one, and Down a
- * newer one, Down past the newest emptying the box again. While the box holds the message shown,
- * as Up or Down wrote it (`revision`), Up steps on from its first line and Down from its last, and
- * elsewhere the arrows move the caret through its lines; Up leaves the caret at the start, Down at
- * the end. Each press reads the messages as they are then (`stepTo`); any other change to the box,
- * a file added, a turn sent or the message shown gone ends it for good. `place` says in the status
- * row which message shows.
+ * Up and Down for earlier messages, as a shell's history (bash's readline): Up shows the member's
+ * last message here, each further Up an earlier one, and Down a newer one. Up over a draft, text or
+ * files, keeps it aside as the newest recovery copy (`recall.over`), and Down past the newest
+ * brings it back as it was, the caret at its end (`recall.back`); from an empty box Down past the
+ * newest empties it again. While the box holds the message shown, as Up or Down wrote it
+ * (`revision`), Up steps on from its first line and Down from its last, and elsewhere the arrows
+ * move the caret through its lines; Up leaves the caret at the start, Down at the end. Each press
+ * reads the messages as they are then (`stepTo`); any other change to the box, a send or an edit,
+ * a file added, a turn sent or the message shown gone ends it for good, and the draft kept aside
+ * stays the recovery copy, which Restore earlier draft offers. `place` says in the status row which
+ * message shows, in place of the draft's `notes`.
  */
 function useRecall(
   draft: string,
   onDraftChange: (text: string) => void,
   editor: RefObject<HTMLTextAreaElement | null>,
-  earlier: (() => Earlier) | undefined,
+  recall: Recall | undefined,
   /** How many files the draft holds. */
   files: number | undefined,
   box: DraftBox,
+  notes: ReactNode,
 ) {
   // The message shown: its ID, the conversation's newest turn then, its place and the list's
-  // length, the draft's revision Up or Down's write gave it, and where the caret goes.
+  // length, the draft's revision Up or Down's write gave it, and whether a draft was kept aside.
   const [browse, setBrowse] = useState<{
     id: string;
     newest: string | null;
     at: number;
     count: number;
     revision: number;
-    up: boolean;
+    kept: boolean;
   } | null>(null);
   // Any other revision of the box (another draft too, as New message's recipient changing), a file
   // added, or no earlier messages here end it for good, so the same revision coming back later does
   // not revive it.
-  if (
-    browse !== null &&
-    (browse.revision !== box.revision || files || !earlier)
-  )
+  if (browse !== null && (browse.revision !== box.revision || files || !recall))
     setBrowse(null);
   const current = browse?.revision === box.revision && !files ? browse : null;
-  // From a step until the box shows its message the caret waits; then it is placed.
-  const stepping = useRef(false);
-  useLayoutEffect(() => {
-    if (current === null || !stepping.current) return;
-    stepping.current = false;
-    const place = current.up ? 0 : draft.length;
-    editor.current?.setSelectionRange(place, place);
-  });
+  const placeCaret = useCaretOnWrite(draft, editor, box);
 
   /** Handles the arrows that step through earlier messages; true when the key was one. */
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): boolean {
-    if (!earlier) return false;
-    const up = arrowStep(event, draft, current !== null, files);
+    if (!recall) return false;
+    const up = arrowStep(event, draft, current !== null);
     if (up === null) return false;
-    const now = earlier();
+    const now = recall.earlier();
     const to = stepTo(now, current, up);
     if (to === null) {
       setBrowse(null);
       return false;
     }
     event.preventDefault();
-    if (to < 0) {
-      setBrowse(null);
-      onDraftChange("");
-      return true;
-    }
+    if (to < 0) leave(recall);
     // Past the oldest the oldest stays, its place counted again.
-    const at = Math.min(to, now.list.length - 1);
+    else show(recall, now, Math.min(to, now.list.length - 1), up);
+    return true;
+  }
+
+  // Down past the newest: the draft Up kept comes back, else the box empties. While the box holds
+  // the message shown, the newest recovery copy is that draft: every other change to the copies
+  // changes the draft too, and Dismiss is among the notes hidden meanwhile.
+  function leave(recall: Recall) {
+    setBrowse(null);
+    if (current?.kept) recall.back();
+    else onDraftChange("");
+    placeCaret(false);
+  }
+
+  // Shows the message at `at`; the first Up over a draft keeps the draft aside.
+  function show(recall: Recall, now: Earlier, at: number, up: boolean) {
     const item = now.list[at];
-    if (item === undefined) return true;
-    onDraftChange(item.text);
-    stepping.current = true;
+    if (item === undefined) return;
+    const kept = current?.kept ?? (draft !== "" || Boolean(files));
+    if (current === null && kept) recall.over(item.text);
+    else onDraftChange(item.text);
+    const revision = placeCaret(up);
     setBrowse({
       id: item.id,
       newest: now.newest,
       at,
       count: now.list.length,
-      revision: box.now(),
-      up,
+      revision,
+      kept,
     });
-    return true;
   }
 
   return {
     place: current
       ? t("composer.earlierPlace", { at: current.at + 1, count: current.count })
       : null,
+    notes: current ? null : notes,
     onKeyDown,
+  };
+}
+
+/**
+ * After a write to the box: places the caret at the start (`start`) or the end of the text once the
+ * box shows the revision written, which it returns.
+ */
+function useCaretOnWrite(
+  draft: string,
+  editor: RefObject<HTMLTextAreaElement | null>,
+  box: DraftBox,
+) {
+  const caret = useRef<{ revision: number; start: boolean } | null>(null);
+  useLayoutEffect(() => {
+    const wanted = caret.current;
+    if (wanted === null || wanted.revision !== box.revision) return;
+    caret.current = null;
+    const place = wanted.start ? 0 : draft.length;
+    editor.current?.setSelectionRange(place, place);
+  });
+  return (start: boolean) => {
+    const revision = box.now();
+    caret.current = { revision, start };
+    return revision;
   };
 }
 
 /**
  * Whether Up (true) or Down (false) steps among earlier messages; null when the key is the caret's:
  * not an arrow, with a modifier, while an input method composes, with text selected, with the caret
- * off the box's first line for Up or its last for Down, or, while no message shows (`browsing`),
- * anything but Up in an empty box without files.
+ * off the box's first line for Up or its last for Down, or Down while no message shows
+ * (`browsing`).
  */
 function arrowStep(
   event: KeyboardEvent<HTMLTextAreaElement>,
   draft: string,
   browsing: boolean,
-  files: number | undefined,
 ): boolean | null {
   const up = event.key === "ArrowUp";
   if (!up && event.key !== "ArrowDown") return null;
@@ -677,8 +712,7 @@ function arrowStep(
   const { selectionStart: from, selectionEnd: to } = event.currentTarget;
   const lines = up ? draft.slice(0, from) : draft.slice(to);
   if (from !== to || lines.includes("\n")) return null;
-  if (browsing) return up;
-  return up && draft === "" && !files ? true : null;
+  return up || browsing ? up : null;
 }
 
 /** A command of the `/` menu: its name without the `/`, and what it does. */
