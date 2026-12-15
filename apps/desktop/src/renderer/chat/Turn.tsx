@@ -69,6 +69,7 @@ import {
 import { MarkdownTokens } from "./Markdown.tsx";
 import { Reactions } from "./Reactions.tsx";
 import { type RequestHandlers, RequestLine } from "./RequestCard.tsx";
+import { hasText } from "./recall.ts";
 import { SystemLine } from "./SystemLine.tsx";
 import {
   blockTokens,
@@ -892,7 +893,7 @@ function MemberMessage({
     item.id,
     () => agent.onDeleteMessage(item.id),
     (opener) => agent.onForward(forwardOf(item, turnId, at, opener)),
-    useAgain(item, onUseAgain),
+    againOf(item, onUseAgain),
   );
   if (item.deleted && !thread) return null;
   return (
@@ -969,26 +970,20 @@ function MemberMessage({
 }
 
 /**
- * Use again on the member's message `item` as now shown, given where it can go (`onUseAgain`): text
- * only, so a message of files alone, or anything not the member's, has nothing to use again. Its
- * `stands` says, once a long message's file is read, whether the message is still there undeleted.
+ * Use again on the member's message `item`, given where it can go (`onUseAgain`): only one whose
+ * whole text the window holds (`hasText`), so not a message of files alone, a long one kept as a
+ * file, or anything not the member's.
  */
-export function useAgain(
+export function againOf(
   item: Item | null | undefined,
   onUseAgain: UseAgain | undefined,
 ): (() => void) | undefined {
-  const latest = useRef(item);
-  latest.current = item;
-  if (item?.type !== "userMessage" || item.text === "" || !onUseAgain) return;
-  const stands = () => {
-    const now = latest.current;
-    return now?.id === item.id && !(now.type === "userMessage" && now.deleted);
-  };
-  return () => onUseAgain(item, stands);
+  if (!hasText(item) || !onUseAgain) return;
+  return () => onUseAgain(item);
 }
 
-/** Use again on the member's message `item`; `stands` tells whether it is still there undeleted. */
-export type UseAgain = (item: UserItem, stands: () => boolean) => void;
+/** Use again on the member's message `item`. */
+export type UseAgain = (item: UserItem) => void;
 
 /**
  * The member's message as Forward message… takes it: its note, and for a forward the message it

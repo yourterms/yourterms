@@ -215,7 +215,7 @@ function Preview() {
     new URLSearchParams(location.search).get("thread") ?? "t-done",
   );
   const [drafts, setDrafts] = useState<Record<string, string>>({});
-  // A new revision with each write and claim, as the app's drafts give one.
+  // A new revision with each write, as the app's drafts give one.
   const revision = useRef(0);
   const nextRevision = () => {
     revision.current += 1;
@@ -499,7 +499,6 @@ function Preview() {
           draftBox={{
             revision: revision.current,
             now: () => revision.current,
-            claim: nextRevision,
           }}
           onDraftChange={(text) => {
             nextRevision();

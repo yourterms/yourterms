@@ -22,7 +22,8 @@ const turn = (id: string, items: Item[]): Turn =>
     items,
   }) as Turn;
 
-const texts = (turns: Turn[]) => earlierMessages(turns).map(({ text }) => text);
+const texts = (turns: Turn[]) =>
+  earlierMessages(turns).list.map(({ text }) => text);
 
 test("Up reaches the member's messages newest first, a message sent during a reply in its place", () => {
   const turns = [
@@ -62,23 +63,16 @@ test("a message repeating the one after it is kept once", () => {
   expect(texts(turns)).toEqual(["Status?", "Plan the trip", "Status?"]);
 });
 
-// Each send of a long message saves a file of its own, so the files' IDs differ for the same text;
-// the preview and the size tell a repeat.
-test.each([
-  { size: 33_027, found: ["January agenda…"] },
-  { size: 33_100, found: ["January agenda…", "January agenda…"] },
-])(
-  "a long message sent again with the same preview is one step only at the same size ($size)",
-  ({ size, found }) => {
-    const turns = [
-      turn("t1", [
-        said("u1", "January agenda…", { file: { id: "f1", size: 33_027 } }),
-      ]),
-      turn("t2", [said("u2", "January agenda…", { file: { id: "f2", size } })]),
-    ];
-    expect(texts(turns)).toEqual(found);
-  },
-);
+// Only text the window holds: a long message the host keeps as a file is passed over, and the one
+// before it then counts as the next.
+test("a long message kept as a file is passed over", () => {
+  const turns = [
+    turn("t1", [said("u1", "Status?")]),
+    turn("t2", [said("u2", "January agenda…", { file: { id: "f1" } })]),
+    turn("t3", [said("u3", "Status?")]),
+  ];
+  expect(texts(turns)).toEqual(["Status?"]);
+});
 
 test("Up reaches the latest 50 turns' messages, the newest ones", () => {
   const turns = Array.from({ length: 60 }, (_, index) =>
@@ -102,24 +96,34 @@ test("Up reads the latest 50 turns only, whatever they hold", () => {
   expect(texts(turns)).toEqual(["Status?"]);
 });
 
-// The list is read again at each press; a message sent or the one shown gone ends the stepping, so
-// no place from before is reused.
+// The list is read again at each press; a turn sent or the message shown gone ends the stepping, so
+// no place from before is reused, while a deletion elsewhere keeps it by the shown message's ID.
 test.each([
   { shown: null, up: true, to: 0 },
-  { shown: { id: "u2", newest: "u3" }, up: true, to: 2 },
-  { shown: { id: "u2", newest: "u3" }, up: false, to: 0 },
-  { shown: { id: "u3", newest: "u3" }, up: false, to: -1 },
-  { shown: { id: "gone", newest: "u3" }, up: true, to: null },
-  { shown: { id: "u2", newest: "u0" }, up: false, to: null },
+  { shown: { id: "u2", newest: "t3" }, up: true, to: 2 },
+  { shown: { id: "u2", newest: "t3" }, up: false, to: 0 },
+  { shown: { id: "u3", newest: "t3" }, up: false, to: -1 },
+  { shown: { id: "gone", newest: "t3" }, up: true, to: null },
+  { shown: { id: "u2", newest: "t2" }, up: false, to: null },
 ])("a press from $shown (Up $up) goes to $to", ({ shown, up, to }) => {
-  const list = earlierMessages([
+  const now = earlierMessages([
     turn("t1", [said("u1", "Plan the trip")]),
     turn("t2", [said("u2", "Book the hotel")]),
     turn("t3", [said("u3", "Pack light")]),
   ]);
-  expect(stepTo(list, shown, up)).toBe(to);
+  expect(stepTo(now, shown, up)).toBe(to);
+});
+
+// The member's own message deleted is not a send: the newest turn stays, so Up goes on past it.
+test("deleting the newest message keeps the stepping, by the newest turn", () => {
+  const now = earlierMessages([
+    turn("t1", [said("u1", "Oldest")]),
+    turn("t2", [said("u2", "Middle")]),
+    turn("t3", [said("u3", "", { deleted: true })]),
+  ]);
+  expect(stepTo(now, { id: "u2", newest: "t3" }, true)).toBe(1);
 });
 
 test("Up in an empty conversation goes nowhere", () => {
-  expect(stepTo([], null, true)).toBeNull();
+  expect(stepTo({ list: [], newest: null }, null, true)).toBeNull();
 });

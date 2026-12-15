@@ -21,7 +21,7 @@ import {
   type Attachments,
   useFileDrop,
 } from "./Files.tsx";
-import { type DraftBox, stepTo, usePendingWrite } from "./recall.ts";
+import { type DraftBox, type Earlier, stepTo } from "./recall.ts";
 import {
   insertSkill,
   matchEntries,
@@ -31,7 +31,6 @@ import {
   THREAD_COMMAND,
   threadMessage,
 } from "./slashPicker.ts";
-import type { UserItem } from "./Turn.tsx";
 
 export type ComposerAction = "send" | "stop" | "stopping";
 
@@ -129,16 +128,16 @@ export function Composer({
    */
   onResume?: () => Promise<MessageKey | null>;
   /**
-   * In a chat or thread: the member's earlier messages there as they are now, newest first, read at
-   * each press of Up or Down, and each one's whole text, read as it shows.
+   * In a chat or thread: the member's earlier messages there as they are now, read at each press
+   * of Up or Down.
    */
-  recall?: Recall;
-  /** The draft the box edits, by identity: what Up wrote, the member typed or a read waits on. */
+  recall?: () => Earlier;
+  /** The draft the box edits, by identity: what Up wrote or the member typed. */
   box: DraftBox;
 }) {
   const editorId = useId();
   const drop = useFileDrop(attach);
-  // Why an empty Send did not start, or an earlier message could not be read.
+  // Why an empty Send did not start.
   const failed = useFailure(box);
   const earlier = useRecall(
     draft,
@@ -146,7 +145,6 @@ export function Composer({
     editorRef,
     recall,
     attach?.attachments.length,
-    failed.fail,
     box,
   );
   const picker = useSlashMenu(
@@ -569,12 +567,6 @@ function useFailure(box: DraftBox) {
   };
 }
 
-/** The member's earlier messages in a chat or thread, for Up in its empty box. */
-type Recall = {
-  messages: () => UserItem[];
-  textOf: (item: UserItem) => Promise<{ text: string } | { error: MessageKey }>;
-};
-
 /**
  * Up and Down for earlier messages, as Claude Desktop and ChatGPT desktop: Up in an empty box,
  * without files, shows the member's last message here, each further Up an earlier one, and Down a
@@ -582,35 +574,32 @@ type Recall = {
  * as Up or Down wrote it (`revision`), Up steps on from its first line and Down from its last, and
  * elsewhere the arrows move the caret through its lines; Up leaves the caret at the start, Down at
  * the end. Each press reads the messages as they are then (`stepTo`); any other change to the box,
- * a file added, a message sent or the one shown gone ends it for good. `place` says in the status
+ * a file added, a turn sent or the message shown gone ends it for good. `place` says in the status
  * row which message shows.
  */
 function useRecall(
   draft: string,
   onDraftChange: (text: string) => void,
   editor: RefObject<HTMLTextAreaElement | null>,
-  recall: Recall | undefined,
+  earlier: (() => Earlier) | undefined,
   /** How many files the draft holds. */
   files: number | undefined,
-  onFailed: (reason: MessageKey) => void,
   box: DraftBox,
 ) {
-  // The message shown: its ID, the newest message's then, its place and the list's length, the
-  // draft's revision Up or Down's write gave it, and where the caret goes.
+  // The message shown: its ID, the conversation's newest turn then, its place and the list's
+  // length, the draft's revision Up or Down's write gave it, and where the caret goes.
   const [browse, setBrowse] = useState<{
     id: string;
-    newest: string;
+    newest: string | null;
     at: number;
     count: number;
     revision: number;
     up: boolean;
   } | null>(null);
+  // A file added ends it for good, also once removed.
+  if (browse !== null && files) setBrowse(null);
   const current = browse?.revision === box.revision && !files ? browse : null;
-  const pending = usePendingWrite(box);
-  // As of the latest render, for a read that ends later.
-  const latest = useRef({ files, recall });
-  latest.current = { files, recall };
-  // From a step until the box shows its message, the arrows wait; then the caret is placed.
+  // From a step until the box shows its message the caret waits; then it is placed.
   const stepping = useRef(false);
   useLayoutEffect(() => {
     if (current === null || !stepping.current) return;
@@ -619,60 +608,37 @@ function useRecall(
     editor.current?.setSelectionRange(place, place);
   });
 
-  function show(list: UserItem[], at: number, up: boolean) {
-    const item = list[at];
-    const newest = list[0];
-    if (item === undefined || newest === undefined) return;
-    stepping.current = true;
-    const put = (text: string) => {
-      onDraftChange(text);
-      const { id } = item;
-      setBrowse({
-        id,
-        newest: newest.id,
-        at,
-        count: list.length,
-        up,
-        revision: box.now(),
-      });
-    };
-    if (item.file === undefined) return put(item.text);
-    // A long message is read from its file, and dropped if meanwhile the box changed or got files,
-    // or the conversation changed under it (`stepTo`).
-    const still = pending();
-    const from = { id: item.id, newest: newest.id };
-    void recall?.textOf(item).then((read) => {
-      stepping.current = false;
-      const now = latest.current;
-      const there = stepTo(now.recall?.messages() ?? [], from, true) !== null;
-      if (!still() || now.files || !there) return;
-      if ("error" in read) return onFailed(read.error);
-      stepping.current = true;
-      put(read.text);
-    });
-  }
-
   /** Handles the arrows that step through earlier messages; true when the key was one. */
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): boolean {
-    if (!recall) return false;
+    if (!earlier) return false;
     const up = arrowStep(event, draft, current !== null, files);
     if (up === null) return false;
-    if (stepping.current) {
-      event.preventDefault();
-      return true;
-    }
-    const list = recall.messages();
-    const to = stepTo(list, current, up);
+    const now = earlier();
+    const to = stepTo(now, current, up);
     if (to === null) {
       setBrowse(null);
       return false;
     }
     event.preventDefault();
-    if (to >= 0) show(list, to, up);
-    else {
+    if (to < 0) {
       setBrowse(null);
       onDraftChange("");
+      return true;
     }
+    // Past the oldest the oldest stays, its place counted again.
+    const at = Math.min(to, now.list.length - 1);
+    const item = now.list[at];
+    if (item === undefined) return true;
+    onDraftChange(item.text);
+    stepping.current = true;
+    setBrowse({
+      id: item.id,
+      newest: now.newest,
+      at,
+      count: now.list.length,
+      revision: box.now(),
+      up,
+    });
     return true;
   }
 

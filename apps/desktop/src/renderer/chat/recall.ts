@@ -1,56 +1,58 @@
 // Up in an empty message box brings back the member's earlier messages in this chat or thread, as
 // Claude Desktop and ChatGPT desktop do: read from the turns the window holds at each press, so
-// there is no store of its own. Up and Use again write the draft; a long message's write waits on
-// its file's read and goes ahead only if nothing else happened to the draft meanwhile.
-import type { Turn } from "@yourterms/protocol";
-import { useEffect, useRef } from "react";
-import type { MessageKey } from "../messages.ts";
-import type { FileRead } from "./Files.tsx";
+// there is no store of its own. Only messages whose text the window holds count: a long one the
+// host keeps as a file is passed over, as Use again does not offer it.
+import type { Item, Turn } from "@yourterms/protocol";
 import type { UserItem } from "./Turn.tsx";
 
 /** How many of the latest turns Up reads, so a press costs the same however many are loaded. */
 const RECALL_TURNS = 50;
 
+/** The conversation's messages for Up as they are now, and its newest turn, which a send replaces. */
+export type Earlier = { list: UserItem[]; newest: string | null };
+
 /**
- * The member's messages in the latest 50 of `turns` (oldest first), newest first: text only, so
- * none deleted or without words, and a message that repeats the one after it once.
+ * The member's messages in the latest 50 of `turns` (oldest first), newest first: those with their
+ * text here, so none deleted, without words or kept as a file, and a message that repeats the one
+ * after it once.
  */
-export function earlierMessages(turns: readonly Turn[]): UserItem[] {
-  const found: UserItem[] = [];
+export function earlierMessages(turns: readonly Turn[]): Earlier {
+  const list: UserItem[] = [];
   const from = Math.max(turns.length - RECALL_TURNS, 0);
   for (let at = turns.length - 1; at >= from; at--) {
     const items = turns.at(at)?.items ?? [];
     for (let index = items.length - 1; index >= 0; index--) {
       const item = items.at(index);
-      if (item?.type !== "userMessage" || item.deleted || item.text === "")
-        continue;
-      if (!repeats(item, found.at(-1))) found.push(item);
+      if (!hasText(item)) continue;
+      if (list.at(-1)?.text !== item.text) list.push(item);
     }
   }
-  return found;
+  return { list, newest: turns.at(-1)?.id ?? null };
+}
+
+/** The member's message whose whole text the window holds: Up and Use again take only these. */
+export function hasText(item: Item | null | undefined): item is UserItem {
+  return (
+    item?.type === "userMessage" &&
+    !item.deleted &&
+    item.text !== "" &&
+    item.file === undefined
+  );
 }
 
 /**
- * The same message sent again: the same text, and for a long one saved as a file (whose text is its
- * preview) a file of the same size, since each send saves its own file.
- */
-function repeats(item: UserItem, newer: UserItem | undefined): boolean {
-  return newer?.text === item.text && newer.file?.size === item.file?.size;
-}
-
-/**
- * Where Up (`up`) or Down goes in `list`, the messages as they are now, from the message shown
- * (`shown`: its ID, and the newest message's when it was shown; none: Up starts at the newest): its
- * place, -1 for the empty box. Null once the conversation changed under it, by a message sent or
- * the one shown gone, which ends the stepping.
+ * Where Up (`up`) or Down goes among the messages as they are now, from the message shown
+ * (`shown`: its ID, and the conversation's newest turn when it was shown; none: Up starts at the
+ * newest): its place, -1 for the empty box. Null once the conversation changed under it, by a turn
+ * sent or the message shown gone, which ends the stepping.
  */
 export function stepTo(
-  list: readonly UserItem[],
-  shown: { id: string; newest: string } | null,
+  { list, newest }: Earlier,
+  shown: { id: string; newest: string | null } | null,
   up: boolean,
 ): number | null {
   if (shown === null) return list.length > 0 ? 0 : null;
-  if (list[0]?.id !== shown.newest) return null;
+  if (newest !== shown.newest) return null;
   const from = list.findIndex(({ id }) => id === shown.id);
   if (from < 0) return null;
   return from + (up ? 1 : -1);
@@ -62,41 +64,4 @@ export type DraftBox = {
   revision: number;
   /** The revision now, also after a write this render has not seen yet. */
   now: () => number;
-  /** Marks the draft as about to be written once a read ends; returns its new revision. */
-  claim: () => number;
 };
-
-/**
- * Writes that wait on a read: `start` claims the draft and returns the check to make once the read
- * ends, true only while this box is still mounted on the same draft and nothing changed or claimed
- * it since (an edit, a send, another Use again or Up). Otherwise the read's result is dropped, so
- * it never lands in another chat's draft or over what the member did meanwhile.
- */
-export function usePendingWrite(box: DraftBox): () => () => boolean {
-  const latest = useRef(box);
-  latest.current = box;
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-  return () => {
-    const revision = latest.current.claim();
-    return () => mounted.current && latest.current.now() === revision;
-  };
-}
-
-/**
- * A message's whole text: a long one the host saved as a file is read from it, as Put back in
- * message box reads it; why not, when that read fails.
- */
-export async function wholeText(
-  item: UserItem,
-  read: (fileId: string) => Promise<FileRead>,
-): Promise<{ text: string } | { error: MessageKey }> {
-  if (item.file === undefined) return { text: item.text };
-  const got = await read(item.file.id);
-  return "error" in got ? got : { text: new TextDecoder().decode(got.bytes) };
-}

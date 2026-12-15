@@ -5,6 +5,7 @@
 import type { Locator, Page } from "@playwright/test";
 import {
   agentRow,
+  deliver,
   expect,
   type Profile,
   parts,
@@ -62,18 +63,6 @@ async function useAgainOn(window: Page, message: Locator) {
   await message.press("m");
   await window.getByRole("menuitem", { name: "Use again" }).click();
   await expect(window.getByRole("menu")).toHaveCount(0);
-}
-
-/** Waits until the window has handled what the host sent it so far: a search's answer comes after. */
-async function handled(window: Page) {
-  await window.keyboard.press("Control+k");
-  await window
-    .getByRole("combobox", { name: "Search agents, threads and messages" })
-    .fill("quartzwhistle");
-  await expect(window.getByRole("dialog")).toContainText(
-    "No agents, threads or messages match.",
-  );
-  await window.keyboard.press("Escape");
 }
 
 /** Opens Bea's chat, then the first agent's again, as the member leaving the chat and coming back. */
@@ -268,60 +257,6 @@ test("Use again puts a message's text in the box to send as it is, Up reads the 
   await expect(paneEditor).toHaveValue("Keep this");
 });
 
-test("Use again and Up read a long message whole, drop it over a draft typed meanwhile, and a read that failed says so only until the box changes", async ({
-  profile,
-}) => {
-  const host = await profile.startHost();
-  const client = await profile.hostClient();
-  const [agent] = (await client.request("agent/list", {})).agents;
-  if (agent === undefined) throw new Error("no first agent");
-  await client.request("thread/subscribe", {
-    threadId: agent.chatId,
-    afterSeq: null,
-  });
-  profile.model.replies.push({ text: "Noted." }, { text: "Read it." });
-  await sendFrom(client, agent.chatId, "Older text");
-  const longId = await sendFrom(client, agent.chatId, long);
-  const window = await profile.launch({ host });
-  const { chat, transcript, editor } = parts(window);
-  await expect(transcript).toContainText("Read it.");
-  const mine = transcript
-    .getByRole("group", { name: "Message from You" })
-    .filter({ hasText: "January agenda" });
-
-  // A draft typed while Use again reads the file stays, and the file's text is dropped.
-  const read = await profile.holdReplies(["file/read"]);
-  await useAgainOn(window, mine);
-  await expect.poll(read.held).toBe(1);
-  await editor.fill("Draft while waiting");
-  await read.release();
-  await handled(window);
-  await expect(editor).toHaveValue("Draft while waiting");
-  await expect(
-    chat.getByRole("button", { name: "Restore earlier draft" }),
-  ).toHaveCount(0);
-  await editor.fill("");
-
-  // Its file deleted before the window hears of it: Up says why, until Up shows another message.
-  const release = await profile.holdEvents();
-  const other = await profile.hostClient();
-  await other.request("message/delete", {
-    threadId: agent.chatId,
-    itemId: longId,
-  });
-  await other.close();
-  await editor.press("ArrowUp");
-  await expect(chat).toContainText("This file is no longer on the agent host.");
-  await expect(editor).toHaveValue("");
-  await release();
-  await expect(transcript).not.toContainText("January agenda");
-  await editor.press("ArrowUp");
-  await expect(editor).toHaveValue("Older text");
-  await expect(chat).toContainText("Earlier message 1 of 1 · ↓ newer");
-  await expect(chat).not.toContainText("no longer on the agent host");
-  await client.close();
-});
-
 test("an archived chat's messages offer no Use again, as it has no message box", async ({
   profile,
 }) => {
@@ -354,75 +289,8 @@ test("an archived chat's messages offer no Use again, as it has no message box",
   );
 });
 
-// The flows below each keep a read or a step from outliving the draft, chat or message it was made
-// for.
-
-test("a Use again still reading when the member leaves the chat writes nothing, so the draft typed on coming back stays", async ({
-  profile,
-}) => {
-  const { window, client, chat, editor } = await chatWith(
-    profile,
-    [long],
-    ["Bea"],
-  );
-  const read = await profile.holdReplies(["file/read"]);
-  await useAgainOn(window, mine(window, "January agenda"));
-  await expect.poll(read.held).toBe(1);
-  await awayAndBack(window);
-  await editor.fill("Draft on return");
-  await read.release();
-  await handled(window);
-  await expect(editor).toHaveValue("Draft on return");
-  await expect(
-    chat.getByRole("button", { name: "Restore earlier draft" }),
-  ).toHaveCount(0);
-  await client.close();
-});
-
-test("a Use again still reading when New message's recipient is removed writes nothing into the draft that moves to the next one", async ({
-  profile,
-}) => {
-  const { window, client, editor } = await chatWith(profile, [long], ["Bea"]);
-  const read = await profile.holdReplies(["file/read"]);
-  await useAgainOn(window, mine(window, "January agenda"));
-  await expect.poll(read.held).toBe(1);
-  await window.keyboard.press("Control+n");
-  const find = window.getByRole("combobox", { name: "Find an agent" });
-  await find.press("Backspace");
-  await find.press("Backspace");
-  await expect(
-    window.getByRole("button", { name: "Remove Assistant" }),
-  ).toHaveCount(0);
-  await editor.fill("Unaddressed draft");
-  await read.release();
-  await handled(window);
-  await expect(editor).toHaveValue("Unaddressed draft");
-  await find.fill("Bea");
-  await find.press("Enter");
-  await expect(window.getByRole("group", { name: "To:" })).toContainText("Bea");
-  await expect(editor).toHaveValue("Unaddressed draft");
-  await client.close();
-});
-
-test("Up still reading a long message writes nothing once that message is deleted", async ({
-  profile,
-}) => {
-  const { window, client, agent, ids, chat, transcript, editor } =
-    await chatWith(profile, ["Older text", long]);
-  const read = await profile.holdReplies(["file/read"]);
-  await editor.press("ArrowUp");
-  await expect.poll(read.held).toBe(1);
-  await client.request("message/delete", {
-    threadId: agent.chatId,
-    itemId: ids.at(-1) ?? "",
-  });
-  await expect(transcript).not.toContainText("January agenda");
-  await read.release();
-  await handled(window);
-  await expect(editor).toHaveValue("");
-  await expect(chat).not.toContainText("Earlier message");
-  await client.close();
-});
+// The flows below each keep a step, a choice or a send's clearing from outliving the draft or
+// message it was made for.
 
 test("once the message Up shows is deleted, Down moves the caret and no place is said", async ({
   profile,
@@ -484,23 +352,112 @@ test("Use again of a `/` message opens no `/` menu, also once the member left th
   await client.close();
 });
 
-test("a Use again still reading gives way to a later one", async ({
+test("a long message kept as a file is passed over by Up and offers no Use again", async ({
   profile,
 }) => {
   const { window, client, chat, editor } = await chatWith(profile, [
+    "Older text",
     long,
-    "Second choice",
   ]);
-  const read = await profile.holdReplies(["file/read"]);
-  await useAgainOn(window, mine(window, "January agenda"));
-  await expect.poll(read.held).toBe(1);
-  await useAgainOn(window, mine(window, "Second choice"));
-  await expect(editor).toHaveValue("Second choice");
-  await read.release();
-  await handled(window);
-  await expect(editor).toHaveValue("Second choice");
+  await editor.press("ArrowUp");
+  await expect(editor).toHaveValue("Older text");
+  await expect(chat).toContainText("Earlier message 1 of 1");
+  const message = mine(window, "January agenda");
+  await message.focus();
+  await message.press("m");
   await expect(
-    chat.getByRole("button", { name: "Restore earlier draft" }),
+    window.getByRole("menuitem", { name: "Delete message…" }),
+  ).toBeVisible();
+  await expect(window.getByRole("menuitem", { name: "Use again" })).toHaveCount(
+    0,
+  );
+  await client.close();
+});
+
+test("a file added while Up shows a message ends its place for good, also once removed", async ({
+  profile,
+}) => {
+  const { client, chat, editor } = await chatWith(profile, [
+    "Oldest",
+    "Latest",
+  ]);
+  await editor.press("ArrowUp");
+  await expect(chat).toContainText("Earlier message 1 of 2");
+  await deliver(editor, "drop", [
+    { name: "notes.txt", mimeType: "text/plain", bytes: [...Buffer.from("x")] },
+  ]);
+  await chat.getByRole("button", { name: "Remove notes.txt" }).click();
+  await expect(
+    chat.getByRole("button", { name: "Remove notes.txt" }),
   ).toHaveCount(0);
+  await expect(chat).not.toContainText("Earlier message");
+  await editor.press("ArrowDown");
+  await expect(editor).toHaveValue("Latest");
+  await client.close();
+});
+
+test("a send whose files upload clears the draft only while it is the one sent, not other text with its words", async ({
+  profile,
+}) => {
+  const { window, client, transcript, editor } = await chatWith(profile, [
+    "Same",
+  ]);
+  const upload = await profile.holdReplies(["file/upload"]);
+  await editor.fill("Same");
+  await deliver(editor, "drop", [
+    { name: "notes.txt", mimeType: "text/plain", bytes: [...Buffer.from("x")] },
+  ]);
+  profile.model.replies.push({ text: "Got the notes." });
+  await editor.press("Enter");
+  await expect.poll(upload.held).toBe(1);
+  await useAgainOn(window, mine(window, "Same").first());
+  await expect(editor).toHaveValue("Same");
+  await upload.release();
+  await expect(transcript).toContainText("Got the notes.");
+  await expect(editor).toHaveValue("Same");
+  await client.close();
+});
+
+test("a message deleted elsewhere keeps Up's place, by the message shown, and its count", async ({
+  profile,
+}) => {
+  const { client, agent, ids, chat, transcript, editor } = await chatWith(
+    profile,
+    ["Oldest", "Middle", "Latest"],
+  );
+  await editor.press("ArrowUp");
+  await editor.press("ArrowUp");
+  await expect(editor).toHaveValue("Middle");
+  await client.request("message/delete", {
+    threadId: agent.chatId,
+    itemId: ids[2] ?? "",
+  });
+  await expect(transcript).not.toContainText("Latest");
+  await editor.press("ArrowUp");
+  await expect(editor).toHaveValue("Oldest");
+  await expect(chat).toContainText("Earlier message 2 of 2");
+  await client.close();
+});
+
+test("a turn sent to the conversation ends Up's place, also once its message is deleted", async ({
+  profile,
+}) => {
+  const { window, client, agent, chat, transcript, editor } = await chatWith(
+    profile,
+    ["Oldest", "Latest"],
+  );
+  await editor.press("ArrowUp");
+  await expect(chat).toContainText("Earlier message 1 of 2");
+  profile.model.replies.push({ text: "Extra noted." });
+  const extra = await sendFrom(client, agent.chatId, "Extra");
+  await client.request("message/delete", {
+    threadId: agent.chatId,
+    itemId: extra,
+  });
+  await expect(transcript).toContainText("Extra noted.");
+  await expect(mine(window, "Extra")).toHaveCount(0);
+  await editor.press("ArrowDown");
+  await expect(editor).toHaveValue("Latest");
+  await expect(chat).not.toContainText("Earlier message");
   await client.close();
 });

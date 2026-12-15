@@ -25,8 +25,8 @@ export function createDrafts(
   const newest = new Map<string, string | null>();
   const listeners = new Set<() => void>();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  // Each draft's revision, from one counter, set anew by each change to it and each `claim`, so a
-  // revision is never seen twice, also across drafts.
+  // Each draft's revision, from one counter, set anew by each change to it, so a revision is never
+  // seen twice, also across drafts.
   const revisions = new Map<string, number>();
   let counter = 0;
 
@@ -120,15 +120,6 @@ export function createDrafts(
     /** The draft's revision now: a new one after each change, also to the same words. */
     revision(key: string): number {
       return revisions.get(key) ?? 0;
-    },
-    /**
-     * Marks the draft as about to be written once a read ends, as Use again's and Up's of a long
-     * message: a new revision, which a later change or claim replaces. Returns it.
-     */
-    claim(key: string): number {
-      changed(key);
-      for (const listener of listeners) listener();
-      return counter;
     },
     /** Writes every unsaved draft now. */
     save,

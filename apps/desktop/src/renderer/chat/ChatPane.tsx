@@ -73,12 +73,7 @@ import {
 } from "./Notices.tsx";
 import { type ChosenCard, RequestBox, useBoxFold } from "./RequestBox.tsx";
 import type { RequestHandlers } from "./RequestCard.tsx";
-import {
-  type DraftBox,
-  earlierMessages,
-  usePendingWrite,
-  wholeText,
-} from "./recall.ts";
+import { type DraftBox, earlierMessages } from "./recall.ts";
 import { Starters } from "./Starters.tsx";
 import { SystemLine } from "./SystemLine.tsx";
 import { THREAD_COMMAND } from "./slashPicker.ts";
@@ -93,6 +88,7 @@ import {
 import type { NewMessage } from "./ToField.tsx";
 import {
   type AgentTurns,
+  againOf,
   DeletedMessage,
   Divider,
   LiveStatus,
@@ -105,7 +101,6 @@ import {
   type UseAgain,
   type UserItem,
   UserMessage,
-  useAgain,
   useMessageMenu,
 } from "./Turn.tsx";
 import { duration } from "./toolRows.ts";
@@ -864,14 +859,12 @@ function MessagesPanel(
 /**
  * Putting a message back in the message box: one that came back (not sent, or withdrawn by Stop)
  * goes back whole, its text with its files, or nothing while its files do not fit beside the
- * draft's (`restoreSend`); Use again on the member's message puts its whole text there, a draft
- * there kept as the recovery copy, as Edit and send again's Replace keeps it (`onUseAgain`). A long
- * message's text waits on its file's read and is dropped if anything happened to the draft
- * meanwhile (`usePendingWrite`). `failed` says why one did not go back, while the draft and its
- * files are as they were then.
+ * draft's (`restoreSend`); Use again on the member's message puts its text there, a draft there
+ * kept as the recovery copy, as Edit and send again's Replace keeps it (`onUseAgain`). `failed`
+ * says why one did not go back, until the draft or its files change, for good.
  */
 function usePutBack(
-  { agent, onReadFile, draft, draftBox }: ChatPaneProps,
+  { agent, draft, draftBox }: ChatPaneProps,
   restore: (text: string, replace: boolean) => void,
   editor: RefObject<HTMLTextAreaElement | null>,
 ) {
@@ -881,35 +874,25 @@ function usePutBack(
     revision: number;
     files: number;
   } | null>(null);
-  const fail = (reason: MessageKey | null) =>
-    setFailed(reason && { reason, revision: draftBox.now(), files });
+  if (
+    failed !== null &&
+    (failed.revision !== draftBox.revision || failed.files !== files)
+  )
+    setFailed(null);
   function restoreSend(text: string, replace: boolean, sent: SentFile[]) {
     const why = agent.onRestoreFiles(sent);
-    fail(why);
+    setFailed(why && { reason: why, revision: draftBox.now(), files });
     if (why === null) restore(text, replace);
   }
-  const pending = usePendingWrite(draftBox);
-  // With the chat as it is once the text is read: none once archived, which has no message box.
-  const put = useStable((read: { text: string } | { error: MessageKey }) => {
-    if (agent.agent.archived) return;
-    if ("error" in read) return fail(read.error);
-    fail(null);
-    restore(read.text, draft.trim() !== "");
+  const onUseAgain = useStable((item: UserItem) => {
+    restore(item.text, draft.trim() !== "");
     // Again once the menu it was chosen in has given focus back to its button.
     requestAnimationFrame(() => editor.current?.focus());
   });
-  const onUseAgain = useStable(
-    async (item: UserItem, stands: () => boolean) => {
-      const still = pending();
-      const read = await wholeText(item, onReadFile);
-      if (still() && stands()) put(read);
-    },
-  );
-  const current =
-    failed?.revision === draftBox.revision && failed.files === files;
   return {
-    failed: current ? failed.reason : null,
+    failed: failed?.revision === draftBox.revision ? failed.reason : null,
     restoreSend,
+    // None in an archived chat, which has no message box.
     onUseAgain: agent.agent.archived ? undefined : onUseAgain,
   };
 }
@@ -1061,12 +1044,9 @@ function asTurn(pending: PendingSend): Turn {
  * Up's earlier messages: this conversation's, read from the turns the window holds. None in New
  * message, whose box starts a message rather than going on with the chat it shows.
  */
-function recallOf({ newMessage, turns, onReadFile }: ChatPaneProps) {
+function recallOf({ newMessage, turns }: ChatPaneProps) {
   if (newMessage) return undefined;
-  return {
-    messages: () => earlierMessages(turns ?? []),
-    textOf: (item: UserItem) => wholeText(item, onReadFile),
-  };
+  return () => earlierMessages(turns ?? []);
 }
 
 // Add files, except in New message before a recipient is chosen, since files go to an agent.
@@ -1645,7 +1625,7 @@ function ParentMessage({
     item?.id ?? "",
     async () => (item && pane ? pane.onDeleteParent(item.id) : null),
     undefined,
-    useAgain(item, onUseAgain),
+    againOf(item, onUseAgain),
   );
   if (!item) return null;
   const divider = (
