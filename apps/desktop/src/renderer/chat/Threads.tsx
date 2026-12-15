@@ -145,22 +145,31 @@ function Status({
 }
 
 /**
- * Once the thread's newest card is answered, the answer as the member gave it and who gave it,
- * worded by the app: "✓ Send it · Answered by Sarah".
+ * How the thread's newest card was settled, on its line once nothing else is to say: the answer as
+ * the member gave it and who gave it ("✓ Send it · Answered by Sarah"), or that it was skipped or
+ * declined and by whom ("Skipped by Sarah"); nothing while it is open, once the agent withdrew it
+ * or before the first card.
  */
+export function cardOutcome(card: Thread["card"]): string | null {
+  if (card?.status === "answered")
+    return card.answer === null
+      ? settledBy(t("thread.answered"), card.by)
+      : `${t("thread.answeredWith", { answer: card.answer })}${
+          card.by === undefined
+            ? ""
+            : ` · ${settledBy(t("request.answered"), card.by)}`
+        }`;
+  if (card?.status === "closed")
+    return settledBy(
+      t(card.kind === "connect" ? "request.declined" : "request.skipped"),
+      card.by,
+    );
+  return null;
+}
+
 function Answered({ thread }: { thread: Thread }) {
-  if (thread.card?.status !== "answered") return null;
-  const by =
-    thread.card.by === undefined
-      ? ""
-      : ` · ${settledBy(t("request.answered"), thread.card.by)}`;
-  return (
-    <span className="truncate">
-      {thread.card.answer === null
-        ? `${t("thread.answered")}${by}`
-        : `${t("thread.answeredWith", { answer: thread.card.answer })}${by}`}
-    </span>
-  );
+  const outcome = cardOutcome(thread.card);
+  return outcome === null ? null : <span className="truncate">{outcome}</span>;
 }
 
 /** How many replies, or nothing before the first, so a thread never shows a count it has not got. */

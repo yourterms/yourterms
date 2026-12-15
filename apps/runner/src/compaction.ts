@@ -27,7 +27,7 @@ import {
   logCall,
   tokensOf,
 } from "./counting.ts";
-import { failureOf, patient } from "./model-call.ts";
+import { failureOf, patient, refusedForCredit } from "./model-call.ts";
 import {
   type ChatRequest,
   dateOf,
@@ -402,15 +402,12 @@ async function attempts(
       { request, start, summaryRequest },
       fitting,
     ));
-    try {
-      const summary = await summaryOf(run, summaryRequest, headings);
-      if (
-        summary !== null &&
-        (await keep(run, request, start, summary, end, summaryRequest.leftOut))
-      )
-        return { outcome: "compacted" };
-    } catch (failure) {
-      if (!run.signal.aborted) logFailure(failure);
+    const failure = await attempt(run, request, start, summaryRequest, {
+      headings,
+      end,
+    });
+    if (failure === null) return { outcome: "compacted" };
+    if (failure !== undefined) {
       error = failure;
       // Refused as too long although the estimate let it through: it does not fit, so the next
       // attempt is made to fit in two thirds of what was refused.
@@ -422,8 +419,33 @@ async function attempts(
     }
     // Stop leaves the line for the turn's end to close.
     if (run.signal.aborted) return { outcome: "failed", error: undefined };
+    // An account out of credit refuses every attempt alike: no second one is made.
+    if (refusedForCredit(error)) return { outcome: "failed", error };
   }
   return { outcome: "failed", error };
+}
+
+/**
+ * One summary attempt: null once its summary is kept; the error its request failed with, logged
+ * unless Stop aborted it; undefined for a summary that came back but was not kept.
+ */
+async function attempt(
+  run: SummaryRun,
+  request: ChatRequest,
+  start: number,
+  summaryRequest: ReturnType<typeof summaryRequestOf>,
+  { headings, end }: { headings: string[]; end: () => void },
+): Promise<unknown> {
+  try {
+    const summary = await summaryOf(run, summaryRequest, headings);
+    return summary !== null &&
+      (await keep(run, request, start, summary, end, summaryRequest.leftOut))
+      ? null
+      : undefined;
+  } catch (failure) {
+    if (!run.signal.aborted) logFailure(failure);
+    return failure;
+  }
 }
 
 /**

@@ -83,24 +83,41 @@ export function pauseSummaries({
   const pauses = new Map<string, () => void>();
   /** Chats whose pause has passed, taken one at a time, so a restart does not start them all at once. */
   const due = new Set<string>();
+  /**
+   * Chats that held three quarters of their compaction point as their latest turn completed, which
+   * are due at once: measured once, as that turn ends (`nearPoint`), never at a runner's start.
+   */
+  const early = new Set<string>();
 
   /**
    * Counts the chat's pause from its latest model call; once it has passed, or at once when it is
-   * near its compaction point (`nearPoint`), the chat is due.
+   * `near` its compaction point, the chat is due.
    */
-  function countPause(threadId: string): void {
+  function countPause(threadId: string, near = false): void {
     forgetPause(threadId);
     const calledAt = store.usage(threadId)?.calledAt;
     if (calledAt == null || closing()) return;
+    if (near) early.add(threadId);
     const cancel = clock.setTimeout(
       () => {
         pauses.delete(threadId);
         due.add(threadId);
         summariseNext();
       },
-      nearPoint(threadId) ? 0 : Math.max(0, calledAt + IDLE_MS - clock.now()),
+      near ? 0 : Math.max(0, calledAt + IDLE_MS - clock.now()),
     );
     pauses.set(threadId, cancel);
+  }
+
+  /**
+   * Counts the chat's pause as its turn `turnId` ends: due at once when the turn completed and the
+   * chat now holds three quarters of its compaction point. A turn that failed, such as for want of
+   * credit, holds a message no call answered, so it starts no early summary, which would fail the
+   * same way.
+   */
+  function countAfterTurn(threadId: string, turnId: string): void {
+    const completed = store.turnHeader(turnId)?.turn.status === "completed";
+    countPause(threadId, completed && nearPoint(threadId));
   }
 
   /**
@@ -141,6 +158,7 @@ export function pauseSummaries({
     pauses.get(threadId)?.();
     pauses.delete(threadId);
     due.delete(threadId);
+    early.delete(threadId);
   }
 
   /** Starts the summary of the next due chat that is worth one, unless a summary runs. */
@@ -164,7 +182,7 @@ export function pauseSummaries({
     if (pause === undefined) return false;
     const { thread, usage, model, turnId } = pause;
     const request = () => requestOf(thread, model.id);
-    const near = nearPoint(threadId);
+    const near = early.has(threadId);
     const passed = passAfterPause(store, threadId, {
       request,
       model,
@@ -217,7 +235,12 @@ export function pauseSummaries({
       background: true,
     })
       .then(() => {
-        if (signal.aborted) return;
+        // An aborted summary leaves the pause unsettled and counts it again from the call's time, so
+        // a chat whose summary a model switch stopped, sized for the old model, still gets one.
+        if (signal.aborted) {
+          countPause(threadId);
+          return;
+        }
         settlePause(threadId);
         showContext(threadId);
       })
@@ -252,7 +275,7 @@ export function pauseSummaries({
       model === undefined ||
       usage?.calledAt == null ||
       usage.pauseSettled === true ||
-      (clock.now() - usage.calledAt < IDLE_MS && !nearPoint(threadId)) ||
+      (clock.now() - usage.calledAt < IDLE_MS && !early.has(threadId)) ||
       (compactedAt !== null && compactedAt > usage.calledAt)
     )
       return undefined;
@@ -262,6 +285,7 @@ export function pauseSummaries({
 
   /** Records that the pause after the chat's latest model call was handled, also across restarts. */
   function settlePause(threadId: string): void {
+    early.delete(threadId);
     store.transaction(() => {
       const usage = store.usage(threadId);
       if (usage !== undefined)
@@ -286,8 +310,8 @@ export function pauseSummaries({
   }
 
   return {
-    /** Counts the chat's pause from its latest model call, as its turn ends. */
-    count: countPause,
+    /** Counts the chat's pause from its latest model call, as its turn `turnId` ends. */
+    count: countAfterTurn,
     /** Counts every pause not yet settled, as the runner starts. */
     countAll: countPauses,
     /** Forgets the chat's pause, as it is deleted. */

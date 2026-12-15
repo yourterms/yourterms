@@ -867,6 +867,54 @@ test("the member closes one card, then the rest with Close all, and each close r
   ).rejects.toMatchObject({ code: errorCodes.request_closed });
 });
 
+// The thread's mark took whichever card changed last, so answering an older question after the
+// newest replaced the newest's answer, and a typed answer's later lines reached the line.
+test("a thread's line keeps its newest card's outcome, a typed answer's first line, when an older card is settled after it", async () => {
+  const { model, nextCall } = scriptedModel();
+  const { client, agentId } = await startHost(model);
+  const { threadId, turnId } = await send(client, agentId, "Plan the move");
+  const first = await nextCall();
+  for (const question of ["Which room?", "Which day?"])
+    first.toolCall("ask_user", {
+      questions: [{ header: "Question", question, options: ["Any"] }],
+    });
+  first.finish("tool-calls");
+  await reply(nextCall, "I'll wait.");
+  await client.turnCompleted(turnId);
+  const [room, day] = cardsOf(client, threadId).map(({ id }) => String(id));
+
+  await client.request("request/answer", {
+    threadId,
+    requestId: String(day),
+    answer: { type: "text", text: "Friday\nAfter lunch" },
+    by: "Sam",
+  });
+  const answered = await client.otherTurn(threadId, [turnId]);
+  await reply(nextCall, "Friday, then.");
+  await client.turnCompleted(answered);
+  expect(latest(client, threadId).card).toEqual({
+    kind: "question",
+    status: "answered",
+    answer: "Friday",
+    by: "Sam",
+  });
+
+  await client.request("request/close", {
+    threadId,
+    requestId: String(room),
+    by: "Sarah",
+  });
+  const skipped = await client.otherTurn(threadId, [turnId, answered]);
+  await reply(nextCall, "Any room.");
+  await client.turnCompleted(skipped);
+  expect(latest(client, threadId).card).toEqual({
+    kind: "question",
+    status: "answered",
+    answer: "Friday",
+    by: "Sam",
+  });
+});
+
 /** Three related questions on one card: one of them allows several answers. */
 const REMINDER = [
   {

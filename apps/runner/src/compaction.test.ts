@@ -839,6 +839,66 @@ describe("the summary", () => {
     logged.mockRestore();
   });
 
+  // A summary refused for want of credit was asked a second time, and the second attempt's error,
+  // such as a 503, replaced the credit one that says what to do.
+  test("a Compact refused for want of credit asks no second time and fails as out of credit", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { model, nextCall } = scriptedModel();
+    const { client, send, ended, threadId } = await start(model);
+    await send(big("1", 2800));
+    await reply(nextCall, "One.");
+    const second = await send(big("2", 2800));
+    await reply(nextCall, "Two.");
+    await ended(second);
+    const { turnId } = await client.request("thread/compact", {
+      threadId: threadId(),
+    });
+    const summary = await nextCall();
+    expect(isSummaryRequest(summary)).toBe(true);
+    summary.refuse(
+      new APICallError({
+        message: "Payment required",
+        url: "http://127.0.0.1:8317/v1/chat/completions",
+        requestBodyValues: {},
+        statusCode: 402,
+      }),
+    );
+    expect(await ended(turnId)).toMatchObject({
+      status: "failed",
+      error: { code: "provider_out_of_credit" },
+    });
+    logged.mockRestore();
+  });
+
+  // A turn refused for want of credit grew the stored chat with a message no call answered, which
+  // pushed it past three quarters, so an early summary was asked at once and refused the same way.
+  test("a turn refused for want of credit starts no early summary", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { model, nextCall } = scriptedModel();
+    const { send, ended, clock } = await start(model);
+    const first = await send(big("1", 3000));
+    await reply(nextCall, "One.");
+    await ended(first);
+    const refused = await send(big("2", 3000));
+    (await nextCall()).refuse(
+      new APICallError({
+        message: "Payment required",
+        url: "http://127.0.0.1:8317/v1/chat/completions",
+        requestBodyValues: {},
+        statusCode: 402,
+      }),
+    );
+    expect(await ended(refused)).toMatchObject({
+      status: "failed",
+      error: { code: "provider_out_of_credit" },
+    });
+    const calls = model.doStreamCalls.length;
+    clock.advance(0);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(model.doStreamCalls.length).toBe(calls);
+    logged.mockRestore();
+  });
+
   test("Stop during the summary stores nothing and ends the turn stopped", async () => {
     const { model, nextCall } = scriptedModel();
     const { client, send, ended, threadId } = await start(model);
@@ -1162,9 +1222,13 @@ describe("the summary after a pause", () => {
     const before = thread().context?.tokens ?? 0;
     expect(before).toBeGreaterThan(12_000);
     expect(before).toBeLessThan(16_000);
-    // Due at once: the clock moves by nothing, never by the hour.
+    // Due at once: the clock moves by nothing, never by the hour. The chat was measured as its turn
+    // ended, so the summary reads it only for the pointer pass and for itself.
+    const read = vi.spyOn(Store.prototype, "turnsInContext");
     clock.advance(0);
     const summary = await nextCall();
+    expect(read).toHaveBeenCalledTimes(3);
+    read.mockRestore();
     const stored = meterFalls(client, before - 5_000);
     summary.text(headed("The user sent four long messages."));
     summary.finish();
@@ -1317,6 +1381,22 @@ describe("the summary after a pause", () => {
       summary.text(headed("A long chat."));
       summary.finish();
     }
+  });
+
+  // A restart measured every unsettled chat's and thread's whole request to see whether it was near
+  // its compaction point, so a host's start grew with their histories; the near point is measured
+  // only as a turn ends.
+  test("a restart counts each pause from its stored call time without reading any chat", async () => {
+    const first = scriptedModel();
+    const { runner, client } = await chatWithThread(first);
+    await client.close();
+    await runner.close();
+
+    const read = vi.spyOn(Store.prototype, "turnsInContext");
+    const { model } = scriptedModel();
+    await start(model, { budget: HOST });
+    expect(read).not.toHaveBeenCalled();
+    read.mockRestore();
   });
 
   test("a summary that failed is not asked for again after a restart while nothing changed", async () => {

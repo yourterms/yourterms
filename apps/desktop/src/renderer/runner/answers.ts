@@ -57,7 +57,7 @@ export function createAnswers(
   // they set one.
   function settledBy(): { by?: string } {
     const { name } = savedProfile(storage);
-    return name === "" ? {} : { by: name.slice(0, 64) };
+    return name === "" ? {} : { by: name };
   }
 
   // Only the first answer or close of a request counts, so a repeat after a lost reply cannot

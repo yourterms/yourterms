@@ -1067,6 +1067,13 @@
         "card": {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "question",
+                "connect"
+              ]
+            },
             "status": {
               "type": "string",
               "enum": [
@@ -1090,10 +1097,11 @@
             "by": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 64
+              "maxLength": 1000
             }
           },
           "required": [
+            "kind",
             "status",
             "answer"
           ],
@@ -4375,7 +4383,7 @@
         "by": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 64
+          "maxLength": 1000
         }
       },
       "required": [
@@ -6285,7 +6293,7 @@
               "by": {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 64
+                "maxLength": 1000
               },
               "status": {
                 "anyOf": [
@@ -6552,7 +6560,7 @@
         "by": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 64
+          "maxLength": 1000
         }
       },
       "required": [
@@ -6578,7 +6586,7 @@
         "by": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 64
+          "maxLength": 1000
         }
       },
       "required": [
@@ -6618,7 +6626,7 @@
         "by": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 64
+          "maxLength": 1000
         }
       },
       "required": [
@@ -8747,7 +8755,7 @@
             "by": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 64
+              "maxLength": 1000
             },
             "status": {
               "anyOf": [
@@ -8854,7 +8862,7 @@
             "by": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 64
+              "maxLength": 1000
             },
             "status": {
               "anyOf": [

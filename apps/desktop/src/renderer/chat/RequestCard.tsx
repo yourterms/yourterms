@@ -370,7 +370,7 @@ function lineLabel({ request }: RequestItem): string {
 }
 
 /** How a settled card ended, in a few words, and whether its connection still needs Connections. */
-function settledWords(
+export function settledWords(
   item: RequestItem,
   handlers: RequestHandlers,
 ): { words: string; openConnections: boolean } {
@@ -388,8 +388,12 @@ function settledWords(
   if (request.kind === "connect") {
     const added = addedServer(item, handlers);
     const state = added.known ? added.server?.state : undefined;
+    const words = t(connectWords(state));
     return {
-      words: t(connectWords(state)),
+      words:
+        item.by === undefined
+          ? words
+          : `${settledBy(t("request.answered"), item.by)} · ${words}`,
       openConnections: state === "needs_sign_in" || state === "failed",
     };
   }

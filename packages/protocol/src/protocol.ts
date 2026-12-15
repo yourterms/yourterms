@@ -380,10 +380,11 @@ export type ThreadParentItem = Extract<
 >;
 
 /**
- * Who settled a card: the member's name as their app named them when they answered or
- * closed it, absent when it named none. One member per host for now, so a name, not an ID.
+ * Who settled a card: the member's name as their app named them when they answered or closed it,
+ * whole, as an agent's name is bounded (a profile's 64 graphemes fit); absent when it named none.
+ * One member per host for now, so a name, not an ID.
  */
-const settledBy = z.string().min(1).max(64);
+const settledBy = title;
 
 /**
  * Whether a thread can hang on the item of `turn`, the one rule thread creation, the chat's pages and
@@ -557,12 +558,15 @@ export const thread = z.object({
     })
     .optional(),
   /**
-   * Its newest card, which its line's mark says: open, or how it was settled with the answer as the
-   * member gave it (the option picked, or the text's first line); absent before its first. The host
-   * keeps it as the card changes.
+   * The card it opened last, which its line's mark says: a question card (one or several questions)
+   * or a Connect card, open, or how it was settled with `answer`, a one-line preview of the answers
+   * given in order (the options picked by their labels, a typed answer's first line), null for none
+   * or a Connect card's; absent before its first card. The host keeps it as that card changes;
+   * settling an older card leaves it.
    */
   card: z
     .object({
+      kind: z.enum(["question", "connect"]),
       status: z.enum(["open", "answered", "closed", "withdrawn"]),
       answer: z.string().max(MAX_LAST_MESSAGE_LENGTH).nullable(),
       /** Who answered or closed it, as the card's `by`. */

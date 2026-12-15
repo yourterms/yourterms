@@ -1058,6 +1058,8 @@ const en = {
   "context.compactsAt": "Compacts at {limit}",
   "compactError.providerUnreachable":
     "Couldn’t reach the AI model. Check the internet connection, then use Compact chat again.",
+  "compactError.providerOutOfCredit":
+    "The AI model’s account is out of credit. Add credit with the model provider, then use Compact chat again.",
   "compactError.contextTooLong":
     "The earlier part of this chat is too long for the AI model to summarise. Choose a model with a larger context, or use Reset chat to start the chat over.",
   "compactError.providerError":
@@ -1150,7 +1152,7 @@ export const turnErrorKey: Record<TurnError["code"], MessageKey> = {
 export const compactErrorKey: Record<TurnError["code"], MessageKey> = {
   provider_auth_failed: "turnError.providerAuthFailed",
   provider_rate_limited: "turnError.providerRateLimited",
-  provider_out_of_credit: "turnError.providerOutOfCredit",
+  provider_out_of_credit: "compactError.providerOutOfCredit",
   provider_unreachable: "compactError.providerUnreachable",
   context_too_long: "compactError.contextTooLong",
   provider_error: "compactError.providerError",

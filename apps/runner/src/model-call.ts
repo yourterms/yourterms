@@ -255,20 +255,27 @@ async function attemptOf(
 function transient(error: unknown): boolean {
   return (
     error instanceof Stalled ||
-    (APICallError.isInstance(error) && error.isRetryable && !outOfCredit(error))
+    (APICallError.isInstance(error) &&
+      error.isRetryable &&
+      !refusedForCredit(error))
   );
+}
+
+/** Whether `error` is a provider's refusal for want of credit (`outOfCredit`). */
+export function refusedForCredit(error: unknown): boolean {
+  return APICallError.isInstance(error) && outOfCredit(error);
 }
 
 /**
  * Whether the provider refused for want of credit on its account: Anthropic's 402, or a 429 whose
- * error code says the balance or quota ran out (OpenAI's), which no wait cures, so it is never
- * asked again and is worded as such, not as rate limiting.
+ * error's `code` field says the balance or quota ran out (OpenAI's), which no wait cures, so neither
+ * a call nor a summary's attempt is asked again, and it is worded as such, not as rate limiting.
  */
 export function outOfCredit(error: APICallError): boolean {
   return (
     error.statusCode === 402 ||
     (error.statusCode === 429 &&
-      /"(credit_balance_exhausted|insufficient_quota)"/.test(
+      /"code"\s*:\s*"(credit_balance_exhausted|insufficient_quota)"/.test(
         error.responseBody ?? "",
       ))
   );

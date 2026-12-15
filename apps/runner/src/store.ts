@@ -613,7 +613,7 @@ function cardOf(card: RequestItem): NonNullable<Thread["card"]> {
     answer?.type === "option" && request.kind === "question"
       ? labels([answer.optionId], request.options)
       : answer?.type === "text"
-        ? [answer.text]
+        ? [firstLine(answer.text)]
         : answer?.type === "answers" && request.kind === "questions"
           ? answer.answers.flatMap((each, index) =>
               each.type === "options"
@@ -622,16 +622,21 @@ function cardOf(card: RequestItem): NonNullable<Thread["card"]> {
                     request.questions[index]?.options ?? [],
                   )
                 : each.type === "text"
-                  ? [each.text]
+                  ? [firstLine(each.text)]
                   : [],
             )
           : [];
   return {
+    kind: request.kind === "connect" ? "connect" : "question",
     status: card.status,
     answer: given.length === 0 ? null : (preview(given.join(", ")) ?? null),
     ...(card.by !== undefined && { by: card.by }),
   };
 }
+
+/** A typed answer's first line that holds text, as a card's mark shows it. */
+const firstLine = (text: string) =>
+  text.split("\n").find((line) => line.trim() !== "") ?? "";
 
 /**
  * An Activity row's text on one line, cut to `MAX_LAST_MESSAGE_LENGTH`: between graphemes as a
@@ -1006,9 +1011,22 @@ export class Store {
         openCards: this.openCards(threadId),
         openQuestions: this.openQuestions(threadId),
         runningTasks: this.runningTasks(threadId),
-        ...(item.type === "request" && { card: cardOf(item) }),
+        // Its newest card, by the order cards opened: settling an older one leaves it.
+        ...(item.type === "request" &&
+          this.#newestCard(threadId) === item.id && { card: cardOf(item) }),
       },
     });
+  }
+
+  /** The ID of the card the thread opened last, one step into `items_requests`. */
+  #newestCard(threadId: string): string | undefined {
+    const row = this.#db
+      .prepare(
+        `SELECT id FROM items INDEXED BY items_requests WHERE thread_id = ? AND type = 'request'
+         ORDER BY n DESC LIMIT 1`,
+      )
+      .get(threadId) as { id: string } | undefined;
+    return row?.id;
   }
 
   /**
