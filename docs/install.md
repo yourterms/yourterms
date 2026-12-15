@@ -114,7 +114,7 @@ Run `just` in Git Bash, which Git for Windows installs, never in PowerShell or t
 
 ## Agent host
 
-The agent host is the runner started by `just up` in a worktree on the Linux development machine ([the stack](../apps/runner/README.md#the-stack)). It gives each agent a computer of its own: a Docker container under gVisor ([the runner README](../apps/runner/README.md#the-agents-computer)). Once per such machine the computers need the two steps below, each with `sudo`, so the developer runs them, not an agent; `just test-containers` then checks the result ([testing](testing.md#container-tests)). A laptop that only runs the desktop app needs none of them.
+The agent host is the runner started by `just up` in a worktree on the Linux development machine ([the stack](../apps/runner/README.md#the-stack)). It gives each agent a computer of its own: a Docker container under gVisor ([the runner README](../apps/runner/README.md#the-agents-computer)). Once per such machine the computers need three steps below, [Docker and gVisor](#docker-and-gvisor), the [host firewall](#host-firewall) and the [address pools](#address-pools), each with `sudo`, so the developer runs them, not an agent; `just test-containers` then checks the first two ([testing](testing.md#container-tests)). A laptop that only runs the desktop app needs none of them.
 
 ### Docker and gVisor
 
@@ -154,15 +154,15 @@ To reach the host from a laptop, set `YOURTERMS_HOST_INTERFACE` in this machine'
 
 ### Address pools
 
-Not a setup step: only when creating an agent fails because Docker finds no free address pool for its network. Each agent's computer has its own Docker network, and Docker's default pools hold about 30 networks in all, across every stack on the machine. Then add these two keys to `/etc/docker/daemon.json`, next to `runtimes`, and `sudo systemctl restart docker`:
+Each agent's computer has a Docker network of its own, so agents cannot reach each other. Docker's default address pools give each new network a `/16` or a `/20`, which holds about 30 networks for the whole machine, across every stack and every other project on it; past that, creating an agent's computer fails with "all predefined address pools have been fully subnetted". Once per such machine, add these two keys to `/etc/docker/daemon.json`, next to `runtimes`, and `sudo systemctl restart docker`:
 
 ```json
 "bip": "172.17.0.1/16",
-"default-address-pools": [{ "base": "172.24.0.0/13", "size": 24 }]
+"default-address-pools": [{ "base": "10.200.0.0/14", "size": 24 }]
 ```
 
-- **What it changes:** new networks get a `/24` each from `172.24.0.0` to `172.31.255.255`, room for 2048. Existing networks keep their subnets, and `bip` keeps Docker's default bridge at the address it has now. The restart stops every running container; those with a restart policy start again, the others must be started by hand.
-- **Check:** `docker network create yt-pool-check && docker network inspect -f '{{json .IPAM.Config}}' yt-pool-check && docker network rm yt-pool-check` shows a `/24` from that range.
+- **What it changes:** new networks get a `/24` each from `10.200.0.0` to `10.203.255.255`, room for 1024 (a Docker daemon with this pool made 1023 agent networks, against 29 with the default ones). The range lies apart from Docker's default pools (`172.17.0.0` to `172.31.255.255` and `192.168.0.0/16`), so networks made before keep their subnets and block none of the new ones; pick another base if the local network or a VPN already uses this one. `bip` keeps Docker's default bridge at the address it has now. Isolation stays as it was: every agent keeps a network and a bridge of its own, and the [host firewall](#host-firewall) drops what an agent sends to `10.0.0.0/8`, which holds the other agents' networks. The restart stops every running container; those with a restart policy start again, the others must be started by hand.
+- **Check:** `just up` stops, naming this step, while Docker has no pool set (`docker info --format '{{json .DefaultAddressPools}}'` prints `null`). `docker network create yt-pool-check && docker network inspect -f '{{json .IPAM.Config}}' yt-pool-check && docker network rm yt-pool-check` shows a `/24` from that range.
 - **Undo:** delete the two keys and restart Docker.
 
 ## A laptop on the agent host
