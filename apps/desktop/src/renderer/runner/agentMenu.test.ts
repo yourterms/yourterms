@@ -251,12 +251,15 @@ test("a server whose name the host refuses says to check the name and address", 
   expect(await adding).toBe("connections.invalid");
 });
 
+// A sign-in the host took whose connection then failed said nothing, so the member saw no reason
+// the request stayed open.
 test.each([
-  [false, null],
-  [true, "connections.signInFailed"],
+  [false, "connected", null],
+  [true, "needs_sign_in", "connections.signInFailed"],
+  [true, "failed", "connections.notConnected"],
 ] as const)(
-  "a sign-in that failed: %s reads the servers again, and says so when it did not finish",
-  async (failed, reason) => {
+  "a sign-in that failed: %s, leaving the connection %s, reads the servers again and says why",
+  async (failed, after, reason) => {
     const host = fakeHost();
 
     const signingIn = host.menu.signIn("a1", "s1");
@@ -264,7 +267,7 @@ test.each([
     expect(host.sent("mcpServer/list")).toHaveLength(0);
     host.finishSignIn(failed);
     await settle();
-    const connected = server("s1");
+    const connected = server("s1", { state: after });
     host.sent("mcpServer/list")[0]?.answer({
       outcome: "result",
       result: { servers: [connected] },

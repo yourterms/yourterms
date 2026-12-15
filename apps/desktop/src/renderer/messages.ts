@@ -826,10 +826,10 @@ const en = {
   "routines.showMore": "Show more",
   "routines.moreFailed": "Couldn’t load more runs",
   "routines.missedReason": "the host was off at its time",
-  "routines.missedBusy": "the run before was still going",
-  "routines.missedWaiting": "the run before was waiting for your answer",
+  "routines.missedBusy": "a run or a turn was still going in its thread",
+  "routines.missedWaiting": "a card in its thread was waiting for your answer",
   "routines.missedArchived": "the agent was archived at its time",
-  "routines.missedSignIn": "a connection needed you to sign in again",
+  "routines.missedSignIn": "a connection needed you to sign in",
   "routines.startedSchedule": "Scheduled run",
   "routines.startedTest": "Test run",
   "routines.startedRunNow": "Run now",
@@ -884,6 +884,8 @@ const en = {
   "connections.signIn": "Sign in",
   "connections.signingIn": "Continue in your browser to sign in…",
   "connections.signInFailed": "Sign-in didn’t finish. Try again.",
+  "connections.notConnected":
+    "Signed in, but the connection didn’t connect. Try again later.",
   "connections.removeTitle": "Remove {name}?",
   "connections.removeDescription":
     "The keys and sign-in saved for this connection on the agent host are deleted too.",

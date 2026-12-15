@@ -202,15 +202,15 @@ export function agentMethods({
         requireAssignable(change.modelId);
         requireAnswersFit(agentId, change.modelId);
       }
+      // Every part is checked before any is written, so a refusal of one changes nothing: Mark as
+      // unread first, which writes only once the rest is saved.
+      if (unread === true) agents.requireMarkable(agentId);
       const update = async () => {
-        // Mark as unread comes first, as it is refused for a chat with no message to mark, so a
-        // refusal changes nothing else the request asked.
-        if (unread === true) agents.readChat(agentId, true);
         await agents.saveAgent(agentId, {
           ...change,
           ...(name !== undefined && { name: agentName(name) }),
         });
-        if (unread === false) agents.readChat(agentId);
+        if (unread !== undefined) agents.readChat(agentId, unread);
         return { agent: requireAgent(agentId) };
       };
       return change.archived === undefined

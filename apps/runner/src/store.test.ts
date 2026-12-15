@@ -16,7 +16,7 @@ import type {
   ThreadEventParams,
   Turn,
 } from "@yourterms/protocol";
-import { MAX_ROUTINE_RUNS } from "@yourterms/protocol";
+import { MAX_ROUTINE_RUNS, MAX_SIGN_INS } from "@yourterms/protocol";
 import { describe, expect, test, vi } from "vitest";
 import { home, useHost } from "./fixtures/host.ts";
 import { scriptedModel } from "./fixtures/scripted-model.ts";
@@ -2259,6 +2259,38 @@ describe("store", () => {
     expect(rows.filter(({ kind }) => kind === "signIn")).toHaveLength(1);
     store.transaction(() => store.settleSignIn(server, "answered"));
     expect(store.agent("a")?.signIns).toBe(0);
+    store.close();
+  });
+
+  // An agent's read counted every open sign-in it had, and finding one connection's request scanned
+  // the agent's others; the count stops at its cap and the lookup reads that connection's entry.
+  test("an agent's sign-ins are counted up to their cap, and one connection's request is found by its own entry", () => {
+    const store = open();
+    store.transaction(() => {
+      store.saveAgent(agent("a"));
+      store.append("chat-a", {
+        type: "thread/updated",
+        thread: thread("chat-a", "a"),
+      });
+      for (const n of Array.from({ length: MAX_SIGN_INS + 50 }, (_, n) => n))
+        store.noteSignIn({ id: `s${n}`, agentId: "a", name: `server ${n}` });
+    });
+    expect(store.agent("a")?.signIns).toBe(MAX_SIGN_INS);
+    const newest = store.activities(null, 1);
+    const reads = readsOf(() =>
+      store.transaction(() =>
+        store.noteSignIn({ id: "s7", agentId: "a", name: "server 7" }),
+      ),
+    );
+    expect(reads.plans).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(
+          /USING INDEX activity_sign_ins \(<expr>=\? AND <expr>=\?\)/,
+        ),
+      ]),
+    );
+    // Its request is open already, so none is added.
+    expect(store.activities(null, 1)).toEqual(newest);
     store.close();
   });
 

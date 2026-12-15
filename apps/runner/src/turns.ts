@@ -609,26 +609,37 @@ export function routineRuns({
   function runNotice(
     routine: Routine,
     begun: Pick<RoutineRun, "at" | "manual">,
-    missed?: Pick<RoutineRun, "at" | "until">,
+    missed?: Pick<RoutineRun, "at" | "until" | "missed">,
   ): string {
-    const when = (time: number) => timeOf(time, routine.timeZone);
-    const missedTimes =
-      missed === undefined
-        ? undefined
-        : missed.until === undefined
-          ? `its time ${when(missed.at)}, which did not run`
-          : `its times from ${when(missed.at)} to ${when(missed.until)}, which did not run`;
-    const started =
-      begun.manual === "test"
-        ? "The user started it with Test."
-        : missedTimes !== undefined
-          ? `The user started it with Run now, for ${missedTimes}.`
-          : `Its schedule started it, for ${when(begun.at)}.`;
     return [
       prompts.routineRun,
-      `It is now ${when(clock.now())} (${routine.timeZone}). ${started}`,
+      `It is now ${timeOf(clock.now(), routine.timeZone)} (${routine.timeZone}). ${runCause(routine, begun, missed)}`,
       pastRuns(routine),
     ].join("\n\n");
+  }
+
+  /**
+   * Why this run runs, decided here alone: who started it (`begun.manual`: the user's Test or Run
+   * now, else the host) and for which time (the missed line it takes, else its own).
+   */
+  function runCause(
+    routine: Routine,
+    begun: Pick<RoutineRun, "at" | "manual">,
+    missed?: Pick<RoutineRun, "at" | "until" | "missed">,
+  ): string {
+    const when = (time: number) => timeOf(time, routine.timeZone);
+    if (begun.manual === "test") return "The user started it with Test.";
+    if (missed === undefined)
+      return `Its schedule started it, for ${when(begun.at)}.`;
+    const times =
+      missed.until === undefined
+        ? `its time ${when(missed.at)}, which did not run`
+        : `its times from ${when(missed.at)} to ${when(missed.until)}, which did not run`;
+    if (begun.manual === "runNow")
+      return `The user started it with Run now, for ${times}.`;
+    return missed.missed === "signIn"
+      ? `The host started it now, for ${times} while a connection needed the user to sign in.`
+      : `The host started it now, for ${times}.`;
   }
 
   /**
@@ -648,12 +659,12 @@ export function routineRuns({
         : "Its history holds no earlier run that ran.";
     const shown = store.lastShown(routine.id);
     return [
-      `${previousOutcome(previous, when)} Its result's first line, whose whole reply is in this thread:\n${outsideContent("your routine's last result", runResult(previous))}`,
+      `${previousOutcome(previous, when)} ${resultLabel(previous, routine)}:\n${outsideContent("your routine's last result", runResult(previous))}`,
       shown === undefined
         ? "No result of its runs has shown in the chat."
         : shown.at === previous.at
           ? undefined
-          : `The first line of the last result that showed in the chat, from its run of ${when(shown.at)}, whose whole reply is in this thread:\n${outsideContent("your routine's run summary", runResult(shown))}`,
+          : `The last result that showed in the chat came from its run of ${when(shown.at)}. ${resultLabel(shown, routine)}:\n${outsideContent("your routine's run summary", runResult(shown))}`,
     ]
       .filter((part) => part !== undefined)
       .join(" ");
@@ -709,6 +720,20 @@ export function routineRuns({
 export function turnFiles(turn: Turn): AgentFile[] {
   const [message] = turn.items;
   return message?.type === "userMessage" ? messageFiles(message) : [];
+}
+
+/**
+ * What a run's result shown to its next run is, decided here alone: the first line of a reply, which
+ * is whole earlier in this thread only while the run's turn is still there; else how it ended.
+ */
+function resultLabel(
+  run: RoutineRun,
+  routine: Pick<Routine, "threadId">,
+): string {
+  if (run.result === null || run.status !== "completed") return "How it ended";
+  return run.turnId !== null && run.threadId === routine.threadId
+    ? "Its reply's first line; the whole reply is earlier in this thread"
+    : "Its reply's first line; the whole reply is not in this thread";
 }
 
 /**

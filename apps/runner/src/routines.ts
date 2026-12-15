@@ -813,7 +813,11 @@ function runOutcomes({
       return;
     }
     timedOut.delete(run.id);
-    const outcome = outcomeOf(turn, store.lastReply(turn.id), thread.openCards);
+    const outcome = outcomeOf(
+      turn,
+      store.finalReply(turn.id),
+      thread.openCards,
+    );
     const saved = store.transaction((): RoutineRun => {
       const message = postsNow(outcome) ? postFor(run, thread, turnId) : null;
       const next: RoutineRun = { ...run, ...outcome, message };

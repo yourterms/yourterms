@@ -119,8 +119,8 @@ export function threadRemoval({
   }
 
   /**
-   * Deletes the threads of deleted routines, each once idle; a thread still working stays until the
-   * member deletes it.
+   * Deletes the threads of deleted routines, each once idle; a thread still working is deleted as
+   * its turn ends (`routines.turnEnded`).
    */
   async function dropThreads(threadIds: string[]): Promise<void> {
     await tasks.ready();

@@ -1260,7 +1260,7 @@ function routineText(routine: Routine, upcoming: number[] | string): string {
     typeof upcoming === "string"
       ? `Next run: none; its schedule does not read (${upcoming}), so save it again with one that does`
       : routine.finished
-        ? "No further runs: its one time has passed"
+        ? "No further scheduled runs: its one time has passed"
         : routine.paused
           ? `Once resumed it would run (${check}): ${times}`
           : `Next runs (${check}): ${times}`,
@@ -1278,7 +1278,7 @@ function lastRunLine(routine: Routine): string {
     busy: "a run or a turn was still going in its thread",
     waiting: "a card in its thread waited for the user's answer",
     archived: "you were archived",
-    signIn: "a connection of yours needed the user to sign in again",
+    signIn: "a connection of yours needed the user to sign in",
   }[last.missed ?? "off"];
   const how = last.status === "missed" ? `did not run: ${why}` : last.status;
   const result =

@@ -5,7 +5,7 @@
  * The schema's version. A database at an older version is moved aside and a new one takes its
  * place (`Store`'s constructor); one at a newer version is refused.
  */
-export const SCHEMA_VERSION = 62;
+export const SCHEMA_VERSION = 63;
 
 /**
  * A thread's `repliers` as JSON text for the thread whose ID the SQL `thread` gives, by the rule
@@ -372,10 +372,12 @@ CREATE INDEX activity_unread_replies ON activity (thread_id, n)
   WHERE read = 0 AND activity ->> '$.kind' = 'reply';
 CREATE INDEX activity_read_replies ON activity (thread_id, n)
   WHERE read = 1 AND activity ->> '$.kind' = 'reply';
--- A sign-in's open rows by their agent, which its count reads and signing in again settles, so
--- neither reads the agent's connections; and each conversation's unread rows that open in it,
--- which opening it reads, so the rows that open the agent's details are never scanned again.
-CREATE INDEX activity_sign_ins ON activity (activity ->> '$.agentId')
+-- A sign-in's open rows by their agent and connection, which its capped count reads and one
+-- connection's request is found and settled by, so none reads the agent's connections or its other
+-- requests; and each conversation's unread rows that open in it, which opening it reads, so the
+-- rows that open the agent's details are never scanned again.
+CREATE INDEX activity_sign_ins
+  ON activity (activity ->> '$.agentId', activity ->> '$.serverId')
   WHERE activity ->> '$.kind' = 'signIn' AND activity ->> '$.status' IS NULL;
 CREATE INDEX activity_unread_in_place ON activity (thread_id, n)
   WHERE read = 0 AND activity ->> '$.turnId' IS NOT NULL;

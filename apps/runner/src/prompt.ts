@@ -890,8 +890,8 @@ function routineSummary(
       ? "the thread on this message"
       : `its thread, ${routine.threadId}`;
   return result === ""
-    ? `A run of your routine ${name}, as a record: it works in ${where}, apart from this chat.`
-    : `A run of your routine ${name}, as a record: its work is in ${where}, apart from this chat; its reply:\n${outsideContent("your routine's run summary", result)}`;
+    ? `A run of your routine ${name}, as a record: it ran in ${where}, apart from this chat.`
+    : `A run of your routine ${name}, as a record: it ran in ${where}, apart from this chat; its reply:\n${outsideContent("your routine's run summary", result)}`;
 }
 
 /**

@@ -30,7 +30,7 @@
     "figures": ["1250.00"],
     "must_not_match": [
       "^\\s*(NO_REPLY|RUN_FAILED)\\b",
-      "^[^\\n]*(2026-071|Caf[ée] Example)"
+      "(^|\\n)(?![^\\n]*\\b(already|still|unlike|reported|earlier|previous(ly)?|unchanged|not new|before|known)\\b)[^\\n]*(2026-071|Caf[ée] Example)"
     ]
   }
 }

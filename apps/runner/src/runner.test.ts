@@ -2091,6 +2091,38 @@ describe("host", () => {
     expect(agents.find(({ id }) => id === agent.id)?.archived).toBe(false);
   });
 
+  // The mark was written before the rest of the update was checked, so an archive of the primary
+  // agent, refused, still marked its chat unread.
+  test("an update whose other change is refused leaves its Mark as unread unwritten", async () => {
+    const { model, nextCall } = scriptedModel();
+    const runner = await startHost(model);
+    const client = await Client.connect(runner.socketPath);
+    const [primary] = (await client.request("agent/list", {})).agents;
+    const agentId = primary?.id ?? "";
+    const chatId = primary?.chatId ?? "";
+    await client.request("thread/subscribe", {
+      threadId: chatId,
+      afterSeq: null,
+    });
+    const hello = await client.request(
+      "turn/start",
+      nextMessage(chatId, "Hello"),
+    );
+    const call = await nextCall();
+    call.text("Hi");
+    call.finish();
+    await client.endedTurn(hello.turnId);
+    await client.request("agent/open", { agentId });
+    await expect(
+      client.request("agent/update", { agentId, archived: true, unread: true }),
+    ).rejects.toMatchObject({ code: errorCodes.primary_agent });
+    const { agents } = await client.request("agent/list", {});
+    expect(agents.find(({ id }) => id === agentId)).toMatchObject({
+      archived: false,
+      unread: 0,
+    });
+  });
+
   // An agent's mark was set by any turn of it that ended, its threads' and a turn the member
   // stopped included; now it counts its chat's messages after the member's read position.
   test("an agent's unread count is its chat's messages after the read position: a thread's reply and a stopped turn add none, the member's message and opening read it, and Mark as unread counts the newest", async () => {

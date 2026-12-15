@@ -3,7 +3,7 @@
 import * as z from "zod";
 
 /** Raised on every change that an older client or runner could not safely ignore. */
-export const PROTOCOL_VERSION = 51;
+export const PROTOCOL_VERSION = 52;
 
 /** The longest message a user can send, in UTF-16 code units (about 1 MB of text). */
 export const MAX_TEXT_LENGTH = 1_000_000;
@@ -62,6 +62,9 @@ export const MAX_UNREAD_ACTIVITY = 100;
 
 /** An agent's unread messages are counted up to this many, so a count never reads all history. */
 export const MAX_UNREAD_MESSAGES = 100;
+
+/** An agent's open sign-in requests are counted up to this many, so a read never grows with them. */
+export const MAX_SIGN_INS = 100;
 
 /** The most routines one agent has (Grok Bot's limit). */
 export const MAX_ROUTINES = 50;
@@ -245,8 +248,11 @@ export const agent = z.object({
   unread: z.int().nonnegative().max(MAX_UNREAD_MESSAGES),
   /** The newest of those unread messages is a turn that failed. */
   failed: z.boolean(),
-  /** Its connections that need the member to sign in again: requests, as cards are. */
-  signIns: z.int().nonnegative(),
+  /**
+   * Its open sign-in requests, counted up to `MAX_SIGN_INS`: one for each connection that came to need
+   * the member to sign in, until it connects or is removed. Requests, as cards are.
+   */
+  signIns: z.int().nonnegative().max(MAX_SIGN_INS),
   createdAt: timestamp,
 });
 
@@ -1266,16 +1272,20 @@ export const routineRun = z.object({
    * after which its newest such time runs.
    */
   missed: z.enum(["off", "busy", "waiting", "archived", "signIn"]).optional(),
-  /** A `missed` line the member ran with Run now: the run it started. */
+  /**
+   * A `missed` line whose time a later run took: the member's Run now, or the host's run of a time
+   * held for a sign-in once nothing held it. That run's ID; the line is not run again.
+   */
   rerun: id.optional(),
   /** A `failed` run the hourly caps refused, which started nothing. */
   capped: z.literal(true).optional(),
   /** A missed line that stands for every time from `at` to this one, which came in one go past 20. */
   until: timestamp.optional(),
   /**
-   * Once it ended: the first line of the run's answer, its first reply, as plain text on one line,
-   * which a later turn of its thread never replaces; the error a failed turn ended with; or
-   * why a run never started. Null while it runs, for a missed time and for a run that ended
+   * Once it ended: a preview of the reply it ended with, its first line that holds text as plain
+   * text on one line, which a later turn of its thread never replaces (text before a later tool call
+   * is no such reply); the error a failed turn ended with; or why a run never started. Null while it
+   * runs, for a missed time, for a run that ended with nothing to say, and for one that ended
    * without a line (`end`) until a turn its own work wakes gives one.
    */
   result: z.string().max(MAX_LAST_MESSAGE_LENGTH).nullable(),
@@ -1324,24 +1334,30 @@ export const routine = z.object({
   paused: z.boolean(),
   createdAt: timestamp,
   /**
-   * Its next scheduled run; null while paused, and once a schedule that runs once has run. Its
-   * agent archived, it is not due: it runs again once the agent is restored.
+   * Its next scheduled run; null while paused, and once the one time of a schedule that runs once
+   * has passed, run or missed. Its agent archived, it is not due: it runs again once the agent is
+   * restored.
    */
   nextRunAt: timestamp.nullable(),
   /** Its newest run; null before its first. */
   lastRun: routineRun.nullable(),
   /** It reached an hourly cap: Test and Run now are refused until the hour moves on. */
   capped: z.literal(true).optional(),
-  /** Its schedule runs once and it has run: it is kept, with its history, but runs no more. */
+  /**
+   * Its schedule runs once and that time has passed, whether it ran or was missed (its history
+   * says which): it is kept, with its history, and no scheduled run comes; Test still runs it.
+   */
   finished: z.literal(true).optional(),
   /**
-   * Its runs that failed in a row, newest first, since one last completed, which the
-   * Routines tab shows; absent while none has.
+   * How many of its scheduled runs failed in a row since one last completed, which the Routines tab
+   * shows; a run the member stopped, a failed Test or Run now and a missed time count for nothing.
+   * Absent while none has.
    */
   failing: z.int().positive().optional(),
   /**
-   * A run of it waits for the member's answer to a card: no run starts, Test and Run now
-   * included, until the card is answered or closed; the card never expires.
+   * A card in its thread waits for the member's answer, one a run opened or one a turn of the
+   * member's did: no run starts, Test and Run now included, until it is answered or closed; the
+   * card never expires.
    */
   waiting: z.literal(true).optional(),
 });
@@ -1354,12 +1370,14 @@ export const activity = z.object({
   /** Rises with each new row, so the newest row has the highest; the cursor of `activity/list` and `activity/read`. */
   id: z.int().positive(),
   /**
-   * Which event of the desktop README's Notifications made it: `reply`, a turn of a thread on a
-   * message ended with a reply; `question` and `connect`, the agent opened a card, in its chat or a
-   * thread; `signIn`, a connection of the agent needs the member to sign in again; `task`,
+   * Which event of the desktop README's Notifications made it: `reply`, a turn of a thread ended
+   * with a reply, but not a routine run's own turn, whose reply is its quote; `question` and
+   * `connect`, the agent opened a card, in its chat or a thread; `signIn`, a connection of the agent
+   * needs the member to sign in; `task`,
    * background work failed on its own: it failed, was lost, or was stopped at a limit or by a cause
-   * the runner does not know; `run`, a routine's run failed or could not start, one row per
-   * run.
+   * the runner does not know; `run`, a routine's run failed or could not start, one row per run,
+   * none for one the member stopped. Which events make a row is the desktop README's
+   * Notifications.
    */
   kind: z.enum(["reply", "question", "connect", "signIn", "task", "run"]),
   agentId: id,
@@ -1383,7 +1401,10 @@ export const activity = z.object({
   text: z.string().min(1).max(MAX_LAST_MESSAGE_LENGTH),
   /** A `question` row of a card of several questions: how many it asks; absent otherwise. */
   questions: z.int().min(2).max(4).optional(),
-  /** A `run` row: its routine, and how many of its runs had failed in a row with this one. */
+  /**
+   * A `run` row: its routine, and `inRow`, its `failing` as the row is made, at least 1: a failed
+   * Test or Run now, which `failing` does not count, takes the count it found, or 1.
+   */
   routine: z
     .object({
       id,

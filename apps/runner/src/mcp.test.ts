@@ -1408,6 +1408,10 @@ describe("MCP servers", () => {
       archived: false,
     });
     const run = await nextCall();
+    // The host took the held time, not the user: its notice says so.
+    const notice = JSON.stringify(run.prompt);
+    expect(notice).toContain("The host started it now, for its time");
+    expect(notice).not.toContain("The user started it");
     run.text("All checked.");
     run.finish();
     await vi.waitFor(async () =>
@@ -1416,6 +1420,49 @@ describe("MCP servers", () => {
         ["missed", "signIn"],
       ]),
     );
+  });
+
+  // A reset re-made a sign-in request only for a connection still in needs_sign_in, so one whose
+  // sign-in failed on its way lost its request and let the agent's routines run unsigned.
+  test("a sign-in request outlives a reset of the chat whatever state its connection passed through", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, agentId } = await startHost(model);
+    const remote = await fixture({ auth: { type: "oauth" } });
+    const { server } = await client.request("mcpServer/add", {
+      agentId,
+      name: "oauth",
+      transport: httpServer(remote.url),
+    });
+    await signIn(client, server.id);
+    remote.expireAccessTokens();
+    remote.revokeRefreshTokens();
+    await callTool(client, agentId, nextCall, "oauth.echo", { text: "1" });
+    const { authorizationUrl } = await client.request("mcpServer/signIn", {
+      serverId: server.id,
+      redirectUri: REDIRECT,
+    });
+    const redirect = await browse(authorizationUrl);
+    remote.meet(503);
+    const { server: failed } = await client.request(
+      "mcpServer/signInCallback",
+      {
+        serverId: server.id,
+        code: redirect.code,
+        state: redirect.state,
+        iss: redirect.iss,
+      },
+    );
+    expect(failed.state).toBe("failed");
+    const { agent } = await client.request("agent/resetChat", { agentId });
+    expect(agent.signIns).toBe(1);
+    const { activities } = await client.request("activity/list", {
+      limit: 10,
+    });
+    expect(
+      activities.filter(
+        ({ kind, status }) => kind === "signIn" && status === null,
+      ),
+    ).toMatchObject([{ threadId: agent.chatId, serverId: server.id }]);
   });
 
   // A removed connection's row once kept offering Reconnect for a server that is gone.

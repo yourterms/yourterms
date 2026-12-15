@@ -319,7 +319,11 @@ export function createAgentMenu(
     } catch {
       failed = "connections.signInFailed";
     }
-    return (await loadServers(agentId)) ?? failed;
+    const unread = await loadServers(agentId);
+    if (unread !== null) return unread;
+    // A sign-in the host took can still leave the connection failing to connect, which says so.
+    const now = state.servers[agentId]?.find(({ id }) => id === serverId);
+    return now?.state === "failed" ? "connections.notConnected" : failed;
   }
 
   return {

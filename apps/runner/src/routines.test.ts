@@ -1062,12 +1062,33 @@ describe("routines", () => {
     await client.close();
   });
 
-  // The pitfalls study of 8 Dec: failures in a row tell the member once. A quiet run that fails
-  // right after a failed one posts nothing, and its line folds into that one's until a run gets
-  // through. Each run's notice says how the run before it went and gives the last result that
-  // showed in the chat as outside content, which that result's text cannot close or fake.
-  // A quiet run that finds nothing writes its line, marked, and stays out of the chat;
-  // failures in a row tell the member once, each keeping its own line and thread.
+  // A run whose earlier reply's thread was deleted was told the whole reply was in its thread.
+  test("a run's notice says the earlier reply is not in its thread once that thread was deleted", async () => {
+    const { client, agentId, clock, nextCall } = await start();
+    const routine = await saveRoutine(client, agentId, nextCall, {
+      ...invoices,
+      schedule: "*/5 * * * *",
+    });
+    clock.advance(5 * MINUTE);
+    await answer(
+      nextCall,
+      "Two invoices are overdue.\n\n2026-071 and 2026-074.",
+    );
+    await ended(client, routine.id);
+    const [first] = await runsOf(client, routine.id);
+    await client.request("thread/delete", { threadId: first?.threadId ?? "" });
+    clock.advance(5 * MINUTE);
+    const next = JSON.stringify((await nextCall()).prompt.at(-1));
+    expect(next).toContain(
+      "Its reply's first line; the whole reply is not in this thread:",
+    );
+    expect(next).not.toContain("earlier in this thread");
+  });
+
+  // Each run's notice says how the run before it went and gives the last result that showed in the
+  // chat as outside content, which that result's text cannot close or fake. A quiet run that finds
+  // nothing writes its line, marked, and stays out of the chat; a failure posts nothing and keeps its
+  // own line, and the routine counts the failures in a row.
   test("quiet runs post only what needs the member, failures nothing, and each notice names the run before, its result and the last shown", async () => {
     const { client, agentId, clock, nextCall, chatId } = await start();
     const routine = await saveRoutine(client, agentId, nextCall, {
@@ -1100,13 +1121,13 @@ describe("routines", () => {
     clock.advance(5 * MINUTE);
     const third = await cutOff();
     expect(noticeOf(third)).toContain(
-      "Its previous run (2026-11-26, Thursday 11:10) found nothing for the user and stayed out of the chat. Its result's first line, whose whole reply is in this thread:",
+      "Its previous run (2026-11-26, Thursday 11:10) found nothing for the user and stayed out of the chat. Its reply's first line; the whole reply is earlier in this thread:",
     );
     expect(noticeOf(third)).toContain(
       "No invoice became overdue: 2026-071 was already reported.",
     );
     expect(noticeOf(third)).toContain(
-      "The first line of the last result that showed in the chat, from its run of 2026-11-26, Thursday 11:05, whose whole reply is in this thread:",
+      "The last result that showed in the chat came from its run of 2026-11-26, Thursday 11:05. Its reply's first line; the whole reply is earlier in this thread:",
     );
     expect(noticeOf(third)).toContain(
       reported.replace(
@@ -1124,10 +1145,10 @@ describe("routines", () => {
     clock.advance(5 * MINUTE);
     const fifth = await answer(nextCall, "NO_REPLY Nothing new is overdue.");
     expect(noticeOf(fifth)).toContain(
-      "Its previous run (2026-11-26, Thursday 11:20) failed. Its result's first line, whose whole reply is in this thread:",
+      "Its previous run (2026-11-26, Thursday 11:20) failed. How it ended:",
     );
     expect(noticeOf(fifth)).toContain(
-      "The first line of the last result that showed in the chat, from its run of 2026-11-26, Thursday 11:05, whose whole reply is in this thread:",
+      "The last result that showed in the chat came from its run of 2026-11-26, Thursday 11:05. Its reply's first line; the whole reply is earlier in this thread:",
     );
     expect(noticeOf(fifth)).toContain(
       "It was cut off at the model's output limit, before it finished.",
@@ -1284,12 +1305,12 @@ describe("routines", () => {
     // and the last result shown, before the failures.
     stepThrough(clock, 5 * MINUTE, 9);
     const call = await nextCall();
-    const folded = JSON.stringify(call.prompt.at(-1));
-    expect(folded).toContain(
-      "Its previous run (2026-11-26, Thursday 12:00) failed. Its result's first line, whose whole reply is in this thread:",
+    const notice = JSON.stringify(call.prompt.at(-1));
+    expect(notice).toContain(
+      "Its previous run (2026-11-26, Thursday 12:00) failed. How it ended:",
     );
-    expect(folded).toContain(
-      "The first line of the last result that showed in the chat, from its run of 2026-11-26, Thursday 11:05, whose whole reply is in this thread:",
+    expect(notice).toContain(
+      "The last result that showed in the chat came from its run of 2026-11-26, Thursday 11:05. Its reply's first line; the whole reply is earlier in this thread:",
     );
     call.text("Nothing is overdue.");
     call.finish("stop");
@@ -1590,7 +1611,7 @@ describe("routines", () => {
     clock.advance(NEXT_MONDAY + 7 * 24 * 60 * MINUTE - clock.clock.now());
     const next = await nextCall();
     expect(JSON.stringify(next.prompt.at(-1))).toContain(
-      "Its previous run (2026-11-30, Monday 09:00) found nothing for the user and stayed out of the chat. Its result's first line, whose whole reply is in this thread:",
+      "Its previous run (2026-11-30, Monday 09:00) found nothing for the user and stayed out of the chat. How it ended:",
     );
     expect(JSON.stringify(next.prompt.at(-1))).toContain(
       "No result of its runs has shown in the chat.",
@@ -2694,8 +2715,8 @@ describe("a routine's thread and schedule, held and kept", () => {
   });
 
   // A bare NO_REPLY after text an earlier step showed left the run unmarked, so its progress text
-  // was quoted in the chat as the run's news.
-  test("a run that ends with a bare NO_REPLY after showing progress stays out of the chat", async () => {
+  // was quoted in the chat as the run's news; then it kept that progress as the run's result.
+  test("a run that ends with a bare NO_REPLY after showing progress stays out of the chat, with no result", async () => {
     const { client, agentId, clock, nextCall, chatId } = await start();
     const routine = await saveRoutine(client, agentId, nextCall, {
       ...invoices,
@@ -2708,7 +2729,11 @@ describe("a routine's thread and schedule, held and kept", () => {
     working.finish("tool-calls");
     await answer(nextCall, "NO_REPLY");
     const { lastRun } = await ended(client, routine.id);
-    expect(lastRun).toMatchObject({ status: "completed", quiet: true });
+    expect(lastRun).toMatchObject({
+      status: "completed",
+      quiet: true,
+      result: null,
+    });
     expect(await summaryOf(client, chatId, lastRun.id)).toBeUndefined();
   });
 

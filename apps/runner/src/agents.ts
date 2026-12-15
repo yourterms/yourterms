@@ -434,14 +434,20 @@ export function agentLife({
   function readChat(agentId: string, unread = false): Agent {
     const agent = requireAgent(agentId);
     if (unread) {
-      if (!store.markUnread(agent.chatId))
-        throw new RequestError(
-          "invalid_params",
-          "This chat has no message from the agent to mark as unread.",
-        );
+      requireMarkable(agentId);
+      store.markUnread(agent.chatId);
     } else store.read(agent.chatId);
     notifyAgent(agentId);
     return requireAgent(agentId);
+  }
+
+  /** Refuses Mark as unread on a chat with no message from the agent to mark, writing nothing. */
+  function requireMarkable(agentId: string): void {
+    if (!store.canMarkUnread(requireAgent(agentId).chatId))
+      throw new RequestError(
+        "invalid_params",
+        "This chat has no message from the agent to mark as unread.",
+      );
   }
 
   /**
@@ -476,17 +482,15 @@ export function agentLife({
         ...latest,
         chatId: randomUUID(),
       };
+      store.saveAgent(changed);
+      saveChat(store, changed, clock.now());
+      // An open sign-in request is no part of the chat: it moves to the new one.
+      store.moveSignIns(agentId, changed.chatId);
       for (const id of threads) {
         // Files stay the agent's: one sent with a message offered back may be in no computer.
         store.releaseFiles(id);
         store.deleteThread(id);
       }
-      store.saveAgent(changed);
-      saveChat(store, changed, clock.now());
-      // A sign-in still needed stays a request: its row went with the old chat, so the new one
-      // gets it again, read from the agent's connections once, as the reset reads its threads.
-      for (const server of store.mcpServers(agentId))
-        if (server.state === "needs_sign_in") store.noteSignIn(server);
       return changed;
     });
     threadsDeleted(threads);
@@ -538,6 +542,7 @@ export function agentLife({
     updateAgent,
     turnEnded,
     readChat,
+    requireMarkable,
     resetChat,
     deleteAgent,
   };

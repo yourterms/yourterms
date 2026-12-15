@@ -33,6 +33,7 @@ import {
   type LiveItem,
   MAX_LAST_MESSAGE_LENGTH,
   MAX_ROUTINE_RUNS,
+  MAX_SIGN_INS,
   MAX_TITLE_LENGTH,
   MAX_UNREAD_ACTIVITY,
   MAX_UNREAD_MESSAGES,
@@ -961,11 +962,7 @@ export class Store {
    */
   noteSignIn(server: Pick<McpServerRecord, "id" | "agentId" | "name">): void {
     const chatId = this.agent(server.agentId)?.chatId;
-    if (
-      chatId === undefined ||
-      this.#openSignIns(server.agentId, server.id) > 0
-    )
-      return;
+    if (chatId === undefined || this.#signInOpen(server)) return;
     this.#addActivity(chatId, {
       kind: "signIn",
       text: server.name,
@@ -976,20 +973,50 @@ export class Store {
     });
   }
 
+  /** Whether the connection's sign-in request is open: one entry of `activity_sign_ins`. */
+  #signInOpen(server: Pick<McpServerRecord, "id" | "agentId">): boolean {
+    return (
+      this.#db
+        .prepare(
+          `SELECT 1 FROM activity INDEXED BY activity_sign_ins
+           WHERE activity ->> '$.agentId' = ? AND activity ->> '$.serverId' = ?
+             AND activity ->> '$.kind' = 'signIn' AND activity ->> '$.status' IS NULL`,
+        )
+        .get(server.agentId, server.id) !== undefined
+    );
+  }
+
   /**
-   * How many sign-in requests are open for the agent, or for its server `serverId`: read from the
-   * open ones alone (`activity_sign_ins`), so it costs the same however many connections it has.
+   * How many sign-in requests are open for the agent, up to `MAX_SIGN_INS`: read from its open ones
+   * alone (`activity_sign_ins`), at most that many, so it costs the same however many it has.
    */
-  #openSignIns(agentId: string, serverId?: string): number {
+  #openSignIns(agentId: string): number {
     const { count } = this.#db
       .prepare(
-        `SELECT count(*) AS count FROM activity INDEXED BY activity_sign_ins
-         WHERE activity ->> '$.agentId' = ?1 AND activity ->> '$.kind' = 'signIn'
-           AND activity ->> '$.status' IS NULL
-           AND (?2 IS NULL OR activity ->> '$.serverId' = ?2)`,
+        `SELECT count(*) AS count FROM (
+           SELECT 1 FROM activity INDEXED BY activity_sign_ins
+           WHERE activity ->> '$.agentId' = ? AND activity ->> '$.kind' = 'signIn'
+             AND activity ->> '$.status' IS NULL
+           LIMIT ?)`,
       )
-      .get(agentId, serverId ?? null) as { count: number };
+      .get(agentId, MAX_SIGN_INS) as { count: number };
     return count;
+  }
+
+  /**
+   * Moves the agent's open sign-in requests to its new chat `chatId`, as a reset leaves the old one,
+   * so a request lives until its connection connects or is removed, whatever the chat. Call inside a
+   * transaction.
+   */
+  moveSignIns(agentId: string, chatId: string): void {
+    this.#db
+      .prepare(
+        `UPDATE activity INDEXED BY activity_sign_ins
+         SET thread_id = ?1, activity = json_set(activity, '$.threadId', ?1)
+         WHERE activity ->> '$.agentId' = ?2 AND activity ->> '$.kind' = 'signIn'
+           AND activity ->> '$.status' IS NULL`,
+      )
+      .run(chatId, agentId);
   }
 
   /**
@@ -2291,6 +2318,23 @@ export class Store {
   }
 
   /**
+   * The text the turn's model ended with: its last reply with text, unless a tool call came after it,
+   * which makes that reply progress the model wrote before it went on, not its answer.
+   */
+  finalReply(turnId: string): string | undefined {
+    const rows = this.#read(
+      "items.turn_id = ? AND items.type IN ('agentMessage', 'toolCall') ORDER BY items.n DESC",
+      turnId,
+    );
+    for (const { item } of rows) {
+      if (item.type === "toolCall") return undefined;
+      if (item.type === "agentMessage" && item.text.trim() !== "")
+        return item.text;
+    }
+    return undefined;
+  }
+
+  /**
    * The turn's last reply that has any text. A transaction keeps what it found, so its turn's end
    * reads it once for the thread's `lastMessage` and its Activity row.
    */
@@ -2852,12 +2896,7 @@ export class Store {
    * it counts one; false when it has none.
    */
   markUnread(threadId: string): boolean {
-    const newest = this.#db
-      .prepare(
-        `SELECT seq FROM said_turns INDEXED BY said_turns_by_thread
-         WHERE thread_id = ? ORDER BY seq DESC LIMIT 1`,
-      )
-      .get(threadId) as { seq: number } | undefined;
+    const newest = this.#newestSaid(threadId);
     if (newest === undefined) return false;
     this.#db
       .prepare(
@@ -2866,6 +2905,20 @@ export class Store {
       )
       .run(threadId, newest.seq - 1);
     return true;
+  }
+
+  /** Whether the conversation has a message to mark unread (`markUnread`). */
+  canMarkUnread(threadId: string): boolean {
+    return this.#newestSaid(threadId) !== undefined;
+  }
+
+  #newestSaid(threadId: string): { seq: number } | undefined {
+    return this.#db
+      .prepare(
+        `SELECT seq FROM said_turns INDEXED BY said_turns_by_thread
+         WHERE thread_id = ? ORDER BY seq DESC LIMIT 1`,
+      )
+      .get(threadId) as { seq: number } | undefined;
   }
 
   /** The IDs of the agent's threads, its chat among them. */
@@ -4896,8 +4949,8 @@ export class Store {
 
   /**
    * A page of the routine's runs, the one that ended last first: by `until`, for a line that stands
-   * for several times, else `at`, so failures folded into one line come before a Test between
-   * them; at most `limit` after the run `before`, from the start without it, and whether more
+   * for several missed times, else `at`, so such a line comes after a run that started within its
+   * span; at most `limit` after the run `before`, from the start without it, and whether more
    * follow. It sorts the routine's lines, at most `MAX_ROUTINE_RUNS`, so a page costs the same
    * however many pages came before.
    */
