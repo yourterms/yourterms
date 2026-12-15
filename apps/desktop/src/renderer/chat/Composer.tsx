@@ -21,6 +21,7 @@ import {
   type Attachments,
   useFileDrop,
 } from "./Files.tsx";
+import { stepTo } from "./recall.ts";
 import {
   insertSkill,
   matchEntries,
@@ -127,22 +128,22 @@ export function Composer({
    */
   onResume?: () => Promise<MessageKey | null>;
   /**
-   * In a chat or thread: the member's earlier messages there, newest first, listed when Up starts
-   * to bring them back, and each one's whole text, read as it shows.
+   * In a chat or thread: the member's earlier messages there as they are now, newest first, read at
+   * each press of Up or Down, and each one's whole text, read as it shows.
    */
   recall?: Recall;
 }) {
   const editorId = useId();
   const drop = useFileDrop(attach);
   // Why an empty Send did not start, or an earlier message could not be read.
-  const [failed, setFailed] = useState<MessageKey | null>(null);
+  const failed = useFailure(draft);
   const earlier = useRecall(
     draft,
     onDraftChange,
     editorRef,
     recall,
     attach?.attachments.length,
-    setFailed,
+    failed.fail,
   );
   const picker = useSlashMenu(
     `${editorId}-slash`,
@@ -150,7 +151,6 @@ export function Composer({
     onDraftChange,
     editorRef,
     slash,
-    earlier.place !== null,
   );
   const [busyNotice, setBusyNotice] = useState(false);
   // The draft last sent, so a second gesture cannot send the same draft twice before the action
@@ -182,7 +182,7 @@ export function Composer({
     }
     if (!canSend) return;
     if (resume) {
-      void resume().then(setFailed);
+      void resume().then(failed.fail);
       return;
     }
     if (sent.current === draft) return;
@@ -202,7 +202,13 @@ export function Composer({
     else if (resume === undefined) send(followUp && chord === "queue");
   }
 
-  const notice = noticeOf(action, busyNotice, blockedReason, failed, hint);
+  const notice = noticeOf(
+    action,
+    busyNotice,
+    blockedReason,
+    failed.reason,
+    hint,
+  );
   const note = notice ? t(notice) : earlier.place;
   if (action === "send" && busyNotice) setBusyNotice(false);
 
@@ -226,8 +232,8 @@ export function Composer({
           value={draft}
           onChange={(event) => {
             sent.current = null;
-            setFailed(null);
             earlier.end();
+            picker.onTyped(event.target.value);
             onDraftChange(event.target.value);
             picker.onCaret(event.target.selectionStart);
           }}
@@ -542,6 +548,22 @@ function noticeOf(
   return blockedReason ?? failed ?? hint;
 }
 
+/**
+ * Why the box's last action did not work, said until the box changes in any way (typed, sent,
+ * replaced or brought back), so it never outlives the text it was about.
+ */
+function useFailure(draft: string) {
+  const [failed, setFailed] = useState<{
+    reason: MessageKey;
+    draft: string;
+  } | null>(null);
+  if (failed !== null && failed.draft !== draft) setFailed(null);
+  return {
+    reason: failed?.draft === draft ? failed.reason : null,
+    fail: (reason: MessageKey | null) => setFailed(reason && { reason, draft }),
+  };
+}
+
 /** The member's earlier messages in a chat or thread, for Up in its empty box. */
 type Recall = {
   messages: () => UserItem[];
@@ -553,8 +575,9 @@ type Recall = {
  * without files, shows the member's last message here, each further Up an earlier one, and Down a
  * newer one, Down past the newest emptying the box again. While the box holds the message shown,
  * untouched, Up steps on from its first line and Down from its last, and elsewhere the arrows move
- * the caret through its lines; Up leaves the caret at the start, Down at the end. An edit makes it
- * an ordinary draft. `place` says in the status row which message shows.
+ * the caret through its lines; Up leaves the caret at the start, Down at the end. Each press reads
+ * the messages as they are then (`stepTo`). Any other change to the box (an edit, a send, Use again,
+ * a recovery copy) ends it for good. `place` says in the status row which message shows.
  */
 function useRecall(
   draft: string,
@@ -565,10 +588,12 @@ function useRecall(
   files: number | undefined,
   onFailed: (reason: MessageKey) => void,
 ) {
-  // The messages listed when Up started, the one shown, its text and where the caret goes.
+  // The message shown: its ID, its place and the list's length when shown, its text and where the
+  // caret goes.
   const [browse, setBrowse] = useState<{
-    list: UserItem[];
+    id: string;
     at: number;
+    count: number;
     text: string;
     up: boolean;
   } | null>(null);
@@ -581,13 +606,19 @@ function useRecall(
     const place = current.up ? 0 : draft.length;
     editor.current?.setSelectionRange(place, place);
   });
+  // The box holds something else, however it got there: the message shown is gone for good, so
+  // the same text coming back later is an ordinary draft.
+  useEffect(() => {
+    if (browse !== null && current === null && !stepping.current)
+      setBrowse(null);
+  });
 
   function show(list: UserItem[], at: number, up: boolean) {
     const item = list[at];
     if (item === undefined) return;
     stepping.current = true;
     const put = (text: string) => {
-      setBrowse({ list, at, text, up });
+      setBrowse({ id: item.id, at, count: list.length, text, up });
       onDraftChange(text);
     };
     if (item.file === undefined) return put(item.text);
@@ -604,16 +635,17 @@ function useRecall(
   /** Handles the arrows that step through earlier messages; true when the key was one. */
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): boolean {
     if (!recall) return false;
-    const at = arrowStep(event, draft, current?.at ?? null, files);
-    if (at === null) return false;
+    const up = arrowStep(event, draft, current !== null, files);
+    if (up === null) return false;
     if (stepping.current) {
       event.preventDefault();
       return true;
     }
-    const list = current?.list ?? recall.messages();
+    const list = recall.messages();
     if (list.length === 0) return false;
     event.preventDefault();
-    if (at.to >= 0) show(list, at.to, at.up);
+    const to = stepTo(list, current, up);
+    if (to >= 0) show(list, to, up);
     else {
       setBrowse(null);
       onDraftChange("");
@@ -623,10 +655,7 @@ function useRecall(
 
   return {
     place: current
-      ? t("composer.earlierPlace", {
-          at: current.at + 1,
-          count: current.list.length,
-        })
+      ? t("composer.earlierPlace", { at: current.at + 1, count: current.count })
       : null,
     onKeyDown,
     end: () => setBrowse(null),
@@ -634,17 +663,17 @@ function useRecall(
 }
 
 /**
- * Where Up or Down takes the member among earlier messages: to the one at `to` (0 the newest, -1
- * the empty box), from the one shown (`at`, null while none: Up then starts in an empty box without
- * files). Null when the key is the caret's: with a modifier, while an input method composes, with
- * text selected, or with the caret off the box's first line for Up or its last for Down.
+ * Whether Up (true) or Down (false) steps among earlier messages; null when the key is the caret's:
+ * not an arrow, with a modifier, while an input method composes, with text selected, with the caret
+ * off the box's first line for Up or its last for Down, or, while no message shows (`browsing`),
+ * anything but Up in an empty box without files.
  */
 function arrowStep(
   event: KeyboardEvent<HTMLTextAreaElement>,
   draft: string,
-  at: number | null,
+  browsing: boolean,
   files: number | undefined,
-): { to: number; up: boolean } | null {
+): boolean | null {
   const up = event.key === "ArrowUp";
   if (!up && event.key !== "ArrowDown") return null;
   const { shiftKey, altKey, ctrlKey, metaKey, nativeEvent } = event;
@@ -653,8 +682,8 @@ function arrowStep(
   const { selectionStart: from, selectionEnd: to } = event.currentTarget;
   const lines = up ? draft.slice(0, from) : draft.slice(to);
   if (from !== to || lines.includes("\n")) return null;
-  if (at !== null) return { to: at + (up ? 1 : -1), up };
-  return up && draft === "" && !files ? { to: 0, up } : null;
+  if (browsing) return up;
+  return up && draft === "" && !files ? true : null;
 }
 
 /** A command of the `/` menu: its name without the `/`, and what it does. */
@@ -672,25 +701,29 @@ export type SlashMenu = {
 type Entry = SlashEntry & { kind: "command" | "skill" };
 
 // The `/` menu's state: open while the editor has focus and its caret is in the `/` word that
-// starts the message, unless the member closed it with Escape or the text is an earlier message
-// Up brought back (`recalled`), which opens it only once changed; each opening reads the agent's
-// skills again.
+// starts the message, unless the member closed it with Escape; each opening reads the agent's
+// skills again. A text the app put in the box (an earlier message Up brought back, Use again, a
+// message put back or a recovery copy) opens it only once the member changes it, so Enter on it
+// sends it rather than choosing a command.
 function useSlashMenu(
   id: string,
   draft: string,
   onDraftChange: (text: string) => void,
   editor: RefObject<HTMLTextAreaElement | null>,
   menu: SlashMenu | undefined,
-  recalled: boolean,
 ) {
   const [caret, setCaret] = useState(0);
   const [closed, setClosed] = useState(false);
+  // The box's text as last seen, and whether the member typed it; any other change to the box
+  // makes it the app's.
+  const [seen, setSeen] = useState({ draft, typed: true });
+  if (seen.draft !== draft) setSeen({ draft, typed: false });
   const [active, setActive] = useState(0);
   const [focused, setFocused] = useState(false);
   const placeCaret = useRef<number | null>(null);
   const token = menu ? slashToken(draft, caret) : null;
   if (closed && token === null) setClosed(false);
-  const open = focused && token !== null && !closed && !recalled;
+  const open = focused && token !== null && !closed && seen.typed;
   const entries: Entry[] =
     open && menu
       ? [
@@ -771,6 +804,11 @@ function useSlashMenu(
     setActive(0);
   }
 
+  /** The member typed `text` into the box. */
+  function onTyped(text: string) {
+    setSeen({ draft: text, typed: true });
+  }
+
   // The editor is the menu's combobox wherever the chat has one.
   const editorProps = menu && {
     onFocus: () => setFocused(true),
@@ -796,7 +834,7 @@ function useSlashMenu(
     />
   );
 
-  return { list, onKeyDown, onCaret, editorProps };
+  return { list, onKeyDown, onCaret, onTyped, editorProps };
 }
 
 // The menu above the editor, one line per entry: the commands, then

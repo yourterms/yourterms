@@ -88,6 +88,7 @@ import {
 import type { NewMessage } from "./ToField.tsx";
 import {
   type AgentTurns,
+  againOf,
   DeletedMessage,
   Divider,
   LiveStatus,
@@ -573,7 +574,7 @@ function MessagesPanel(
     editor.current?.focus();
   }
 
-  const putBack = usePutBack(props, restore, draft.trim() !== "", editor);
+  const putBack = usePutBack(props, restore, editor);
   const { restoreSend, onUseAgain } = putBack;
 
   const onRetryPrompt = useStable((text: string, replace: boolean) => {
@@ -606,6 +607,7 @@ function MessagesPanel(
     ready: blockedReason === null,
     earlier: { ...earlier, transcript: scroller },
     onChoose: (text) => send(text, false),
+    onUseAgain,
   });
   const { turnRows, sending } = shownRows(unaddressed, laidOut, view, pending);
   const rows = useRows(
@@ -851,36 +853,55 @@ function MessagesPanel(
 }
 
 /**
- * Putting a message back in the message box, saying why it did not go back until the draft's files
- * change (`failed`): one that came back (not sent, or withdrawn by Stop) goes back whole, its text
- * with its files, or nothing while its files do not fit beside the draft's (`restoreSend`); Use
- * again on the member's message puts its whole text there, a draft there kept as the recovery copy
- * as Edit and send again's Replace keeps it (`onUseAgain`).
+ * Putting a message back in the message box: one that came back (not sent, or withdrawn by Stop)
+ * goes back whole, its text with its files, or nothing while its files do not fit beside the
+ * draft's (`restoreSend`); Use again on the member's message puts its whole text there once read,
+ * a draft there then kept as the recovery copy, as Edit and send again's Replace keeps it
+ * (`onUseAgain`). `failed` says why one did not go back, until the draft or its files change.
  */
 function usePutBack(
-  { agent, onReadFile }: ChatPaneProps,
+  { agent, onReadFile, draft, thread }: ChatPaneProps,
   restore: (text: string, replace: boolean) => void,
-  hasDraft: boolean,
   editor: RefObject<HTMLTextAreaElement | null>,
 ) {
-  const [failed, setFailed] = useState<MessageKey | null>(null);
-  const draftFiles = agent.attachments.length;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: said again only until the draft's files change
-  useEffect(() => setFailed(null), [draftFiles]);
-  function restoreSend(text: string, replace: boolean, files: SentFile[]) {
-    const why = agent.onRestoreFiles(files);
-    setFailed(why);
+  const files = agent.attachments.length;
+  const [failed, setFailed] = useState<{
+    reason: MessageKey;
+    draft: string;
+    files: number;
+  } | null>(null);
+  const stale =
+    failed !== null && (failed.draft !== draft || failed.files !== files);
+  if (stale) setFailed(null);
+  const fail = (reason: MessageKey | null) =>
+    setFailed(reason && { reason, draft, files });
+  function restoreSend(text: string, replace: boolean, sent: SentFile[]) {
+    const why = agent.onRestoreFiles(sent);
+    fail(why);
     if (why === null) restore(text, replace);
   }
+  // Use again's text once read, put with the box as it is then, in the conversation it was chosen
+  // in, so a draft typed during the read is kept as the recovery copy.
+  const put = useStable(
+    (read: { text: string } | { error: MessageKey }, from?: string) => {
+      if (thread?.id !== from) return;
+      if ("error" in read) return fail(read.error);
+      fail(null);
+      restore(read.text, draft.trim() !== "");
+      // Again once the menu it was chosen in has given focus back to its button.
+      requestAnimationFrame(() => editor.current?.focus());
+    },
+  );
   const onUseAgain = useStable(async (item: UserItem) => {
-    const read = await wholeText(item, onReadFile);
-    setFailed("error" in read ? read.error : null);
-    if ("error" in read) return;
-    restore(read.text, hasDraft);
-    // Again once the menu it was chosen in has given focus back to its button.
-    requestAnimationFrame(() => editor.current?.focus());
+    const from = thread?.id;
+    put(await wholeText(item, onReadFile), from);
   });
-  return { failed, restoreSend, onUseAgain };
+  return {
+    failed: stale ? null : (failed?.reason ?? null),
+    restoreSend,
+    // None in an archived chat, which has no message box.
+    onUseAgain: agent.agent.archived ? undefined : onUseAgain,
+  };
 }
 
 /** The last card answered from inside the box takes the box with it: focus goes to the message box. */
@@ -1027,8 +1048,8 @@ function asTurn(pending: PendingSend): Turn {
 }
 
 /**
- * Up's earlier messages: this conversation's, read from the turns the window holds; none in New
- * message, which has no conversation yet.
+ * Up's earlier messages: this conversation's, read from the turns the window holds. None in New
+ * message, whose box starts a message rather than going on with the chat it shows.
  */
 function recallOf({ newMessage, turns, onReadFile }: ChatPaneProps) {
   if (newMessage) return undefined;
@@ -1593,7 +1614,7 @@ function placeholderOf({ pane, agent, newMessage }: ChatPaneProps): string {
 
 // The message a thread hangs on, at the top of its pane as the chat shows it, with how many
 // replies follow; nothing in a chat, or while the chat has not loaded that message. The member's
-// own can be copied and deleted from its toolbar, an agent's copied; a system line, as the chat
+// own can be copied, used again and deleted from its toolbar, an agent's copied; a system line, as the chat
 // draws it (`systemLineOf`), copied.
 function ParentMessage({
   pane,
@@ -1601,15 +1622,20 @@ function ParentMessage({
   sender,
   onReadFile,
   day,
+  onUseAgain,
 }: ChatPaneProps & {
   sender: Sender;
   /** The first reply's day, when another than the message's (`repliesDay`). */
   day: string | null;
+  onUseAgain: ((item: UserItem) => void) | undefined;
 }) {
   const member = useMemberSender();
   const item = pane?.parent;
-  const menu = useMessageMenu(item?.id ?? "", async () =>
-    item && pane ? pane.onDeleteParent(item.id) : null,
+  const menu = useMessageMenu(
+    item?.id ?? "",
+    async () => (item && pane ? pane.onDeleteParent(item.id) : null),
+    undefined,
+    againOf(item, onUseAgain),
   );
   if (!item) return null;
   const divider = (
@@ -1771,6 +1797,7 @@ function headRows(
     ready,
     earlier,
     onChoose,
+    onUseAgain,
   }: {
     /** The chat has nothing in it yet. */
     empty: boolean;
@@ -1780,6 +1807,8 @@ function headRows(
     ready: boolean;
     earlier: ComponentProps<typeof LoadEarlier>;
     onChoose: (text: string) => void;
+    /** Use again on the member's message on top; none in an archived chat. */
+    onUseAgain: ((item: UserItem) => void) | undefined;
   },
 ): ReactElement[] {
   const loading =
@@ -1808,7 +1837,15 @@ function headRows(
         ]
       : []),
     ...(props.pane?.parent
-      ? [<ParentMessage key="parent" {...props} sender={sender} day={day} />]
+      ? [
+          <ParentMessage
+            key="parent"
+            {...props}
+            sender={sender}
+            day={day}
+            onUseAgain={onUseAgain}
+          />,
+        ]
       : []),
     ...(loading
       ? [

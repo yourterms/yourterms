@@ -201,8 +201,8 @@ export const TurnGroup = memo(function TurnGroup({
   /** In a thread pane: its reply starts the replies the member had not read, under a New line. */
   unreadFrom?: boolean;
   onRetryPrompt: (text: string, replace: boolean) => void;
-  /** Use again on the member's message: its text into the message box. */
-  onUseAgain: (item: UserItem) => void;
+  /** Use again on the member's message: its text into the message box; none without one. */
+  onUseAgain?: (item: UserItem) => void;
   /** The message box holds a draft, which Edit and send again must not overwrite unasked. */
   hasDraft: boolean;
   /** Reads a sent or shared file, to preview or download it. */
@@ -878,7 +878,7 @@ function MemberMessage({
   /** A search shows it. */
   reveal: boolean;
   onReadFile: (fileId: string) => Promise<FileRead>;
-  onUseAgain: (item: UserItem) => void;
+  onUseAgain?: (item: UserItem) => void;
   agent: AgentTurns;
   note?: string;
   /** The reactions to the turn's messages, of which those to this one show under it. */
@@ -892,8 +892,7 @@ function MemberMessage({
     item.id,
     () => agent.onDeleteMessage(item.id),
     (opener) => agent.onForward(forwardOf(item, turnId, at, opener)),
-    // Text only: a message of files alone has nothing to use again.
-    item.text === "" ? undefined : () => onUseAgain(item),
+    againOf(item, onUseAgain),
   );
   if (item.deleted && !thread) return null;
   return (
@@ -967,6 +966,18 @@ function MemberMessage({
       {menu.dialog}
     </Message>
   );
+}
+
+/**
+ * Use again on the member's message, given where it can go (`onUseAgain`): text only, so a message
+ * of files alone, or anything not the member's, has nothing to use again.
+ */
+export function againOf(
+  item: Item | null | undefined,
+  onUseAgain: ((item: UserItem) => void) | undefined,
+): (() => void) | undefined {
+  if (item?.type !== "userMessage" || item.text === "" || !onUseAgain) return;
+  return () => onUseAgain(item);
 }
 
 /**

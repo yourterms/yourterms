@@ -1,6 +1,6 @@
 import type { Item, Turn } from "@yourterms/protocol";
 import { expect, test } from "vitest";
-import { earlierMessages } from "./recall.ts";
+import { earlierMessages, stepTo } from "./recall.ts";
 
 const said = (id: string, text: string, change: object = {}): Item =>
   ({ type: "userMessage", id, text, ...change }) as Item;
@@ -62,7 +62,25 @@ test("a message repeating the one after it is kept once", () => {
   expect(texts(turns)).toEqual(["Status?", "Plan the trip", "Status?"]);
 });
 
-test("Up reaches back 50 messages at most, the newest ones", () => {
+// Each send of a long message saves a file of its own, so the files' IDs differ for the same text;
+// the preview and the size tell a repeat.
+test.each([
+  { size: 33_027, found: ["January agenda…"] },
+  { size: 33_100, found: ["January agenda…", "January agenda…"] },
+])(
+  "a long message sent again with the same preview is one step only at the same size ($size)",
+  ({ size, found }) => {
+    const turns = [
+      turn("t1", [
+        said("u1", "January agenda…", { file: { id: "f1", size: 33_027 } }),
+      ]),
+      turn("t2", [said("u2", "January agenda…", { file: { id: "f2", size } })]),
+    ];
+    expect(texts(turns)).toEqual(found);
+  },
+);
+
+test("Up reaches the latest 50 turns' messages, the newest ones", () => {
   const turns = Array.from({ length: 60 }, (_, index) =>
     turn(`t${index}`, [said(`u${index}`, `Message ${index}`)]),
   );
@@ -70,4 +88,33 @@ test("Up reaches back 50 messages at most, the newest ones", () => {
   expect(found).toHaveLength(50);
   expect(found[0]).toBe("Message 59");
   expect(found.at(-1)).toBe("Message 10");
+});
+
+// A press costs the same however many turns are loaded: an earlier message past the latest 50 turns
+// is not reached, even when those hold few messages to bring back.
+test("Up reads the latest 50 turns only, whatever they hold", () => {
+  const turns = [
+    turn("t0", [said("u0", "Plan the trip")]),
+    ...Array.from({ length: 50 }, (_, index) =>
+      turn(`t${index + 1}`, [said(`u${index + 1}`, "Status?")]),
+    ),
+  ];
+  expect(texts(turns)).toEqual(["Status?"]);
+});
+
+// The list is read again at each press, so the message shown may have been deleted since.
+test.each([
+  { shown: null, up: true, to: 0 },
+  { shown: { id: "u2", at: 1 }, up: true, to: 2 },
+  { shown: { id: "u2", at: 1 }, up: false, to: 0 },
+  { shown: { id: "gone", at: 1 }, up: true, to: 1 },
+  { shown: { id: "gone", at: 1 }, up: false, to: 0 },
+  { shown: { id: "gone", at: 0 }, up: false, to: -1 },
+])("a press from $shown (Up $up) goes to $to", ({ shown, up, to }) => {
+  const list = earlierMessages([
+    turn("t1", [said("u1", "Plan the trip")]),
+    turn("t2", [said("u2", "Book the hotel")]),
+    turn("t3", [said("u3", "Pack light")]),
+  ]);
+  expect(stepTo(list, shown, up)).toBe(to);
 });
