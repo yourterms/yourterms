@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
+import type { Attachment } from "../attachments.ts";
 import { IconButton } from "../IconButton.tsx";
 import { ChevronDownIcon, StopIcon } from "../icons.tsx";
 import { menuContent } from "../menu.ts";
@@ -147,7 +148,7 @@ export function Composer({
     onDraftChange,
     editorRef,
     recall,
-    attach?.attachments.length,
+    attach?.attachments,
     box,
     notes,
   );
@@ -591,11 +592,14 @@ function useRecall(
   onDraftChange: (text: string) => void,
   editor: RefObject<HTMLTextAreaElement | null>,
   recall: Recall | undefined,
-  /** How many files the draft holds. */
-  files: number | undefined,
+  /** The files the draft holds. */
+  files: Attachment[] | undefined,
   box: DraftBox,
   notes: ReactNode,
 ) {
+  const count = files?.length ?? 0;
+  // A message on its way keeps the box as it is, its files uploading from it.
+  const uploading = files?.some((file) => file.state === "uploading");
   // The message shown: its ID, the conversation's newest turn then, its place and the list's
   // length, the draft's revision Up or Down's write gave it, and whether a draft was kept aside.
   const [browse, setBrowse] = useState<{
@@ -609,15 +613,19 @@ function useRecall(
   // Any other revision of the box (another draft too, as New message's recipient changing), a file
   // added, or no earlier messages here end it for good, so the same revision coming back later does
   // not revive it.
-  if (browse !== null && (browse.revision !== box.revision || files || !recall))
+  if (
+    browse !== null &&
+    (browse.revision !== box.revision || count > 0 || !recall)
+  )
     setBrowse(null);
-  const current = browse?.revision === box.revision && !files ? browse : null;
-  const placeCaret = useCaretOnWrite(draft, editor, box);
+  const current =
+    browse?.revision === box.revision && count === 0 ? browse : null;
+  const placeCaret = useCaretOnWrite(editor, box);
 
   /** Handles the arrows that step through earlier messages; true when the key was one. */
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): boolean {
-    if (!recall) return false;
-    const up = arrowStep(event, draft, current !== null);
+    if (!recall || uploading) return false;
+    const up = arrowStep(event, current !== null);
     if (up === null) return false;
     const now = recall.earlier();
     const to = stepTo(now, current, up);
@@ -646,7 +654,7 @@ function useRecall(
   function show(recall: Recall, now: Earlier, at: number, up: boolean) {
     const item = now.list[at];
     if (item === undefined) return;
-    const kept = current?.kept ?? (draft !== "" || Boolean(files));
+    const kept = current?.kept ?? (draft !== "" || count > 0);
     if (current === null && kept) recall.over(item.text);
     else onDraftChange(item.text);
     const revision = placeCaret(up);
@@ -674,7 +682,6 @@ function useRecall(
  * box shows the revision written, which it returns.
  */
 function useCaretOnWrite(
-  draft: string,
   editor: RefObject<HTMLTextAreaElement | null>,
   box: DraftBox,
 ) {
@@ -683,7 +690,7 @@ function useCaretOnWrite(
     const wanted = caret.current;
     if (wanted === null || wanted.revision !== box.revision) return;
     caret.current = null;
-    const place = wanted.start ? 0 : draft.length;
+    const place = wanted.start ? 0 : (editor.current?.value.length ?? 0);
     editor.current?.setSelectionRange(place, place);
   });
   return (start: boolean) => {
@@ -697,11 +704,11 @@ function useCaretOnWrite(
  * Whether Up (true) or Down (false) steps among earlier messages; null when the key is the caret's:
  * not an arrow, with a modifier, while an input method composes, with text selected, with the caret
  * off the box's first line for Up or its last for Down, or Down while no message shows
- * (`browsing`).
+ * (`browsing`). The lines are the editor's own, whose offsets the caret's are: a text with Windows
+ * line breaks has fewer characters there than in the draft.
  */
 function arrowStep(
   event: KeyboardEvent<HTMLTextAreaElement>,
-  draft: string,
   browsing: boolean,
 ): boolean | null {
   const up = event.key === "ArrowUp";
@@ -709,8 +716,8 @@ function arrowStep(
   const { shiftKey, altKey, ctrlKey, metaKey, nativeEvent } = event;
   if (shiftKey || altKey || ctrlKey || metaKey || nativeEvent.isComposing)
     return null;
-  const { selectionStart: from, selectionEnd: to } = event.currentTarget;
-  const lines = up ? draft.slice(0, from) : draft.slice(to);
+  const { selectionStart: from, selectionEnd: to, value } = event.currentTarget;
+  const lines = up ? value.slice(0, from) : value.slice(to);
   if (from !== to || lines.includes("\n")) return null;
   return up || browsing ? up : null;
 }
@@ -818,8 +825,10 @@ function useSlashMenu(
       closed.set();
       return true;
     }
-    if (entries.length === 0) return false;
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    // The arrows stay the menu's while it is open, also with nothing to choose, when they move the
+    // caret only and bring back no earlier message.
+    if (entries.length === 0) return step !== undefined;
     if (step !== undefined) {
       event.preventDefault();
       setActive((active + step + entries.length) % entries.length);

@@ -51,19 +51,31 @@ import { ConversationPlace, type SentFile } from "./viewer/store.ts";
 const drafts = createDrafts(localStorage);
 const attachments = createAttachments(() => crypto.randomUUID());
 window.addEventListener("pagehide", drafts.save);
-// A deleted thread's draft goes with it (`RunnerState.gone`).
-let goneSeen = host.getState().gone;
+// A deleted thread's drafts go with it, with their recovery copies and files (`RunnerState.gone`):
+// its own and its pane's, kept by its parent message (`paneDraftId`), read from the state before.
+let seen = host.getState();
 host.subscribe(() => {
-  const { gone, runnerId } = host.getState();
-  if (gone === goneSeen) return;
+  const before = seen;
+  seen = host.getState();
+  const { gone, runnerId } = seen;
+  if (gone === before.gone || !runnerId) return;
   for (const threadId in gone)
-    if (!goneSeen[threadId] && runnerId) {
-      const key = draftKey(runnerId, threadId);
-      drafts.remove(key);
-      attachments.forget(key);
-    }
-  goneSeen = gone;
+    if (!before.gone[threadId])
+      for (const id of [threadId, ...replyPlaceOf(before, threadId)]) {
+        const key = draftKey(runnerId, id);
+        drafts.remove(key);
+        attachments.forget(key);
+      }
 });
+
+/** The pane's draft of the thread `threadId` on its parent message, if the state knows it. */
+function replyPlaceOf(state: RunnerState, threadId: string): string[] {
+  const thread =
+    state.threads.find(({ id }) => id === threadId) ??
+    state.open[threadId]?.thread;
+  const itemId = thread?.parent?.itemId;
+  return itemId ? [replyPlace(itemId)] : [];
+}
 
 /**
  * A message offered back (Stop's, or one taken back with Edit) as it was sent: its whole text, a

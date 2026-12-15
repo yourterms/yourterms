@@ -29,9 +29,9 @@ const none: Attachment[] = [];
 
 export function createAttachments(newId: () => string) {
   let all: Record<string, Attachment[]> = {};
-  // Each draft's files kept with its recovery copies (drafts.ts), newest first as the copies are,
-  // each copy's own until it is restored or dismissed. Copies kept before a restart lie past the
-  // end, with none, since files do not survive one.
+  // Each draft's files kept with its recovery copies (drafts.ts), newest last, so keeping and
+  // bringing back one touches no other; each copy's own until it is restored or dismissed. Copies
+  // kept before a restart have none, files not surviving one.
   const aside: Record<string, Attachment[][]> = {};
   const sendingKeys = new Set<string>();
   const listeners = new Set<() => void>();
@@ -96,24 +96,30 @@ export function createAttachments(newId: () => string) {
     },
     /**
      * The draft's text became the newest recovery copy: its files go with it, or, without
-     * `withFiles`, stay in the draft and the copy has none.
+     * `withFiles`, stay in the draft and the copy has none. The files of a message on its way stay
+     * too, since its send takes them from the draft once they are uploaded.
      */
     setAside(key: string, withFiles = true): void {
-      aside[key] = [withFiles ? get(key) : none, ...(aside[key] ?? [])];
-      if (withFiles) change(key, () => none);
+      const moved = withFiles && !sendingKeys.has(key);
+      const list = aside[key] ?? [];
+      list.push(moved ? get(key) : none);
+      aside[key] = list;
+      if (moved) change(key, () => none);
     },
     /**
      * The newest recovery copy came back as the draft: its files come back with it, and the
      * draft's own go with the draft when it became the newest copy in its place (`keptDraft`).
      */
     bringBack(key: string, keptDraft: boolean): void {
-      const [back = none, ...older] = aside[key] ?? [];
-      aside[key] = keptDraft ? [get(key), ...older] : older;
+      const list = aside[key] ?? [];
+      const back = list.pop() ?? none;
+      if (keptDraft) list.push(get(key));
+      aside[key] = list;
       change(key, () => back);
     },
     /** The newest recovery copy was dismissed: its files go with it. */
     dropAside(key: string): void {
-      aside[key] = (aside[key] ?? []).slice(1);
+      aside[key]?.pop();
     },
     /** The draft and its recovery copies were removed, as its thread is deleted: their files go. */
     forget(key: string): void {

@@ -893,11 +893,15 @@ function usePutBack(
     setFailed(why && { reason: why, revision: draftBox.now(), files });
     if (why === null) restore(text, replace);
   }
-  // The caret goes to the text's end with nothing selected, also when the words were there already.
+  // The caret goes to the text's end with nothing selected, also when the words were there already,
+  // and only while the box holds the draft Use again wrote (`revision`): a later placement, as the
+  // menu gives focus back, leaves a box Up has written since alone.
   const onUseAgain = useStable((item: UserItem) => {
     onUseAgainText(item.text);
-    const end = item.text.length;
+    const revision = draftBox.now();
     const place = () => {
+      if (draftBox.now() !== revision) return;
+      const end = editor.current?.value.length ?? 0;
       editor.current?.focus();
       editor.current?.setSelectionRange(end, end);
     };

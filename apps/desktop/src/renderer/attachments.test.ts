@@ -176,6 +176,32 @@ test("a file removed while it uploads is not sent, and the message is on its way
   expect(files.sending("d1")).toBe(false);
 });
 
+// Up or Use again during an upload moved the uploading chips aside, so the message left without
+// them and the copy's chip stayed on its way for good.
+test("the files of a message on its way stay in the draft when its text is kept as a copy", async () => {
+  const files = setup();
+  files.add("d1", [text("notes.txt")]);
+  const started: string[][] = [];
+  let finish: () => void = () => {};
+  const held = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const sending = files.send(
+    "d1",
+    async (file) => {
+      await held;
+      return kept(`id-${file.name}`);
+    },
+    (uploaded) => started.push(ids(uploaded)) > 0,
+  );
+  files.setAside("d1");
+  finish();
+  expect(await sending).toBe(true);
+  expect(started).toEqual([["id-notes.txt"]]);
+  files.bringBack("d1", false);
+  expect(files.get("d1")).toEqual([]);
+});
+
 // A routine's Edit replaced the draft's text but left its files, which went with the edit
 // message. A replaced draft's files go and come back with its text.
 test("a draft's files go aside with its replaced text, come back with it, and go when it is dismissed", () => {
