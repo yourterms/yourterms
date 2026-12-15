@@ -131,7 +131,7 @@ test("a draft Up puts aside comes back as it was, the message shown dropped", ()
   drafts.set(chat, "Status?");
   expect(drafts.replace(chat, "Status?", true)).toBe(true);
   drafts.set(chat, "Plan the trip");
-  drafts.restoreRecoveryCopy(chat, false);
+  drafts.restoreRecoveryCopy(chat, "never");
   expect(drafts.get(chat)).toBe("Status?");
   expect(drafts.recoveryCopy(chat)).toBe("Older draft");
 });

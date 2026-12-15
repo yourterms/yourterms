@@ -29,8 +29,10 @@ const none: Attachment[] = [];
 
 export function createAttachments(newId: () => string) {
   let all: Record<string, Attachment[]> = {};
-  /** Each draft's files set aside with the text of its newest recovery copy (drafts.ts). */
-  const aside: Record<string, Attachment[]> = {};
+  // Each draft's files kept with its recovery copies (drafts.ts), newest first as the copies are,
+  // each copy's own until it is restored or dismissed. Copies kept before a restart lie past the
+  // end, with none, since files do not survive one.
+  const aside: Record<string, Attachment[][]> = {};
   const sendingKeys = new Set<string>();
   const listeners = new Set<() => void>();
 
@@ -92,23 +94,31 @@ export function createAttachments(newId: () => string) {
         );
       if (added.length > 0) change(key, (list) => [...list, ...added]);
     },
-    /** Sets the draft's files aside with its text, which became its newest recovery copy. */
-    setAside(key: string): void {
-      aside[key] = get(key);
-      change(key, () => none);
+    /**
+     * The draft's text became the newest recovery copy: its files go with it, or, without
+     * `withFiles`, stay in the draft and the copy has none.
+     */
+    setAside(key: string, withFiles = true): void {
+      aside[key] = [withFiles ? get(key) : none, ...(aside[key] ?? [])];
+      if (withFiles) change(key, () => none);
     },
     /**
-     * The recovery copy came back as the draft: its files come back with it, and the draft's own,
-     * now the newest copy's, go aside in their place.
+     * The newest recovery copy came back as the draft: its files come back with it, and the
+     * draft's own go with the draft when it became the newest copy in its place (`keptDraft`).
      */
-    swapAside(key: string): void {
-      const back = aside[key] ?? none;
-      aside[key] = get(key);
+    bringBack(key: string, keptDraft: boolean): void {
+      const [back = none, ...older] = aside[key] ?? [];
+      aside[key] = keptDraft ? [get(key), ...older] : older;
       change(key, () => back);
     },
     /** The newest recovery copy was dismissed: its files go with it. */
     dropAside(key: string): void {
+      aside[key] = (aside[key] ?? []).slice(1);
+    },
+    /** The draft and its recovery copies were removed, as its thread is deleted: their files go. */
+    forget(key: string): void {
       delete aside[key];
+      change(key, () => none);
     },
     remove(key: string, id: string): void {
       change(key, (list) => list.filter((chip) => chip.id !== id));

@@ -97,18 +97,25 @@ export function createDrafts(
     },
     /**
      * Brings the newest recovery copy back as the draft; a draft it replaces becomes the newest
-     * copy, so no text is lost, unless `keepDraft` is false: Down past the newest drops the earlier
-     * message Up showed.
+     * copy, so no text is lost, unless empty or the same words (`changed`). `always` keeps it
+     * anyway, as one with files; `never` drops it, as Down past the newest drops the earlier
+     * message Up showed. Returns whether it kept the draft.
      */
-    restoreRecoveryCopy(key: string, keepDraft = true): void {
+    restoreRecoveryCopy(
+      key: string,
+      keep: "changed" | "always" | "never" = "changed",
+    ): boolean {
       const [copy, ...older] = copies(key);
-      if (copy === undefined) return;
+      if (copy === undefined) return false;
       const current = get(key);
       const kept =
-        keepDraft && current.trim() !== "" && current !== copy
-          ? [current, ...older]
-          : older;
-      saveNow([[key, copy], keepCopies(key, kept)]);
+        keep === "always" ||
+        (keep === "changed" && current.trim() !== "" && current !== copy);
+      saveNow([
+        [key, copy],
+        keepCopies(key, kept ? [current, ...older] : older),
+      ]);
+      return kept;
     },
     /** Drops the newest recovery copy; the next one, if any, shows in its place. */
     dismissRecoveryCopy(key: string): void {

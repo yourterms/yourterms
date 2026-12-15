@@ -346,6 +346,52 @@ test("Up over a draft, then the message shown edited, keeps the draft as the rec
   await client.close();
 });
 
+// Only the newest recovery copy kept its files: a draft kept on top of an older one lost them.
+test("each recovery copy keeps its own files under newer ones, and they come back with it", async ({
+  profile,
+}) => {
+  const { window, client, chat, transcript, editor } = await chatWith(profile, [
+    "Latest",
+  ]);
+  const chip = (name: string) =>
+    chat.getByRole("button", { name: `Remove ${name}` });
+  const replace = window.getByRole("menuitem", {
+    name: /^Replace draft with earlier draft/,
+  });
+  await editor.fill("My draft");
+  await deliver(editor, "drop", [notes]);
+  await editor.press("ArrowUp");
+  await expect(editor).toHaveValue("Latest");
+  profile.model.replies.push({ text: "Sent again." });
+  await editor.press("Enter");
+  await expect(transcript).toContainText("Sent again.");
+
+  await editor.fill("Second draft");
+  await deliver(editor, "drop", [{ ...notes, name: "second.txt" }]);
+  await expect(chip("second.txt")).toBeVisible();
+  await useAgainOn(window, mine(window, "Latest").first());
+  await expect(editor).toHaveValue("Latest");
+  await expect(chip("second.txt")).toHaveCount(0);
+
+  // The newest copy back, then, past the one its restoring kept, the older one with its file.
+  await restoreDraft(window).click();
+  await replace.click();
+  await expect(editor).toHaveValue("Second draft");
+  await expect(chip("second.txt")).toBeVisible();
+  await chat.getByRole("button", { name: "Dismiss earlier draft" }).click();
+  await restoreDraft(window).click();
+  await replace.click();
+  await expect(editor).toHaveValue("My draft");
+  await expect(chip("notes.txt")).toBeVisible();
+  await expect(chip("second.txt")).toHaveCount(0);
+  await restoreDraft(window).click();
+  await replace.click();
+  await expect(editor).toHaveValue("Second draft");
+  await expect(chip("second.txt")).toBeVisible();
+  await expect(chip("notes.txt")).toHaveCount(0);
+  await client.close();
+});
+
 test("an archived chat's messages offer no Use again, as it has no message box", async ({
   profile,
 }) => {

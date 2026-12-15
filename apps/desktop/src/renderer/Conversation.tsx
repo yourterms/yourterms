@@ -49,6 +49,7 @@ import type { AgentChange } from "./sidebar/AgentRow.tsx";
 import { ConversationPlace, type SentFile } from "./viewer/store.ts";
 
 const drafts = createDrafts(localStorage);
+const attachments = createAttachments(() => crypto.randomUUID());
 window.addEventListener("pagehide", drafts.save);
 // A deleted thread's draft goes with it (`RunnerState.gone`).
 let goneSeen = host.getState().gone;
@@ -56,11 +57,13 @@ host.subscribe(() => {
   const { gone, runnerId } = host.getState();
   if (gone === goneSeen) return;
   for (const threadId in gone)
-    if (!goneSeen[threadId] && runnerId)
-      drafts.remove(draftKey(runnerId, threadId));
+    if (!goneSeen[threadId] && runnerId) {
+      const key = draftKey(runnerId, threadId);
+      drafts.remove(key);
+      attachments.forget(key);
+    }
   goneSeen = gone;
 });
-const attachments = createAttachments(() => crypto.randomUUID());
 
 /**
  * A message offered back (Stop's, or one taken back with Edit) as it was sent: its whole text, a
@@ -530,18 +533,22 @@ export function Conversation({
           attachments.setAside(key);
         }}
         onRecallBack={() => {
-          drafts.restoreRecoveryCopy(key, false);
-          attachments.swapAside(key);
+          drafts.restoreRecoveryCopy(key, "never");
+          attachments.bringBack(key, false);
         }}
         onReplaceDraft={(text) => {
-          // The recovered message comes with its own files; the newest copy holds none set aside.
-          drafts.replace(key, text);
-          attachments.dropAside(key);
+          // The recovered message comes with its own files, added to the draft's, so the copy
+          // keeps none.
+          if (drafts.replace(key, text)) attachments.setAside(key, false);
         }}
         recoveryCopy={recoveryCopy}
         onRestoreRecoveryCopy={() => {
-          drafts.restoreRecoveryCopy(key);
-          attachments.swapAside(key);
+          const files = attachments.get(key).length > 0;
+          const kept = drafts.restoreRecoveryCopy(
+            key,
+            files ? "always" : "changed",
+          );
+          attachments.bringBack(key, kept);
         }}
         onDismissRecoveryCopy={() => {
           drafts.dismissRecoveryCopy(key);
