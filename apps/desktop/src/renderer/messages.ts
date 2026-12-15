@@ -353,6 +353,8 @@ const en = {
   "recover.replaceKeepsCopy":
     "Your current draft is kept, so you can restore it",
   "recover.restoreEarlier": "Restore earlier draft",
+  // Up, Use again or Restore earlier draft did nothing: the storage refused the draft's copy.
+  "recover.noRoom": "Not enough space to keep your draft",
   "recover.dismissEarlier": "Dismiss earlier draft",
   "chat.loadEarlier": "Load earlier messages",
   "chat.loadingEarlier": "Loading earlier messages…",

@@ -279,12 +279,20 @@ export type ChatPaneProps = {
    * recovery copy, files and all.
    */
   onUseAgainText: (text: string) => void;
-  /** Up over a draft: as `onUseAgainText`, the draft kept also when it holds the same words. */
-  onRecallOver: (text: string) => void;
-  /** Down past the newest: the newest recovery copy back as the draft, the box's text dropped. */
-  onRecallBack: () => void;
+  /**
+   * Up over a draft: as `onUseAgainText`, the draft kept also when it holds the same words; false,
+   * changing nothing, when the storage refused the copy (`draftNotKept`).
+   */
+  onRecallOver: (text: string) => boolean;
+  /**
+   * Down past the newest: the newest recovery copy back as the draft, the box's text dropped;
+   * false, changing nothing, when the storage refused it.
+   */
+  onRecallBack: () => boolean;
   /** The newest draft a recovered prompt replaced, which Restore earlier draft brings back. */
   recoveryCopy: string | null;
+  /** The last action that would replace the draft did nothing, the storage refusing its copy. */
+  draftNotKept: boolean;
   /** Brings back the newest recovery copy, keeping a draft it replaces as a copy. */
   onRestoreRecoveryCopy: () => void;
   onDismissRecoveryCopy: () => void;
@@ -835,6 +843,7 @@ function MessagesPanel(
                 status === null && (
                   <DraftNotes
                     {...props}
+                    recoveryCopy={shownCopy(props)}
                     onRestore={(text, replace) =>
                       restoreSend(text, replace, props.withdrawn?.files ?? [])
                     }
@@ -845,9 +854,7 @@ function MessagesPanel(
                   />
                 )
               }
-              hint={
-                retried !== null && draft === retried ? "recover.review" : null
-              }
+              hint={draftHint(props, retried)}
               attach={attachOf(props)}
               tools={<ContextRing {...props} contextPanel={context} />}
               slash={slashMenu(props, context)}
@@ -899,8 +906,9 @@ function usePutBack(
   const onUseAgain = useStable((item: UserItem) => {
     onUseAgainText(item.text);
     const revision = draftBox.now();
+    const box = editor.current;
     const place = () => {
-      if (draftBox.now() !== revision) return;
+      if (draftBox.now() !== revision || editor.current !== box) return;
       const end = editor.current?.value.length ?? 0;
       editor.current?.focus();
       editor.current?.setSelectionRange(end, end);
@@ -912,8 +920,10 @@ function usePutBack(
   return {
     failed: failed?.revision === draftBox.revision ? failed.reason : null,
     restoreSend,
-    // None in an archived chat, which has no message box.
-    onUseAgain: agent.agent.archived ? undefined : onUseAgain,
+    // None in an archived chat, which has no message box, nor while a message with files is on
+    // its way, so no recovery copy holds a file still uploading.
+    onUseAgain:
+      agent.agent.archived || agent.sendingFiles ? undefined : onUseAgain,
   };
 }
 
@@ -1060,17 +1070,36 @@ function asTurn(pending: PendingSend): Turn {
   };
 }
 
+/** The note for the draft: the storage refused its copy, or Review and send as a new turn. */
+function draftHint(
+  { draftNotKept, draft }: ChatPaneProps,
+  retried: string | null,
+): MessageKey | null {
+  if (draftNotKept) return "recover.noRoom";
+  return retried !== null && draft === retried ? "recover.review" : null;
+}
+
+/**
+ * The recovery copy Restore earlier draft offers: none while a message with files is on its way,
+ * as no Up or Use again, so a copy never takes a file still uploading.
+ */
+function shownCopy({ agent, recoveryCopy }: ChatPaneProps): string | null {
+  return agent.sendingFiles ? null : recoveryCopy;
+}
+
 /**
  * Up's earlier messages: this conversation's, read from the turns the window holds. None in New
- * message, whose box starts a message rather than going on with the chat it shows.
+ * message, whose box starts a message rather than going on with the chat it shows, nor while a
+ * message with files is on its way, so no recovery copy holds a file still uploading.
  */
 function recallOf({
   newMessage,
   turns,
+  agent,
   onRecallOver,
   onRecallBack,
 }: ChatPaneProps): Recall | undefined {
-  if (newMessage) return undefined;
+  if (newMessage || agent.sendingFiles) return undefined;
   return {
     earlier: () => earlierMessages(turns ?? []),
     over: onRecallOver,

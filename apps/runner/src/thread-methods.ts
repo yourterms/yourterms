@@ -83,12 +83,15 @@ export function threadRemoval({
     for (const id of going) deleting.delete(id);
   }
 
-  /** The threads are deleted and committed: clients hear it and their pauses are forgotten. */
-  function threadsDeleted(threadIds: string[]): void {
-    for (const id of threadIds) {
+  /**
+   * The threads are deleted and committed: clients hear it, with the message each hung on, and
+   * their pauses are forgotten.
+   */
+  function threadsDeleted(threads: Pick<Thread, "id" | "parent">[]): void {
+    for (const { id, parent } of threads) {
       pauses.forget(id);
       for (const connection of connections) connection.subscriptions.delete(id);
-      notifyAll({ method: "thread/deleted", params: { threadId: id } });
+      notifyAll({ method: "thread/deleted", params: { threadId: id, parent } });
     }
   }
   return { stopAndSettle, threadsDeleted };
@@ -249,7 +252,7 @@ export function threadMethods({
         },
       );
       store.transaction(() => store.deleteThread(threadId));
-      threadsDeleted([threadId]);
+      threadsDeleted([thread]);
       notifyActivity();
       return {};
     },

@@ -64,11 +64,15 @@ export type Recall = {
   earlier: () => Earlier;
   /**
    * The first Up over a draft: `text` in its place, the draft, text and files, kept as the newest
-   * recovery copy, also when it holds the same words, so nothing typed is lost.
+   * recovery copy, also when it holds the same words, so nothing typed is lost; false, changing
+   * nothing, when the storage refuses the copy.
    */
-  over: (text: string) => void;
-  /** Down past the newest: that copy comes back as the draft, in place of the message shown. */
-  back: () => void;
+  over: (text: string) => boolean;
+  /**
+   * Down past the newest: that copy comes back as the draft, in place of the message shown; false,
+   * changing nothing, when the storage refuses it.
+   */
+  back: () => boolean;
 };
 
 /** The draft a message box edits, told apart by identity rather than by its words. */

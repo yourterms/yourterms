@@ -11,7 +11,6 @@ import {
   useRef,
   useState,
 } from "react";
-import type { Attachment } from "../attachments.ts";
 import { IconButton } from "../IconButton.tsx";
 import { ChevronDownIcon, StopIcon } from "../icons.tsx";
 import { menuContent } from "../menu.ts";
@@ -148,7 +147,7 @@ export function Composer({
     onDraftChange,
     editorRef,
     recall,
-    attach?.attachments,
+    attach?.attachments.length,
     box,
     notes,
   );
@@ -592,14 +591,12 @@ function useRecall(
   onDraftChange: (text: string) => void,
   editor: RefObject<HTMLTextAreaElement | null>,
   recall: Recall | undefined,
-  /** The files the draft holds. */
-  files: Attachment[] | undefined,
+  /** How many files the draft holds. */
+  files: number | undefined,
   box: DraftBox,
   notes: ReactNode,
 ) {
-  const count = files?.length ?? 0;
-  // A message on its way keeps the box as it is, its files uploading from it.
-  const uploading = files?.some((file) => file.state === "uploading");
+  const count = files ?? 0;
   // The message shown: its ID, the conversation's newest turn then, its place and the list's
   // length, the draft's revision Up or Down's write gave it, and whether a draft was kept aside.
   const [browse, setBrowse] = useState<{
@@ -624,7 +621,7 @@ function useRecall(
 
   /** Handles the arrows that step through earlier messages; true when the key was one. */
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): boolean {
-    if (!recall || uploading) return false;
+    if (!recall) return false;
     const up = arrowStep(event, current !== null);
     if (up === null) return false;
     const now = recall.earlier();
@@ -643,10 +640,12 @@ function useRecall(
   // Down past the newest: the draft Up kept comes back, else the box empties. While the box holds
   // the message shown, the newest recovery copy is that draft: every other change to the copies
   // changes the draft too, and Dismiss is among the notes hidden meanwhile.
+  // When the storage refuses it, nothing changes and the message stays shown.
   function leave(recall: Recall) {
+    if (current?.kept) {
+      if (!recall.back()) return;
+    } else onDraftChange("");
     setBrowse(null);
-    if (current?.kept) recall.back();
-    else onDraftChange("");
     placeCaret(false);
   }
 
@@ -655,8 +654,10 @@ function useRecall(
     const item = now.list[at];
     if (item === undefined) return;
     const kept = current?.kept ?? (draft !== "" || count > 0);
-    if (current === null && kept) recall.over(item.text);
-    else onDraftChange(item.text);
+    // When the storage refuses the draft's copy, the box stays as it was.
+    if (current === null && kept) {
+      if (!recall.over(item.text)) return;
+    } else onDraftChange(item.text);
     const revision = placeCaret(up);
     setBrowse({
       id: item.id,

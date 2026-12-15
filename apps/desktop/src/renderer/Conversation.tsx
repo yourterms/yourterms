@@ -51,30 +51,27 @@ import { ConversationPlace, type SentFile } from "./viewer/store.ts";
 const drafts = createDrafts(localStorage);
 const attachments = createAttachments(() => crypto.randomUUID());
 window.addEventListener("pagehide", drafts.save);
-// A deleted thread's drafts go with it, with their recovery copies and files (`RunnerState.gone`):
-// its own and its pane's, kept by its parent message (`paneDraftId`), read from the state before.
-let seen = host.getState();
+// A deleted thread's draft goes with it, with its recovery copies and their files
+// (`RunnerState.gone`); so does its pane's, kept by the message it hung on (`paneDraftId`), which
+// the runner's `thread/deleted` names.
+let goneSeen = host.getState().gone;
 host.subscribe(() => {
-  const before = seen;
-  seen = host.getState();
-  const { gone, runnerId } = seen;
-  if (gone === before.gone || !runnerId) return;
+  const { gone, runnerId } = host.getState();
+  if (gone === goneSeen) return;
   for (const threadId in gone)
-    if (!before.gone[threadId])
-      for (const id of [threadId, ...replyPlaceOf(before, threadId)]) {
-        const key = draftKey(runnerId, id);
-        drafts.remove(key);
-        attachments.forget(key);
-      }
+    if (!goneSeen[threadId] && runnerId)
+      removeDraft(draftKey(runnerId, threadId));
+  goneSeen = gone;
+});
+host.onThreadDeleted(({ parent }) => {
+  const { runnerId } = host.getState();
+  if (parent && runnerId)
+    removeDraft(draftKey(runnerId, replyPlace(parent.itemId)));
 });
 
-/** The pane's draft of the thread `threadId` on its parent message, if the state knows it. */
-function replyPlaceOf(state: RunnerState, threadId: string): string[] {
-  const thread =
-    state.threads.find(({ id }) => id === threadId) ??
-    state.open[threadId]?.thread;
-  const itemId = thread?.parent?.itemId;
-  return itemId ? [replyPlace(itemId)] : [];
+function removeDraft(key: string): void {
+  drafts.remove(key);
+  attachments.forget(key);
 }
 
 /**
@@ -315,6 +312,9 @@ export function Conversation({
   const recoveryCopy = useSyncExternalStore(drafts.subscribe, () =>
     drafts.recoveryCopy(key),
   );
+  const notKept = useSyncExternalStore(drafts.subscribe, () =>
+    drafts.notKept(key),
+  );
   // Leaving a chat saves its draft at once.
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs as the chat changes (`key`), saving the draft of the one it leaves
   useEffect(() => () => drafts.save(), [key]);
@@ -541,26 +541,30 @@ export function Conversation({
         onDraftChange={(text) => drafts.set(key, text)}
         onUseAgainText={(text) => replaceDraft(key, text)}
         onRecallOver={(text) => {
-          drafts.replace(key, text, true);
+          if (drafts.replace(key, text, true) === "full") return false;
           attachments.setAside(key);
+          return true;
         }}
         onRecallBack={() => {
-          drafts.restoreRecoveryCopy(key, "never");
+          if (drafts.restoreRecoveryCopy(key, "never") === "full") return false;
           attachments.bringBack(key, false);
+          return true;
         }}
         onReplaceDraft={(text) => {
           // The recovered message comes with its own files, added to the draft's, so the copy
           // keeps none.
-          if (drafts.replace(key, text)) attachments.setAside(key, false);
+          if (drafts.replace(key, text) === "kept")
+            attachments.setAside(key, false);
         }}
         recoveryCopy={recoveryCopy}
+        draftNotKept={notKept}
         onRestoreRecoveryCopy={() => {
           const files = attachments.get(key).length > 0;
           const kept = drafts.restoreRecoveryCopy(
             key,
             files ? "always" : "changed",
           );
-          attachments.bringBack(key, kept);
+          if (kept !== "full") attachments.bringBack(key, kept === "kept");
         }}
         onDismissRecoveryCopy={() => {
           drafts.dismissRecoveryCopy(key);
@@ -709,7 +713,7 @@ export function startDraft(runnerId: string, chatId: string, text: string) {
  */
 function replaceDraft(key: string, text: string) {
   const files = attachments.get(key).length > 0;
-  if (drafts.replace(key, text, files)) attachments.setAside(key);
+  if (drafts.replace(key, text, files) === "kept") attachments.setAside(key);
 }
 
 // New message's To: field while it is open, else none: on `agent`, or empty once its chip is removed.

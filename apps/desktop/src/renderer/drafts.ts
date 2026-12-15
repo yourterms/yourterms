@@ -2,10 +2,12 @@
 // they survive switching chats and restarting the app. Typing is saved at most 250 ms later, and
 // switching chats, sending and closing the window save at once. Next to each draft it keeps the
 // recovery copies: each draft a recovered prompt replaced, newest first, until the user brings it
-// back or dismisses it. The newest sits in a key of its own (the slot), so keeping one draft and
-// bringing it back, as Up and Down past the newest do, writes that one text and not the list of the
-// older ones, which a copy joins only once a newer one takes the slot. Each draft has a revision,
-// which tells two moments of it apart by identity, never by their words.
+// back or dismisses it. A copy is kept only once the storage took it: what would replace a draft
+// does nothing when the storage refuses its copy (it is full), so no draft is ever displaced
+// without a saved copy. The newest copy sits in a key of its own (the slot), so keeping one and
+// bringing it back writes that one text, not the list of the older ones, which a copy joins once
+// a newer one takes the slot. Each draft has a revision, which tells two moments of it apart by
+// identity, never by their words.
 
 const SAVE_DELAY_MS = 250;
 
@@ -19,16 +21,20 @@ const recoveryKey = (key: string) => `recovery-copies:${key}`;
 // The newest copy, as JSON, since a draft of files alone keeps an empty one.
 const slotKey = (key: string) => `recovery-copy:${key}`;
 
+/** What became of the draft an action replaced: kept as the newest copy, not kept, or `full`. */
+export type Kept = "kept" | "none" | "full";
+
 /** `storage` is the window's `localStorage`. */
 export function createDrafts(
   storage: Pick<Storage, "getItem" | "setItem" | "removeItem">,
 ) {
-  // What is not written yet, in the order to write it: each change writes a text's new place before
-  // its old place goes, so a write the storage refuses (it is full) loses no saved text.
+  // Drafts the storage has not taken yet: typed, or refused (it is full) until a save takes them.
   const unsaved = new Map<string, string>();
   // The newest recovery copy of each draft as last read, so the window, which asks on every render
   // and every keystroke, does not read and parse it each time; cleared on each change.
   const newest = new Map<string, string | null>();
+  // Each draft whose last replacing action did nothing, its copy refused, by its revision then.
+  const refused = new Map<string, number>();
   const listeners = new Set<() => void>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   // Each draft's revision, from one counter, set anew by each change to it, so a revision is never
@@ -45,20 +51,40 @@ export function createDrafts(
     for (const listener of listeners) listener();
   }
 
-  // Writes what is unsaved, in order; a refusal throws, and it and what follows stay unsaved.
+  function write(key: string, text: string): void {
+    if (text === "") storage.removeItem(key);
+    else storage.setItem(key, text);
+  }
+
+  // Writes every unsaved draft; one the storage refuses stays in memory, which the window shows,
+  // for the next save, so a save never throws to the cleanup or the send that asked for it.
   function save(): void {
     clearTimeout(timer);
     timer = undefined;
-    for (const [key, text] of unsaved) {
-      if (text === "") storage.removeItem(key);
-      else storage.setItem(key, text);
-      unsaved.delete(key);
-    }
+    for (const [key, text] of unsaved)
+      try {
+        write(key, text);
+        unsaved.delete(key);
+      } catch {
+        // Full: kept in memory, as said above.
+      }
   }
 
-  function pend(key: string, text: string): void {
-    unsaved.delete(key);
-    unsaved.set(key, text);
+  // Writes `changes` in order, all or none: when the storage refuses one (it is full), those
+  // written go back as they were, which takes no more room than they took, and it returns false.
+  function writeAll(changes: [key: string, text: string][]): boolean {
+    const written: [string, string][] = [];
+    try {
+      for (const [key, text] of changes) {
+        const before = storage.getItem(key) ?? "";
+        write(key, text);
+        written.unshift([key, before]);
+      }
+      return true;
+    } catch {
+      for (const [key, text] of written) write(key, text);
+      return false;
+    }
   }
 
   function get(key: string): string {
@@ -66,12 +92,12 @@ export function createDrafts(
   }
 
   function slot(key: string): string | null {
-    const saved = get(slotKey(key));
-    return saved === "" ? null : JSON.parse(saved);
+    const saved = storage.getItem(slotKey(key));
+    return saved === null ? null : JSON.parse(saved);
   }
 
   function older(key: string): string[] {
-    return JSON.parse(get(recoveryKey(key)) || "[]");
+    return JSON.parse(storage.getItem(recoveryKey(key)) || "[]");
   }
 
   // The change that keeps `list` as the older copies of `key`.
@@ -88,27 +114,41 @@ export function createDrafts(
     ];
   }
 
-  // Changes take effect at once and are written now, in order. A write the storage refuses leaves
-  // it and the rest in memory, which the window shows, to write with the next save; what is
-  // written by then loses no text, by their order.
-  function saveNow(changes: [key: string, text: string][]): void {
+  // The changes that keep the draft `text` before a restore takes the newest copy (`inSlot`, or
+  // the first older one): in the slot when that is empty, else first among the older ones.
+  function keepFirst(
+    key: string,
+    text: string,
+    inSlot: string | null,
+  ): [string, string][] {
+    return inSlot === null
+      ? keepNewest(key, text)
+      : [keepOlder(key, [text, ...older(key)])];
+  }
+
+  // Applies an action's changes to the draft `key` and its copies, written all or none, the draft
+  // among them; `full` when the storage refuses one, and nothing changes but `notKept`.
+  function apply(
+    key: string,
+    changes: [string, string][],
+    kept: boolean,
+  ): Kept {
+    if (!writeAll(changes)) {
+      refused.set(key, revisions.get(key) ?? 0);
+      notify();
+      return "full";
+    }
+    unsaved.delete(key);
     newest.clear();
-    for (const [key, text] of changes) {
-      pend(key, text);
-      changed(key);
-    }
-    try {
-      save();
-    } catch {
-      // The storage is full: what it refused stays in memory, as said above.
-    }
+    changed(key);
     notify();
+    return kept ? "kept" : "none";
   }
 
   return {
     get,
     set(key: string, text: string): void {
-      pend(key, text);
+      unsaved.set(key, text);
       changed(key);
       timer ??= setTimeout(save, SAVE_DELAY_MS);
       notify();
@@ -116,13 +156,17 @@ export function createDrafts(
     /**
      * Puts `text` in the draft, keeping the draft it replaces as the newest recovery copy, unless
      * that is empty or the same words; with `always` it is kept anyway: one with files, which go
-     * with it, or one Up puts aside to bring back. Returns whether it kept one.
+     * with it, or one Up puts aside to bring back. `full` when the storage refused the copy, and
+     * the draft stays as it was.
      */
-    replace(key: string, text: string, always = false): boolean {
+    replace(key: string, text: string, always = false): Kept {
       const previous = get(key);
       const kept = always || (previous.trim() !== "" && previous !== text);
-      saveNow([...(kept ? keepNewest(key, previous) : []), [key, text]]);
-      return kept;
+      return apply(
+        key,
+        [...(kept ? keepNewest(key, previous) : []), [key, text]],
+        kept,
+      );
     },
     /** The newest draft a `replace` put aside, or null. */
     recoveryCopy(key: string): string | null {
@@ -131,56 +175,61 @@ export function createDrafts(
     },
     /**
      * Brings the newest recovery copy back as the draft; a draft it replaces becomes the newest
-     * copy, so no text is lost, unless empty or the same words (`changed`). `always` keeps it
-     * anyway, as one with files; `never` drops it, as Down past the newest drops the earlier
-     * message Up showed, which then writes only the draft and the slot. Returns whether it kept
-     * the draft.
+     * copy, unless empty or the same words (`changed`). `always` keeps it anyway, as one with
+     * files; `never` drops it, as Down past the newest drops the earlier message Up showed, which
+     * then writes only the draft and the slot. `full` when the storage refused the draft's copy,
+     * and both stay as they were.
      */
     restoreRecoveryCopy(
       key: string,
       keep: "changed" | "always" | "never" = "changed",
-    ): boolean {
-      // The older copies are read only when the slot is empty or the draft joins them, so Down
-      // past the newest reads and writes the draft and the slot alone.
+    ): Kept {
       const inSlot = slot(key);
       const copy = inSlot ?? older(key)[0];
-      if (copy === undefined) return false;
+      if (copy === undefined) return "none";
       const current = get(key);
       const kept =
         keep === "always" ||
         (keep === "changed" && current.trim() !== "" && current !== copy);
-      // The draft kept where it takes no copy's place, then the copy brought back, then its old
-      // place emptied.
-      saveNow(
-        inSlot === null
-          ? [
-              ...(kept ? keepNewest(key, current) : []),
-              [key, copy],
-              keepOlder(key, older(key).slice(1)),
-            ]
-          : [
-              ...(kept ? [keepOlder(key, [current, ...older(key)])] : []),
-              [key, copy],
-              [slotKey(key), ""],
-            ],
+      // The draft kept first, then the copy's old place freed, which makes room for it as the
+      // draft; Down past the newest so writes the slot and the draft alone.
+      return apply(
+        key,
+        [
+          ...(kept ? keepFirst(key, current, inSlot) : []),
+          inSlot === null
+            ? keepOlder(key, older(key).slice(1))
+            : [slotKey(key), ""],
+          [key, copy],
+        ],
+        kept,
       );
-      return kept;
     },
     /** Drops the newest recovery copy; the next one, if any, shows in its place. */
     dismissRecoveryCopy(key: string): void {
-      saveNow(
+      writeAll(
         slot(key) === null
           ? [keepOlder(key, older(key).slice(1))]
           : [[slotKey(key), ""]],
       );
+      newest.clear();
+      notify();
     },
     /** Drops the draft `key` and its recovery copies, as its thread is deleted. */
     remove(key: string): void {
-      saveNow([
+      unsaved.delete(key);
+      writeAll([
         [key, ""],
         [slotKey(key), ""],
         [recoveryKey(key), ""],
       ]);
+      changed(key);
+      newest.clear();
+      notify();
+    },
+    /** Whether the draft's last replacing action did nothing, its copy refused, until it changes. */
+    notKept(key: string): boolean {
+      return refused.get(key) === (revisions.get(key) ?? 0);
     },
     /** The draft's revision now: a new one after each change, also to the same words. */
     revision(key: string): number {

@@ -8609,10 +8609,38 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 128
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "threadId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "itemId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              },
+              "required": [
+                "threadId",
+                "itemId"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
-        "threadId"
+        "threadId",
+        "parent"
       ],
       "additionalProperties": false
     },

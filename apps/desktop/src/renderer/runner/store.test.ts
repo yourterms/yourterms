@@ -1507,9 +1507,15 @@ test("a deleted chat leaves the list and closes", async () => {
   });
   await settle();
 
-  runner.notify({ method: "thread/deleted", params: { threadId: "t1" } });
+  runner.notify({
+    method: "thread/deleted",
+    params: { threadId: "t1", parent: null },
+  });
   expect(runner.store.getState().open).toEqual({});
-  runner.notify({ method: "thread/deleted", params: { threadId: "t2" } });
+  runner.notify({
+    method: "thread/deleted",
+    params: { threadId: "t2", parent: null },
+  });
 
   expect(runner.store.getState().threads.map(({ id }) => id)).toEqual(["t3"]);
 });
@@ -2519,7 +2525,10 @@ test("Activity: the first page after each Ready, a row of a shown conversation r
   });
   await settle();
   expect(activity().rows.map(({ id }) => id)).toEqual([10, 9, 8, 7, 3]);
-  runner.notify({ method: "thread/deleted", params: { threadId: "t9" } });
+  runner.notify({
+    method: "thread/deleted",
+    params: { threadId: "t9", parent: null },
+  });
   expect(activity().rows.map(({ id }) => id)).toEqual([10, 7]);
 
   // While the connection is lost, the open thread catches up: a row for it stays unread, and
@@ -2839,7 +2848,10 @@ test("a chat left keeps its lines current: a thread deleted meanwhile has none w
     threads: [child("c1"), child("c2")],
   });
   runner.store.openThread("t2");
-  runner.notify({ method: "thread/deleted", params: { threadId: "c1" } });
+  runner.notify({
+    method: "thread/deleted",
+    params: { threadId: "c1", parent: null },
+  });
   threadUpdated(runner, child("c2", { replies: 4 }));
 
   runner.store.openThread("t1");

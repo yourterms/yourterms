@@ -10,6 +10,7 @@ import {
   language,
   type Model,
   type RunnerNotification,
+  type RunnerNotificationParams,
   type Thread,
   type ThreadDeltaParams,
   type ThreadEventParams,
@@ -130,6 +131,10 @@ export function createRunnerStore(
     ...empty,
   };
   const listeners = new Set<() => void>();
+  // Who hears each `thread/deleted` as the runner sent it, with the message the thread hung on.
+  const deletions = new Set<
+    (deleted: RunnerNotificationParams<"thread/deleted">) => void
+  >();
 
   function update(change: Partial<RunnerState>): void {
     state = { ...state, ...change };
@@ -283,6 +288,7 @@ export function createRunnerStore(
         break;
       case "thread/deleted":
         removeThreads(new Set([notification.params.threadId]));
+        for (const listener of deletions) listener(notification.params);
         break;
       case "thread/event":
         onEvent(notification.params);
@@ -410,6 +416,12 @@ export function createRunnerStore(
       return () => {
         listeners.delete(listener);
       };
+    },
+    /** Calls `listener` with each `thread/deleted` the runner sends. */
+    onThreadDeleted(
+      listener: (deleted: RunnerNotificationParams<"thread/deleted">) => void,
+    ): void {
+      deletions.add(listener);
     },
     /** Tells the runner the language saved under `languageKey`, now if it is Ready, else when it is. */
     languageChanged(): void {

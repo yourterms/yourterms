@@ -508,9 +508,16 @@ function Preview() {
           onDraftChange={putDraft}
           onReplaceDraft={putDraft}
           onUseAgainText={putDraft}
-          onRecallOver={putDraft}
-          onRecallBack={() => putDraft("")}
+          onRecallOver={(text) => {
+            putDraft(text);
+            return true;
+          }}
+          onRecallBack={() => {
+            putDraft("");
+            return true;
+          }}
           recoveryCopy={null}
+          draftNotKept={false}
           onRestoreRecoveryCopy={() => {}}
           onDismissRecoveryCopy={() => {}}
           onSend={send}

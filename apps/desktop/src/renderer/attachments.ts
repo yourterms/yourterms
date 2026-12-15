@@ -96,15 +96,14 @@ export function createAttachments(newId: () => string) {
     },
     /**
      * The draft's text became the newest recovery copy: its files go with it, or, without
-     * `withFiles`, stay in the draft and the copy has none. The files of a message on its way stay
-     * too, since its send takes them from the draft once they are uploaded.
+     * `withFiles`, stay in the draft and the copy has none. Never while the draft's message is on
+     * its way, so a copy holds no file still uploading.
      */
     setAside(key: string, withFiles = true): void {
-      const moved = withFiles && !sendingKeys.has(key);
       const list = aside[key] ?? [];
-      list.push(moved ? get(key) : none);
+      list.push(withFiles ? get(key) : none);
       aside[key] = list;
-      if (moved) change(key, () => none);
+      if (withFiles) change(key, () => none);
     },
     /**
      * The newest recovery copy came back as the draft: its files come back with it, and the

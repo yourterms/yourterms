@@ -465,22 +465,12 @@ test("Use again's caret placement after the menu closes leaves a message Up show
     "Old",
     "Latest longer",
   ]);
-  // The window's next frames wait until the flow runs them, after Up.
-  await window.evaluate(() => {
-    const waiting: FrameRequestCallback[] = [];
-    Object.assign(globalThis, { waitingFrames: waiting });
-    globalThis.requestAnimationFrame = (callback) => waiting.push(callback);
-  });
+  await holdFrames(window);
   await useAgainOn(window, mine(window, "Old"));
   await expect(editor).toHaveValue("Old");
   await editor.press("ArrowUp");
   await expect(editor).toHaveValue("Latest longer");
-  await window.evaluate(() => {
-    const { waitingFrames } = globalThis as unknown as {
-      waitingFrames: FrameRequestCallback[];
-    };
-    for (const callback of waitingFrames.splice(0)) callback(0);
-  });
+  await runFrames(window);
   await editor.pressSequentially("!");
   await expect(editor).toHaveValue("!Latest longer");
   await client.close();
@@ -516,6 +506,214 @@ test("Up while the `/` menu is open, also with nothing to choose, brings back no
   await editor.press("ArrowUp");
   await expect(editor).toHaveValue("/nothingmatches");
   await expect(chat).not.toContainText("Earlier message");
+  await client.close();
+});
+
+/** Makes the window's next frames wait until `runFrames` runs them. */
+async function holdFrames(window: Page) {
+  await window.evaluate(() => {
+    const waiting: FrameRequestCallback[] = [];
+    Object.assign(globalThis, { waitingFrames: waiting });
+    globalThis.requestAnimationFrame = (callback) => waiting.push(callback);
+  });
+}
+
+async function runFrames(window: Page) {
+  await window.evaluate(() => {
+    const { waitingFrames } = globalThis as unknown as {
+      waitingFrames: FrameRequestCallback[];
+    };
+    for (const callback of waitingFrames.splice(0)) callback(0);
+  });
+}
+
+/** Fills the window's storage until it takes no more, as a full one. */
+async function fillStorage(window: Page) {
+  await window.evaluate(() => {
+    let size = 1 << 20;
+    let at = 0;
+    while (size > 0)
+      try {
+        localStorage.setItem(`filler-${at++}`, "x".repeat(size));
+      } catch {
+        size = Math.floor(size / 2);
+      }
+  });
+}
+
+// A Restore whose copy the storage refused stayed pending, so the next Up could overwrite the
+// only saved copy; now nothing is displaced without a saved copy.
+test("with the storage full, Up over a draft and Use again do nothing and say so", async ({
+  profile,
+}) => {
+  const { window, client, chat, editor } = await chatWith(profile, [
+    "Old",
+    "Latest",
+  ]);
+  await editor.fill("My draft");
+  await fillStorage(window);
+  await editor.press("ArrowUp");
+  await expect(editor).toHaveValue("My draft");
+  await expect(chat).toContainText("Not enough space to keep your draft");
+  await expect(chat).not.toContainText("Earlier message");
+  await editor.pressSequentially("!");
+  await expect(chat).not.toContainText("Not enough space");
+  await useAgainOn(window, mine(window, "Old"));
+  await expect(editor).toHaveValue("My draft!");
+  await expect(chat).toContainText("Not enough space to keep your draft");
+  await client.close();
+});
+
+// A refused save threw out of the effect that leaves a chat, which replaced the window with Reload.
+test("with the storage full, leaving a chat keeps its draft in the window", async ({
+  profile,
+}) => {
+  const { window, client, editor } = await chatWith(
+    profile,
+    ["Latest"],
+    ["Bea"],
+  );
+  await fillStorage(window);
+  await editor.fill("Kept in memory");
+  await awayAndBack(window);
+  await expect(editor).toHaveValue("Kept in memory");
+  await client.close();
+});
+
+// Use again and Restore during an upload moved its file into a copy: the message left without it.
+test("while a message's files upload, Use again and Restore earlier draft are not offered", async ({
+  profile,
+}) => {
+  const { window, client, transcript, editor } = await chatWith(profile, [
+    "Old",
+    "Latest",
+  ]);
+  await editor.fill("Earlier draft");
+  await useAgainOn(window, mine(window, "Old"));
+  await expect(restoreDraft(window)).toBeVisible();
+  const upload = await profile.holdReplies(["file/upload"]);
+  await editor.fill("Read this");
+  await deliver(editor, "drop", [notes]);
+  profile.model.replies.push({ text: "Got the notes." });
+  await editor.press("Enter");
+  await expect.poll(upload.held).toBe(1);
+  await expect(restoreDraft(window)).toHaveCount(0);
+  const latest = mine(window, "Latest");
+  await latest.focus();
+  await latest.press("m");
+  await expect(
+    window.getByRole("menuitem", { name: "Delete message…" }),
+  ).toBeVisible();
+  await expect(window.getByRole("menuitem", { name: "Use again" })).toHaveCount(
+    0,
+  );
+  await window.keyboard.press("Escape");
+  await upload.release();
+  await expect(transcript).toContainText("Got the notes.");
+  await expect(mine(window, "Read this")).toContainText("notes.txt");
+  await restoreDraft(window).click();
+  await expect(editor).toHaveValue("Earlier draft");
+  await client.close();
+});
+
+// With the uploading file removed, Up went through mid-send and took the file added since.
+test("while a message is on its way, Up does nothing, also after its file is removed and another added", async ({
+  profile,
+}) => {
+  const { client, chat, transcript, editor } = await chatWith(profile, [
+    "Latest",
+  ]);
+  const upload = await profile.holdReplies(["file/upload"]);
+  await editor.fill("Read this");
+  await deliver(editor, "drop", [notes]);
+  profile.model.replies.push({ text: "Got it." });
+  await editor.press("Enter");
+  await expect.poll(upload.held).toBe(1);
+  await chat.getByRole("button", { name: "Remove notes.txt" }).click();
+  await deliver(editor, "drop", [{ ...notes, name: "next.txt" }]);
+  await editor.press("ArrowUp");
+  await expect(editor).toHaveValue("Read this");
+  await upload.release();
+  await expect(transcript).toContainText("Got it.");
+  await expect(editor).toHaveValue("");
+  await expect(
+    chat.getByRole("button", { name: "Remove next.txt" }),
+  ).toBeVisible();
+  await client.close();
+});
+
+// The pane's draft was found by the thread's parent in the lists, which an idle thread with its
+// pane closed had left; the deletion itself names the parent.
+test("a thread deleted after its pane closed takes the pane's draft kept aside with it", async ({
+  profile,
+}) => {
+  const { window, client, agent, ids, pane, paneEditor } = await chatWith(
+    profile,
+    ["Latest"],
+  );
+  profile.model.replies.push({ text: "Only here." });
+  const threadId = await threadFrom(
+    client,
+    agent,
+    ids[0] ?? "",
+    "In the thread",
+  );
+  const latest = mine(window, "Latest");
+  await latest.hover();
+  await latest.getByRole("button", { name: "View thread" }).click();
+  await expect(pane).toContainText("Only here.");
+  await paneEditor.fill("Old draft");
+  await deliver(paneEditor, "drop", [notes]);
+  await paneEditor.press("ArrowUp");
+  await expect(paneEditor).toHaveValue("In the thread");
+  await pane.getByRole("button", { name: "Close thread" }).click();
+  await expect(pane).toHaveCount(0);
+
+  await client.request("thread/delete", { threadId });
+  await latest.hover();
+  await expect(
+    latest.getByRole("button", { name: "Reply in thread to your message" }),
+  ).toBeVisible();
+  await latest
+    .getByRole("button", { name: "Reply in thread to your message" })
+    .click();
+  await expect(paneEditor).toHaveValue("");
+  await expect(
+    pane.getByRole("button", { name: "Restore earlier draft" }),
+  ).toHaveCount(0);
+  await client.close();
+});
+
+// The later placement checked the old chat's draft, which another chat's Up does not change.
+test("Use again's caret placement after the menu closes leaves another chat's box alone", async ({
+  profile,
+}) => {
+  const { window, client, editor, title } = await chatWith(
+    profile,
+    ["Old"],
+    ["Bea"],
+  );
+  const bea = (await client.request("agent/list", {})).agents.find(
+    ({ name }) => name === "Bea",
+  );
+  if (bea === undefined) throw new Error("no Bea");
+  await client.request("thread/subscribe", {
+    threadId: bea.chatId,
+    afterSeq: null,
+  });
+  profile.model.replies.push({ text: "Noted there." });
+  await sendFrom(client, bea.chatId, "Elsewhere");
+  await holdFrames(window);
+  await useAgainOn(window, mine(window, "Old"));
+  await expect(editor).toHaveValue("Old");
+  await agentRow(window, "Bea").getByRole("button").first().click();
+  await expect(title).toContainText("Bea");
+  await expect(mine(window, "Elsewhere")).toBeVisible();
+  await editor.press("ArrowUp");
+  await expect(editor).toHaveValue("Elsewhere");
+  await runFrames(window);
+  await editor.pressSequentially("!");
+  await expect(editor).toHaveValue("!Elsewhere");
   await client.close();
 });
 
@@ -659,17 +857,17 @@ test("a file added while Up shows a message ends its place for good, also once r
 test("a send whose files upload clears the draft only while it is the one sent, not other text with its words", async ({
   profile,
 }) => {
-  const { window, client, transcript, editor } = await chatWith(profile, [
-    "Same",
-  ]);
+  const { client, transcript, editor } = await chatWith(profile, ["Same"]);
   const upload = await profile.holdReplies(["file/upload"]);
   await editor.fill("Same");
   await deliver(editor, "drop", [notes]);
   profile.model.replies.push({ text: "Got the notes." });
   await editor.press("Enter");
   await expect.poll(upload.held).toBe(1);
-  await useAgainOn(window, mine(window, "Same").first());
-  await expect(editor).toHaveValue("Same");
+  // Written again while the files upload (Use again is not offered meanwhile): the same words, a
+  // new revision.
+  await editor.fill("");
+  await editor.pressSequentially("Same");
   await upload.release();
   await expect(transcript).toContainText("Got the notes.");
   await expect(editor).toHaveValue("Same");
