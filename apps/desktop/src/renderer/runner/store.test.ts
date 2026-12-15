@@ -5,6 +5,7 @@ import {
   errorCodes,
   type FollowUpItem,
   type ForwardedMessage,
+  MAX_TITLE_LENGTH,
   type RequestItem,
   type RunnerNotification,
   type Thread,
@@ -1934,8 +1935,8 @@ const askedSnapshot: ThreadSnapshot = {
   parent: null,
 };
 
-async function openAsked() {
-  const runner = fakeRunner();
+async function openAsked(storage = memoryStorage()) {
+  const runner = fakeRunner(storage);
   runner.ready("h1");
   runner.store.openThread("t1");
   runner
@@ -2134,6 +2135,26 @@ test("closing a card is on its way until its request shows closed, and a close t
   });
   expect(runner.store.getState().answers.q1).toBeUndefined();
   expect(runner.store.getState().open.t1?.live).toEqual([]);
+});
+
+// A name Settings takes, 64 graphemes of many accents each, passed the protocol's bound in code
+// units, so every answer and close was refused before it was sent.
+test("a profile name past the protocol's bound settles cards with its graphemes that fit", async () => {
+  const storage = memoryStorage();
+  const grapheme = `a${"\u0301".repeat(15)}`;
+  storage.setItem("profileName", grapheme.repeat(64));
+  const runner = await openAsked(storage);
+  const kept = grapheme.repeat(Math.floor(MAX_TITLE_LENGTH / grapheme.length));
+
+  runner.store.answerRequest("t1", "q1", { type: "text", text: "Red" });
+  runner.store.answerRequest("t1", "q2", null);
+  void runner.store.closeAllRequests([{ threadId: "t1", requestId: "q3" }]);
+  for (const method of [
+    "request/answer",
+    "request/close",
+    "request/closeAll",
+  ] as const)
+    expect(runner.sent(method)[0]?.params).toMatchObject({ by: kept });
 });
 
 test("Close all closes the cards it was given, and resolves with why it did not", async () => {

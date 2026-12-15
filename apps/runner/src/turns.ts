@@ -260,7 +260,7 @@ export function turnStarts({
         routines.turnEnded(thread.id, turnId);
         wake(thread.id);
         if (!closing()) reviewIfDue(thread.id, turnId);
-        pauses.count(thread.id);
+        pauses.count(thread.id, turnId);
         countMeter(thread.id);
         sleepWhenIdle();
         ended.resolve();

@@ -71,8 +71,10 @@ type Settlement =
       given: RequestAnswer;
       /** What the item keeps: for a long text answer its preview and the file it is saved as. */
       kept: RequestItem["answer"];
+      /** Who answered it, as their app named them. */
+      by?: string;
     }
-  | { status: "closed" }
+  | { status: "closed"; by?: string }
   | { status: "withdrawn" };
 
 /**
@@ -93,6 +95,8 @@ export function settleCard(
     ...open.item,
     status: settlement.status,
     answer: settlement.status === "answered" ? settlement.kept : null,
+    ...(settlement.status !== "withdrawn" &&
+      settlement.by !== undefined && { by: settlement.by }),
   };
   store.append(threadId, {
     type: "item/updated",

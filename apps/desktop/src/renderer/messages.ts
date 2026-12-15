@@ -158,8 +158,9 @@ const en = {
   "thread.new": "New",
   "thread.needsYou": "Needs you",
   "thread.failed": "Failed",
-  "thread.question": "Question to answer",
-  "thread.connection": "Connection to review",
+  "thread.waitingOnYou": "Waiting on you",
+  "thread.answered": "✓ Answered",
+  "thread.answeredWith": "✓ {answer}",
   "thread.repliedTo": "Replied to a thread:",
   "thread.postedFromThread": "Posted from a thread",
   "thread.view": "View thread",
@@ -339,6 +340,8 @@ const en = {
     "Access to this AI model was refused. Choose another in the agent’s Settings, or contact support.",
   "turnError.providerRateLimited":
     "The AI model is limiting requests. Try again later.",
+  "turnError.providerOutOfCredit":
+    "The AI model’s account is out of credit. Add credit with the model provider, then send the message again.",
   "turnError.providerUnreachable":
     "Couldn’t reach the AI model. Check the internet connection, then send the message again.",
   "turnError.contextTooLong":
@@ -918,7 +921,8 @@ const en = {
   "request.otherAnswer": "Or type your own answer",
   "request.sendAnswer": "Send answer",
   "request.answered": "Answered",
-  "request.answeredWith": "Answered: {answer}",
+  "request.by": "{outcome} by {name}",
+  "request.answeredWith": "{outcome}: {answer}",
   "request.showWhole": "Show the whole answer ({size})",
   "request.loadFailed": "Couldn’t load the whole answer.",
   "request.answer": "Answer",
@@ -1060,6 +1064,8 @@ const en = {
   "context.compactsAt": "Compacts at {limit}",
   "compactError.providerUnreachable":
     "Couldn’t reach the AI model. Check the internet connection, then use Compact chat again.",
+  "compactError.providerOutOfCredit":
+    "The AI model’s account is out of credit. Add credit with the model provider, then use Compact chat again.",
   "compactError.contextTooLong":
     "The earlier part of this chat is too long for the AI model to summarise. Choose a model with a larger context, or use Reset chat to start the chat over.",
   "compactError.providerError":
@@ -1138,6 +1144,7 @@ export function requestErrorKey(
 export const turnErrorKey: Record<TurnError["code"], MessageKey> = {
   provider_auth_failed: "turnError.providerAuthFailed",
   provider_rate_limited: "turnError.providerRateLimited",
+  provider_out_of_credit: "turnError.providerOutOfCredit",
   provider_unreachable: "turnError.providerUnreachable",
   context_too_long: "turnError.contextTooLong",
   provider_error: "turnError.providerError",
@@ -1151,6 +1158,7 @@ export const turnErrorKey: Record<TurnError["code"], MessageKey> = {
 export const compactErrorKey: Record<TurnError["code"], MessageKey> = {
   provider_auth_failed: "turnError.providerAuthFailed",
   provider_rate_limited: "turnError.providerRateLimited",
+  provider_out_of_credit: "compactError.providerOutOfCredit",
   provider_unreachable: "compactError.providerUnreachable",
   context_too_long: "compactError.contextTooLong",
   provider_error: "compactError.providerError",

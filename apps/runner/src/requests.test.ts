@@ -811,7 +811,9 @@ test("Stop after a delivery reached the model ends the turn and wakes no turn to
   expect(await turnIds(client, threadId)).toEqual([turnId]);
 });
 
-test("the member closes one card, then the rest with Close all, and each close reaches the agent as a skip", async () => {
+// A settled card keeps who settled it, as the member's app named them, for every place that
+// shows the outcome.
+test("the member closes one card, then the rest with Close all, and each close reaches the agent as a skip, keeping who closed it", async () => {
   const { model, nextCall } = scriptedModel();
   const { client, agentId } = await startHost(model);
   const { threadId, turnId } = await send(client, agentId, "File my taxes");
@@ -825,7 +827,11 @@ test("the member closes one card, then the rest with Close all, and each close r
   await client.turnCompleted(turnId);
   const [year, bank, form] = cardsOf(client, threadId).map(({ id }) => id);
 
-  await client.request("request/close", { threadId, requestId: String(year) });
+  await client.request("request/close", {
+    threadId,
+    requestId: String(year),
+    by: "Sarah",
+  });
   const skipped = await client.otherTurn(threadId, [turnId]);
   const call = await reply(nextCall, "Skipping the year.");
   expect(userTexts(call.prompt).at(-1)).toBe(
@@ -843,18 +849,135 @@ test("the member closes one card, then the rest with Close all, and each close r
     closedText(String(form), "Which form?"),
   ]);
   await client.turnCompleted(all);
-  expect(cardsOf(client, threadId).map(({ status }) => status)).toEqual([
-    "closed",
-    "closed",
-    "closed",
+  expect(
+    cardsOf(client, threadId).map(({ status, by }) => [status, by]),
+  ).toEqual([
+    ["closed", "Sarah"],
+    ["closed", undefined],
+    ["closed", undefined],
   ]);
+  // The thread's line says how its newest card was settled.
   expect(await listed(client, threadId)).toMatchObject({
     openCards: 0,
     openQuestions: 0,
+    card: { status: "closed", answer: null },
   });
   await expect(
     client.request("request/close", { threadId, requestId: String(bank) }),
   ).rejects.toMatchObject({ code: errorCodes.request_closed });
+});
+
+// The thread's mark took whichever card changed last, so answering an older question after the
+// newest replaced the newest's answer, and a typed answer's later lines reached the line.
+test("a thread's line keeps its newest card's outcome, a typed answer's first line, when an older card is settled after it", async () => {
+  const { model, nextCall } = scriptedModel();
+  const { client, agentId } = await startHost(model);
+  const { threadId, turnId } = await send(client, agentId, "Plan the move");
+  const first = await nextCall();
+  for (const question of ["Which room?", "Which day?"])
+    first.toolCall("ask_user", {
+      questions: [{ header: "Question", question, options: ["Any"] }],
+    });
+  first.finish("tool-calls");
+  await reply(nextCall, "I'll wait.");
+  await client.turnCompleted(turnId);
+  const [room, day] = cardsOf(client, threadId).map(({ id }) => String(id));
+
+  await client.request("request/answer", {
+    threadId,
+    requestId: String(day),
+    answer: { type: "text", text: "Friday\nAfter lunch" },
+    by: "Sam",
+  });
+  const answered = await client.otherTurn(threadId, [turnId]);
+  await reply(nextCall, "Friday, then.");
+  await client.turnCompleted(answered);
+  expect(latest(client, threadId).card).toEqual({
+    kind: "question",
+    status: "answered",
+    answer: "Friday",
+    by: "Sam",
+  });
+
+  await client.request("request/close", {
+    threadId,
+    requestId: String(room),
+    by: "Sarah",
+  });
+  const skipped = await client.otherTurn(threadId, [turnId, answered]);
+  await reply(nextCall, "Any room.");
+  await client.turnCompleted(skipped);
+  expect(latest(client, threadId).card).toEqual({
+    kind: "question",
+    status: "answered",
+    answer: "Friday",
+    by: "Sam",
+  });
+});
+
+// A carriage return or a Unicode line or paragraph separator let a typed answer's later lines
+// onto the thread's line.
+test.each([
+  { name: "a CR", lineBreak: "\r" },
+  { name: "a line separator", lineBreak: "\u2028" },
+  { name: "a paragraph separator", lineBreak: "\u2029" },
+  { name: "a NEL", lineBreak: "\u0085" },
+])(
+  "a typed answer's later lines stay off the thread's line after $name",
+  async ({ lineBreak }) => {
+    const { model, nextCall } = scriptedModel();
+    const { client, agentId } = await startHost(model);
+    const { threadId, turnId } = await send(client, agentId, "Plan the move");
+    const first = await nextCall();
+    first.toolCall("ask_user", {
+      questions: [
+        { header: "Question", question: "Which day?", options: ["Any"] },
+      ],
+    });
+    first.finish("tool-calls");
+    await reply(nextCall, "I'll wait.");
+    await client.turnCompleted(turnId);
+    const [day] = cardsOf(client, threadId).map(({ id }) => String(id));
+    await client.request("request/answer", {
+      threadId,
+      requestId: String(day),
+      answer: { type: "text", text: `Friday${lineBreak}After lunch` },
+    });
+    const answered = await client.otherTurn(threadId, [turnId]);
+    await reply(nextCall, "Friday, then.");
+    await client.turnCompleted(answered);
+    expect(latest(client, threadId).card).toMatchObject({ answer: "Friday" });
+  },
+);
+
+// The preview promised whole graphemes, yet one grapheme longer than the bound is cut between its
+// code points, the only cut that keeps any of it.
+test("a typed answer whose first grapheme passes the bound is cut between code points", async () => {
+  const { model, nextCall } = scriptedModel();
+  const { client, agentId } = await startHost(model);
+  const { threadId, turnId } = await send(client, agentId, "Plan the move");
+  const first = await nextCall();
+  first.toolCall("ask_user", {
+    questions: [
+      { header: "Question", question: "Which day?", options: ["Any"] },
+    ],
+  });
+  first.finish("tool-calls");
+  await reply(nextCall, "I'll wait.");
+  await client.turnCompleted(turnId);
+  const [day] = cardsOf(client, threadId).map(({ id }) => String(id));
+  const long = `a${"\u0301".repeat(250)}`;
+  await client.request("request/answer", {
+    threadId,
+    requestId: String(day),
+    answer: { type: "text", text: long },
+  });
+  const answered = await client.otherTurn(threadId, [turnId]);
+  await reply(nextCall, "Noted.");
+  await client.turnCompleted(answered);
+  expect(latest(client, threadId).card).toMatchObject({
+    answer: long.slice(0, 200),
+  });
 });
 
 /** Three related questions on one card: one of them allows several answers. */

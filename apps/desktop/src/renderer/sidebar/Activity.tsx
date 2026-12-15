@@ -2,6 +2,7 @@ import type { Activity, Agent } from "@yourterms/protocol";
 import type { ReactNode } from "react";
 import { AgentLabel, Avatar } from "../Avatar.tsx";
 import { timeOf } from "../agents.ts";
+import { settledBy } from "../chat/RequestCard.tsx";
 import {
   BackgroundIcon,
   ConnectionIcon,
@@ -76,7 +77,7 @@ export function activityLines(row: Activity): {
         ? null
         : t("activity.inThread", { title: row.thread }),
     text: end === undefined ? row.text : `${row.text} · ${t(end)}`,
-    settled: settled && t(settled),
+    settled: settled && settledBy(t(settled), row.by),
   };
 }
 
