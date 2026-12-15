@@ -49,18 +49,30 @@ import type { AgentChange } from "./sidebar/AgentRow.tsx";
 import { ConversationPlace, type SentFile } from "./viewer/store.ts";
 
 const drafts = createDrafts(localStorage);
+const attachments = createAttachments(() => crypto.randomUUID());
 window.addEventListener("pagehide", drafts.save);
-// A deleted thread's draft goes with it (`RunnerState.gone`).
+// A deleted thread's draft goes with it, with its recovery copies and their files
+// (`RunnerState.gone`); so does its pane's, kept by the message it hung on (`paneDraftId`), which
+// the runner's `thread/deleted` names.
 let goneSeen = host.getState().gone;
 host.subscribe(() => {
   const { gone, runnerId } = host.getState();
   if (gone === goneSeen) return;
   for (const threadId in gone)
     if (!goneSeen[threadId] && runnerId)
-      drafts.remove(draftKey(runnerId, threadId));
+      removeDraft(draftKey(runnerId, threadId));
   goneSeen = gone;
 });
-const attachments = createAttachments(() => crypto.randomUUID());
+host.onThreadDeleted(({ parent }) => {
+  const { runnerId } = host.getState();
+  if (parent && runnerId)
+    removeDraft(draftKey(runnerId, replyPlace(parent.itemId)));
+});
+
+function removeDraft(key: string): void {
+  drafts.remove(key);
+  attachments.forget(key);
+}
 
 /**
  * A message offered back (Stop's, or one taken back with Edit) as it was sent: its whole text, a
@@ -222,10 +234,17 @@ function placeOf(inThread: boolean, agentName: string): string {
     : t("viewer.inChat", { name: agentName });
 }
 
-/** Puts a returned message's files into the draft `key`, or says why they do not fit. */
-function restoreFiles(key: string, files: SentFile[]): MessageKey | null {
+/**
+ * Puts a returned message's files into the draft `key` once `withText` put its text there, or says
+ * why they do not fit, before either changes; none go in when the text did not.
+ */
+function restoreFiles(
+  key: string,
+  files: SentFile[],
+  withText: () => boolean,
+): MessageKey | null {
   if (!fitsBeside(key, files)) return "followUp.noRoom";
-  attachments.restore(key, files);
+  if (withText()) attachments.restore(key, files);
   return null;
 }
 
@@ -299,6 +318,9 @@ export function Conversation({
   );
   const recoveryCopy = useSyncExternalStore(drafts.subscribe, () =>
     drafts.recoveryCopy(key),
+  );
+  const notKept = useSyncExternalStore(drafts.subscribe, () =>
+    drafts.notKept(key),
   );
   // Leaving a chat saves its draft at once.
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs as the chat changes (`key`), saving the draft of the one it leaves
@@ -471,7 +493,8 @@ export function Conversation({
           sendingFiles,
           onAddFiles: (files: File[]) => attachments.add(key, files),
           onRemoveAttachment: (id: string) => attachments.remove(key, id),
-          onRestoreFiles: (files: SentFile[]) => restoreFiles(key, files),
+          onRestoreFiles: (files: SentFile[], withText: () => boolean) =>
+            restoreFiles(key, files, withText),
           find,
           // The header's More menu: the agent's row items.
           onUpdateAgent: (change: AgentChange) =>
@@ -525,15 +548,32 @@ export function Conversation({
         }}
         onDraftChange={(text) => drafts.set(key, text)}
         onUseAgainText={(text) => replaceDraft(key, text)}
+        onRecallOver={(text) => {
+          if (drafts.replace(key, text, true) === "full") return false;
+          attachments.setAside(key);
+          return true;
+        }}
+        onRecallBack={() => {
+          if (drafts.restoreRecoveryCopy(key, "never") === "full") return false;
+          attachments.bringBack(key, false);
+          return true;
+        }}
         onReplaceDraft={(text) => {
-          // The recovered message comes with its own files; the newest copy holds none set aside.
-          drafts.replace(key, text);
-          attachments.dropAside(key);
+          // The recovered message comes with its own files, added to the draft's, so the copy
+          // keeps none.
+          const kept = drafts.replace(key, text);
+          if (kept === "kept") attachments.setAside(key, false);
+          return kept !== "full";
         }}
         recoveryCopy={recoveryCopy}
+        draftNotKept={notKept}
         onRestoreRecoveryCopy={() => {
-          drafts.restoreRecoveryCopy(key);
-          attachments.swapAside(key);
+          const files = attachments.get(key).length > 0;
+          const kept = drafts.restoreRecoveryCopy(
+            key,
+            files ? "always" : "changed",
+          );
+          if (kept !== "full") attachments.bringBack(key, kept === "kept");
         }}
         onDismissRecoveryCopy={() => {
           drafts.dismissRecoveryCopy(key);
@@ -682,7 +722,7 @@ export function startDraft(runnerId: string, chatId: string, text: string) {
  */
 function replaceDraft(key: string, text: string) {
   const files = attachments.get(key).length > 0;
-  if (drafts.replace(key, text, files)) attachments.setAside(key);
+  if (drafts.replace(key, text, files) === "kept") attachments.setAside(key);
 }
 
 // New message's To: field while it is open, else none: on `agent`, or empty once its chip is removed.

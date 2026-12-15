@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { createDrafts, draftKey } from "./drafts.ts";
+import { createDrafts, draftKey, MAX_RECOVERY_COPIES } from "./drafts.ts";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -8,14 +8,31 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/** Stands in for localStorage, which keeps the drafts across restarts. */
+/**
+ * Stands in for localStorage, which keeps the drafts across restarts; it refuses to write the keys
+ * in `full`, as a full storage does, and counts what it reads and writes.
+ */
 function memoryStorage() {
   const items = new Map<string, string>();
+  const full = new Set<string>();
+  const used = new Set<string>();
   return {
     items,
-    getItem: (key: string) => items.get(key) ?? null,
-    setItem: (key: string, value: string) => void items.set(key, value),
-    removeItem: (key: string) => void items.delete(key),
+    full,
+    used,
+    getItem: (key: string) => {
+      used.add(key);
+      return items.get(key) ?? null;
+    },
+    setItem: (key: string, value: string) => {
+      if (full.has(key)) throw new DOMException("full", "QuotaExceededError");
+      used.add(key);
+      items.set(key, value);
+    },
+    removeItem: (key: string) => {
+      used.add(key);
+      items.delete(key);
+    },
   };
 }
 
@@ -113,12 +130,97 @@ test("a draft with files and no text is kept as an empty recovery copy when repl
   const drafts = createDrafts(memoryStorage());
   const key = draftKey("r1", "t1");
   expect(drafts.replace(key, "Edit your routine: “Open invoices” ", true)).toBe(
-    true,
+    "kept",
   );
   expect(drafts.recoveryCopy(key)).toBe("");
   expect(drafts.replace(key, "Edit your routine: “Open invoices” ")).toBe(
-    false,
+    "none",
   );
+});
+
+// Up over a draft keeps it aside, also one with the words of the message Up shows, and Down past
+// the newest brings it back without keeping the shown message as a copy of its own.
+test("a draft Up puts aside comes back as it was, the message shown dropped", () => {
+  const drafts = createDrafts(memoryStorage());
+  const chat = draftKey("r1", "t1");
+  drafts.set(chat, "Older draft");
+  drafts.replace(chat, "Used again");
+  drafts.set(chat, "Status?");
+  expect(drafts.replace(chat, "Status?", true)).toBe("kept");
+  drafts.set(chat, "Plan the trip");
+  drafts.restoreRecoveryCopy(chat, "never");
+  expect(drafts.get(chat)).toBe("Status?");
+  expect(drafts.recoveryCopy(chat)).toBe("Older draft");
+});
+
+// Up and Down past the newest read and rewrote the whole list of older copies.
+test("keeping a draft and bringing it back reads and writes only the draft and the newest copy", () => {
+  const storage = memoryStorage();
+  const chat = draftKey("r1", "t1");
+  storage.items.set(`recovery-copies:${chat}`, JSON.stringify(["Old"]));
+  const drafts = createDrafts(storage);
+  drafts.set(chat, "Mine");
+  drafts.save();
+  storage.used.clear();
+  drafts.replace(chat, "Latest", true);
+  drafts.restoreRecoveryCopy(chat, "never");
+  expect([...storage.used].sort()).toEqual([chat, `recovery-copy:${chat}`]);
+  expect(drafts.get(chat)).toBe("Mine");
+  expect(drafts.recoveryCopy(chat)).toBe("Old");
+});
+
+// A Restore whose copy the full storage refused stayed pending, and the next Up wrote over the
+// only saved copy of the restored text.
+test("an action whose copy the full storage refuses changes nothing and says so, so no copy is lost", () => {
+  const storage = memoryStorage();
+  const chat = draftKey("r1", "t1");
+  storage.items.set(`recovery-copies:${chat}`, JSON.stringify(["Earlier"]));
+  const drafts = createDrafts(storage);
+  drafts.set(chat, "Mine");
+  drafts.save();
+  storage.full.add(`recovery-copy:${chat}`);
+  expect(drafts.restoreRecoveryCopy(chat)).toBe("full");
+  expect(drafts.get(chat)).toBe("Mine");
+  expect(drafts.notKept(chat)).toBe(true);
+  expect(drafts.replace(chat, "Latest", true)).toBe("full");
+  const restarted = createDrafts(storage);
+  expect(restarted.get(chat)).toBe("Mine");
+  expect(restarted.recoveryCopy(chat)).toBe("Earlier");
+  drafts.set(chat, "Mine, edited");
+  expect(drafts.notKept(chat)).toBe(false);
+});
+
+// A refused save threw out of the effect that left a chat and out of a send.
+test("a save the full storage refuses throws to no caller, and the draft waits in memory", () => {
+  const storage = memoryStorage();
+  const chat = draftKey("r1", "t1");
+  const drafts = createDrafts(storage);
+  storage.full.add(chat);
+  drafts.set(chat, "A long draft");
+  expect(() => drafts.save()).not.toThrow();
+  expect(drafts.get(chat)).toBe("A long draft");
+  storage.full.clear();
+  drafts.save();
+  expect(createDrafts(storage).get(chat)).toBe("A long draft");
+});
+
+// The list of copies grew with every replaced draft, and with it what each keeping read and wrote.
+test("a draft keeps its 20 newest recovery copies, a 21st dropping the oldest", () => {
+  const drafts = createDrafts(memoryStorage());
+  const chat = draftKey("r1", "t1");
+  for (let at = 0; at <= MAX_RECOVERY_COPIES; at++) {
+    drafts.set(chat, `Draft ${at}`);
+    drafts.replace(chat, "Latest", true);
+  }
+  const kept: string[] = [];
+  for (let copy = drafts.recoveryCopy(chat); copy !== null; ) {
+    kept.push(copy);
+    drafts.dismissRecoveryCopy(chat);
+    copy = drafts.recoveryCopy(chat);
+  }
+  expect(kept).toHaveLength(MAX_RECOVERY_COPIES);
+  expect(kept[0]).toBe(`Draft ${MAX_RECOVERY_COPIES}`);
+  expect(kept.at(-1)).toBe("Draft 1");
 });
 
 // Up's place, the `/` menu and a send's clearing go by the draft's revision: the same words written

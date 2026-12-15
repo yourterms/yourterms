@@ -2050,8 +2050,12 @@ export const runnerNotifications = {
   }),
   /** A routine was deleted, by the member, the agent or with its agent; sent to every connection. */
   "routine/deleted": z.object({ agentId: id, routineId: id }),
-  /** A thread was deleted (`thread/delete`); sent to every connection. */
-  "thread/deleted": z.object({ threadId: id }),
+  /**
+   * A thread was deleted (`thread/delete`, or with its agent's chat by `agent/resetChat`); sent to
+   * every connection. `parent` is the message it hung on, as the thread's own, so a client can
+   * drop what it kept for a reply on that message.
+   */
+  "thread/deleted": z.object({ threadId: id, parent: messageRef.nullable() }),
   /**
    * The Activity tab changed: a row was `added`, a row `changed` (a card's, read, as the card was
    * settled; a reply's, unread, by Mark as unread), rows went `read`, or rows went with their thread

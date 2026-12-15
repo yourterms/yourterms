@@ -315,7 +315,7 @@ const en = {
     : "Ctrl+Enter sends after this reply",
   "composer.busy":
     "You can send the next message once this one is answered or stopped.",
-  // Up in an empty box: which earlier message the box shows, 1 the newest.
+  // Up in the message box: which earlier message the box shows, 1 the newest.
   "composer.earlierPlace": "Earlier message {at} of {count} · ↓ newer",
   "composer.unconfirmed":
     "You can send a new message once this one is confirmed.",
@@ -356,6 +356,8 @@ const en = {
   "recover.replaceKeepsCopy":
     "Your current draft is kept, so you can restore it",
   "recover.restoreEarlier": "Restore earlier draft",
+  // Up, Use again or Restore earlier draft did nothing: the storage refused the draft's copy.
+  "recover.noRoom": "Not enough space to keep your draft",
   "recover.dismissEarlier": "Dismiss earlier draft",
   "chat.loadEarlier": "Load earlier messages",
   "chat.loadingEarlier": "Loading earlier messages…",

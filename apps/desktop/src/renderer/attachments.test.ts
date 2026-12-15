@@ -1,6 +1,7 @@
 import { type AgentFile, MAX_FILE_BYTES } from "@yourterms/protocol";
 import { expect, test } from "vitest";
 import { createAttachments } from "./attachments.ts";
+import { MAX_RECOVERY_COPIES } from "./drafts.ts";
 import type { MessageKey } from "./messages.ts";
 import type { SentFile } from "./viewer/store.ts";
 
@@ -184,11 +185,56 @@ test("a draft's files go aside with its replaced text, come back with it, and go
   files.setAside("d1");
   expect(files.get("d1")).toEqual([]);
   files.add("d1", [text("edit.txt")]);
-  files.swapAside("d1");
+  files.bringBack("d1", true);
   expect(shown(files.get("d1"))).toEqual([["invoice.pdf", "added"]]);
-  files.swapAside("d1");
+  files.bringBack("d1", true);
   expect(shown(files.get("d1"))).toEqual([["edit.txt", "added"]]);
   files.dropAside("d1");
-  files.swapAside("d1");
+  files.bringBack("d1", false);
+  expect(files.get("d1")).toEqual([]);
+});
+
+// Only the newest copy kept files: one kept on top of an older copy lost the older copy's.
+test("each recovery copy keeps its own files, also under newer copies, until it comes back", () => {
+  const files = setup();
+  files.add("d1", [text("first.txt")]);
+  files.setAside("d1");
+  files.setAside("d1", false);
+  files.add("d1", [text("second.txt")]);
+  files.setAside("d1");
+  files.bringBack("d1", false);
+  expect(shown(files.get("d1"))).toEqual([["second.txt", "added"]]);
+  files.dropAside("d1");
+  files.bringBack("d1", true);
+  expect(shown(files.get("d1"))).toEqual([["first.txt", "added"]]);
+  files.bringBack("d1", false);
+  expect(shown(files.get("d1"))).toEqual([["second.txt", "added"]]);
+});
+
+// Files set aside stayed for every copy the drafts had already dropped past their cap.
+test("keeping a 21st copy's files drops the oldest copy's", () => {
+  const files = setup();
+  for (let at = 0; at <= MAX_RECOVERY_COPIES; at++) {
+    files.add("d1", [text(`f${at}.txt`)]);
+    files.setAside("d1");
+  }
+  const back: string[] = [];
+  for (let at = 0; at <= MAX_RECOVERY_COPIES; at++) {
+    files.bringBack("d1", false);
+    back.push(...files.get("d1").map((chip) => chip.name));
+  }
+  expect(back).toHaveLength(MAX_RECOVERY_COPIES);
+  expect(back[0]).toBe(`f${MAX_RECOVERY_COPIES}.txt`);
+  expect(back.at(-1)).toBe("f1.txt");
+});
+
+test("a deleted thread's draft and copies lose their files", () => {
+  const files = setup();
+  files.add("d1", [text("first.txt")]);
+  files.setAside("d1");
+  files.add("d1", [text("second.txt")]);
+  files.forget("d1");
+  expect(files.get("d1")).toEqual([]);
+  files.bringBack("d1", false);
   expect(files.get("d1")).toEqual([]);
 });

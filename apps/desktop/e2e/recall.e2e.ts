@@ -1,7 +1,8 @@
-// Up and Down for earlier messages, as Claude Desktop and ChatGPT desktop: Up in an empty message
-// box brings back the member's last message in this chat or thread, further Up older and Down
-// newer, never over a draft; an edit makes it a draft sent as a new message; and Use again on the
-// member's message puts its text in the box, a draft there kept as the recovery copy.
+// Up and Down for earlier messages, as a shell's history: Up in the message box brings back the
+// member's last message in this chat or thread, further Up older and Down newer, a draft kept aside
+// until Down past the newest brings it back, or as the recovery copy once the message shown is sent
+// or edited; an edit makes it a draft sent as a new message; and Use again on the member's message
+// puts its text in the box, a draft there kept as the recovery copy.
 import type { Locator, Page } from "@playwright/test";
 import {
   agentRow,
@@ -11,6 +12,7 @@ import {
   parts,
   sendFrom,
   test,
+  threadFrom,
 } from "./app.ts";
 
 // Past the longest text a message holds, so the host keeps it as a file.
@@ -81,7 +83,14 @@ async function awayAndBack(window: Page) {
   await expect(title).toContainText("Assistant");
 }
 
-test("Up in an empty box steps back through this conversation's messages and Down forward, never over a draft", async ({
+/** The status row's Restore earlier draft, which offers the newest recovery copy. */
+function restoreDraft(window: Page): Locator {
+  return parts(window).chat.getByRole("button", {
+    name: "Restore earlier draft",
+  });
+}
+
+test("Up in an empty box steps back through this conversation's messages and Down forward", async ({
   profile,
 }) => {
   const host = await profile.startHost();
@@ -117,19 +126,14 @@ test("Up in an empty box steps back through this conversation's messages and Dow
   await expect(editor).toHaveValue(hotel);
   await editor.press("ArrowUp");
   await expect(editor).toHaveValue("Plan the trip");
-  // Down past the newest empties the box again.
+  // Down past the newest empties the box again, with no draft kept.
   await editor.press("ArrowDown");
   await editor.press("ArrowDown");
   await expect(editor).toHaveValue("");
   await expect(chat).not.toContainText("Earlier message");
-
-  // Never over a draft.
-  await editor.fill("Pack light");
-  await editor.press("ArrowUp");
-  await expect(editor).toHaveValue("Pack light");
+  await expect(restoreDraft(window)).toHaveCount(0);
 
   // An edit makes it a draft: Up moves the caret, and it sends as a new message, the newest.
-  await editor.fill("");
   await editor.press("ArrowUp");
   await expect(editor).toHaveValue(hotel);
   await editor.press("Control+End");
@@ -262,6 +266,486 @@ test("Use again puts a message's text in the box to send as it is, Up reads the 
   await parent.getByRole("button", { name: "More actions" }).click();
   await useAgain.click();
   await expect(paneEditor).toHaveValue("Keep this");
+});
+
+test("Up over a draft keeps it aside, and Down past the newest brings it back as it was, its files too, the caret at its end", async ({
+  profile,
+}) => {
+  const { window, client, chat, editor } = await chatWith(profile, [
+    "Oldest",
+    "Latest",
+  ]);
+  const chip = chat.getByRole("button", { name: "Remove notes.txt" });
+  await editor.fill("My draft");
+  await editor.press("ArrowUp");
+  await expect(editor).toHaveValue("Latest");
+  await expect(chat).toContainText("Earlier message 1 of 2");
+  await expect(restoreDraft(window)).toHaveCount(0);
+  await editor.press("ArrowUp");
+  await expect(editor).toHaveValue("Oldest");
+  await editor.press("ArrowDown");
+  await editor.press("ArrowDown");
+  await expect(editor).toHaveValue("My draft");
+  await expect(chat).not.toContainText("Earlier message");
+  await expect(restoreDraft(window)).toHaveCount(0);
+  await editor.pressSequentially("!");
+  await expect(editor).toHaveValue("My draft!");
+
+  // With a file: it goes aside with the text and comes back with it.
+  await deliver(editor, "drop", [notes]);
+  await expect(chip).toBeVisible();
+  await editor.press("ArrowUp");
+  await expect(editor).toHaveValue("Latest");
+  await expect(chip).toHaveCount(0);
+  await editor.press("ArrowDown");
+  await expect(editor).toHaveValue("My draft!");
+  await expect(chip).toBeVisible();
+  await editor.pressSequentially("?");
+  await expect(editor).toHaveValue("My draft!?");
+  await client.close();
+});
+
+test("Up over a draft, then the message shown sent, keeps the draft as the recovery copy", async ({
+  profile,
+}) => {
+  const { window, client, transcript, editor } = await chatWith(profile, [
+    "Latest",
+  ]);
+  await editor.fill("My draft");
+  await editor.press("ArrowUp");
+  await expect(editor).toHaveValue("Latest");
+  profile.model.replies.push({ text: "Sent again." });
+  await editor.press("Enter");
+  await expect(transcript).toContainText("Sent again.");
+  await expect(editor).toHaveValue("");
+  await restoreDraft(window).click();
+  await expect(editor).toHaveValue("My draft");
+  await client.close();
+});
+
+test("Up over a draft, then the message shown edited, keeps the draft as the recovery copy", async ({
+  profile,
+}) => {
+  const { window, client, chat, editor } = await chatWith(profile, [
+    "Oldest",
+    "Latest",
+  ]);
+  await editor.fill("My draft");
+  await editor.press("ArrowUp");
+  await expect(editor).toHaveValue("Latest");
+  await editor.press("End");
+  await editor.pressSequentially(" now");
+  await expect(chat).not.toContainText("Earlier message");
+  // The edit is an ordinary draft: Down leaves it, and the draft kept aside waits to be restored.
+  await editor.press("ArrowDown");
+  await expect(editor).toHaveValue("Latest now");
+  await restoreDraft(window).click();
+  await window
+    .getByRole("menuitem", { name: /^Replace draft with earlier draft/ })
+    .click();
+  await expect(editor).toHaveValue("My draft");
+  await client.close();
+});
+
+// Only the newest recovery copy kept its files: a draft kept on top of an older one lost them.
+test("each recovery copy keeps its own files under newer ones, and they come back with it", async ({
+  profile,
+}) => {
+  const { window, client, chat, transcript, editor } = await chatWith(profile, [
+    "Latest",
+  ]);
+  const chip = (name: string) =>
+    chat.getByRole("button", { name: `Remove ${name}` });
+  // Restore earlier draft over the draft, once the menu of the one before has closed.
+  async function replaceWithEarlier() {
+    await restoreDraft(window).click();
+    await window
+      .getByRole("menuitem", { name: /^Replace draft with earlier draft/ })
+      .click();
+    await expect(window.getByRole("menu")).toHaveCount(0);
+  }
+  await editor.fill("My draft");
+  await deliver(editor, "drop", [notes]);
+  await editor.press("ArrowUp");
+  await expect(editor).toHaveValue("Latest");
+  profile.model.replies.push({ text: "Sent again." });
+  await editor.press("Enter");
+  await expect(transcript).toContainText("Sent again.");
+
+  await editor.fill("Second draft");
+  await deliver(editor, "drop", [{ ...notes, name: "second.txt" }]);
+  await expect(chip("second.txt")).toBeVisible();
+  await useAgainOn(window, mine(window, "Latest").first());
+  await expect(editor).toHaveValue("Latest");
+  await expect(chip("second.txt")).toHaveCount(0);
+
+  // The newest copy back, then, past the one its restoring kept, the older one with its file.
+  await replaceWithEarlier();
+  await expect(editor).toHaveValue("Second draft");
+  await expect(chip("second.txt")).toBeVisible();
+  await chat.getByRole("button", { name: "Dismiss earlier draft" }).click();
+  await replaceWithEarlier();
+  await expect(editor).toHaveValue("My draft");
+  await expect(chip("notes.txt")).toBeVisible();
+  await expect(chip("second.txt")).toHaveCount(0);
+  await replaceWithEarlier();
+  await expect(editor).toHaveValue("Second draft");
+  await expect(chip("second.txt")).toBeVisible();
+  await expect(chip("notes.txt")).toHaveCount(0);
+  await client.close();
+});
+
+// Up during an upload moved the uploading file aside: the message left without it.
+test("Up while the draft's files upload leaves the box alone, and the message leaves with them", async ({
+  profile,
+}) => {
+  const { window, client, transcript, editor } = await chatWith(profile, [
+    "Latest",
+  ]);
+  const upload = await profile.holdReplies(["file/upload"]);
+  await editor.fill("Read this");
+  await deliver(editor, "drop", [notes]);
+  profile.model.replies.push({ text: "Got the notes." });
+  await editor.press("Enter");
+  await expect.poll(upload.held).toBe(1);
+  await editor.press("ArrowUp");
+  await expect(editor).toHaveValue("Read this");
+  await upload.release();
+  await expect(transcript).toContainText("Got the notes.");
+  await expect(mine(window, "Read this")).toContainText("notes.txt");
+  await expect(editor).toHaveValue("");
+  await client.close();
+});
+
+// The pane's draft is kept by its parent message, which the deleted thread's ID did not reach.
+test("a deleted thread takes its pane's draft kept aside, and its file, with it", async ({
+  profile,
+}) => {
+  const { window, client, agent, ids, pane, paneEditor } = await chatWith(
+    profile,
+    ["Latest"],
+  );
+  profile.model.replies.push({ text: "Only here." });
+  const threadId = await threadFrom(
+    client,
+    agent,
+    ids[0] ?? "",
+    "In the thread",
+  );
+  const latest = mine(window, "Latest");
+  await latest.hover();
+  await latest.getByRole("button", { name: "View thread" }).click();
+  await expect(pane).toContainText("Only here.");
+  await paneEditor.fill("Old draft");
+  await deliver(paneEditor, "drop", [notes]);
+  await paneEditor.press("ArrowUp");
+  await expect(paneEditor).toHaveValue("In the thread");
+
+  await client.request("thread/delete", { threadId });
+  await expect(pane).toHaveCount(0);
+  await latest.hover();
+  await latest
+    .getByRole("button", { name: "Reply in thread to your message" })
+    .click();
+  await expect(paneEditor).toHaveValue("");
+  await expect(
+    pane.getByRole("button", { name: "Restore earlier draft" }),
+  ).toHaveCount(0);
+  await expect(
+    pane.getByRole("button", { name: "Remove notes.txt" }),
+  ).toHaveCount(0);
+  await client.close();
+});
+
+// Use again's second caret placement, a frame later, landed in the message Up wrote meanwhile.
+test("Use again's caret placement after the menu closes leaves a message Up showed since alone", async ({
+  profile,
+}) => {
+  const { window, client, editor } = await chatWith(profile, [
+    "Old",
+    "Latest longer",
+  ]);
+  await holdFrames(window);
+  await useAgainOn(window, mine(window, "Old"));
+  await expect(editor).toHaveValue("Old");
+  await editor.press("ArrowUp");
+  await expect(editor).toHaveValue("Latest longer");
+  await runFrames(window);
+  await editor.pressSequentially("!");
+  await expect(editor).toHaveValue("!Latest longer");
+  await client.close();
+});
+
+// The caret's offsets were read against the draft, which keeps Windows line breaks the editor
+// shows as one character, so Down past the newest never came.
+test("Down past a message with Windows line breaks brings the draft back", async ({
+  profile,
+}) => {
+  const { client, agent, transcript, editor } = await chatWith(profile, [
+    "Earlier",
+  ]);
+  profile.model.replies.push({ text: "Lines noted." });
+  await sendFrom(client, agent.chatId, "One\r\nTwo\r\n3");
+  await expect(transcript).toContainText("Lines noted.");
+  await editor.fill("Aside");
+  await editor.press("ArrowUp");
+  await expect(editor).toHaveValue("One\nTwo\n3");
+  await editor.press("Control+End");
+  await editor.press("ArrowDown");
+  await expect(editor).toHaveValue("Aside");
+  await client.close();
+});
+
+// The `/` menu let Up through while it matched nothing, which put an earlier message over the query.
+test("Up while the `/` menu is open, also with nothing to choose, brings back no earlier message", async ({
+  profile,
+}) => {
+  const { client, chat, editor } = await chatWith(profile, ["Latest"]);
+  await editor.pressSequentially("/nothingmatches");
+  await expect(editor).toHaveAttribute("aria-expanded", "true");
+  await editor.press("ArrowUp");
+  await expect(editor).toHaveValue("/nothingmatches");
+  await expect(chat).not.toContainText("Earlier message");
+  await client.close();
+});
+
+/** Makes the window's next frames wait until `runFrames` runs them. */
+async function holdFrames(window: Page) {
+  await window.evaluate(() => {
+    const waiting: FrameRequestCallback[] = [];
+    Object.assign(globalThis, { waitingFrames: waiting });
+    globalThis.requestAnimationFrame = (callback) => waiting.push(callback);
+  });
+}
+
+async function runFrames(window: Page) {
+  await window.evaluate(() => {
+    const { waitingFrames } = globalThis as unknown as {
+      waitingFrames: FrameRequestCallback[];
+    };
+    for (const callback of waitingFrames.splice(0)) callback(0);
+  });
+}
+
+/** Fills the window's storage until it takes no more, as a full one. */
+async function fillStorage(window: Page) {
+  await window.evaluate(() => {
+    let size = 1 << 20;
+    let at = 0;
+    while (size > 0)
+      try {
+        localStorage.setItem(`filler-${at++}`, "x".repeat(size));
+      } catch {
+        size = Math.floor(size / 2);
+      }
+  });
+}
+
+// A Restore whose copy the storage refused stayed pending, so the next Up could overwrite the
+// only saved copy; now nothing is displaced without a saved copy.
+test("with the storage full, Up over a draft and Use again do nothing and say so", async ({
+  profile,
+}) => {
+  const { window, client, chat, editor } = await chatWith(profile, [
+    "Old",
+    "Latest",
+  ]);
+  await editor.fill("My draft");
+  await fillStorage(window);
+  await editor.press("ArrowUp");
+  await expect(editor).toHaveValue("My draft");
+  await expect(chat).toContainText("Not enough space to keep your draft");
+  await expect(chat).not.toContainText("Earlier message");
+  await editor.pressSequentially("!");
+  await expect(chat).not.toContainText("Not enough space");
+  await useAgainOn(window, mine(window, "Old"));
+  await expect(editor).toHaveValue("My draft!");
+  await expect(chat).toContainText("Not enough space to keep your draft");
+  await client.close();
+});
+
+// A refused save threw out of the effect that leaves a chat, which replaced the window with Reload.
+test("with the storage full, leaving a chat keeps its draft in the window", async ({
+  profile,
+}) => {
+  const { window, client, editor } = await chatWith(
+    profile,
+    ["Latest"],
+    ["Bea"],
+  );
+  await fillStorage(window);
+  await editor.fill("Kept in memory");
+  await awayAndBack(window);
+  await expect(editor).toHaveValue("Kept in memory");
+  await client.close();
+});
+
+// Use again and Restore during an upload moved its file into a copy: the message left without it.
+test("while a message's files upload, Use again and Restore earlier draft are not offered", async ({
+  profile,
+}) => {
+  const { window, client, transcript, editor } = await chatWith(profile, [
+    "Old",
+    "Latest",
+  ]);
+  await editor.fill("Earlier draft");
+  await useAgainOn(window, mine(window, "Old"));
+  await expect(restoreDraft(window)).toBeVisible();
+  const upload = await profile.holdReplies(["file/upload"]);
+  await editor.fill("Read this");
+  await deliver(editor, "drop", [notes]);
+  profile.model.replies.push({ text: "Got the notes." });
+  await editor.press("Enter");
+  await expect.poll(upload.held).toBe(1);
+  await expect(restoreDraft(window)).toHaveCount(0);
+  const latest = mine(window, "Latest");
+  await latest.focus();
+  await latest.press("m");
+  await expect(
+    window.getByRole("menuitem", { name: "Delete message…" }),
+  ).toBeVisible();
+  await expect(window.getByRole("menuitem", { name: "Use again" })).toHaveCount(
+    0,
+  );
+  await window.keyboard.press("Escape");
+  await upload.release();
+  await expect(transcript).toContainText("Got the notes.");
+  await expect(mine(window, "Read this")).toContainText("notes.txt");
+  await restoreDraft(window).click();
+  await expect(editor).toHaveValue("Earlier draft");
+  await client.close();
+});
+
+// With the uploading file removed, Up went through mid-send and took the file added since.
+test("while a message is on its way, Up does nothing, also after its file is removed and another added", async ({
+  profile,
+}) => {
+  const { client, chat, transcript, editor } = await chatWith(profile, [
+    "Latest",
+  ]);
+  const upload = await profile.holdReplies(["file/upload"]);
+  await editor.fill("Read this");
+  await deliver(editor, "drop", [notes]);
+  profile.model.replies.push({ text: "Got it." });
+  await editor.press("Enter");
+  await expect.poll(upload.held).toBe(1);
+  await chat.getByRole("button", { name: "Remove notes.txt" }).click();
+  await deliver(editor, "drop", [{ ...notes, name: "next.txt" }]);
+  await editor.press("ArrowUp");
+  await expect(editor).toHaveValue("Read this");
+  await upload.release();
+  await expect(transcript).toContainText("Got it.");
+  await expect(editor).toHaveValue("");
+  await expect(
+    chat.getByRole("button", { name: "Remove next.txt" }),
+  ).toBeVisible();
+  await client.close();
+});
+
+// The pane's draft was found by the thread's parent in the lists, which an idle thread with its
+// pane closed had left; the deletion itself names the parent.
+test("a thread deleted after its pane closed takes the pane's draft kept aside with it", async ({
+  profile,
+}) => {
+  const { window, client, agent, ids, pane, paneEditor } = await chatWith(
+    profile,
+    ["Latest"],
+  );
+  profile.model.replies.push({ text: "Only here." });
+  const threadId = await threadFrom(
+    client,
+    agent,
+    ids[0] ?? "",
+    "In the thread",
+  );
+  const latest = mine(window, "Latest");
+  await latest.hover();
+  await latest.getByRole("button", { name: "View thread" }).click();
+  await expect(pane).toContainText("Only here.");
+  await paneEditor.fill("Old draft");
+  await deliver(paneEditor, "drop", [notes]);
+  await paneEditor.press("ArrowUp");
+  await expect(paneEditor).toHaveValue("In the thread");
+  await pane.getByRole("button", { name: "Close thread" }).click();
+  await expect(pane).toHaveCount(0);
+
+  await client.request("thread/delete", { threadId });
+  await latest.hover();
+  await expect(
+    latest.getByRole("button", { name: "Reply in thread to your message" }),
+  ).toBeVisible();
+  await latest
+    .getByRole("button", { name: "Reply in thread to your message" })
+    .click();
+  await expect(paneEditor).toHaveValue("");
+  await expect(
+    pane.getByRole("button", { name: "Restore earlier draft" }),
+  ).toHaveCount(0);
+  await client.close();
+});
+
+// The later placement checked the old chat's draft, which another chat's Up does not change.
+test("Use again's caret placement after the menu closes leaves another chat's box alone", async ({
+  profile,
+}) => {
+  const { window, client, editor, title } = await chatWith(
+    profile,
+    ["Old"],
+    ["Bea"],
+  );
+  const bea = (await client.request("agent/list", {})).agents.find(
+    ({ name }) => name === "Bea",
+  );
+  if (bea === undefined) throw new Error("no Bea");
+  await client.request("thread/subscribe", {
+    threadId: bea.chatId,
+    afterSeq: null,
+  });
+  profile.model.replies.push({ text: "Noted there." });
+  await sendFrom(client, bea.chatId, "Elsewhere");
+  await holdFrames(window);
+  await useAgainOn(window, mine(window, "Old"));
+  await expect(editor).toHaveValue("Old");
+  await agentRow(window, "Bea").getByRole("button").first().click();
+  await expect(title).toContainText("Bea");
+  await expect(mine(window, "Elsewhere")).toBeVisible();
+  await editor.press("ArrowUp");
+  await expect(editor).toHaveValue("Elsewhere");
+  await runFrames(window);
+  await editor.pressSequentially("!");
+  await expect(editor).toHaveValue("!Elsewhere");
+  await client.close();
+});
+
+// Putting back a withdrawn send with Replace added its files before its text, which the full
+// storage then refused: half the action happened.
+test("with the storage full, putting back a withdrawn send over a draft does nothing, not even its files", async ({
+  profile,
+}) => {
+  const host = await profile.startHost();
+  const window = await profile.launch({ host });
+  const { chat, editor, send, stop } = parts(window);
+  await profile.holdSends();
+  await editor.fill("Check the accounts");
+  await deliver(editor, "drop", [notes]);
+  await send.click();
+  await expect(
+    chat.getByRole("button", { name: "Remove notes.txt" }),
+  ).toHaveCount(0);
+  await editor.fill("My draft");
+  await stop.click();
+  await expect(chat).toContainText("Send cancelled");
+  await expect(editor).toHaveValue("My draft");
+  await fillStorage(window);
+  await chat.getByRole("button", { name: "Put back in message box" }).click();
+  await window
+    .getByRole("menuitem", { name: /^Replace draft with earlier message/ })
+    .click();
+  await expect(chat).toContainText("Not enough space to keep your draft");
+  await expect(editor).toHaveValue("My draft");
+  await expect(
+    chat.getByRole("button", { name: "Remove notes.txt" }),
+  ).toHaveCount(0);
 });
 
 test("an archived chat's messages offer no Use again, as it has no message box", async ({
@@ -404,17 +888,17 @@ test("a file added while Up shows a message ends its place for good, also once r
 test("a send whose files upload clears the draft only while it is the one sent, not other text with its words", async ({
   profile,
 }) => {
-  const { window, client, transcript, editor } = await chatWith(profile, [
-    "Same",
-  ]);
+  const { client, transcript, editor } = await chatWith(profile, ["Same"]);
   const upload = await profile.holdReplies(["file/upload"]);
   await editor.fill("Same");
   await deliver(editor, "drop", [notes]);
   profile.model.replies.push({ text: "Got the notes." });
   await editor.press("Enter");
   await expect.poll(upload.held).toBe(1);
-  await useAgainOn(window, mine(window, "Same").first());
-  await expect(editor).toHaveValue("Same");
+  // Written again while the files upload (Use again is not offered meanwhile): the same words, a
+  // new revision.
+  await editor.fill("");
+  await editor.pressSequentially("Same");
   await upload.release();
   await expect(transcript).toContainText("Got the notes.");
   await expect(editor).toHaveValue("Same");
@@ -496,9 +980,12 @@ test("New message, also back on the same recipient, ends Up's place and the `/` 
   const chip = window.getByRole("button", { name: "Remove Assistant" });
   async function sameRecipientAgain() {
     await window.keyboard.press("Control+n");
-    await find.press("Backspace");
-    await find.press("Backspace");
-    await expect(chip).toHaveCount(0);
+    // Backspace marks the chip, then removes it; pressed again while the opening's focus settles
+    // under load.
+    await expect(async () => {
+      await find.press("Backspace");
+      await expect(chip).toHaveCount(0, { timeout: 500 });
+    }).toPass();
     await find.fill("Assistant");
     await find.press("Enter");
     await expect(chip).toBeVisible();

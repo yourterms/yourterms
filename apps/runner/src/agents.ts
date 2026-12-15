@@ -184,7 +184,7 @@ export function agentLife({
     remove?: () => Promise<void>,
   ) => Promise<void>;
   /** The threads are deleted and committed. */
-  threadsDeleted: (threadIds: string[]) => void;
+  threadsDeleted: (threads: Pick<Thread, "id" | "parent">[]) => void;
 }) {
   /**
    * Checks a thread's `archived` change, then `check`s the rest, then makes the change: an agent's
@@ -438,6 +438,11 @@ export function agentLife({
       threads,
       "The chat could not be reset; try again.",
     );
+    // Read before they go, for the message each hung on.
+    const deleted = threads.map((id) => ({
+      id,
+      parent: store.thread(id)?.parent ?? null,
+    }));
     const reset = store.transaction(() => {
       // Read again: the agent may have changed while the stops were awaited, its model, its name
       // or whether it is the primary agent among them, so only what a reset owns is set.
@@ -457,7 +462,7 @@ export function agentLife({
       saveChat(store, changed, clock.now());
       return changed;
     });
-    threadsDeleted(threads);
+    threadsDeleted(deleted);
     notifyAgent(agentId);
     notifyActivity();
     return { agent: reset };
