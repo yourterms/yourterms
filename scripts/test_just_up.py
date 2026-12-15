@@ -127,6 +127,16 @@ class Up(unittest.TestCase):
         self.assertIn("host up with dep", output)
         self.assertEqual(self.installs(), ["install --frozen-lockfile unset"])
 
+    def test_installs_when_the_installed_lockfile_is_older(self):
+        # A merge brought a lockfile with `dep` onto a host installed from the one before it.
+        installed = self.dir / "node_modules/.pnpm"
+        installed.mkdir(parents=True)
+        (installed / "lock.yaml").write_text("dependencies: []\n")
+        code, output = self.up()
+        self.assertIsNone(code, output)
+        self.assertIn("host up with dep", output)
+        self.assertEqual(self.installs(), ["install --frozen-lockfile unset"])
+
     def test_a_start_with_the_lockfile_installed_installs_nothing(self):
         self.up()
         _, output = self.up()
