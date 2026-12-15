@@ -102,14 +102,15 @@ test("Up reads the latest 50 turns only, whatever they hold", () => {
   expect(texts(turns)).toEqual(["Status?"]);
 });
 
-// The list is read again at each press, so the message shown may have been deleted since.
+// The list is read again at each press; a message sent or the one shown gone ends the stepping, so
+// no place from before is reused.
 test.each([
   { shown: null, up: true, to: 0 },
-  { shown: { id: "u2", at: 1 }, up: true, to: 2 },
-  { shown: { id: "u2", at: 1 }, up: false, to: 0 },
-  { shown: { id: "gone", at: 1 }, up: true, to: 1 },
-  { shown: { id: "gone", at: 1 }, up: false, to: 0 },
-  { shown: { id: "gone", at: 0 }, up: false, to: -1 },
+  { shown: { id: "u2", newest: "u3" }, up: true, to: 2 },
+  { shown: { id: "u2", newest: "u3" }, up: false, to: 0 },
+  { shown: { id: "u3", newest: "u3" }, up: false, to: -1 },
+  { shown: { id: "gone", newest: "u3" }, up: true, to: null },
+  { shown: { id: "u2", newest: "u0" }, up: false, to: null },
 ])("a press from $shown (Up $up) goes to $to", ({ shown, up, to }) => {
   const list = earlierMessages([
     turn("t1", [said("u1", "Plan the trip")]),
@@ -117,4 +118,8 @@ test.each([
     turn("t3", [said("u3", "Pack light")]),
   ]);
   expect(stepTo(list, shown, up)).toBe(to);
+});
+
+test("Up in an empty conversation goes nowhere", () => {
+  expect(stepTo([], null, true)).toBeNull();
 });

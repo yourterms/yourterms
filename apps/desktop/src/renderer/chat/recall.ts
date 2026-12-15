@@ -1,8 +1,9 @@
 // Up in an empty message box brings back the member's earlier messages in this chat or thread, as
 // Claude Desktop and ChatGPT desktop do: read from the turns the window holds at each press, so
-// there is no store of its own, and a message deleted, even while Up steps through them, is passed
-// over.
+// there is no store of its own. Up and Use again write the draft; a long message's write waits on
+// its file's read and goes ahead only if nothing else happened to the draft meanwhile.
 import type { Turn } from "@yourterms/protocol";
+import { useEffect, useRef } from "react";
 import type { MessageKey } from "../messages.ts";
 import type { FileRead } from "./Files.tsx";
 import type { UserItem } from "./Turn.tsx";
@@ -39,18 +40,52 @@ function repeats(item: UserItem, newer: UserItem | undefined): boolean {
 
 /**
  * Where Up (`up`) or Down goes in `list`, the messages as they are now, from the message shown
- * (none: Up starts at the newest): its place, -1 for the empty box. The message shown is found by
- * its ID; deleted since, its place (`at`) goes to the one before it.
+ * (`shown`: its ID, and the newest message's when it was shown; none: Up starts at the newest): its
+ * place, -1 for the empty box. Null once the conversation changed under it, by a message sent or
+ * the one shown gone, which ends the stepping.
  */
 export function stepTo(
   list: readonly UserItem[],
-  shown: { id: string; at: number } | null,
+  shown: { id: string; newest: string } | null,
   up: boolean,
-): number {
-  if (shown === null) return 0;
+): number | null {
+  if (shown === null) return list.length > 0 ? 0 : null;
+  if (list[0]?.id !== shown.newest) return null;
   const from = list.findIndex(({ id }) => id === shown.id);
-  if (from >= 0) return from + (up ? 1 : -1);
-  return up ? shown.at : shown.at - 1;
+  if (from < 0) return null;
+  return from + (up ? 1 : -1);
+}
+
+/** The draft a message box edits, told apart by identity rather than by its words. */
+export type DraftBox = {
+  /** The draft's revision as rendered: a new one after each change, also to the same words. */
+  revision: number;
+  /** The revision now, also after a write this render has not seen yet. */
+  now: () => number;
+  /** Marks the draft as about to be written once a read ends; returns its new revision. */
+  claim: () => number;
+};
+
+/**
+ * Writes that wait on a read: `start` claims the draft and returns the check to make once the read
+ * ends, true only while this box is still mounted on the same draft and nothing changed or claimed
+ * it since (an edit, a send, another Use again or Up). Otherwise the read's result is dropped, so
+ * it never lands in another chat's draft or over what the member did meanwhile.
+ */
+export function usePendingWrite(box: DraftBox): () => () => boolean {
+  const latest = useRef(box);
+  latest.current = box;
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  return () => {
+    const revision = latest.current.claim();
+    return () => mounted.current && latest.current.now() === revision;
+  };
 }
 
 /**

@@ -2,7 +2,8 @@
 // they survive switching chats and restarting the app. Typing is saved at most 250 ms later, and
 // switching chats, sending and closing the window save at once. Next to each draft it keeps the
 // recovery copies: each draft a recovered prompt replaced, newest first, until the user brings it
-// back or dismisses it.
+// back or dismisses it. Each draft has a revision, which tells two moments of it apart by identity,
+// never by their words.
 
 const SAVE_DELAY_MS = 250;
 
@@ -24,6 +25,15 @@ export function createDrafts(
   const newest = new Map<string, string | null>();
   const listeners = new Set<() => void>();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  // Each draft's revision, from one counter, set anew by each change to it and each `claim`, so a
+  // revision is never seen twice, also across drafts.
+  const revisions = new Map<string, number>();
+  let counter = 0;
+
+  function changed(key: string): void {
+    counter += 1;
+    revisions.set(key, counter);
+  }
 
   function save(): void {
     clearTimeout(timer);
@@ -51,7 +61,10 @@ export function createDrafts(
   // Changes take effect at once and are written now.
   function saveNow(changes: [key: string, text: string][]): void {
     newest.clear();
-    for (const [key, text] of changes) unsaved.set(key, text);
+    for (const [key, text] of changes) {
+      unsaved.set(key, text);
+      changed(key);
+    }
     save();
     for (const listener of listeners) listener();
   }
@@ -60,6 +73,7 @@ export function createDrafts(
     get,
     set(key: string, text: string): void {
       unsaved.set(key, text);
+      changed(key);
       timer ??= setTimeout(save, SAVE_DELAY_MS);
       for (const listener of listeners) listener();
     },
@@ -102,6 +116,19 @@ export function createDrafts(
         [key, ""],
         [recoveryKey(key), ""],
       ]);
+    },
+    /** The draft's revision now: a new one after each change, also to the same words. */
+    revision(key: string): number {
+      return revisions.get(key) ?? 0;
+    },
+    /**
+     * Marks the draft as about to be written once a read ends, as Use again's and Up's of a long
+     * message: a new revision, which a later change or claim replaces. Returns it.
+     */
+    claim(key: string): number {
+      changed(key);
+      for (const listener of listeners) listener();
+      return counter;
     },
     /** Writes every unsaved draft now. */
     save,

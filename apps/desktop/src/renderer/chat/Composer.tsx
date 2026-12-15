@@ -21,7 +21,7 @@ import {
   type Attachments,
   useFileDrop,
 } from "./Files.tsx";
-import { stepTo } from "./recall.ts";
+import { type DraftBox, stepTo, usePendingWrite } from "./recall.ts";
 import {
   insertSkill,
   matchEntries,
@@ -79,6 +79,7 @@ export function Composer({
   startThread,
   onResume,
   recall,
+  box,
 }: {
   draft: string;
   onDraftChange: (text: string) => void;
@@ -132,11 +133,13 @@ export function Composer({
    * each press of Up or Down, and each one's whole text, read as it shows.
    */
   recall?: Recall;
+  /** The draft the box edits, by identity: what Up wrote, the member typed or a read waits on. */
+  box: DraftBox;
 }) {
   const editorId = useId();
   const drop = useFileDrop(attach);
   // Why an empty Send did not start, or an earlier message could not be read.
-  const failed = useFailure(draft);
+  const failed = useFailure(box);
   const earlier = useRecall(
     draft,
     onDraftChange,
@@ -144,6 +147,7 @@ export function Composer({
     recall,
     attach?.attachments.length,
     failed.fail,
+    box,
   );
   const picker = useSlashMenu(
     `${editorId}-slash`,
@@ -151,6 +155,7 @@ export function Composer({
     onDraftChange,
     editorRef,
     slash,
+    box,
   );
   const [busyNotice, setBusyNotice] = useState(false);
   // The draft last sent, so a second gesture cannot send the same draft twice before the action
@@ -182,7 +187,8 @@ export function Composer({
     }
     if (!canSend) return;
     if (resume) {
-      void resume().then(failed.fail);
+      const revision = box.now();
+      void resume().then((why) => failed.fail(why, revision));
       return;
     }
     if (sent.current === draft) return;
@@ -232,9 +238,8 @@ export function Composer({
           value={draft}
           onChange={(event) => {
             sent.current = null;
-            earlier.end();
-            picker.onTyped(event.target.value);
             onDraftChange(event.target.value);
+            picker.onTyped();
             picker.onCaret(event.target.selectionStart);
           }}
           onKeyDown={onEditorKeyDown}
@@ -549,18 +554,18 @@ function noticeOf(
 }
 
 /**
- * Why the box's last action did not work, said until the box changes in any way (typed, sent,
- * replaced or brought back), so it never outlives the text it was about.
+ * Why the box's last action did not work, said while the draft is the one it was about (`revision`),
+ * so any change to the box (typed, sent, replaced or brought back) ends it for good.
  */
-function useFailure(draft: string) {
+function useFailure(box: DraftBox) {
   const [failed, setFailed] = useState<{
     reason: MessageKey;
-    draft: string;
+    revision: number;
   } | null>(null);
-  if (failed !== null && failed.draft !== draft) setFailed(null);
   return {
-    reason: failed?.draft === draft ? failed.reason : null,
-    fail: (reason: MessageKey | null) => setFailed(reason && { reason, draft }),
+    reason: failed?.revision === box.revision ? failed.reason : null,
+    fail: (reason: MessageKey | null, revision = box.now()) =>
+      setFailed(reason && { reason, revision }),
   };
 }
 
@@ -574,10 +579,11 @@ type Recall = {
  * Up and Down for earlier messages, as Claude Desktop and ChatGPT desktop: Up in an empty box,
  * without files, shows the member's last message here, each further Up an earlier one, and Down a
  * newer one, Down past the newest emptying the box again. While the box holds the message shown,
- * untouched, Up steps on from its first line and Down from its last, and elsewhere the arrows move
- * the caret through its lines; Up leaves the caret at the start, Down at the end. Each press reads
- * the messages as they are then (`stepTo`). Any other change to the box (an edit, a send, Use again,
- * a recovery copy) ends it for good. `place` says in the status row which message shows.
+ * as Up or Down wrote it (`revision`), Up steps on from its first line and Down from its last, and
+ * elsewhere the arrows move the caret through its lines; Up leaves the caret at the start, Down at
+ * the end. Each press reads the messages as they are then (`stepTo`); any other change to the box,
+ * a file added, a message sent or the one shown gone ends it for good. `place` says in the status
+ * row which message shows.
  */
 function useRecall(
   draft: string,
@@ -587,17 +593,23 @@ function useRecall(
   /** How many files the draft holds. */
   files: number | undefined,
   onFailed: (reason: MessageKey) => void,
+  box: DraftBox,
 ) {
-  // The message shown: its ID, its place and the list's length when shown, its text and where the
-  // caret goes.
+  // The message shown: its ID, the newest message's then, its place and the list's length, the
+  // draft's revision Up or Down's write gave it, and where the caret goes.
   const [browse, setBrowse] = useState<{
     id: string;
+    newest: string;
     at: number;
     count: number;
-    text: string;
+    revision: number;
     up: boolean;
   } | null>(null);
-  const current = browse !== null && draft === browse.text ? browse : null;
+  const current = browse?.revision === box.revision && !files ? browse : null;
+  const pending = usePendingWrite(box);
+  // As of the latest render, for a read that ends later.
+  const latest = useRef({ files, recall });
+  latest.current = { files, recall };
   // From a step until the box shows its message, the arrows wait; then the caret is placed.
   const stepping = useRef(false);
   useLayoutEffect(() => {
@@ -606,29 +618,37 @@ function useRecall(
     const place = current.up ? 0 : draft.length;
     editor.current?.setSelectionRange(place, place);
   });
-  // The box holds something else, however it got there: the message shown is gone for good, so
-  // the same text coming back later is an ordinary draft.
-  useEffect(() => {
-    if (browse !== null && current === null && !stepping.current)
-      setBrowse(null);
-  });
 
   function show(list: UserItem[], at: number, up: boolean) {
     const item = list[at];
-    if (item === undefined) return;
+    const newest = list[0];
+    if (item === undefined || newest === undefined) return;
     stepping.current = true;
     const put = (text: string) => {
-      setBrowse({ id: item.id, at, count: list.length, text, up });
       onDraftChange(text);
+      const { id } = item;
+      setBrowse({
+        id,
+        newest: newest.id,
+        at,
+        count: list.length,
+        up,
+        revision: box.now(),
+      });
     };
     if (item.file === undefined) return put(item.text);
-    // A long message is read from its file; what the member typed meanwhile stays.
-    const before = editor.current?.value;
+    // A long message is read from its file, and dropped if meanwhile the box changed or got files,
+    // or the conversation changed under it (`stepTo`).
+    const still = pending();
+    const from = { id: item.id, newest: newest.id };
     void recall?.textOf(item).then((read) => {
-      const kept = editor.current?.value === before;
-      if (kept && "text" in read) return put(read.text);
       stepping.current = false;
-      if ("error" in read) onFailed(read.error);
+      const now = latest.current;
+      const there = stepTo(now.recall?.messages() ?? [], from, true) !== null;
+      if (!still() || now.files || !there) return;
+      if ("error" in read) return onFailed(read.error);
+      stepping.current = true;
+      put(read.text);
     });
   }
 
@@ -642,9 +662,12 @@ function useRecall(
       return true;
     }
     const list = recall.messages();
-    if (list.length === 0) return false;
-    event.preventDefault();
     const to = stepTo(list, current, up);
+    if (to === null) {
+      setBrowse(null);
+      return false;
+    }
+    event.preventDefault();
     if (to >= 0) show(list, to, up);
     else {
       setBrowse(null);
@@ -658,7 +681,6 @@ function useRecall(
       ? t("composer.earlierPlace", { at: current.at + 1, count: current.count })
       : null,
     onKeyDown,
-    end: () => setBrowse(null),
   };
 }
 
@@ -702,28 +724,27 @@ type Entry = SlashEntry & { kind: "command" | "skill" };
 
 // The `/` menu's state: open while the editor has focus and its caret is in the `/` word that
 // starts the message, unless the member closed it with Escape; each opening reads the agent's
-// skills again. A text the app put in the box (an earlier message Up brought back, Use again, a
-// message put back or a recovery copy) opens it only once the member changes it, so Enter on it
-// sends it rather than choosing a command.
+// skills again. It opens only on the text the member last typed (`typed`, by the draft's
+// revision): never on a text the app put in the box (an earlier message Up brought back, Use
+// again, a message put back, a recovery copy or a draft loaded with its chat), so Enter on it sends
+// it rather than choosing a command.
 function useSlashMenu(
   id: string,
   draft: string,
   onDraftChange: (text: string) => void,
   editor: RefObject<HTMLTextAreaElement | null>,
   menu: SlashMenu | undefined,
+  box: DraftBox,
 ) {
   const [caret, setCaret] = useState(0);
   const [closed, setClosed] = useState(false);
-  // The box's text as last seen, and whether the member typed it; any other change to the box
-  // makes it the app's.
-  const [seen, setSeen] = useState({ draft, typed: true });
-  if (seen.draft !== draft) setSeen({ draft, typed: false });
+  const [typed, setTyped] = useState<number | null>(null);
   const [active, setActive] = useState(0);
   const [focused, setFocused] = useState(false);
   const placeCaret = useRef<number | null>(null);
   const token = menu ? slashToken(draft, caret) : null;
   if (closed && token === null) setClosed(false);
-  const open = focused && token !== null && !closed && seen.typed;
+  const open = focused && token !== null && !closed && typed === box.revision;
   const entries: Entry[] =
     open && menu
       ? [
@@ -804,9 +825,9 @@ function useSlashMenu(
     setActive(0);
   }
 
-  /** The member typed `text` into the box. */
-  function onTyped(text: string) {
-    setSeen({ draft: text, typed: true });
+  /** The member has just typed into the box. */
+  function onTyped() {
+    setTyped(box.now());
   }
 
   // The editor is the menu's combobox wherever the chat has one.

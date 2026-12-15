@@ -294,6 +294,9 @@ export function Conversation({
   const ready = connection.state === "ready";
   const key = runnerId ? draftKey(runnerId, draftId) : "";
   const draft = useSyncExternalStore(drafts.subscribe, () => drafts.get(key));
+  const revision = useSyncExternalStore(drafts.subscribe, () =>
+    drafts.revision(key),
+  );
   const recoveryCopy = useSyncExternalStore(drafts.subscribe, () =>
     drafts.recoveryCopy(key),
   );
@@ -515,6 +518,11 @@ export function Conversation({
         }
         models={catalogue(state)}
         draft={draft}
+        draftBox={{
+          revision,
+          now: () => drafts.revision(key),
+          claim: () => drafts.claim(key),
+        }}
         onDraftChange={(text) => drafts.set(key, text)}
         onReplaceDraft={(text) => {
           // The recovered message comes with its own files; the newest copy holds none set aside.

@@ -120,3 +120,21 @@ test("a draft with files and no text is kept as an empty recovery copy when repl
     false,
   );
 });
+
+// Use again and Up write a long message only while the draft is as they left it; the same words
+// written by something else, or a later claim, must not pass for it.
+test("each change to a draft and each claim gives it a revision never seen before, also for the same words", () => {
+  const drafts = createDrafts(memoryStorage());
+  const chat = draftKey("r1", "t1");
+  const seen = [drafts.revision(chat)];
+  drafts.set(chat, "Same");
+  seen.push(drafts.revision(chat));
+  drafts.replace(chat, "Same");
+  seen.push(drafts.revision(chat));
+  seen.push(drafts.claim(chat));
+  drafts.set(draftKey("r1", "t2"), "Other chat");
+  expect(drafts.revision(chat)).toBe(seen.at(-1));
+  drafts.set(chat, "Same");
+  seen.push(drafts.revision(chat));
+  expect(new Set(seen).size).toBe(seen.length);
+});

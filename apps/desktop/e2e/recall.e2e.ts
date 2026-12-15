@@ -2,7 +2,88 @@
 // box brings back the member's last message in this chat or thread, further Up older and Down
 // newer, never over a draft; an edit makes it a draft sent as a new message; and Use again on the
 // member's message puts its text in the box, a draft there kept as the recovery copy.
-import { expect, parts, sendFrom, test } from "./app.ts";
+import type { Locator, Page } from "@playwright/test";
+import {
+  agentRow,
+  expect,
+  type Profile,
+  parts,
+  sendFrom,
+  test,
+} from "./app.ts";
+
+// Past the longest text a message holds, so the host keeps it as a file.
+const long = `January agenda ${"apple ".repeat(5500)}closing line`;
+
+/**
+ * The first agent's chat with `texts` sent to it by another app, each answered, beside the agents
+ * `others`; the window open on the chat, and that app still connected, to act meanwhile.
+ */
+async function chatWith(
+  profile: Profile,
+  texts: string[],
+  others: string[] = [],
+) {
+  const host = await profile.startHost();
+  const client = await profile.hostClient();
+  const [agent] = (await client.request("agent/list", {})).agents;
+  if (agent === undefined) throw new Error("no first agent");
+  for (const name of others) await client.request("agent/create", { name });
+  await client.request("thread/subscribe", {
+    threadId: agent.chatId,
+    afterSeq: null,
+  });
+  const ids: string[] = [];
+  for (const text of texts) {
+    profile.model.replies.push({ text: "Noted." });
+    ids.push(await sendFrom(client, agent.chatId, text));
+  }
+  const window = await profile.launch({ host });
+  const view = parts(window);
+  await expect(
+    mine(window, (texts.at(-1) ?? "").slice(0, 14)).last(),
+  ).toBeVisible();
+  return { window, client, agent, ids, ...view };
+}
+
+/** The member's message in the open chat that holds `text`. */
+function mine(window: Page, text: string): Locator {
+  return parts(window)
+    .transcript.getByRole("group", { name: "Message from You" })
+    .filter({ hasText: text });
+}
+
+/**
+ * Chooses Use again in the message's More actions, opened with its key M: the bar's button, pinned
+ * inside a tall message, moves under a click.
+ */
+async function useAgainOn(window: Page, message: Locator) {
+  await message.focus();
+  await message.press("m");
+  await window.getByRole("menuitem", { name: "Use again" }).click();
+  await expect(window.getByRole("menu")).toHaveCount(0);
+}
+
+/** Waits until the window has handled what the host sent it so far: a search's answer comes after. */
+async function handled(window: Page) {
+  await window.keyboard.press("Control+k");
+  await window
+    .getByRole("combobox", { name: "Search agents, threads and messages" })
+    .fill("quartzwhistle");
+  await expect(window.getByRole("dialog")).toContainText(
+    "No agents, threads or messages match.",
+  );
+  await window.keyboard.press("Escape");
+}
+
+/** Opens Bea's chat, then the first agent's again, as the member leaving the chat and coming back. */
+async function awayAndBack(window: Page) {
+  const { title } = parts(window);
+  await agentRow(window, "Bea").getByRole("button").first().click();
+  await expect(title).toContainText("Bea");
+  await agentRow(window, "Assistant").getByRole("button").first().click();
+  await expect(title).toContainText("Assistant");
+}
 
 test("Up in an empty box steps back through this conversation's messages and Down forward, never over a draft", async ({
   profile,
@@ -187,7 +268,7 @@ test("Use again puts a message's text in the box to send as it is, Up reads the 
   await expect(paneEditor).toHaveValue("Keep this");
 });
 
-test("Use again and Up read a long message whole, keep a draft typed meanwhile, and a read that failed says so only until the box changes", async ({
+test("Use again and Up read a long message whole, drop it over a draft typed meanwhile, and a read that failed says so only until the box changes", async ({
   profile,
 }) => {
   const host = await profile.startHost();
@@ -200,8 +281,6 @@ test("Use again and Up read a long message whole, keep a draft typed meanwhile, 
   });
   profile.model.replies.push({ text: "Noted." }, { text: "Read it." });
   await sendFrom(client, agent.chatId, "Older text");
-  // Past the longest text a message holds, so the host keeps it as a file.
-  const long = `January agenda ${"apple ".repeat(5500)}closing line`;
   const longId = await sendFrom(client, agent.chatId, long);
   const window = await profile.launch({ host });
   const { chat, transcript, editor } = parts(window);
@@ -210,21 +289,17 @@ test("Use again and Up read a long message whole, keep a draft typed meanwhile, 
     .getByRole("group", { name: "Message from You" })
     .filter({ hasText: "January agenda" });
 
-  // A draft typed while Use again reads the file is kept as the recovery copy. M on the message
-  // opens its More actions, as the bar's button pinned inside so tall a message moves under a click.
+  // A draft typed while Use again reads the file stays, and the file's text is dropped.
   const read = await profile.holdReplies(["file/read"]);
-  await mine.focus();
-  await mine.press("m");
-  await window.getByRole("menuitem", { name: "Use again" }).click();
+  await useAgainOn(window, mine);
   await expect.poll(read.held).toBe(1);
   await editor.fill("Draft while waiting");
   await read.release();
-  await expect(editor).toHaveValue(long);
-  await chat.getByRole("button", { name: "Restore earlier draft" }).click();
-  await window
-    .getByRole("menuitem", { name: /^Replace draft with earlier draft/ })
-    .click();
+  await handled(window);
   await expect(editor).toHaveValue("Draft while waiting");
+  await expect(
+    chat.getByRole("button", { name: "Restore earlier draft" }),
+  ).toHaveCount(0);
   await editor.fill("");
 
   // Its file deleted before the window hears of it: Up says why, until Up shows another message.
@@ -277,4 +352,155 @@ test("an archived chat's messages offer no Use again, as it has no message box",
   await expect(window.getByRole("menuitem", { name: "Use again" })).toHaveCount(
     0,
   );
+});
+
+// The flows below each keep a read or a step from outliving the draft, chat or message it was made
+// for.
+
+test("a Use again still reading when the member leaves the chat writes nothing, so the draft typed on coming back stays", async ({
+  profile,
+}) => {
+  const { window, client, chat, editor } = await chatWith(
+    profile,
+    [long],
+    ["Bea"],
+  );
+  const read = await profile.holdReplies(["file/read"]);
+  await useAgainOn(window, mine(window, "January agenda"));
+  await expect.poll(read.held).toBe(1);
+  await awayAndBack(window);
+  await editor.fill("Draft on return");
+  await read.release();
+  await handled(window);
+  await expect(editor).toHaveValue("Draft on return");
+  await expect(
+    chat.getByRole("button", { name: "Restore earlier draft" }),
+  ).toHaveCount(0);
+  await client.close();
+});
+
+test("a Use again still reading when New message's recipient is removed writes nothing into the draft that moves to the next one", async ({
+  profile,
+}) => {
+  const { window, client, editor } = await chatWith(profile, [long], ["Bea"]);
+  const read = await profile.holdReplies(["file/read"]);
+  await useAgainOn(window, mine(window, "January agenda"));
+  await expect.poll(read.held).toBe(1);
+  await window.keyboard.press("Control+n");
+  const find = window.getByRole("combobox", { name: "Find an agent" });
+  await find.press("Backspace");
+  await find.press("Backspace");
+  await expect(
+    window.getByRole("button", { name: "Remove Assistant" }),
+  ).toHaveCount(0);
+  await editor.fill("Unaddressed draft");
+  await read.release();
+  await handled(window);
+  await expect(editor).toHaveValue("Unaddressed draft");
+  await find.fill("Bea");
+  await find.press("Enter");
+  await expect(window.getByRole("group", { name: "To:" })).toContainText("Bea");
+  await expect(editor).toHaveValue("Unaddressed draft");
+  await client.close();
+});
+
+test("Up still reading a long message writes nothing once that message is deleted", async ({
+  profile,
+}) => {
+  const { window, client, agent, ids, chat, transcript, editor } =
+    await chatWith(profile, ["Older text", long]);
+  const read = await profile.holdReplies(["file/read"]);
+  await editor.press("ArrowUp");
+  await expect.poll(read.held).toBe(1);
+  await client.request("message/delete", {
+    threadId: agent.chatId,
+    itemId: ids.at(-1) ?? "",
+  });
+  await expect(transcript).not.toContainText("January agenda");
+  await read.release();
+  await handled(window);
+  await expect(editor).toHaveValue("");
+  await expect(chat).not.toContainText("Earlier message");
+  await client.close();
+});
+
+test("once the message Up shows is deleted, Down moves the caret and no place is said", async ({
+  profile,
+}) => {
+  const { client, agent, ids, chat, transcript, editor } = await chatWith(
+    profile,
+    ["Oldest", "Middle", "Latest"],
+  );
+  await editor.press("ArrowUp");
+  await editor.press("ArrowUp");
+  await expect(editor).toHaveValue("Middle");
+  await expect(chat).toContainText("Earlier message 2 of 3");
+  await client.request("message/delete", {
+    threadId: agent.chatId,
+    itemId: ids[1] ?? "",
+  });
+  await expect(transcript).not.toContainText("Middle");
+  await editor.press("ArrowDown");
+  await expect(editor).toHaveValue("Middle");
+  await expect(chat).not.toContainText("Earlier message");
+  await client.close();
+});
+
+test("Use again of another message with the same words ends Up's place, so Down leaves the text", async ({
+  profile,
+}) => {
+  const { window, client, chat, editor } = await chatWith(profile, [
+    "Same",
+    "Different",
+    "Same",
+  ]);
+  await editor.press("ArrowUp");
+  await expect(chat).toContainText("Earlier message 1 of 3");
+  await useAgainOn(window, mine(window, "Same").first());
+  await expect(editor).toHaveValue("Same");
+  await expect(chat).not.toContainText("Earlier message");
+  await editor.press("ArrowDown");
+  await expect(editor).toHaveValue("Same");
+  await client.close();
+});
+
+test("Use again of a `/` message opens no `/` menu, also once the member left the chat and came back, so Enter sends it as it is", async ({
+  profile,
+}) => {
+  const { window, client, transcript, editor } = await chatWith(
+    profile,
+    ["/th"],
+    ["Bea"],
+  );
+  await useAgainOn(window, mine(window, "/th"));
+  await expect(editor).toHaveValue("/th");
+  await awayAndBack(window);
+  await editor.focus();
+  await expect(editor).toHaveAttribute("aria-expanded", "false");
+  profile.model.replies.push({ text: "Sent again." });
+  await editor.press("Enter");
+  await expect(transcript).toContainText("Sent again.");
+  await expect(editor).toHaveValue("");
+  await client.close();
+});
+
+test("a Use again still reading gives way to a later one", async ({
+  profile,
+}) => {
+  const { window, client, chat, editor } = await chatWith(profile, [
+    long,
+    "Second choice",
+  ]);
+  const read = await profile.holdReplies(["file/read"]);
+  await useAgainOn(window, mine(window, "January agenda"));
+  await expect.poll(read.held).toBe(1);
+  await useAgainOn(window, mine(window, "Second choice"));
+  await expect(editor).toHaveValue("Second choice");
+  await read.release();
+  await handled(window);
+  await expect(editor).toHaveValue("Second choice");
+  await expect(
+    chat.getByRole("button", { name: "Restore earlier draft" }),
+  ).toHaveCount(0);
+  await client.close();
 });
