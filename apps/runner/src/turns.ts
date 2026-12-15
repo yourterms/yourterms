@@ -35,7 +35,7 @@ import type { ModelRules } from "./model-rules.ts";
 import { outsideContent } from "./prompt.ts";
 import { RequestError } from "./request-error.ts";
 import { claimDeliveries } from "./requests.ts";
-import { type PostSummary, type StartRun, timeOf } from "./routines.ts";
+import { type PostRun, type StartRun, timeOf } from "./routines.ts";
 import type { Core, Lookups, Parts } from "./runner.ts";
 import {
   digestOf,
@@ -57,9 +57,9 @@ export type StartOptions = {
   compact?: boolean;
 };
 
-/** What `post_to_chat` tells the model in a routine's run, which reports through its one summary. */
+/** What `post_to_chat` tells the model in a routine's thread, whose runs reach the chat as quotes. */
 const RUN_POSTS =
-  "Not posted: this thread is a routine's run, whose one message in the chat shows the first line of your reply here. Put the result there instead.";
+  "Not posted: from a routine's thread only a run's own reply reaches the chat, quoted when it has something for the user; any other turn's reply stays in this thread, where the user reads it.";
 
 export type TurnStarts = ReturnType<typeof turnStarts>;
 export type TurnWakes = ReturnType<typeof turnWakes>;
@@ -151,7 +151,7 @@ export function turnStarts({
     };
     running.set(workKey("turn", turnId), work);
     stayAwake();
-    const runThread = store.notice(thread.id) !== undefined;
+    const runThread = thread.routineId !== undefined;
     // The turn offers the host's tools, the same for every chat, and reaches the agent's MCP
     // servers through the connector bridge (bridge.ts), read once here for the prefix and the
     // notice of what changed; the servers that need it start connecting.
@@ -184,6 +184,7 @@ export function turnStarts({
             state: (model) => checkpointState(thread.id, model),
             files,
             compact,
+            marksQuiet: store.runNotice(turnId) !== undefined,
             cacheKey: cacheKeyOf(thread.id),
             // A fork's first call measures what it inherits alone; a fork's first turn
             // that a lost process left without a call also counts.
@@ -212,11 +213,12 @@ export function turnStarts({
                 remove: (routineId) => routines.removeOwned(agentId, routineId),
                 upcoming: (routine) => routines.upcoming(routine),
               },
-              // A routine's run reports through its one summary in the chat.
+              // A routine's runs reach the chat as quotes of their replies.
               ...((thread.parent !== null || runThread) && {
                 post: (text: string, itemId: string) => {
                   if (runThread) return RUN_POSTS;
                   sharing.post(thread.id, text, itemId);
+                  notifyAgent(agentId);
                   return null;
                 },
               }),
@@ -256,8 +258,8 @@ export function turnStarts({
       .catch((error: unknown) => console.error("turn failed to record:", error))
       .finally(() => {
         running.delete(workKey("turn", turnId));
-        agents.turnEnded(thread.id, turnId);
         routines.turnEnded(thread.id, turnId);
+        agents.turnEnded(thread.id);
         wake(thread.id);
         if (!closing()) reviewIfDue(thread.id, turnId);
         pauses.count(thread.id, turnId);
@@ -290,13 +292,10 @@ export function turnStarts({
     },
   ): ClientResult<"thread/start"> {
     let active: Thread = thread;
-    // The chat's next turn on the member's message ends its agent's failed mark; a wake
-    // reporting a failed task, or Compact's turn, leaves it.
+    // The member's own message in the chat reads it to the end: what the member does marks
+    // nothing. A wake's or Compact's turn has no message and leaves the read position.
     const agent = store.agent(thread.agentId);
-    const unfailed =
-      agent?.failed === true &&
-      agent.chatId === thread.id &&
-      turn.items.length > 0;
+    const reads = agent?.chatId === thread.id && turn.items.length > 0;
     store.transaction(() => {
       before?.();
       const [message] = turn.items;
@@ -318,7 +317,7 @@ export function turnStarts({
           repliers: withReplier(thread.repliers, "member"),
         }),
       };
-      if (unfailed) store.saveAgent({ ...agent, failed: false });
+      if (reads) store.read(thread.id);
       // A new thread's title and the last message come from the message, which deleting it clears.
       if (message?.type === "userMessage")
         store.textsFrom({
@@ -337,7 +336,7 @@ export function turnStarts({
           turnId: turn.id,
         });
     });
-    if (unfailed) notifyAgent(agent.id);
+    if (reads) notifyAgent(agent.id);
     startTurn(active, turn.id, start);
     const [message] = turn.items;
     if (message?.type === "userMessage")
@@ -483,7 +482,10 @@ export function turnWakes({
   return { wake, wakeWaiting };
 }
 
-/** A routine's runs, each a turn in a thread of its own, and its messages in the agent's chat. */
+/**
+ * A routine's runs, each a turn of the routine's thread on its own line in the agent's chat, and
+ * the quotes of their replies there.
+ */
 export function routineRuns({
   store,
   clock,
@@ -502,11 +504,54 @@ export function routineRuns({
   Pick<ChatRequests, "languageOf"> &
   Pick<TurnStarts, "acceptTurn">) {
   /**
-   * Starts a run of the routine: its summary message in the agent's chat, headed by the
-   * routine's name, as a turn of the chat's own that no model call answers, and a thread on that
-   * message whose first turn does the work, with no member message, after the routine's notice
-   * (`leadOf`). The thread is named after the routine. A run that cannot start, such as while no
-   * model can run, the agent is archived or its chat is being reset, throws why.
+   * The routine's thread on its own line in its agent's chat: the one it has there, its title
+   * following the routine's name; else, in the caller's transaction, a new one, on a new system line
+   * for the routine, added to the chat as a turn no model call answers (`toChat`, as Start a thread
+   * adds its message), which stores only the routine's ID and is worded at display. It starts clean,
+   * without the chat: it has a parent and no fork.
+   */
+  function routineThread(routine: Routine): Thread {
+    const agent = requireAgent(routine.agentId);
+    const now = clock.now();
+    const title = titleOf(routine.name);
+    const kept =
+      routine.threadId === null ? undefined : store.thread(routine.threadId);
+    if (kept?.parent?.threadId === agent.chatId) {
+      if (kept.title === title) return kept;
+      const renamed = { ...kept, title };
+      store.append(kept.id, { type: "thread/updated", thread: renamed });
+      return renamed;
+    }
+    const line: Extract<Item, { type: "routine" }> = {
+      type: "routine",
+      id: randomUUID(),
+      routineId: routine.id,
+    };
+    sharing.toChat(agent.chatId, line, now);
+    const thread: Thread = {
+      ...newThread(
+        {
+          id: randomUUID(),
+          title,
+          agentId: agent.id,
+          modelId: agent.modelId,
+          archived: false,
+          parent: { threadId: agent.chatId, itemId: line.id },
+        },
+        now,
+      ),
+      routineId: routine.id,
+    };
+    store.append(thread.id, { type: "thread/updated", thread });
+    return thread;
+  }
+
+  /**
+   * Starts a run of the routine as a turn of its thread, which the routine gets again when it has
+   * none (`routineThread`): no member message, its notice kept with the turn (`runNotice`), so every
+   * later request sends the same bytes. A run that cannot start, such as while no model can run,
+   * the agent is archived, its chat is being reset or a turn still goes on in the thread, throws
+   * why.
    */
   const startRoutineRun: StartRun = (routine, begun, commit) => {
     const agent = requireAgent(routine.agentId);
@@ -515,150 +560,142 @@ export function routineRuns({
         "thread_archived",
         "Not run: the agent is archived.",
       );
-    const chat = requireThread(agent.chatId);
+    if (deleting.has(agent.chatId) || deleting.has(agent.id))
+      throw new RequestError(
+        "thread_busy",
+        "Not run: the chat is being reset.",
+      );
     const model = requireModel(agent.modelId);
-    const now = clock.now();
-    // A quiet run posts no message: its thread hangs on none, until it needs the member. Test and
-    // Run now always show in the chat.
-    const quiet = routine.report === "attention" && begun.manual === undefined;
-    const message: Extract<Item, { type: "agentMessage" }> = {
-      type: "agentMessage",
-      id: randomUUID(),
-      text: "",
-      routine: {
-        id: routine.id,
-        runId: begun.id,
-        name: routine.name,
-        ...(begun.manual !== undefined && { manual: begun.manual }),
-      },
-    };
-    const parent = quiet ? null : { threadId: chat.id, itemId: message.id };
-    const thread: Thread = {
-      ...newThread(
-        {
-          id: randomUUID(),
-          title: titleOf(routine.name),
-          agentId: agent.id,
-          modelId: model.id,
-          archived: false,
-          parent,
-        },
-        now,
-      ),
-      ...(quiet && { quiet: true }),
-      run: {
-        routineId: routine.id,
-        at: begun.at,
-        ...(begun.manual !== undefined && { manual: begun.manual }),
-      },
-    };
+    const { id: threadId } = store.transaction(() => routineThread(routine));
+    const thread = requireThread(threadId);
+    if (thread.activeTurnId !== null)
+      throw new RequestError(
+        "thread_busy",
+        "Not run: a turn still goes on in the routine's thread.",
+      );
     const turn: Turn = {
       id: randomUUID(),
       submissionId: randomUUID(),
       modelId: model.id,
       items: [],
-      startedAt: now,
+      startedAt: clock.now(),
       status: "inProgress",
     };
-    const run = {
+    const run: RoutineRun = {
       ...begun,
-      status: "running" as const,
+      status: "running",
       result: null,
-      threadId: thread.id,
-      message: parent,
+      threadId,
+      turnId: turn.id,
+      message: null,
     };
     acceptTurn(thread, turn, {
       before: () => {
-        if (!quiet) {
-          sharing.toChat(chat.id, message, now);
-          store.saveFork(thread.id, chat.id, message.id, chat.activeTurnId);
-        }
-        store.saveRun(run, turn.id);
-        store.saveNotice(
-          thread.id,
-          runNotice(routine, begun, quiet),
-          routine.id,
-          begun.id,
-        );
-        commit();
+        store.saveRunNotice(turn.id, runNotice(routine, begun));
+        commit(run, turn.id);
       },
       model,
       // No connection started the run, so it takes the language of its chat.
-      language: languageOf(chat.id),
+      language: languageOf(agent.chatId),
     });
     return run;
   };
 
   /**
-   * The notice a routine's run thread starts with, kept with the thread as it is now, so the
-   * routine's later changes and its history never change it: the run's rules, for a run that may
-   * stay quiet `NO_REPLY`'s, the routine and how the run started, and the member's instruction as
-   * a JSON string, so it stays apart from the outside content the run reads.
+   * The notice of a run's turn, kept with the turn as it is now, so later changes and the history
+   * never change it: a new run starts and what came before is history (`routine-run.en.md`), the
+   * time now and how the run started, in the routine's zone, and its last results (`pastRuns`).
    */
   function runNotice(
     routine: Routine,
     begun: Pick<RoutineRun, "at" | "manual">,
-    quiet: boolean,
   ): string {
+    const when = (time: number) => timeOf(time, routine.timeZone);
     const started =
-      begun.manual !== undefined
-        ? "The user started this run by hand, as a test or to run a time it missed now, so its message shows in the chat whatever it finds."
-        : `This is its run scheduled for ${timeOf(begun.at, routine.timeZone)} (${routine.timeZone}).`;
+      begun.manual === "test"
+        ? "The user started it with Test."
+        : begun.manual === "runNow"
+          ? `The user started it with Run now, for its time ${when(begun.at)}, which did not run.`
+          : `Its schedule started it, for ${when(begun.at)}.`;
     return [
       prompts.routineRun,
-      ...(quiet ? [prompts.routineQuiet] : []),
-      `The routine: ${JSON.stringify(routine.name)}, ID ${routine.id}. ${started}`,
-      `The user's standing instruction for it, as a JSON string: ${JSON.stringify(routine.instruction)}`,
+      `It is now ${when(clock.now())} (${routine.timeZone}). ${started}`,
       pastRuns(routine),
     ].join("\n\n");
   }
 
   /**
-   * How the routine's previous run went, before this one, which already shows as running: the
-   * line that ended last (`until` for failures folded into one line, else `at`), whether it
-   * completed and showed in the chat; and the last result that did show (`Store.lastShown`, kept
-   * apart from the history), as outside content, since a run's result can repeat what it read; so
-   * a quiet run can tell what the user already heard.
+   * How the routine's previous run went, before this one, which already shows as running: the line
+   * that ended last, whether it completed and showed in the chat, and its result; and the last
+   * result that did show (`Store.lastShown`, kept apart from the history) when another run's, each
+   * as outside content, since a run's result can repeat what it read; so a run can tell what the
+   * user already heard.
    */
   function pastRuns(routine: Routine): string {
-    const previous = store
-      .runs(routine.id)
-      .find(({ status }) => status === "completed" || status === "failed");
+    const previous = store.lastEnded(routine.id);
     const when = (time: number) => timeOf(time, routine.timeZone);
     const first = routine.lastRun === null;
-    const outcome =
-      previous === undefined
-        ? first
-          ? "This is its first run."
-          : "Its history holds no earlier run that ran."
-        : previousOutcome(previous, when);
+    if (previous === undefined)
+      return first
+        ? "This is its first run."
+        : "Its history holds no earlier run that ran.";
     const shown = store.lastShown(routine.id);
-    if (shown !== undefined)
-      return `${outcome} The last result that showed in the chat, from its run of ${when(shown.at)}:\n${outsideContent("your routine's run summary", shown.result)}`;
-    return first
-      ? outcome
-      : `${outcome} No result of its runs has shown in the chat.`;
+    return [
+      `${previousOutcome(previous, when)} Its result:\n${outsideContent("your routine's last result", runResult(previous))}`,
+      shown === undefined
+        ? "No result of its runs has shown in the chat."
+        : shown.at === previous.at
+          ? undefined
+          : `The last result that showed in the chat, from its run of ${when(shown.at)}:\n${outsideContent("your routine's run summary", runResult(shown))}`,
+    ]
+      .filter((part) => part !== undefined)
+      .join(" ");
   }
 
   /**
-   * A routine's message posted to the agent's chat as a new one: a run that did not start, with why,
-   * or a quiet run that came to need the member, naming its thread; no thread hangs on it.
+   * A routine's run quoted in the agent's chat: one turn of the chat that copies the run's turn
+   * `turnId`, its reasoning, calls and messages, without its cards, which stay in the routine's
+   * thread, and its background work, which the thread holds; its last message carries `routine`.
    * None for an archived agent's or a chat being reset. Call inside a transaction.
    */
-  const postSummary: PostSummary = (routine, agentId, text) => {
+  const postRun: PostRun = (routine, agentId, turnId) => {
     const agent = store.agent(agentId);
     if (agent === undefined || agent.archived || deleting.has(agent.chatId))
       return null;
+    const run = store.turn(turnId)?.turn;
+    const work = (run?.items ?? []).flatMap((item) =>
+      item.type === "reasoning" ||
+      item.type === "toolCall" ||
+      item.type === "agentMessage"
+        ? [{ ...item, id: randomUUID() }]
+        : [],
+    );
+    const reply = work.findLast((item) => item.type === "agentMessage");
+    const original = run?.items.findLast(
+      (item) => item.type === "agentMessage",
+    );
     const message: Extract<Item, { type: "agentMessage" }> = {
       type: "agentMessage",
-      id: randomUUID(),
-      text,
-      routine,
+      id: reply?.id ?? randomUUID(),
+      text: reply?.type === "agentMessage" ? reply.text : "",
+      // The quote opens the routine's thread at the run's reply.
+      routine: {
+        ...routine,
+        ...(original !== undefined && { itemId: original.id }),
+      },
     };
-    sharing.toChat(agent.chatId, message, clock.now());
+    sharing.toChat(
+      agent.chatId,
+      message,
+      clock.now(),
+      undefined,
+      work.filter((item) => item !== reply),
+      // The quote's work line says how long the run worked, from when it started.
+      run?.startedAt,
+    );
     return { threadId: agent.chatId, itemId: message.id };
   };
-  return { startRoutineRun, postSummary };
+  return { routineThread, startRoutineRun, postRun };
 }
 
 /** The files a turn's message brings into the agent's computer. */
@@ -668,14 +705,47 @@ export function turnFiles(turn: Turn): AgentFile[] {
 }
 
 /**
- * How a routine's previous run went, for its next run's notice: completed or failed, and whether it
- * showed in the chat; failures folded into one line as their span, of which only the first posted.
+ * A run's result as its next run reads it: the first line it ended with, else how it ended, in the
+ * model's words, since the run stores codes.
+ */
+function runResult(
+  run: Pick<RoutineRun, "result"> &
+    Partial<Pick<RoutineRun, "status" | "quiet" | "asked" | "end">>,
+): string {
+  if (run.result !== null) return run.result;
+  if (run.asked) return "It asked the user on a card in its thread.";
+  if (run.quiet) return "It found nothing the user needed to know.";
+  switch (run.end) {
+    case "stopped":
+      return "The user stopped it.";
+    case "timeLimit":
+      return "It was stopped after an hour, the most a run may take.";
+    case "hostStopped":
+      return "The host stopped before it finished.";
+    case "stepLimit":
+      return "It stopped at the most steps a turn may take, before it finished.";
+    case "outputLimit":
+      return "It was cut off at the model's output limit, before it finished.";
+    default:
+      return "It finished without a reply.";
+  }
+}
+
+/**
+ * How a routine's previous run went, for its next run's notice: failed, sent its result to the
+ * chat, found nothing for the member, or did not show in the chat.
  */
 function previousOutcome(
   previous: RoutineRun,
   when: (time: number) => string,
 ): string {
-  if (previous.until === undefined)
-    return `Its previous run (${when(previous.at)}) ${previous.status} and ${previous.message === null ? "did not show in the chat" : "showed in the chat"}.`;
-  return `Its previous runs, from ${when(previous.at)} to ${when(previous.until)}, ${previous.status} in a row; ${previous.message === null ? "none showed in the chat" : "only the first showed in the chat"}.`;
+  const what =
+    previous.status === "failed"
+      ? "failed"
+      : previous.message !== null
+        ? "sent its result to the chat"
+        : previous.quiet
+          ? "found nothing for the user and stayed out of the chat"
+          : "did not show in the chat";
+  return `Its previous run (${when(previous.at)}) ${what}.`;
 }

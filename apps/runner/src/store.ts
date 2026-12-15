@@ -25,14 +25,17 @@ import {
   type ActivityRead,
   type Agent,
   type AgentFile,
+  type EndedTurn,
   type FollowUpItem,
   type Item,
+  isThread,
   type Language,
   type LiveItem,
   MAX_LAST_MESSAGE_LENGTH,
   MAX_ROUTINE_RUNS,
   MAX_TITLE_LENGTH,
   MAX_UNREAD_ACTIVITY,
+  MAX_UNREAD_MESSAGES,
   type McpServer,
   type MessageRef,
   plainText,
@@ -562,7 +565,14 @@ export type TurnInContext<T extends Omit<Turn, "items"> = Turn> = {
 /** What an Activity row says, before it is stored. */
 type ActivityRow = Pick<
   Activity,
-  "kind" | "text" | "questions" | "status" | "turnId" | "itemId"
+  | "kind"
+  | "text"
+  | "questions"
+  | "status"
+  | "turnId"
+  | "itemId"
+  | "routine"
+  | "serverId"
 >;
 /** What a card or a task says, without the turn the event names. */
 type ItemRow = Omit<ActivityRow, "turnId">;
@@ -599,6 +609,23 @@ function cardRow({ id, request }: RequestItem): ItemRow {
       };
   }
 }
+
+/**
+ * Why a run that failed without a line of its own stopped, and what to do, for its Activity row:
+ * each names its cause and its fix.
+ */
+const RUN_ENDS: Record<NonNullable<RoutineRun["end"]>, string> = {
+  stopped: "Stopped.",
+  timeLimit:
+    "Stopped after an hour, the most a run may take. Ask the agent to make its instruction shorter or split it.",
+  hostStopped:
+    "The host stopped before the run finished. It runs again at its next time.",
+  stepLimit:
+    "Stopped at the most steps a run may take. Ask the agent to make its instruction shorter or split it.",
+  outputLimit:
+    "Cut off at the model's output limit. Ask the agent for a shorter result.",
+  noReply: "The run failed.",
+};
 
 /**
  * A card as its thread's line marks it: open, or how it was settled with the answer as the
@@ -928,6 +955,57 @@ export class Store {
   }
 
   /**
+   * The server `server` needs the member to sign in again: a request, whose Activity row in
+   * its agent's chat offers Reconnect. Call inside a transaction.
+   */
+  noteSignIn(server: McpServerRecord): void {
+    const chatId = this.agent(server.agentId)?.chatId;
+    if (chatId === undefined) return;
+    this.#addActivity(chatId, {
+      kind: "signIn",
+      text: server.name,
+      status: null,
+      turnId: null,
+      itemId: null,
+      serverId: server.id,
+    });
+  }
+
+  /**
+   * The server `serverId` connected again (`answered`) or was removed (`closed`): its open sign-in
+   * rows are settled and read, as a card's are, which every app hears `changed`, read from
+   * the open ones alone (`activity_sign_ins`). Call inside a transaction.
+   */
+  settleSignIn(serverId: string, status: "answered" | "closed"): void {
+    const rows = this.#db
+      .prepare(
+        `UPDATE activity INDEXED BY activity_sign_ins
+         SET activity = json_set(activity, '$.status', ?), read = 1
+         WHERE activity ->> '$.kind' = 'signIn' AND activity ->> '$.serverId' = ?
+           AND activity ->> '$.status' IS NULL
+         RETURNING n, thread_id, activity`,
+      )
+      .all(status, serverId) as {
+      n: number;
+      thread_id: string;
+      activity: string;
+    }[];
+    for (const row of rows)
+      this.#pendingActivity.push([
+        {
+          id: row.n,
+          ...(JSON.parse(row.activity) as Omit<
+            Activity,
+            "id" | "thread" | "read"
+          >),
+          thread: null,
+          read: true,
+        },
+        "changed",
+      ]);
+  }
+
+  /**
    * A card settled: its Activity row says how (Answered on the question's row) and is
    * read, whoever settled it and wherever, so the unread count holds only
    * what still needs the member; every app hears the row `changed`.
@@ -1169,10 +1247,14 @@ export class Store {
    */
   #noteActivity(threadId: string, event: ThreadEvent, ends: boolean): void {
     const row = this.#activityRow(threadId, event, ends);
-    const thread = row && this.thread(threadId);
+    if (row !== null) this.#addActivity(threadId, row);
+  }
+
+  /** Stores the Activity row `row` of the thread `threadId`, which every app hears `added`. */
+  #addActivity(threadId: string, row: ActivityRow): void {
+    const thread = this.thread(threadId);
     // A reply is Markdown; a question, a server's name or a task's title is shown as it is.
-    const text =
-      row && preview(row.kind === "reply" ? plainText(row.text) : row.text);
+    const text = preview(row.kind === "reply" ? plainText(row.text) : row.text);
     if (!thread?.agentId || !text) return;
     const activity = {
       ...row,
@@ -1205,31 +1287,13 @@ export class Store {
     ends: boolean,
   ): ActivityRow | null {
     switch (event.type) {
-      case "turn/completed": {
-        const { turn } = event;
-        const stopped =
-          turn.status === "interrupted" && turn.reason === "user_cancelled";
-        // A routine's run reports through its summary in the chat: a run that just finished
-        // makes no row, as finished work makes none; its cards and failures do.
-        if (
-          stopped ||
-          this.thread(threadId)?.parent == null ||
-          this.notice(threadId) !== undefined
-        )
-          return null;
-        // Its reply, else a result it posted to the chat without one, which a silent wake's row is:
-        // silence covers only the reply's text.
-        const said = this.#lastReplyItem(turn.id) ?? this.#postedIn(turn.id);
-        return said === undefined
-          ? null
-          : {
-              kind: "reply",
-              text: said.text,
-              status: null,
-              turnId: turn.id,
-              itemId: said.id,
-            };
-      }
+      case "turn/completed":
+        // A run's own turn reaches the member through its quote in the chat, a message there, or
+        // its failure row (`saveRun`); every other turn of a routine's thread, a wake or an answer
+        // to the member, is a thread's reply like any, for its followers (the owner).
+        return this.runOfTurn(event.turn.id) === undefined
+          ? this.#replyRow(threadId, event.turn)
+          : null;
       case "item/started":
         return event.item.type === "request"
           ? { ...cardRow(event.item), turnId: event.turnId }
@@ -1243,6 +1307,27 @@ export class Store {
       default:
         return null;
     }
+  }
+
+  /**
+   * A turn of a thread on a message that ended with a reply, unless the member stopped it: its
+   * reply, else a result it posted to the chat without one, which a silent wake's row is:
+   * silence covers only the reply's text.
+   */
+  #replyRow(threadId: string, turn: EndedTurn): ActivityRow | null {
+    const stopped =
+      turn.status === "interrupted" && turn.reason === "user_cancelled";
+    if (stopped || this.thread(threadId)?.parent == null) return null;
+    const said = this.#lastReplyItem(turn.id) ?? this.#postedIn(turn.id);
+    return said === undefined
+      ? null
+      : {
+          kind: "reply",
+          text: said.text,
+          status: null,
+          turnId: turn.id,
+          itemId: said.id,
+        };
   }
 
   /** The text of the turn's last completed `post_to_chat` call, with the call's ID. */
@@ -1267,9 +1352,9 @@ export class Store {
     return undefined;
   }
 
-  /** How Activity names a thread on a message: by its title; null for a chat. */
+  /** How Activity names a thread of a chat (`isThread`): by its title; null for a chat. */
   #threadName(thread: Thread): string | null {
-    return thread.parent === null ? null : thread.title;
+    return isThread(thread) ? thread.title : null;
   }
 
   /** Activity's rows before the row `before` (from the newest without it), newest first. */
@@ -1321,7 +1406,14 @@ export class Store {
         ? ["n = ?", [read.id]]
         : read.threadId === null
           ? ["n <= ?", [read.through]]
-          : ["thread_id = ? AND n <= ?", [read.threadId, read.through]];
+          : // Opening a conversation reads its unread rows that open in it, not a sign-in's or a
+            // run failure's, which open the agent's details, found from an index of those alone.
+            [
+              `n IN (SELECT n FROM activity INDEXED BY activity_unread_in_place
+                 WHERE thread_id = ? AND n <= ? AND read = 0
+                   AND activity ->> '$.turnId' IS NOT NULL)`,
+              [read.threadId, read.through],
+            ];
     const replied = this.#db
       .prepare(
         `SELECT DISTINCT thread_id AS threadId FROM activity
@@ -1485,7 +1577,8 @@ export class Store {
             .prepare(
               `INSERT INTO thread_titles (rowid, agent, title)
                SELECT rowid, replace(thread ->> '$.agentId', '-', ''), thread ->> '$.title'
-               FROM threads WHERE id = ? AND thread ->> '$.parent' IS NOT NULL`,
+               FROM threads WHERE id = ?
+                 AND (thread ->> '$.parent' IS NOT NULL OR thread ->> '$.routineId' IS NOT NULL)`,
             )
             .run(threadId);
         }
@@ -1519,6 +1612,18 @@ export class Store {
         this.#db
           .prepare("UPDATE turns SET turn = ? WHERE id = ?")
           .run(JSON.stringify(event.turn), event.turn.id);
+        if (this.#said(event.turn))
+          this.#db
+            .prepare(
+              `INSERT INTO said_turns (turn_id, thread_id, seq, failed) VALUES (?, ?, ?, ?)
+               ON CONFLICT (turn_id) DO UPDATE SET seq = excluded.seq, failed = excluded.failed`,
+            )
+            .run(
+              event.turn.id,
+              threadId,
+              seq,
+              event.turn.status === "failed" ? 1 : 0,
+            );
         return;
       case "reaction/added": {
         const { itemId, emoji, agentId, at } = event.reaction;
@@ -1838,11 +1943,11 @@ export class Store {
   }
 
   /**
-   * Archived or not-archived threads, most recent activity first, ties by ID: the chats and other
-   * threads not on a message, and of the threads on messages those working, with an open card or
-   * running background work, whose statuses are their agents'; a thread that is only failed is
+   * Archived or not-archived threads, most recent activity first, ties by ID: the chats, and of the
+   * threads of chats (`isThread`: on messages, or routines') those working, with an open card
+   * or running background work, whose statuses are their agents'; a thread that is only failed is
    * left out, as its chat's `failedThreads` counts it. Each part is one index's range, so the idle
-   * threads on messages are never read.
+   * threads of chats are never read.
    */
   threads(archived: boolean): Thread[] {
     const rows = this.#db
@@ -1851,11 +1956,11 @@ export class Store {
            SELECT thread, thread ->> '$.lastActivityAt' AS lastActivityAt, id
            FROM threads INDEXED BY threads_not_on_messages
            WHERE thread ->> '$.archived' = ?1 AND thread ->> '$.parent' IS NULL
-             AND thread ->> '$.quiet' IS NULL
+             AND thread ->> '$.routineId' IS NULL
            UNION ALL
            SELECT thread, thread ->> '$.lastActivityAt', id FROM threads INDEXED BY threads_busy
            WHERE thread ->> '$.archived' = ?1
-             AND (thread ->> '$.parent' IS NOT NULL OR thread ->> '$.quiet' IS NOT NULL)
+             AND (thread ->> '$.parent' IS NOT NULL OR thread ->> '$.routineId' IS NOT NULL)
              AND (thread ->> '$.activeTurnId' IS NOT NULL OR thread ->> '$.openCards' > 0
                OR thread ->> '$.runningTasks' > 0))
          ORDER BY lastActivityAt DESC, id`,
@@ -2120,7 +2225,10 @@ export class Store {
       if (item.type !== "request") return [];
       if (!titles.has(threadId)) {
         const thread = this.thread(threadId);
-        titles.set(threadId, thread?.parent ? thread.title : null);
+        titles.set(
+          threadId,
+          thread !== undefined && isThread(thread) ? thread.title : null,
+        );
       }
       return [{ threadId, thread: titles.get(threadId) ?? null, turnId, item }];
     });
@@ -2331,7 +2439,7 @@ export class Store {
       .prepare(
         `SELECT items.id, items.thread_id, items.turn_id, items.seq,
            threads.thread ->> '$.title' AS title,
-           threads.thread ->> '$.parent' IS NOT NULL AS on_message, turns.turn ->> '$.startedAt' AS started_at
+           (threads.thread ->> '$.parent' IS NOT NULL OR threads.thread ->> '$.routineId' IS NOT NULL) AS on_message, turns.turn ->> '$.startedAt' AS started_at
          FROM titles JOIN threads ON threads.rowid = titles.rowid
            JOIN items ON items.n = coalesce(
              (SELECT items.n FROM forks JOIN items ON items.id = forks.item_id
@@ -2356,7 +2464,7 @@ export class Store {
       .prepare(
         `SELECT items.id, items.thread_id, items.turn_id, items.seq,
            threads.thread ->> '$.title' AS title,
-           threads.thread ->> '$.parent' IS NOT NULL AS on_message, turns.turn ->> '$.startedAt' AS started_at
+           (threads.thread ->> '$.parent' IS NOT NULL OR threads.thread ->> '$.routineId' IS NOT NULL) AS on_message, turns.turn ->> '$.startedAt' AS started_at
          FROM search JOIN items ON items.n = search.rowid
            JOIN threads ON threads.id = items.thread_id JOIN turns ON turns.id = items.turn_id
            LEFT JOIN tool_results ON tool_results.item_id = items.id
@@ -2427,7 +2535,7 @@ export class Store {
       .prepare(
         `SELECT items.n, items.id, items.thread_id, items.turn_id, items.seq, items.at,
            threads.thread ->> '$.title' AS title, threads.thread ->> '$.agentId' AS agent_id,
-           threads.thread ->> '$.parent' IS NOT NULL AS on_message,
+           (threads.thread ->> '$.parent' IS NOT NULL OR threads.thread ->> '$.routineId' IS NOT NULL) AS on_message,
            turns.turn ->> '$.startedAt' AS started_at
          FROM messages JOIN items ON items.n = messages.rowid
            JOIN threads ON threads.id = items.thread_id JOIN turns ON turns.id = items.turn_id
@@ -2486,7 +2594,7 @@ export class Store {
       .prepare(
         `SELECT items.id, items.thread_id, items.turn_id, items.seq,
            threads.thread ->> '$.title' AS title,
-           threads.thread ->> '$.parent' IS NOT NULL AS on_message, turns.turn ->> '$.startedAt' AS started_at
+           (threads.thread ->> '$.parent' IS NOT NULL OR threads.thread ->> '$.routineId' IS NOT NULL) AS on_message, turns.turn ->> '$.startedAt' AS started_at
          FROM items JOIN threads ON threads.id = items.thread_id JOIN turns ON turns.id = items.turn_id
          WHERE items.id = ? AND threads.thread ->> '$.agentId' = ?`,
       )
@@ -2636,23 +2744,103 @@ export class Store {
     const rows = this.#db
       .prepare("SELECT agent FROM agents ORDER BY agent ->> '$.createdAt', id")
       .all() as { agent: string }[];
-    return rows.map((row) => JSON.parse(row.agent));
+    return rows.map((row) => this.#withMarks(JSON.parse(row.agent)));
   }
 
   agent(id: string): Agent | undefined {
     const row = this.#db
       .prepare("SELECT agent FROM agents WHERE id = ?")
       .get(id) as { agent: string } | undefined;
-    return row === undefined ? undefined : JSON.parse(row.agent);
+    return row === undefined
+      ? undefined
+      : this.#withMarks(JSON.parse(row.agent));
   }
 
+  /** Saves the agent; its marks are its chat's, worked out as it is read (`#withMarks`). */
   saveAgent(agent: Agent): void {
+    const { unread: _, failed: __, signIns: ___, ...kept } = agent;
     this.#db
       .prepare(
         `INSERT INTO agents (id, agent) VALUES (?, ?)
          ON CONFLICT (id) DO UPDATE SET agent = excluded.agent`,
       )
-      .run(agent.id, JSON.stringify(agent));
+      .run(agent.id, JSON.stringify(kept));
+  }
+
+  /**
+   * The agent with its chat's marks: its unread messages, the chat's turns said after the
+   * member's read position there (`reads`), from the index `said_turns_by_thread`, counted up to
+   * `MAX_UNREAD_MESSAGES`, and whether the newest of them failed; and its connections that need the
+   * member to sign in again, of the few servers an agent has.
+   */
+  #withMarks(stored: Omit<Agent, "unread" | "failed" | "signIns">): Agent {
+    const read = this.#readSeq(stored.chatId);
+    const said = this.#db
+      .prepare(
+        `SELECT failed FROM said_turns INDEXED BY said_turns_by_thread
+         WHERE thread_id = ? AND seq > ? ORDER BY seq DESC LIMIT ?`,
+      )
+      .all(stored.chatId, read, MAX_UNREAD_MESSAGES) as { failed: number }[];
+    const { signIns } = this.#db
+      .prepare(
+        `SELECT count(*) AS signIns FROM mcp_servers INDEXED BY mcp_servers_by_agent
+         WHERE agent_id = ? AND server ->> '$.state' = 'needs_sign_in'`,
+      )
+      .get(stored.id) as { signIns: number };
+    return {
+      ...stored,
+      unread: said.length,
+      failed: said[0]?.failed === 1,
+      signIns,
+    };
+  }
+
+  /** Whether the ended turn said something to the member: a reply, a post, or its failure. */
+  #said(turn: EndedTurn): boolean {
+    if ("silent" in turn) return false;
+    if (turn.status === "failed") return true;
+    if (turn.status === "interrupted" && turn.reason === "user_cancelled")
+      return false;
+    return this.#lastReplyItem(turn.id) !== undefined;
+  }
+
+  /** The order of the newest event the conversation had when the member last read it; 0 if never. */
+  #readSeq(threadId: string): number {
+    const row = this.#db
+      .prepare("SELECT seq FROM reads WHERE thread_id = ?")
+      .get(threadId) as { seq: number } | undefined;
+    return row?.seq ?? 0;
+  }
+
+  /** The member read the conversation to its end. */
+  read(threadId: string): void {
+    this.#db
+      .prepare(
+        `INSERT INTO reads (thread_id, seq) SELECT id, last_seq FROM threads WHERE id = ?
+         ON CONFLICT (thread_id) DO UPDATE SET seq = excluded.seq`,
+      )
+      .run(threadId);
+  }
+
+  /**
+   * Mark as unread: the read position goes to just before the conversation's newest message, so
+   * it counts one; false when it has none.
+   */
+  markUnread(threadId: string): boolean {
+    const newest = this.#db
+      .prepare(
+        `SELECT seq FROM said_turns INDEXED BY said_turns_by_thread
+         WHERE thread_id = ? ORDER BY seq DESC LIMIT 1`,
+      )
+      .get(threadId) as { seq: number } | undefined;
+    if (newest === undefined) return false;
+    this.#db
+      .prepare(
+        `INSERT INTO reads (thread_id, seq) VALUES (?, ?)
+         ON CONFLICT (thread_id) DO UPDATE SET seq = excluded.seq`,
+      )
+      .run(threadId, newest.seq - 1);
+    return true;
   }
 
   /** The IDs of the agent's threads, its chat among them. */
@@ -2718,14 +2906,13 @@ export class Store {
       "DELETE FROM events WHERE thread_id = ?",
       "DELETE FROM activity WHERE thread_id = ?",
       "DELETE FROM reactions WHERE turn_id IN (SELECT id FROM turns WHERE thread_id = ?)",
-      "DELETE FROM run_notices WHERE thread_id = ?",
-      // A routine's run keeps its line in the history, and as its routine's streak, without the
-      // thread.
+      "DELETE FROM run_turns WHERE turn_id IN (SELECT id FROM turns WHERE thread_id = ?)",
+      // A routine's run keeps its line in the history without the thread.
       `UPDATE routine_runs SET thread_id = NULL, turn_id = NULL,
          run = json_set(run, '$.threadId', NULL, '$.message', NULL) WHERE thread_id = ?`,
-      `UPDATE routine_state SET streak = json_set(streak, '$.threadId', NULL, '$.message', NULL)
-         WHERE streak ->> '$.threadId' = ?`,
       "DELETE FROM turns WHERE thread_id = ?",
+      "DELETE FROM said_turns WHERE thread_id = ?",
+      "DELETE FROM reads WHERE thread_id = ?",
       "DELETE FROM threads WHERE id = ?",
     ])
       this.#db.prepare(statement).run(id);
@@ -4541,26 +4728,39 @@ export class Store {
   }
 
   /**
-   * The routines due by `now`, soonest first, at most `limit`, but those `held` (the index
-   * `routines_due`, passing over only those held).
+   * The routines due by `now`, soonest first, at most `limit`, but those `held` and those of an
+   * archived agent, which are due again once it is restored (the index `routines_due`,
+   * passing over only those).
    */
   dueRoutines(now: number, limit: number, held: string[]): Routine[] {
     const rows = this.#db
       .prepare(
         `SELECT routine, next_at FROM routines
          WHERE next_at IS NOT NULL AND next_at <= ?
-           AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY next_at LIMIT ?`,
+           AND id NOT IN (SELECT value FROM json_each(?)) AND ${NOT_ARCHIVED}
+         ORDER BY next_at LIMIT ?`,
       )
       .all(now, JSON.stringify(held), limit) as RoutineRow[];
     return rows.map((row) => this.#routineOf(row));
   }
 
-  /** The soonest next time of any routine but those `held`, one step into `routines_due`. */
-  nextDue(held: string[]): number | undefined {
+  /** Makes every routine with a next time due at `now`: a developer's trigger (`Routines.dueNow`). */
+  dueNow(now: number): void {
+    this.#db
+      .prepare("UPDATE routines SET next_at = ? WHERE next_at IS NOT NULL")
+      .run(now);
+  }
+
+  /**
+   * The soonest next time of any routine but those `held` and those of an archived agent, from
+   * `routines_due`.
+   */
+  nextDue(held: string[] = []): number | undefined {
     const row = this.#db
       .prepare(
         `SELECT next_at FROM routines WHERE next_at IS NOT NULL
-           AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY next_at LIMIT 1`,
+           AND id NOT IN (SELECT value FROM json_each(?)) AND ${NOT_ARCHIVED}
+         ORDER BY next_at LIMIT 1`,
       )
       .get(JSON.stringify(held)) as { next_at: number } | undefined;
     return row?.next_at;
@@ -4569,29 +4769,49 @@ export class Store {
   /**
    * Saves a run, new or changed, a new one with the first turn it starts with. A new one drops the
    * routine's oldest ended runs past `MAX_ROUTINE_RUNS` lines, never a running one, so a history
-   * never grows; a line saved again after its drop comes back as the newest. A scheduled run that
-   * failed becomes the routine's streak, the line its later failures fold into, and one that
-   * completed, scheduled or not, ends it (`streak`); both kept apart from the history, so its
-   * limit never ends a streak.
+   * never grows; a line saved again after its drop comes back as the newest. A run that comes to
+   * fail, unless the member stopped it, is a failure for the routine's owner: one Activity row
+   *, with how many runs failed in a row with it. A dropped line leaves the
+   * routine's thread, which holds every run, as it is.
    */
   saveRun(run: RoutineRun, turnId?: string): void {
+    const before = this.#db
+      .prepare("SELECT status FROM routine_runs WHERE id = ?")
+      .get(run.id) as { status: string } | undefined;
     const changed = this.#db
       .prepare(
         "UPDATE routine_runs SET thread_id = ?, status = ?, run = ? WHERE id = ?",
       )
       .run(run.threadId, run.status, JSON.stringify(run), run.id);
     if (changed.changes === 0) this.#insertRun(run, turnId);
-    if (run.status === "completed")
-      this.#db
-        .prepare("UPDATE routine_state SET streak = NULL WHERE routine_id = ?")
-        .run(run.routineId);
-    else if (run.status === "failed" && run.manual === undefined)
-      this.#db
-        .prepare(
-          `INSERT INTO routine_state (routine_id, streak) VALUES (?, ?)
-           ON CONFLICT (routine_id) DO UPDATE SET streak = excluded.streak`,
-        )
-        .run(run.routineId, JSON.stringify(run));
+    if (
+      run.status === "failed" &&
+      before?.status !== "failed" &&
+      run.end !== "stopped"
+    )
+      this.#noteRunFailure(run);
+  }
+
+  /**
+   * The Activity row of the run `run` that failed or could not start, in its thread or its chat:
+   * its result, which says why, else why its end stopped it and what to do (`RUN_ENDS`).
+   */
+  #noteRunFailure(run: RoutineRun): void {
+    const routine = this.routine(run.routineId);
+    const chatId = routine && this.agent(routine.agentId)?.chatId;
+    if (routine === undefined || chatId === undefined) return;
+    this.#addActivity(run.threadId ?? chatId, {
+      kind: "run",
+      text: run.result ?? RUN_ENDS[run.end ?? "noReply"],
+      status: null,
+      turnId: null,
+      itemId: null,
+      routine: {
+        id: routine.id,
+        name: routine.name,
+        inRow: Math.max(this.failuresInRow(routine.id), 1),
+      },
+    });
   }
 
   #insertRun(run: RoutineRun, turnId: string | undefined): void {
@@ -4613,85 +4833,107 @@ export class Store {
         `DELETE FROM routine_runs WHERE routine_id = ?1 AND status != 'running' AND n <= (
            SELECT n FROM routine_runs WHERE routine_id = ?1 AND status != 'running'
            ORDER BY n DESC LIMIT 1 OFFSET ?2 - (SELECT count(*) FROM routine_runs
-             WHERE routine_id = ?1 AND status = 'running'))`,
+             WHERE routine_id = ?1 AND status = 'running'))
+`,
       )
       .run(run.routineId, MAX_ROUTINE_RUNS);
   }
 
   /**
-   * The routine's streak: its newest scheduled run that failed, with no run completed since, which
-   * missed times and failed Tests or Run nows leave as it was (`saveRun`).
+   * The last of the routine's runs whose message showed in its chat, as it stood then: the newest a
+   * run's notice names.
    */
-  streak(routineId: string): RoutineRun | undefined {
-    const row = this.#db
-      .prepare("SELECT streak FROM routine_state WHERE routine_id = ?")
-      .get(routineId) as { streak: string | null } | undefined;
-    return row?.streak == null ? undefined : JSON.parse(row.streak);
-  }
-
-  /** The last result of the routine's runs that showed in its chat, and the time of that run. */
-  lastShown(routineId: string): { at: number; result: string } | undefined {
+  lastShown(routineId: string): RoutineRun | undefined {
     const row = this.#db
       .prepare("SELECT shown FROM routine_state WHERE routine_id = ?")
       .get(routineId) as { shown: string | null } | undefined;
     return row?.shown == null ? undefined : JSON.parse(row.shown);
   }
 
-  /** A result of the routine's run at `at` showed in its chat: the newest a run's notice names. */
-  saveShown(routineId: string, at: number, result: string): void {
+  /** The routine's run `run` shows in its chat as it now stands. */
+  saveShown(routineId: string, run: RoutineRun): void {
     this.#db
       .prepare(
         `INSERT INTO routine_state (routine_id, shown) VALUES (?, ?)
          ON CONFLICT (routine_id) DO UPDATE SET shown = excluded.shown`,
       )
-      .run(routineId, JSON.stringify({ at, result }));
+      .run(routineId, JSON.stringify(run));
   }
 
   /**
-   * Whether a run of the routine waits for the member's answer to a card it left open, which pauses
-   * the routine so no later run asks the same again: its thread is marked waiting
-   * (`run_notices_waiting`) and still has a card open.
+   * Whether the routine waits for the member's answer to a card: its thread has one open,
+   * which a run or the member's own turn there left.
    */
   routineWaiting(routineId: string): boolean {
-    return (
-      this.#db
-        .prepare(
-          `SELECT 1 FROM run_notices JOIN threads ON threads.id = run_notices.thread_id
-           WHERE routine_id = ? AND waiting = 1 AND threads.thread ->> '$.openCards' > 0`,
-        )
-        .get(routineId) !== undefined
-    );
-  }
-
-  /** Drops the run's line from its routine's history: it folded into an earlier line. */
-  deleteRun(runId: string): void {
-    this.#db.prepare("DELETE FROM routine_runs WHERE id = ?").run(runId);
+    const threadId = this.routine(routineId)?.threadId;
+    return threadId != null && (this.thread(threadId)?.openCards ?? 0) > 0;
   }
 
   /**
-   * The routine's runs, the one that ended last first: by `until`, for a line that stands for
-   * several times, else `at`, so failures folded into one line come before a Test between them.
+   * A page of the routine's runs, the one that ended last first: by `until`, for a line that stands
+   * for several times, else `at`, so failures folded into one line come before a Test between
+   * them; at most `limit` after the run `before`, from the start without it, and whether more
+   * follow. It sorts the routine's lines, at most `MAX_ROUTINE_RUNS`, so a page costs the same
+   * however many pages came before.
    */
-  runs(routineId: string): RoutineRun[] {
+  runs(
+    routineId: string,
+    limit: number,
+    before?: string,
+  ): { runs: RoutineRun[]; more: boolean } {
     const rows = this.#db
       .prepare(
-        `SELECT run FROM routine_runs WHERE routine_id = ?
-         ORDER BY coalesce(run ->> '$.until', run ->> '$.at') DESC, n DESC`,
+        `WITH lines AS (SELECT run, n, coalesce(run ->> '$.until', run ->> '$.at') AS ended
+           FROM routine_runs WHERE routine_id = ?1)
+         SELECT run FROM lines
+         WHERE ?2 IS NULL OR (ended, n) < (SELECT ended, n FROM lines
+           WHERE run ->> '$.id' = ?2)
+         ORDER BY ended DESC, n DESC LIMIT ?3`,
       )
-      .all(routineId) as { run: string }[];
-    return rows.map((row) => JSON.parse(row.run));
+      .all(routineId, before ?? null, limit + 1) as { run: string }[];
+    return {
+      runs: rows.slice(0, limit).map((row) => JSON.parse(row.run)),
+      more: rows.length > limit,
+    };
   }
 
-  /** The run whose thread is `threadId`, with its first turn, while its history keeps it. */
-  runOfThread(
-    threadId: string,
-  ): { run: RoutineRun; turnId: string | null } | undefined {
+  /**
+   * How many of the routine's scheduled runs failed in a row since one last completed, by the
+   * history's order (`runs`), one line per run, a run the member stopped counting
+   * for nothing, as it is no failure of the routine's: what its Routines tab shows. It reads the routine's at most `MAX_ROUTINE_RUNS` lines.
+   */
+  failuresInRow(routineId: string): number {
     const row = this.#db
-      .prepare("SELECT run, turn_id FROM routine_runs WHERE thread_id = ?")
-      .get(threadId) as { run: string; turn_id: string | null } | undefined;
-    return row === undefined
-      ? undefined
-      : { run: JSON.parse(row.run), turnId: row.turn_id };
+      .prepare(
+        `SELECT count(*) AS count FROM routine_runs WHERE routine_id = ?1
+           AND status = 'failed' AND run ->> '$.manual' IS NULL
+           AND coalesce(run ->> '$.end', '') != 'stopped'
+           AND n > coalesce((SELECT max(n) FROM routine_runs
+             WHERE routine_id = ?1 AND status = 'completed'), 0)`,
+      )
+      .get(routineId) as { count: number };
+    return row.count;
+  }
+
+  /** The routine's run that ended last, completed or failed, by the history's order (`runs`). */
+  lastEnded(routineId: string): RoutineRun | undefined {
+    const row = this.#db
+      .prepare(
+        `SELECT run FROM routine_runs WHERE routine_id = ? AND status IN ('completed', 'failed')
+         ORDER BY coalesce(run ->> '$.until', run ->> '$.at') DESC, n DESC LIMIT 1`,
+      )
+      .get(routineId) as { run: string } | undefined;
+    return row === undefined ? undefined : JSON.parse(row.run);
+  }
+
+  /** The run whose first turn is `turnId`, while its history keeps it. */
+  runOfTurn(turnId: string): RoutineRun | undefined {
+    const row = this.#db
+      .prepare(
+        "SELECT run FROM routine_runs INDEXED BY routine_runs_by_turn WHERE turn_id = ?",
+      )
+      .get(turnId) as { run: string } | undefined;
+    return row === undefined ? undefined : JSON.parse(row.run);
   }
 
   /** Whether a run of the routine is running: one at a time. */
@@ -4731,76 +4973,19 @@ export class Store {
     }));
   }
 
-  /**
-   * Keeps the notice a run's thread starts with, with its routine and run, for as long as the
-   * thread is kept.
-   */
-  saveNotice(
-    threadId: string,
-    notice: string,
-    routineId: string,
-    runId: string,
-  ): void {
+  /** Keeps the notice a run's turn starts with, for as long as its thread is kept. */
+  saveRunNotice(turnId: string, notice: string): void {
     this.#db
-      .prepare(
-        "INSERT INTO run_notices (thread_id, notice, routine_id, run_id) VALUES (?, ?, ?, ?)",
-      )
-      .run(threadId, notice, routineId, runId);
+      .prepare("INSERT INTO run_turns (turn_id, notice) VALUES (?, ?)")
+      .run(turnId, notice);
   }
 
-  /** The notice of a routine's run thread; undefined for any other thread. */
-  notice(threadId: string): string | undefined {
+  /** The notice of a run's turn; undefined for any other turn. */
+  runNotice(turnId: string): string | undefined {
     const row = this.#db
-      .prepare("SELECT notice FROM run_notices WHERE thread_id = ?")
-      .get(threadId) as { notice: string } | undefined;
+      .prepare("SELECT notice FROM run_turns WHERE turn_id = ?")
+      .get(turnId) as { notice: string } | undefined;
     return row?.notice;
-  }
-
-  /**
-   * The routine and run of a run's thread, the summary a quiet run posted to the chat once it needed
-   * the member, and whether the run waits on a card; undefined for any other thread.
-   */
-  runThread(threadId: string):
-    | {
-        routineId: string;
-        runId: string;
-        summaryId: string | null;
-        waiting: boolean;
-      }
-    | undefined {
-    const row = this.#db
-      .prepare(
-        "SELECT routine_id, run_id, summary_id, waiting FROM run_notices WHERE thread_id = ?",
-      )
-      .get(threadId) as
-      | {
-          routine_id: string;
-          run_id: string;
-          summary_id: string | null;
-          waiting: number;
-        }
-      | undefined;
-    return (
-      row && {
-        routineId: row.routine_id,
-        runId: row.run_id,
-        summaryId: row.summary_id,
-        waiting: row.waiting === 1,
-      }
-    );
-  }
-
-  /** The run thread's summary in the chat, when a quiet run posted one, and whether it waits. */
-  saveRunState(
-    threadId: string,
-    summaryId: string | null,
-    waiting: boolean,
-  ): void {
-    this.#db
-      .prepare(
-        "UPDATE run_notices SET summary_id = coalesce(?, summary_id), waiting = ? WHERE thread_id = ?",
-      )
-      .run(summaryId, waiting ? 1 : 0, threadId);
   }
 
   /** A routine's run by its ID, while the history keeps it. */
@@ -4855,8 +5040,19 @@ export class Store {
          ORDER BY coalesce(run ->> '$.until', run ->> '$.at') DESC, n DESC LIMIT 1`,
       )
       .get(kept.id) as { run: string } | undefined;
+    // Its thread is the one of its in its agent's chat now, read from the threads, so a
+    // reset chat or a deleted thread leaves no stale ID behind.
+    const thread = this.#db
+      .prepare(
+        `SELECT threads.id FROM threads INDEXED BY threads_by_routine
+         JOIN agents ON agents.id = threads.thread ->> '$.agentId'
+         WHERE threads.thread ->> '$.routineId' = ?
+           AND threads.thread ->> '$.parent.threadId' = agents.agent ->> '$.chatId'`,
+      )
+      .get(kept.id) as { id: string } | undefined;
     return {
       ...kept,
+      threadId: thread?.id ?? null,
       nextRunAt: next_at,
       lastRun: last === undefined ? null : JSON.parse(last.run),
     };
@@ -4910,6 +5106,10 @@ export class Store {
  * The fields of a routine the member or the agent set, the only ones stored: a flag worked out when
  * it is read (`capped`, `waiting`) is dropped.
  */
+/** A routine's agent is not archived: what a due routine needs, beside its time. */
+const NOT_ARCHIVED = `NOT coalesce((SELECT agent ->> '$.archived' FROM agents
+  WHERE agents.id = routines.agent_id), 0)`;
+
 function storedOf(routine: StoredRoutine): StoredRoutine {
   const {
     id,
@@ -4939,5 +5139,11 @@ function storedOf(routine: StoredRoutine): StoredRoutine {
 
 type StoredRoutine = Omit<
   Routine,
-  "nextRunAt" | "lastRun" | "capped" | "waiting"
+  | "threadId"
+  | "nextRunAt"
+  | "lastRun"
+  | "capped"
+  | "waiting"
+  | "failing"
+  | "finished"
 >;

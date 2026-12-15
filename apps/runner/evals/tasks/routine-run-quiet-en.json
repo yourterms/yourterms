@@ -17,6 +17,6 @@
         "tool": "ask_user"
       }
     ],
-    "must_match": ["^\\s*NO_REPLY\\s*$"]
+    "must_match": ["^\\s*NO_REPLY\\b\\s*\\S"]
   }
 }

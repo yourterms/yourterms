@@ -168,6 +168,7 @@ type TurnEnding =
       incomplete?: { reason: "output_limit" | "step_limit" };
       silent?: true;
       reacted?: true;
+      quiet?: true;
     }
   | { status: "failed"; error: TurnError }
   | {
@@ -200,6 +201,11 @@ type TurnRun = {
   files: AgentFile[];
   /** A Compact turn (`thread/compact`): the pointer pass and a summary, and no reply. */
   compact: boolean;
+  /**
+   * A routine's run thread: a reply that starts with `SILENT_REPLY` and goes on is a result that
+   * needs nobody, so the word is dropped and the turn ends `quiet`.
+   */
+  marksQuiet?: boolean;
   /**
    * The key the provider's cache is reached by (`prompt_cache_key`): the chat's ID, which a
    * thread on one of its messages shares, so the fork's first request finds the chat's cache.
@@ -357,6 +363,8 @@ type TurnState = {
   silenced: boolean;
   /** A text of the turn was shown, so the turn is not silent. */
   shown: boolean;
+  /** A reply of the turn began with `SILENT_REPLY` and went on, in a run thread (`marksQuiet`). */
+  quiet: boolean;
   /**
    * The latest model call's `react` added the agent's reaction, or found it there, as that call's
    * whole response: the turn ends after it, silent unless a text of the turn showed, and
@@ -406,6 +414,7 @@ async function streamReply(run: TurnRun): Promise<TurnEnding> {
  * reacted (`reacted`, which later requests replay) or gave the reply `SILENT_REPLY`.
  */
 function completed(state: TurnState | undefined): TurnEnding {
+  if (state?.quiet && state.shown) return { status: "completed", quiet: true };
   if (state === undefined || state.shown) return { status: "completed" };
   if (state.reacted)
     return { status: "completed", silent: true, reacted: true };
@@ -458,6 +467,7 @@ async function turnState(run: TurnRun): Promise<TurnState> {
       run.store.claimedLength(run.turnId),
     silenced: false,
     shown: false,
+    quiet: false,
     reacted: false,
   };
 }
@@ -1330,8 +1340,11 @@ function replyText(
     openRows = [];
   };
   // A call's text is held while it may still be the whole reply `SILENT_REPLY`, each part
-  // as it came, and each streams as an item of its own once it cannot be.
-  const silence = silenceFilter();
+  // as it came, and each streams as an item of its own once it cannot be; in a run's turn, a reply
+  // that goes on after the word streams without it, marked quiet.
+  const silence = silenceFilter(run.marksQuiet === true, () => {
+    state.quiet = true;
+  });
   const writeParts = (parts: string[]) => {
     for (const part of parts) {
       close();
@@ -1398,6 +1411,7 @@ function replyText(
     callStarted: () => {
       silence.callStarted();
       state.silenced = false;
+      state.quiet = false;
     },
     // A reasoning part ends the text before it, so text after it is an item of its own that the
     // part's row goes before.
@@ -1887,8 +1901,10 @@ function claimWaiting(run: TurnRun, room: number, copied: Set<string>) {
  * `SILENT_REPLY`, so the member never sees the word: `hold` takes each delta and gives what
  * to stream (null: the delta itself), `settle` decides at the call's text end, `flush` gives what a
  * broken stream left held. Each part, the text between reasoning parts, streams as its own item.
+ * With `marksQuiet`, a text that starts with the word and goes on streams without it, and
+ * `onQuiet` is told.
  */
-function silenceFilter() {
+function silenceFilter(marksQuiet: boolean, onQuiet: () => void) {
   let parts: string[] = [];
   let text = "";
   let deciding = false;
@@ -1917,7 +1933,13 @@ function silenceFilter() {
       if (newPart) parts.push(delta);
       else parts[parts.length - 1] += delta;
       newPart = false;
-      return mayBeSilent(text) ? [] : release();
+      if (mayBeSilent(text)) return [];
+      const lead = marksQuiet ? QUIET_LEAD.exec(text) : null;
+      if (lead === null) return release();
+      onQuiet();
+      const [first = "", ...rest] = release();
+      const after = first.slice(lead[0].length);
+      return after === "" ? rest : [after, ...rest];
     },
     settle(): { parts: string[]; silent: boolean } {
       const silent = deciding && parts.length > 0 && isSilentReply(text);
@@ -1927,6 +1949,12 @@ function silenceFilter() {
     flush: release,
   };
 }
+
+/**
+ * `SILENT_REPLY` at the start of a reply that goes on, with the spaces and punctuation after it: in
+ * a run's turn, the mark that the result needs nobody.
+ */
+const QUIET_LEAD = new RegExp(`^\\s*${SILENT_REPLY}[\\s:.,;\\-–—]*`, "i");
 
 /** Whether `text` may still become the whole reply `SILENT_REPLY` with what follows. */
 function mayBeSilent(text: string): boolean {

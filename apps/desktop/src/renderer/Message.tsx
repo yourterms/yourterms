@@ -331,12 +331,15 @@ export function Message({
   grouped = false,
   toolbar,
   menu,
+  mark,
   children,
 }: {
   sender: Sender;
   /** When it was sent; left out where that is not known. */
   at?: number;
   grouped?: boolean;
+  /** Beside the sender's name, what the message is besides theirs, such as a routine's run. */
+  mark?: ReactNode;
   /** The floating toolbar's buttons. */
   toolbar?: ReactNode;
   /** The items of its More actions, for its right-click menu. */
@@ -365,6 +368,7 @@ export function Message({
       <div className="min-w-0">
         <div className={grouped ? "sr-only" : "flex items-baseline gap-2"}>
           <h2 className="truncate font-bold text-body">{name}</h2>
+          {mark}
           {time && !grouped && (
             <time title={time.full} className="flex-none text-fg-3 text-small">
               {time.time}

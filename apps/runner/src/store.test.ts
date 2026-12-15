@@ -40,8 +40,9 @@ function agent(id: string): Agent {
     pinned: false,
     hidden: false,
     archived: false,
-    unread: false,
+    unread: 0,
     failed: false,
+    signIns: 0,
     createdAt: NOW,
   };
 }
@@ -102,6 +103,7 @@ function routine(change: Partial<Routine> = {}): Routine {
   return {
     id: "routine",
     agentId: "a",
+    threadId: null,
     name: "Invoices",
     instruction: "List the open invoices.",
     when: "Every 5 minutes",
@@ -286,6 +288,7 @@ const runLine = (id: string, status: "running" | "missed"): RoutineRun => ({
   status,
   result: null,
   threadId: null,
+  turnId: null,
   message: null,
 });
 
@@ -301,9 +304,13 @@ function quietLines(store: Store, count: number): void {
     store.saveRun({
       ...runLine(`quiet-${n}`, "missed"),
       status: "completed",
-      result: "Nothing needed your attention.",
+      result: "No invoice is overdue.",
+      quiet: true,
     });
 }
+
+/** Every line of the routine "routine"'s history, newest first. */
+const allRuns = (store: Store) => store.runs("routine", MAX_ROUTINE_RUNS).runs;
 
 /** The store over the database in `home`. */
 function open(): Store {
@@ -1014,17 +1021,18 @@ describe("store", () => {
           status: "completed",
           result: "3 open invoices",
           threadId: "t",
+          turnId: "u",
           message: { threadId: "chat", itemId: "message" },
         },
         "u",
       );
-      store.saveNotice("t", "The run's notice.", "routine", "run");
+      store.saveRunNotice("u", "The run's notice.");
       store.recordStart("routine", NOW, NOW - 60 * 60_000);
     });
 
     store.transaction(() => store.deleteThread("t"));
     // The run keeps its line in the history, without the thread.
-    expect(store.runs("routine")).toEqual([
+    expect(allRuns(store)).toEqual([
       expect.objectContaining({ threadId: null, message: null }),
     ]);
     store.close();
@@ -1088,6 +1096,7 @@ describe("store", () => {
       thread_texts: 0,
       thread_titles: 0,
       reactions: 0,
+      reads: 0,
       // The agent's: what deleted messages' files left in its computer, none here.
       removals: 0,
       // The host's, of no chat.
@@ -1096,9 +1105,10 @@ describe("store", () => {
       routines: 1,
       routine_runs: 1,
       routine_starts: 1,
-      // Its streak and last shown result: none, as its one run completed with no shown result kept.
+      // Its last shown result: none, as its one run completed with no shown result kept.
       routine_state: 0,
-      run_notices: 0,
+      run_turns: 0,
+      said_turns: 0,
     });
   });
 
@@ -2225,29 +2235,77 @@ describe("store", () => {
     expect(existsSync(`${path}.bak`)).toBe(false);
   });
 
-  // The re-review of 8 Dec: what a routine keeps apart from its 20 lines outlives them. Twenty
-  // missed times end no streak, and twenty quiet runs that showed nothing keep the last result
-  // that did show.
-  test("a routine's streak and last shown result outlive its history's limit", () => {
+  // A routine's history keeps its newest lines, read a page at a time; the oldest goes as a new one
+  // comes, and the routine's thread, which holds every run, stays.
+  test("a routine's history pages from a run, and its oldest line goes past its limit", () => {
+    const store = open();
+    const lines = Array.from(
+      { length: MAX_ROUTINE_RUNS },
+      (_, n): RoutineRun => ({
+        ...runLine(`run-${n}`, "missed"),
+        at: NOW + n,
+        status: "completed",
+        result: "Nothing is overdue.",
+        threadId: `t-${n}`,
+      }),
+    );
+    for (const line of lines) store.saveRun(line);
+    const first = store.runs("routine", 20);
+    expect(first.runs.map(({ id }) => id)).toEqual(
+      lines
+        .slice(-20)
+        .reverse()
+        .map(({ id }) => id),
+    );
+    expect(first.more).toBe(true);
+    const last = store.runs("routine", 20, `run-${19}`);
+    expect(last).toEqual({
+      runs: lines.slice(0, 19).reverse(),
+      more: false,
+    });
+    store.saveRun({ ...runLine("newest", "missed"), at: NOW + 1000 });
+    expect(store.runById("run-0")).toBeUndefined();
+    expect(store.runs("routine", 1).runs[0]?.id).toBe("newest");
+    store.close();
+  });
+
+  // Opening a conversation walked all of its Activity rows to leave out those that open the agent's
+  // details; it reads its unread rows that open in it from their index.
+  test("opening a conversation reads its rows from the index of unread rows that open in it", () => {
+    const store = open();
+    const reads = readsOf(() =>
+      store.transaction(() =>
+        store.readActivity({ threadId: "chat", through: 1_000 }),
+      ),
+    );
+    expect(reads.plans).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("USING INDEX activity_unread_in_place"),
+      ]),
+    );
+    expect(
+      reads.plans.filter((line) =>
+        /SCAN activity|activity_by_thread/.test(line),
+      ),
+    ).toEqual([]);
+    store.close();
+  });
+
+  // The last result shown in the chat outlives the history's lines, so as many quiet runs as the
+  // history holds, which showed nothing, keep the last result that did show.
+  test("a routine's last shown result outlives its history's limit", () => {
     const store = open();
     store.saveRoutine(routine({ report: "attention" }));
-    const failed = {
-      ...runLine("failed", "missed"),
-      status: "failed" as const,
-      result: "Not run: no model can run.",
-    };
-    store.saveRun(failed);
-    missedLines(store, MAX_ROUTINE_RUNS);
-    expect(store.runs("routine").map(({ id }) => id)).not.toContain("failed");
-    expect(store.streak("routine")).toEqual(failed);
-
-    store.saveShown("routine", NOW, "2 invoices are overdue.");
-    quietLines(store, MAX_ROUTINE_RUNS);
-    expect(store.streak("routine")).toBeUndefined();
-    expect(store.lastShown("routine")).toEqual({
-      at: NOW,
+    const shown: RoutineRun = {
+      ...runLine("shown", "missed"),
+      status: "completed",
       result: "2 invoices are overdue.",
-    });
+    };
+    store.saveRun(shown);
+    store.saveShown("routine", shown);
+    quietLines(store, MAX_ROUTINE_RUNS);
+    expect(allRuns(store).map(({ id }) => id)).not.toContain("shown");
+    expect(store.lastShown("routine")).toEqual(shown);
     store.close();
   });
 
@@ -2259,7 +2317,7 @@ describe("store", () => {
     store.saveRun(runLine("running", "running"));
     // A missed time's line for each slot of the history.
     missedLines(store, MAX_ROUTINE_RUNS);
-    const runs = store.runs("routine");
+    const runs = allRuns(store);
     expect(runs).toHaveLength(MAX_ROUTINE_RUNS);
     expect(runs.at(-1)?.id).toBe("running");
     expect(runs[0]?.id).toBe(`missed-${MAX_ROUTINE_RUNS - 1}`);

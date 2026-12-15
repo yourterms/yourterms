@@ -88,23 +88,24 @@ export function createLines(
   // threads come, so a page of them costs one pass over the chat's lines, not one per thread.
   function onThreadsOfChat(chatId: string, threads: Thread[]): void {
     const chat = get().open[chatId];
-    // Only a thread on a message the chat has loaded joins its lines; one elsewhere comes with the
-    // page that loads its message, or the Threads tab's pages, so the lines never grow with every
-    // thread of the chat that changes (code review).
+    // Only a thread on a message the chat has loaded joins its lines, or a routine's thread a
+    // loaded quote of its run names; one elsewhere comes with the page that loads its message, or
+    // the Threads tab's pages, so the lines never grow with every thread of the chat that changes
+    // (code review).
     if (chat?.thread) {
       const held = new Set(chat.threads.map(({ id }) => id));
       // The loaded messages are read only for a thread the lines do not hold yet, so a live
       // header of one they hold, as each a model change sends, reads none of them.
-      let loaded: Set<string> | undefined;
-      const isLoaded = (itemId: string) => {
-        loaded ??= new Set(
-          chat.turns.flatMap(({ items }) => items.map(({ id }) => id)),
+      let loaded: { items: Set<string>; quoted: Set<string> } | undefined;
+      const isLoaded = ({ id, parent }: Thread) => {
+        loaded ??= loadedIn(chat);
+        return (
+          (parent !== null && loaded.items.has(parent.itemId)) ||
+          loaded.quoted.has(id)
         );
-        return loaded.has(itemId);
       };
       const joining = threads.filter(
-        ({ id, parent }) =>
-          held.has(id) || (parent !== null && isLoaded(parent.itemId)),
+        (thread) => held.has(thread.id) || isLoaded(thread),
       );
       if (joining.length > 0) setOpen(withThreads(chat, joining));
     }
@@ -192,4 +193,20 @@ export function withoutLines(
         threads: projection.threads.filter((thread) => !gone.has(thread.id)),
       }
     : projection;
+}
+
+/** The chat's loaded messages, and the routines' threads its loaded quotes of runs name. */
+function loadedIn(chat: OpenThread): {
+  items: Set<string>;
+  quoted: Set<string>;
+} {
+  const items = new Set<string>();
+  const quoted = new Set<string>();
+  for (const { items: turnItems } of chat.turns)
+    for (const item of turnItems) {
+      items.add(item.id);
+      if (item.type === "agentMessage" && item.routine?.threadId !== undefined)
+        quoted.add(item.routine.threadId);
+    }
+  return { items, quoted };
 }

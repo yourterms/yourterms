@@ -150,6 +150,7 @@ export function chatRequests({
     const turns = withNotices(
       startedBy(thread, store.turnsInContext(thread.id, from, model, through)),
       leadOf(thread),
+      (turnId) => store.runNotice(turnId),
     );
     const builtAt = store.deletions;
     const request = assembleRequest(
@@ -172,15 +173,25 @@ export function chatRequests({
   }
 
   /**
-   * A thread's notice before its first turn of its own, none for a chat: for a thread on a message
-   * the one replying to it began, and for one started with its own message the one that
+   * A thread's notice before its first turn of its own, none for a chat: for a routine's thread the
+   * routine's text, name, ID and instruction as it is now; for a thread on a message the one
+   * replying to it began, and for one started with its own message the one that
    * says so (`Prompts.fork`, `Prompts.forkStarted`). A thread on a background review's line is told
    * the changes the line names (`Prompts.forkReview`), which no message of the chat holds; a wake's
    * line is the deliveries the thread inherits last.
    */
   function leadOf(thread: Thread): string | undefined {
-    const notice = store.notice(thread.id);
-    if (notice !== undefined) return notice;
+    if (thread.routineId !== undefined) {
+      const routine = store.routine(thread.routineId);
+      return (
+        routine &&
+        [
+          prompts.routine,
+          `The routine: ${JSON.stringify(routine.name)}, ID ${routine.id}. ${routine.report === "every" ? "The user wants every run's result in the chat, changed since the last one or not." : "The user wants in the chat only what needs them: a result new since the last one that reached them, or something to know, see or decide."}`,
+          `The user's standing instruction for it, as a JSON string: ${JSON.stringify(routine.instruction)}`,
+        ].join("\n\n")
+      );
+    }
     if (thread.parent === null) return undefined;
     const { threadId, itemId } = thread.parent;
     const found = store.message(threadId, itemId);
@@ -334,17 +345,23 @@ export async function memoryAndSkills(
 function withNotices<T extends Omit<Turn, "items">>(
   turns: TurnInContext<T>[],
   lead: string | undefined,
+  runNotice: (turnId: string) => string | undefined = () => undefined,
 ) {
   return turns.map((context, index) => {
     const previous = turns[index - 1];
     // A thread's first turn of its own in the request starts with the thread's notice
-    // (`leadOf`): after what it inherits, or after its own checkpoint.
+    // (`leadOf`): after what it inherits, or after its own checkpoint. A run's turn starts with
+    // its own notice, after the routine's text when it is the first turn the request sends.
     const forked =
       !context.inherited && (previous === undefined || previous.inherited);
+    const leads = [
+      forked ? lead : undefined,
+      runNotice(context.turn.id),
+    ].filter((each) => each !== undefined);
     return {
       turn: context.turn,
       notices: context.notices ?? renderNotices(previous, context),
-      ...(forked && lead !== undefined && { lead }),
+      ...(leads.length > 0 && { lead: leads.join("\n\n") }),
       ...(context.connectors !== null && { connectors: context.connectors }),
       stored: context.notices !== null,
       inherited: context.inherited,

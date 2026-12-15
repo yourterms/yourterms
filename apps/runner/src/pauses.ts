@@ -1,11 +1,13 @@
 // Background compaction: after each turn a chat or thread is compacted in the background, one at a
 // time, with no turn running, so the next message starts lean instead of sending a nearly full
 // context, without waiting for a summary: at once while the provider's cache is warm when it holds
-// three quarters of its compaction point, otherwise once an hour has passed since its latest model
+// three quarters of its compaction point, or when its next turn is known to come after the cache
+// has gone cold (a routine's next run); otherwise once an hour has passed since its latest model
 // call. A starting turn aborts it and uses the last compaction stored.
 
 import type { Language, Thread } from "@yourterms/protocol";
 import type { Work } from "./background-work.ts";
+import { cacheLifetime } from "./catalogue.ts";
 import {
   IDLE_MS,
   passAfterPause,
@@ -23,6 +25,21 @@ import { hostTools, sdkTools } from "./tools.ts";
 const PAUSE_PAGE = 100;
 
 export type Pauses = ReturnType<typeof pauseSummaries>;
+
+/**
+ * Whether a conversation's next turn, known to come at `nextTurnAt`, finds its route's cache cold:
+ * more than `lifetime` after its latest model call (`calledAt`), measured from that stored call, so
+ * a restart in between changes nothing.
+ */
+export function coldReturn(
+  nextTurnAt: number | null,
+  calledAt: number | null,
+  lifetime: number,
+): boolean {
+  return (
+    nextTurnAt !== null && calledAt !== null && nextTurnAt - calledAt > lifetime
+  );
+}
 
 export function pauseSummaries({
   store,
@@ -84,47 +101,67 @@ export function pauseSummaries({
   /** Chats whose pause has passed, taken one at a time, so a restart does not start them all at once. */
   const due = new Set<string>();
   /**
-   * Chats that held three quarters of their compaction point as their latest turn completed, which
-   * are due at once: measured once, as that turn ends (`nearPoint`), never at a runner's start.
+   * Chats due at once, from how their latest turn that completed ended (`countAfterTurn`), never
+   * from a runner's start: `near`, holding three quarters of their compaction point, which always
+   * get a summary; `cold`, a routine's thread whose next run finds the cache cold anyway.
    */
-  const early = new Set<string>();
+  const early = new Map<string, "near" | "cold">();
 
   /**
    * Counts the chat's pause from its latest model call; once it has passed, or at once when it is
-   * `near` its compaction point, the chat is due.
+   * due `now`, the chat is due.
    */
-  function countPause(threadId: string, near = false): void {
+  function countPause(threadId: string, now?: "near" | "cold"): void {
     forgetPause(threadId);
     const calledAt = store.usage(threadId)?.calledAt;
     if (calledAt == null || closing()) return;
-    if (near) early.add(threadId);
+    if (now !== undefined) early.set(threadId, now);
     const cancel = clock.setTimeout(
       () => {
         pauses.delete(threadId);
         due.add(threadId);
         summariseNext();
       },
-      near ? 0 : Math.max(0, calledAt + IDLE_MS - clock.now()),
+      now !== undefined ? 0 : Math.max(0, calledAt + IDLE_MS - clock.now()),
     );
     pauses.set(threadId, cancel);
   }
 
   /**
    * Counts the chat's pause as its turn `turnId` ends: due at once when the turn completed and the
-   * chat now holds three quarters of its compaction point. A turn that failed, such as for want of
-   * credit, holds a message no call answered, so it starts no early summary, which would fail the
-   * same way.
+   * chat now holds three quarters of its compaction point, or, for a routine's thread, when its next
+   * run comes after its route's cache lifetime. A turn that failed, such as for want of credit,
+   * holds a message no call answered, so it starts no early summary, which would fail the same way.
    */
   function countAfterTurn(threadId: string, turnId: string): void {
-    const completed = store.turnHeader(turnId)?.turn.status === "completed";
-    countPause(threadId, completed && nearPoint(threadId));
+    if (store.turnHeader(turnId)?.turn.status !== "completed") {
+      countPause(threadId);
+      return;
+    }
+    countPause(
+      threadId,
+      nearPoint(threadId) ? "near" : coldNext(threadId) ? "cold" : undefined,
+    );
   }
 
-  /**
-   * Whether the chat compacts now rather than after the hour: it holds three quarters of its
-   * compaction point (the agent's `compactAt` or the model's limit), which leaves the next turn room
-   * while the provider's cache is still warm.
-   */
+  /** Whether the chat is a routine's thread whose next run finds its route's cache cold. */
+  function coldNext(threadId: string): boolean {
+    const thread = store.thread(threadId);
+    const routine =
+      thread?.routineId === undefined
+        ? undefined
+        : store.routine(thread.routineId);
+    return (
+      thread !== undefined &&
+      coldReturn(
+        routine?.nextRunAt ?? null,
+        store.usage(threadId)?.calledAt ?? null,
+        cacheLifetime(thread.modelId),
+      )
+    );
+  }
+
+  /** Whether the chat as stored holds three quarters of its compaction point. */
   function nearPoint(threadId: string): boolean {
     const thread = store.thread(threadId);
     const usage = store.usage(threadId);
@@ -182,13 +219,14 @@ export function pauseSummaries({
     if (pause === undefined) return false;
     const { thread, usage, model, turnId } = pause;
     const request = () => requestOf(thread, model.id);
-    // Past three quarters of the point a summary is due whatever the pointer pass removed.
+    // Past three quarters of the point a summary is due whatever the pointer pass removed; a cold
+    // routine's thread, due at once too, gets one only when it is worth one.
     const passed = passAfterPause(store, threadId, {
       request,
       model,
       toolCharacters: usage.tools,
       baseline: usage.baseline ?? undefined,
-      due: early.has(threadId),
+      due: early.get(threadId) === "near",
     });
     if (!passed.worth) {
       settlePause(threadId);

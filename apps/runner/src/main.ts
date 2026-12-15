@@ -4,7 +4,8 @@
 // --background, it stops after 60 seconds with no client attached and no turn running.
 // SIGTERM and SIGINT stop its running turns, which keep their text and end as a lost process's do,
 // so an update or Ctrl-C keeps the half-written reply and the model is not told that the member
-// stopped it; the same signal again ends it at once.
+// stopped it; the same signal again ends it at once. SIGUSR2 runs every routine not paused now, as
+// its schedule would, for trying routines without waiting for their time.
 import { writeFileSync } from "node:fs";
 import { dockerComputers } from "./computer.ts";
 import { config, configuredModels } from "./config.ts";
@@ -33,6 +34,7 @@ try {
     idleTimeoutMs: background ? 60_000 : null,
     host,
   });
+  process.on("SIGUSR2", () => runner.routinesDueNow());
   let stoppedBy = "idle";
   for (const signal of ["SIGTERM", "SIGINT"] as const)
     process.once(signal, () => {

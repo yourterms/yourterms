@@ -11,7 +11,12 @@ import {
 } from "react";
 import { Avatar } from "../Avatar.tsx";
 import type { AgentMenuTab } from "../agent/AgentMenu.tsx";
-import { type arrange, type ListedAgent, statusWords } from "../agents.ts";
+import {
+  type arrange,
+  badgeOf,
+  type ListedAgent,
+  statusWords,
+} from "../agents.ts";
 import type { Connection } from "../connection.ts";
 import { IconButton } from "../IconButton.tsx";
 import {
@@ -68,6 +73,7 @@ export type AgentsSidebarProps = {
   /** Activity's rows and count. */
   activity: ActivityProps["activity"];
   onOpenActivity: ActivityProps["onOpen"];
+  onActivityAction: ActivityProps["onAction"];
   onReadAllActivity: () => void;
   onMoreActivity: ActivityProps["onMore"];
   /** The list the rail shows, kept by the App so it outlives the narrow window's drawer. */
@@ -152,6 +158,7 @@ export const AgentsSidebar = memo(function AgentsSidebar(
             activity={props.activity}
             agents={agents}
             onOpen={props.onOpenActivity}
+            onAction={props.onActivityAction}
             onMore={props.onMoreActivity}
             openedRow={props.openedRow}
           />
@@ -407,7 +414,7 @@ function Tile({
                 className={`relative grid size-10 place-items-center rounded-lg ${rowFill(selected)}`}
               >
                 <Avatar name={agent.name} color={agent.color} kind="agent" />
-                <TileMarks agent={agent} status={status} />
+                <TileMarks status={status} />
               </button>
             </Tooltip.Trigger>
           </ContextMenuOn>
@@ -436,14 +443,8 @@ function Tile({
 // ground: on top the count badge of what waits for the member, also at 1, the agent row's badge,
 // else the unread dot; below, the error mark while failed, else the turning ring while a turn or
 // background work runs.
-function TileMarks({
-  agent,
-  status,
-}: {
-  agent: Agent;
-  status: ListedAgent["status"];
-}) {
-  const top = topMark(agent, status);
+function TileMarks({ status }: { status: ListedAgent["status"] }) {
+  const top = topMark(status);
   const bottom = status.failed ? (
     <ErrorIcon />
   ) : status.working || status.runningTasks > 0 ? (
@@ -461,8 +462,7 @@ function TileMarks({
   );
 }
 
-function topMark(agent: Agent, status: ListedAgent["status"]): ReactNode {
-  const { waiting } = status;
-  if (waiting > 0) return <CountBadge count={waiting} />;
-  return agent.unread ? <span className="size-2 rounded-full bg-fg" /> : null;
+function topMark(status: ListedAgent["status"]): ReactNode {
+  const count = badgeOf(status);
+  return count > 0 ? <CountBadge count={count} /> : null;
 }

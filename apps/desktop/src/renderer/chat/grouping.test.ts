@@ -7,6 +7,7 @@ import {
   firstShownAt,
   isCompact,
   layoutOf,
+  partGroups,
   placeReviews,
   repliesDay,
   speakersOf,
@@ -491,3 +492,74 @@ test("a routine's run speaks as the agent before its result", () => {
     lastId: "s1",
   });
 });
+
+// Slack groups at exactly 300 s and breaks at 301 s, measured from the message before.
+test("a message exactly 5 minutes after the one before groups, and one a second later does not", () => {
+  const turns = [
+    turn("t1", at(3, 9), [reply("a1")]),
+    turn("t2", at(3, 9, 5), [reply("a2")]),
+    turn("t3", at(3, 9, 10) + 1000, [reply("a3")]),
+  ];
+  expect(layoutOf(turns, now, () => false, [], "en-GB")).toEqual([
+    { day: "Yesterday", grouped: false },
+    { day: null, grouped: true },
+    { day: null, grouped: false },
+  ]);
+});
+
+// The study's second difference: a routine's run post carries the run's thread and the routine's
+// name, so in Slack it and the message after it show their headers, even before the thread's line
+// is known.
+test("a routine's run post right after the agent's message shows its header, and so does the message after it", () => {
+  const post: Item = {
+    type: "agentMessage",
+    id: "p",
+    text: "New sale: Initech, € 3,100.",
+    routine: { id: "r", runId: "run", name: "New sales", threadId: "rt" },
+  };
+  const turns = [
+    turn("t1", at(3, 9), [reply("a1")]),
+    turn("t2", at(3, 9, 1), [post]),
+    turn("t3", at(3, 9, 2), [reply("a3")]),
+  ];
+  expect(layoutOf(turns, now, () => false, [], "en-GB")).toEqual([
+    { day: "Yesterday", grouped: false },
+    { day: null, grouped: false },
+    { day: null, grouped: false },
+  ]);
+});
+
+// The study's third difference: a message a thread sent to the chat is Slack's broadcast, which
+// always shows its header; the message after it may group.
+test("a message a thread sent to the chat shows its header, and the message after it may group", () => {
+  const posted: Item = {
+    type: "agentMessage",
+    id: "f",
+    text: "We move on Friday.",
+    fromThread: { threadId: "th", itemId: "c" },
+  };
+  const turns = [
+    turn("t1", at(3, 9), [reply("a1")]),
+    turn("t2", at(3, 9, 1), [posted]),
+    turn("t3", at(3, 9, 2), [reply("a3")]),
+  ];
+  expect(layoutOf(turns, now, () => false, [], "en-GB")).toEqual([
+    { day: "Yesterday", grouped: false },
+    { day: null, grouped: false },
+    { day: null, grouped: true },
+  ]);
+});
+
+// The study's fourth difference: the "New" line of unread replies in the thread pane breaks no
+// group, as in Slack; the member's own message coming first does.
+test.each([
+  { first: true, said: false, grouped: true, groups: true },
+  { first: true, said: true, grouped: true, groups: false },
+  { first: false, said: false, grouped: true, groups: false },
+  { first: true, said: false, grouped: false, groups: false },
+])(
+  "a turn's part groups only as its first, after no message of the member's, in a turn that groups: $groups",
+  ({ first, said, grouped, groups }) => {
+    expect(partGroups(first, said, grouped)).toBe(groups);
+  },
+);

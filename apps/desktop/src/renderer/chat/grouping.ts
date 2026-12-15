@@ -216,16 +216,29 @@ function repliesOf(shown: Item[]): { first?: string; last?: string } {
 }
 
 /**
- * A routine's run as the chat shows it: one message headed by the routine's name, "Working…"
- * until its result, with the run's thread on it.
+ * A routine's run's post in the chat: the reply of the turn that copies the run, marked with
+ * the routine, whose thread is the run's session.
  */
-export function isRunSummary(item: Item): item is Extract<
+export function isRunPost(item: Item): item is Extract<
   Item,
   { type: "agentMessage" }
 > & {
   routine: NonNullable<Extract<Item, { type: "agentMessage" }>["routine"]>;
 } {
   return item.type === "agentMessage" && item.routine !== undefined;
+}
+
+/**
+ * Whether a part of an agent's turn groups under the message before: only its first, when the turn
+ * groups (`layoutOf`) and the member's own message does not come first; the "New" line of unread
+ * replies breaks no group, as in Slack.
+ */
+export function partGroups(
+  first: boolean,
+  said: boolean,
+  grouped: boolean,
+): boolean {
+  return first && !said && grouped;
 }
 
 /**
@@ -284,7 +297,7 @@ function factsOf(turn: Turn, hasThread: (itemId: string) => boolean) {
  * first shown turn has one too, except `underParent`, in a thread's pane, where the replies divider
  * under the message on top stands for it and says its day when it is another, `repliesDay`), and
  * whether its first message groups under the one
- * before (same sender, within 5 minutes, no divider between). A message with a thread shows its
+ * before (same sender, at most 5 minutes after it, no divider between). A message with a thread shows its
  * full header, and so does the message after it, as Slack's: the thread's line closes the
  * message. A wake with a marker (`marks`) counts as shown, and its reply starts under its
  * own header, as does the message after a marker alone; a wake without one, as by a card whose
@@ -300,6 +313,17 @@ export function layoutOf(
 ): { day: string | null; grouped: boolean }[] {
   const threaded = (id: string | undefined) =>
     id !== undefined && hasThread(id);
+  // As Slack's: a routine's run quote counts as threaded
+  // from the start, as it carries the run's thread and another name, and a message a thread sent to
+  // the chat, Slack's broadcast, always shows its header.
+  const post = (turn: Turn) => turn.items.some(isRunPost);
+  const broadcast = (turn: Turn, id: string | undefined) =>
+    turn.items.some(
+      (item) =>
+        item.id === id &&
+        (item.type === "userMessage" || item.type === "agentMessage") &&
+        item.fromThread !== undefined,
+    );
   let before: {
     last: Speaker | null;
     threaded: boolean;
@@ -322,11 +346,13 @@ export function layoutOf(
       before !== null &&
       !before.threaded &&
       !threaded(speakers?.firstId) &&
+      !post(turn) &&
+      !broadcast(turn, speakers?.firstId) &&
       before.last === speakers?.first &&
-      at - before.at < GROUP_MS;
+      at - before.at <= GROUP_MS;
     before = {
       last: speakers?.last ?? null,
-      threaded: threaded(speakers?.lastId),
+      threaded: threaded(speakers?.lastId) || post(turn),
       at,
       day: turnDay,
     };

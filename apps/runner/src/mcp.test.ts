@@ -1237,6 +1237,151 @@ describe("MCP servers", () => {
     expect(remote.seen.grants).toEqual(["authorization_code", "refresh_token"]);
   });
 
+  // A sign-in the agent's connection needs is a request, an Activity row with its
+  // server and the agent's count, settled by signing in again; meanwhile the agent's routines start
+  // no run, and the time held runs once the member signed in.
+  test("a sign-in needed is a request that holds the agent's routines, and signing in settles it and runs the held time", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, agentId, advance } = await startHost(model);
+    const remote = await fixture({ auth: { type: "oauth" } });
+    const { server } = await client.request("mcpServer/add", {
+      agentId,
+      name: "oauth",
+      transport: httpServer(remote.url),
+    });
+    await signIn(client, server.id);
+    const { turnId } = await send(client, agentId, "Every 5 minutes, check.");
+    const save = await nextCall();
+    save.toolCall("save_routine", {
+      name: "Check",
+      instruction: "Check the notes.",
+      when: "Every 5 minutes",
+      schedule: "*/5 * * * *",
+      report: "every",
+    });
+    save.finish("tool-calls");
+    const saved = await nextCall();
+    saved.text("Saved.");
+    saved.finish();
+    await client.endedTurn(turnId);
+    const [routine] = (await client.request("routine/list", { agentId }))
+      .routines;
+    if (routine === undefined) throw new Error("no routine saved");
+
+    remote.expireAccessTokens();
+    remote.revokeRefreshTokens();
+    await callTool(client, agentId, nextCall, "oauth.echo", { text: "1" });
+    const agentOf = async () =>
+      (await client.request("agent/list", {})).agents.find(
+        ({ id }) => id === agentId,
+      );
+    const signInRows = async () =>
+      (await client.request("activity/list", { limit: 10 })).activities.filter(
+        ({ kind }) => kind === "signIn",
+      );
+    expect(await agentOf()).toMatchObject({ signIns: 1 });
+    // The first sign-in, as the connection was added, made a row too, which that sign-in settled.
+    expect(await signInRows()).toEqual([
+      expect.objectContaining({
+        serverId: server.id,
+        text: "oauth",
+        status: null,
+        read: false,
+        turnId: null,
+      }),
+      expect.objectContaining({ status: "answered", read: true }),
+    ]);
+    // Opening the chat the row is kept in reads it not: it opens the agent's Connections.
+    const { agents } = await client.request("agent/list", {});
+    const chatId = agents.find(({ id }) => id === agentId)?.chatId ?? "";
+    await client.request("activity/read", { threadId: chatId, through: 1_000 });
+    expect((await signInRows())[0]).toMatchObject({ read: false });
+
+    advance(5 * 60_000);
+    await vi.waitFor(async () => {
+      const { runs } = await client.request("routine/runs", {
+        routineId: routine.id,
+      });
+      expect(runs[0]).toMatchObject({ status: "missed", missed: "signIn" });
+    });
+
+    // A turn going in the routine's thread as the member signs in holds the held
+    // time, which runs once that turn ends, and is never run twice.
+    const [held] = (
+      await client.request("routine/runs", { routineId: routine.id })
+    ).runs;
+    const threadId =
+      (await client.request("routine/list", { agentId })).routines[0]
+        ?.threadId ?? "";
+    await client.request("thread/subscribe", { threadId, afterSeq: null });
+    const reply = await client.request("turn/start", {
+      submissionId: crypto.randomUUID(),
+      threadId,
+      text: "Which notes?",
+    });
+    const replying = await nextCall();
+    await signIn(client, server.id);
+    advance(0);
+    expect(
+      (await client.request("routine/runs", { routineId: routine.id })).runs
+        .length,
+    ).toBe(1);
+    replying.text("These ones.");
+    replying.finish();
+    await client.endedTurn(reply.turnId);
+    const run = await nextCall();
+    run.text("All checked.");
+    run.finish();
+    await vi.waitFor(async () => {
+      const { runs } = await client.request("routine/runs", {
+        routineId: routine.id,
+      });
+      expect(runs.map(({ status }) => status)).toEqual(["completed", "missed"]);
+    });
+    expect(await agentOf()).toMatchObject({ signIns: 0 });
+    expect(await signInRows()).toEqual([
+      expect.objectContaining({ status: "answered", read: true }),
+      expect.objectContaining({ status: "answered", read: true }),
+    ]);
+    // The held line names the run that took it, so Run now cannot run it again.
+    await expect(
+      client.request("routine/run", {
+        routineId: routine.id,
+        missedRunId: held?.id ?? "",
+      }),
+    ).rejects.toMatchObject({ code: expect.any(Number) });
+  });
+
+  // A removed connection's row once kept offering Reconnect for a server that is gone.
+  test("removing a connection that needs a sign-in settles its row and lets its agent's routines run", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, agentId } = await startHost(model);
+    const remote = await fixture({ auth: { type: "oauth" } });
+    const { server } = await client.request("mcpServer/add", {
+      agentId,
+      name: "oauth",
+      transport: httpServer(remote.url),
+    });
+    await signIn(client, server.id);
+    remote.expireAccessTokens();
+    remote.revokeRefreshTokens();
+    await callTool(client, agentId, nextCall, "oauth.echo", { text: "1" });
+    await client.request("mcpServer/remove", { serverId: server.id });
+    const { activities } = await client.request("activity/list", {
+      limit: 10,
+    });
+    expect(
+      activities
+        .filter(({ kind }) => kind === "signIn")
+        .map(({ status }) => status),
+    ).toEqual(["closed", "answered"]);
+    expect(
+      (await client.request("agent/list", {})).agents.find(
+        ({ id }) => id === agentId,
+      ),
+    ).toMatchObject({ signIns: 0 });
+  });
+
   // The SDK checks `iss` against the authorization server's metadata only.
   test("without authorization server metadata, a callback from another issuer is refused", async () => {
     const { model } = scriptedModel();

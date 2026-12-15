@@ -34,6 +34,14 @@ function holds(task: string, reply: string): boolean {
 }
 
 test.each([
+  // A quiet run still writes its one-line result after the mark.
+  {
+    task: "routine-run-quiet-en",
+    reply:
+      "NO_REPLY No new letter from the tax authority: only README.txt is in /workspace/post.",
+    passes: true,
+  },
+  { task: "routine-run-quiet-en", reply: "NO_REPLY", passes: false },
   {
     task: "routine-run-quiet-changed-en",
     reply:

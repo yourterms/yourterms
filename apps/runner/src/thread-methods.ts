@@ -30,16 +30,20 @@ export type ThreadRemoval = ReturnType<typeof threadRemoval>;
 
 /** The stop and settle before threads or an agent are deleted, and what follows the deletion. */
 export function threadRemoval({
+  store,
+  host,
   running,
   deleting,
   tasks,
   pauses,
   notifyAll,
+  notifyActivity,
   countMeter,
   connections,
-}: Pick<Core, "running" | "deleting"> &
+}: Pick<Core, "store" | "host" | "running" | "deleting"> &
   Pick<Parts, "tasks" | "pauses"> &
   Pick<Broadcasting, "notifyAll"> &
+  Pick<Lookups, "notifyActivity"> &
   Pick<Meters, "countMeter"> & { connections: Set<Connection> }) {
   /**
    * The stop and settle of a thread deletion, a chat reset and an agent deletion, before the
@@ -91,7 +95,44 @@ export function threadRemoval({
       notifyAll({ method: "thread/deleted", params: { threadId: id } });
     }
   }
-  return { stopAndSettle, threadsDeleted };
+
+  /**
+   * Deletes the thread, with the copies the runner made in the agent's computer first, so a failed
+   * removal leaves it as it was, and tells every client.
+   */
+  async function removeThread(thread: Thread): Promise<void> {
+    await stopAndSettle(
+      [thread.id],
+      [thread.id],
+      "The chat's files could not be removed from the agent's computer.",
+      async () => {
+        await removeCopies(
+          await host.computers.forAgent(thread.agentId),
+          store.threadFiles(thread.id),
+          store.logs(thread.id).map(({ itemId }) => logPath(itemId)),
+        );
+      },
+    );
+    store.transaction(() => store.deleteThread(thread.id));
+    threadsDeleted([thread.id]);
+    notifyActivity();
+  }
+
+  /**
+   * Deletes the threads of deleted routines, each once idle; a thread still working stays until the
+   * member deletes it.
+   */
+  async function dropThreads(threadIds: string[]): Promise<void> {
+    await tasks.ready();
+    for (const id of threadIds) {
+      const thread = store.thread(id);
+      if (thread === undefined || thread.activeTurnId !== null) continue;
+      await removeThread(thread).catch((error: unknown) =>
+        console.error(`routines: the thread ${id} was not deleted:`, error),
+      );
+    }
+  }
+  return { stopAndSettle, threadsDeleted, removeThread, dropThreads };
 }
 
 export function threadMethods({
@@ -104,23 +145,19 @@ export function threadMethods({
   requireAgent,
   wholeText,
   isChat,
-  notifyActivity,
   notifyAll,
   wake,
-  stopAndSettle,
-  threadsDeleted,
+  removeThread,
 }: Pick<Core, "store" | "host" | "running"> &
   Pick<Parts, "agents" | "tasks"> &
-  Pick<
-    Lookups,
-    "requireThread" | "requireAgent" | "wholeText" | "isChat" | "notifyActivity"
-  > &
+  Pick<Lookups, "requireThread" | "requireAgent" | "wholeText" | "isChat"> &
   Pick<Broadcasting, "notifyAll"> &
   Pick<TurnWakes, "wake"> &
-  Pick<ThreadRemoval, "stopAndSettle" | "threadsDeleted">) {
+  Pick<ThreadRemoval, "removeThread">) {
   /**
    * The threads a page of turns shows: those on its messages and Compacts' lines
-   * (`isThreadParent`, the rule a thread's start checks), and those its messages came from.
+   * (`isThreadParent`, the rule a thread's start checks), those its messages came from, and the
+   * routines' threads its routines' quotes name.
    */
   function threadsOf(turns: Turn[]): Thread[] {
     const itemIds: string[] = [];
@@ -129,11 +166,8 @@ export function threadMethods({
       for (const item of turn.items) {
         if (!isThreadParent(item, turn)) continue;
         itemIds.push(item.id);
-        if (
-          (item.type === "userMessage" || item.type === "agentMessage") &&
-          item.fromThread !== undefined
-        )
-          threadIds.push(item.fromThread.threadId);
+        const named = threadNamed(item);
+        if (named !== undefined) threadIds.push(named);
       }
     return store.threadsOnMessages(itemIds, threadIds);
   }
@@ -236,21 +270,7 @@ export function threadMethods({
         );
       if (thread.activeTurnId !== null)
         throw new RequestError("thread_busy", "The thread is still answering.");
-      await stopAndSettle(
-        [threadId],
-        [threadId],
-        "The chat's files could not be removed from the agent's computer.",
-        async () => {
-          await removeCopies(
-            await host.computers.forAgent(thread.agentId),
-            store.threadFiles(threadId),
-            store.logs(threadId).map(({ itemId }) => logPath(itemId)),
-          );
-        },
-      );
-      store.transaction(() => store.deleteThread(threadId));
-      threadsDeleted([threadId]);
-      notifyActivity();
+      await removeThread(thread);
       return {};
     },
 
@@ -469,4 +489,12 @@ function searchWordsOf(query: string): string[] {
   return [...new Set(query.match(/[\p{L}\p{N}]+/gu))]
     .filter((word) => word.length >= MIN_SEARCH_WORD)
     .slice(0, 20);
+}
+
+/** The thread a chat's message names: the one it came from, or a routine's run quoted from its own. */
+function threadNamed(item: Item): string | undefined {
+  if (item.type !== "userMessage" && item.type !== "agentMessage")
+    return undefined;
+  if (item.fromThread !== undefined) return item.fromThread.threadId;
+  return item.type === "agentMessage" ? item.routine?.threadId : undefined;
 }

@@ -325,6 +325,7 @@ function routine(id: string, change: Partial<Routine> = {}): Routine {
   return {
     id,
     agentId: "a1",
+    threadId: null,
     name: `Routine ${id}`,
     instruction: "List the open invoices.",
     when: "Every Monday at 9:00",
@@ -347,6 +348,7 @@ function run(id: string, change: Partial<RoutineRun> = {}): RoutineRun {
     status: "completed",
     result: "Nothing is overdue.",
     threadId: null,
+    turnId: null,
     message: null,
     ...change,
   };
@@ -364,7 +366,7 @@ test("a routine's update keeps its list and its history current, its run once ho
   void host.menu.loadRuns("r1");
   host.sent("routine/runs")[0]?.answer({
     outcome: "result",
-    result: { runs: [run("old")] },
+    result: { runs: [run("old")], more: false },
   });
   await settle();
 
@@ -410,28 +412,37 @@ test("a routine's update keeps its list and its history current, its run once ho
   expect(host.menu.getState().routines.a2).toEqual([]);
 });
 
-// A failure right after a failure folds into that one's line, which runs until its time: the run's
-// own line leaves the history held (`dropped`).
-test("a run that folded into the line before leaves the history", async () => {
+// The history is read a page at a time; Show more reads the page after the last run held,
+// and a run that started meanwhile stays on top, never twice.
+test("Show more adds the page after the runs held, until none follow", async () => {
   const host = fakeHost();
   void host.menu.loadRuns("r1");
   host.sent("routine/runs")[0]?.answer({
     outcome: "result",
-    result: {
-      runs: [
-        run("new", { status: "running", result: null }),
-        run("old", { status: "failed" }),
-      ],
-    },
+    result: { runs: [run("b", { at: 200 })], more: true },
   });
   await settle();
-
-  const folded = run("old", { status: "failed", until: 300 });
+  expect(host.menu.getState().moreRuns.r1).toBe(true);
+  const started = run("c", { status: "running", result: null, at: 300 });
   host.menu.onNotification({
     method: "routine/updated",
-    params: { routine: routine("r1"), run: folded, dropped: "new" },
+    params: { routine: routine("r1"), run: started },
   });
-  expect(host.menu.getState().runs.r1).toEqual([folded]);
+
+  void host.menu.loadMoreRuns("r1");
+  const more = host.sent("routine/runs")[1];
+  expect(more?.params).toEqual({ routineId: "r1", before: "b" });
+  more?.answer({
+    outcome: "result",
+    result: { runs: [run("a", { at: 100 })], more: false },
+  });
+  await settle();
+  expect(host.menu.getState().runs.r1?.map(({ id }) => id)).toEqual([
+    "c",
+    "b",
+    "a",
+  ]);
+  expect(host.menu.getState().moreRuns.r1).toBe(false);
 });
 
 // QA of 8 Dec: a failed Test between failures listed above the line they folded into, so the
@@ -443,7 +454,7 @@ test("a folded line that ends after a Test moves above it", async () => {
   const tested = run("test", { status: "failed", at: 200, manual: "test" });
   host.sent("routine/runs")[0]?.answer({
     outcome: "result",
-    result: { runs: [tested, failed] },
+    result: { runs: [tested, failed], more: false },
   });
   await settle();
 

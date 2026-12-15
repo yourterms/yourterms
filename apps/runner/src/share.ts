@@ -21,14 +21,18 @@ export function chatSharing({
    * answers, so the chat's context holds it from its next request on: `item`, the member's reply
    * sent to the chat as well or a result the thread's agent posted, which names the thread's own
    * item, or the message that starts a thread, whose turn carries the member's own submission ID
-   * (`submissionId`), so an app that lost the answer finds its send in the chat, or a routine's run
-   * summary. The chat's line and last message move with it. Call inside a transaction.
+   * (`submissionId`), so an app that lost the answer finds its send in the chat; a run's quote, with
+   * the run's `work` before it and its turn from when the run `startedAt`; or a routine's own line,
+   * which moves neither the chat's line nor its last message. The chat's line and last message move
+   * with the others. Call inside a transaction.
    */
   function toChat(
     chatId: string,
-    item: Extract<Item, { type: "userMessage" | "agentMessage" }>,
+    item: Extract<Item, { type: "userMessage" | "agentMessage" | "routine" }>,
     now: number,
     submissionId: string = randomUUID(),
+    work: Item[] = [],
+    startedAt = now,
   ): void {
     const chat = requireThread(chatId);
     const turn: Turn = {
@@ -36,13 +40,21 @@ export function chatSharing({
       submissionId,
       modelId: chat.modelId,
       items: item.type === "userMessage" ? [item] : [],
-      startedAt: now,
+      startedAt,
       status: "inProgress",
     };
     store.append(chat.id, { type: "turn/started", turn });
-    if (item.type === "agentMessage") {
-      store.append(chat.id, { type: "item/started", turnId: turn.id, item });
-      store.append(chat.id, { type: "item/completed", turnId: turn.id, item });
+    for (const each of item.type === "userMessage" ? [] : [...work, item]) {
+      store.append(chat.id, {
+        type: "item/started",
+        turnId: turn.id,
+        item: each,
+      });
+      store.append(chat.id, {
+        type: "item/completed",
+        turnId: turn.id,
+        item: each,
+      });
     }
     const { items: _, ...header } = turn;
     store.append(chat.id, {
@@ -50,9 +62,8 @@ export function chatSharing({
       turn: { ...header, status: "completed", completedAt: now },
     });
     store.saveTurnContext(turn.id);
-    // A routine's summary shows as the routine's name, with its text once it has one, such as a
-    // refused run's reason or a quiet run's alert, as `summarise` shows a run's result.
-    const routine = item.type === "agentMessage" ? item.routine : undefined;
+    // A routine's line is a system line, silent: the chat's preview and activity stay.
+    if (item.type === "routine") return;
     store.textsFrom({ preview: item.id });
     store.append(chat.id, {
       type: "thread/updated",
@@ -61,11 +72,7 @@ export function chatSharing({
         lastActivityAt: now,
         lastMessage: lastMessage(
           item.type === "userMessage" ? "member" : "agent",
-          routine === undefined
-            ? item.text
-            : item.text === ""
-              ? routine.name
-              : `${routine.name}: ${item.text}`,
+          previewOf(item),
         ),
       },
     });
@@ -122,4 +129,16 @@ export function chatSharing({
   }
 
   return { reply, post, toChat };
+}
+
+/**
+ * A message's text as its chat's preview shows it: a routine's run post as the routine's name, with
+ * its reply's text after it.
+ */
+function previewOf(
+  item: Extract<Item, { type: "userMessage" | "agentMessage" }>,
+): string {
+  const routine = item.type === "agentMessage" ? item.routine : undefined;
+  if (routine === undefined) return item.text;
+  return item.text === "" ? routine.name : `${routine.name}: ${item.text}`;
 }

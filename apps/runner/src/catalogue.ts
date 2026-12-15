@@ -50,6 +50,18 @@ const providerOf = (endpoint: CatalogueEntry["endpoint"]) => ({
 });
 
 /**
+ * How long a route's cache stays warm after a call, as the runner's README says per provider: 5
+ * minutes where it caches at breakpoints (Anthropic's ephemeral cache, which the runner marks), an
+ * hour elsewhere (OpenAI's in-memory cache at most); an hour for a model the catalogue lacks.
+ */
+export function cacheLifetime(modelId: string): number {
+  const breakpoints = catalogue.find(
+    ({ id }) => id === modelId,
+  )?.cacheBreakpoints;
+  return breakpoints ? 5 * 60_000 : 60 * 60_000;
+}
+
+/**
  * The model's ID as its route knows it: without what follows an `@`, a pinned host or the route
  * that tells the entry apart from the same model on another route (`gpt-6-luna@openai`).
  */

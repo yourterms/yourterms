@@ -1543,7 +1543,7 @@ describe("Activity", () => {
 
     await client.request("request/answer", {
       threadId: chatId,
-      requestId: row.itemId,
+      requestId: row.itemId ?? "",
       answer: { type: "option", optionId: "1" },
     });
     await answer(nextCall, "2025 it is.");

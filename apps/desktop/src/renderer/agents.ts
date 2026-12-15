@@ -13,13 +13,17 @@ import { waitingIn } from "./chat/waiting.ts";
 import { t } from "./messages.ts";
 
 /**
- * What an agent is doing, each status apart: what waits on the member, of which the cards
- * asking for its approval (Connect cards) and the questions, its chat's latest turn failed, a turn
- * running, background work.
+ * What an agent is doing, each status apart: its chat's unread messages, what waits on the
+ * member, of which the cards asking for its approval (Connect cards) and the questions, its chat's
+ * newest unread message failed, a turn running, background work.
  */
 export type AgentStatus = {
-  /** The row's one count badge (as Slack's mention badge): its chat's `waitingIn`, together. */
+  /** Its chat's unread messages, the host's count. */
+  unread: number;
+  /** Its open requests: its chat's `waitingIn` and its sign-ins, together. */
   waiting: number;
+  /** Its connections that need the member to sign in again. */
+  signIns: number;
   approvals: number;
   questions: number;
   failed: boolean;
@@ -34,15 +38,17 @@ export type ListedAgent = {
   status: AgentStatus;
 };
 
-/** An agent's statuses, from its threads that are not archived and its failed mark. */
+/** An agent's statuses, from its threads that are not archived and its chat's marks. */
 export function statusOf(
-  agent: Pick<Agent, "failed" | "chatId">,
+  agent: Pick<Agent, "failed" | "chatId" | "unread" | "signIns">,
   threads: Thread[],
 ): AgentStatus {
   const chat = threads.find(({ id }) => id === agent.chatId);
   const waiting = chat && waitingIn(chat, threads);
   const status = {
-    waiting: waiting ? waiting.messages + waiting.threads : 0,
+    unread: agent.unread,
+    waiting: agent.signIns + (waiting ? waiting.messages + waiting.threads : 0),
+    signIns: agent.signIns,
     approvals: 0,
     questions: 0,
     failed: agent.failed,
@@ -60,15 +66,28 @@ export function statusOf(
 }
 
 /**
+ * The row's one count badge (Slack's mention badge): what is for the member, its chat's
+ * unread messages and its open requests together.
+ */
+export function badgeOf(status: Pick<AgentStatus, "unread" | "waiting">) {
+  return status.unread + status.waiting;
+}
+
+/**
  * The statuses that apply, in words, for the row's tooltip and accessible name: the badge's count,
- * which then comes apart again: needs your approval, the questions, failed, working,
- * background work.
+ * which then comes apart again: the unread messages, needs your approval, the questions,
+ * failed, working, background work.
  */
 export function statusWords(status: AgentStatus): string[] {
   const count = { count: String(status.questions) };
   return [
+    status.unread > 0 &&
+      t(status.unread === 1 ? "agent.unreadMessage" : "agent.unreadMessages", {
+        count: String(status.unread),
+      }),
     status.waiting > 0 && t("agent.waiting", { count: String(status.waiting) }),
     status.approvals > 0 && t("agent.needsApproval"),
+    status.signIns > 0 && t("agent.needsSignIn"),
     status.questions > 0 &&
       t(status.questions === 1 ? "agent.question" : "agent.questions", count),
     status.failed && t("agent.failed"),
@@ -131,17 +150,16 @@ export function primaryAgent(
 }
 
 /**
- * The rail's Agents mark, as a strip tile's: what waits on the member in the agents
- * `rows`, their badges added up, so the rail and the rows agree; and whether one is unread, its dot
- * when nothing waits.
+ * The rail's Agents mark, as a strip tile's: the agents `rows`' badges added up, so
+ * the rail and the rows agree, and whether one is unread.
  */
 export function agentsMark(rows: ListedAgent[]): {
-  waiting: number;
+  count: number;
   unread: boolean;
 } {
   return {
-    waiting: rows.reduce((sum, { status }) => sum + status.waiting, 0),
-    unread: rows.some(({ agent }) => agent.unread),
+    count: rows.reduce((sum, { status }) => sum + badgeOf(status), 0),
+    unread: rows.some(({ agent }) => agent.unread > 0),
   };
 }
 
@@ -170,23 +188,21 @@ export type Shown = {
 /** What the window last saw of the shown agent, to tell when it has read it. */
 export type Seen = {
   agentId: string | null;
-  /** The turns it saw running in a conversation that showed. */
-  running: Shown[];
+  /** The conversations that showed, with the turn each last heard end live. */
+  shown: Shown[];
   /** A turn ended in view since the window last told the host it was read. */
   ended: boolean;
 };
 
 /**
  * What the window tells the host of the shown agent: `open` (`agent/open`) when the member shows an
- * agent that is unread or failed, which reads it and acknowledges the failure; `read`
- * (`unread: false` alone) when a turn the window saw running ends while its conversation still
- * shows and the window heard that end live, not in a replay after a loss, once the host says it is
- * unread, so a failure stays until the member opens the agent again
- * or sends its chat a message. A turn whose conversation stops showing before it ends (the chat
- * behind Threads, a thread pane closed) is not one that ended in view, so it reads nothing. A turn
- * that ended `silent` leaves the agent as it was, so it waits for no mark. An unread mark the
- * window did not see come from a turn, such as one set with Mark as unread here or in another
- * app, or one a reconnect brings, stays until the member shows the agent again.
+ * unread agent, which reads its chat; `read` (`unread: false` alone) once a turn of its chat ends
+ * live while the chat shows, whether the window saw it run or it arrived ended, as a routine's quote
+ * does, and the host says it is unread. Only the chat counts (`shown` holds it alone): a thread's
+ * turn ending beside it reads nothing of the chat. A turn that ended `silent` leaves
+ * the agent as it was. An unread mark that came otherwise, such as Mark as unread here or in another
+ * app, or with a reconnect's replay, which ends no turn live, stays until the member shows the
+ * agent again.
  */
 export function readNow(
   seen: Seen,
@@ -194,22 +210,24 @@ export function readNow(
   shown: Shown[],
   silent = false,
 ): { seen: Seen; read: "open" | "read" | null } {
-  const running = shown.filter(({ turnId }) => turnId !== null);
   if (agent?.id !== seen.agentId)
     return {
-      seen: { agentId: agent?.id ?? null, running, ended: false },
-      read: agent?.unread || agent?.failed ? "open" : null,
+      seen: { agentId: agent?.id ?? null, shown, ended: false },
+      read: (agent?.unread ?? 0) > 0 ? "open" : null,
     };
-  const endedInView = seen.running.some(({ threadId, turnId }) => {
-    const now = shown.find((each) => each.threadId === threadId);
+  // A turn ended live in view: its conversation showed before, and heard another end since.
+  const endedInView = shown.some((now) => {
+    const before = seen.shown.find(({ threadId }) => threadId === now.threadId);
     return (
-      now !== undefined && now.turnId !== turnId && now.endedLive === turnId
+      before !== undefined &&
+      now.endedLive !== null &&
+      now.endedLive !== before.endedLive
     );
   });
   const ended = seen.ended || (endedInView && !silent);
-  const read = agent.unread && ended;
+  const read = agent.unread > 0 && ended;
   return {
-    seen: { agentId: agent.id, running, ended: ended && !read },
+    seen: { agentId: agent.id, shown, ended: ended && !read },
     read: read ? "read" : null,
   };
 }

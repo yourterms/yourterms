@@ -3,7 +3,7 @@
 import * as z from "zod";
 
 /** Raised on every change that an older client or runner could not safely ignore. */
-export const PROTOCOL_VERSION = 50;
+export const PROTOCOL_VERSION = 51;
 
 /** The longest message a user can send, in UTF-16 code units (about 1 MB of text). */
 export const MAX_TEXT_LENGTH = 1_000_000;
@@ -60,10 +60,18 @@ export const MAX_REQUEST_PAGE = 50;
 /** The unread count of the Activity tab counts up to this many rows, so it never reads all history. */
 export const MAX_UNREAD_ACTIVITY = 100;
 
+/** An agent's unread messages are counted up to this many, so a count never reads all history. */
+export const MAX_UNREAD_MESSAGES = 100;
+
 /** The most routines one agent has (Grok Bot's limit). */
 export const MAX_ROUTINES = 50;
-/** The most runs a routine's history keeps, newest first (Grok Bot keeps 20). */
-export const MAX_ROUTINE_RUNS = 20;
+/**
+ * The most runs a routine's history keeps, newest first: weeks of an hourly routine. A run's
+ * thread goes with its line.
+ */
+export const MAX_ROUTINE_RUNS = 200;
+/** The most runs one page of `routine/runs` gives, as the Routines tab shows them. */
+export const ROUTINE_RUNS_PAGE = 20;
 /** The longest name of a routine, in UTF-16 code units. */
 export const MAX_ROUTINE_NAME = 80;
 /** The longest instruction a routine holds, in UTF-16 code units. */
@@ -227,15 +235,18 @@ export const agent = z.object({
   /** Archived: its chat is archived, read-only, and its background tasks stopped. */
   archived: z.boolean(),
   /**
-   * A turn of its chat or of one of its threads ended since the member last opened it, or the
-   * member marked it unread.
+   * How many messages of its chat came after the member's read position there, counted up to
+   * `MAX_UNREAD_MESSAGES`: each turn of the chat that said something to the member, a reply,
+   * a result posted from a thread, a routine's post or a turn that failed; not a silent turn or one
+   * the member stopped. Reading the chat (`agent/open`, `agent/update` with `unread: false`, the
+   * member's own message there) moves the position to its end; Mark as unread to before its
+   * newest message.
    */
-  unread: z.boolean(),
-  /**
-   * Its chat's latest turn failed and the member has not opened the agent since: set as that turn
-   * ends, cleared by `agent/open`, the chat's next turn and `agent/resetChat`.
-   */
+  unread: z.int().nonnegative().max(MAX_UNREAD_MESSAGES),
+  /** The newest of those unread messages is a turn that failed. */
   failed: z.boolean(),
+  /** Its connections that need the member to sign in again: requests, as cards are. */
+  signIns: z.int().nonnegative(),
   createdAt: timestamp,
 });
 
@@ -371,6 +382,7 @@ export const THREAD_PARENT_TYPES = [
   "memoryChanged",
   "skillChanged",
   "skillNotCleared",
+  "routine",
 ] as const;
 
 /** An item a thread can hang on (`THREAD_PARENT_TYPES`). */
@@ -540,23 +552,12 @@ export const thread = z.object({
    */
   failedThreads: z.int().nonnegative(),
   /**
-   * The thread of a scheduled run of a routine that reports only what needs the member
-   * (`report: "attention"`): it hangs on no message, the thread list holds it only while it is
-   * busy, and the routine's history reaches it; a summary posted to the chat once it needs the
-   * member names it.
+   * A routine's thread: the routine's ID. Every run of the routine is a turn in it, and
+   * so is whatever the member writes there; it hangs on the routine's own message in the chat
+   * (the `routine` item) and starts clean, without the chat. Its title is the
+   * routine's name.
    */
-  quiet: z.literal(true).optional(),
-  /**
-   * A routine's run thread: its routine, the run's scheduled or start time, and how the member
-   * started it when the schedule did not; the thread's title is the routine's name.
-   */
-  run: z
-    .object({
-      routineId: id,
-      at: timestamp,
-      manual: z.enum(["test", "runNow"]).optional(),
-    })
-    .optional(),
+  routineId: id.optional(),
   /**
    * The card it opened last, which its line's mark says: a question card (one or several questions)
    * or a Connect card, open, or how it was settled with `answer`, a one-line preview of the answers
@@ -848,11 +849,11 @@ export const item = z.discriminatedUnion("type", [
      */
     fromThread: messageRef.optional(),
     /**
-     * In a chat: the summary of one run of the routine `routine.id`, headed by its name; the
-     * run works in the thread on this message. `text` is empty while its first turn runs ("Working…")
-     * and then holds the one-line result. With `threadId`, a quiet run that came to need the member
-     * (a card, a failure): it worked in that thread, which hangs on no message, and `text` says
-     * what needs them. Without either, a run that never started, with why.
+     * In a chat: a run's result sent from the routine's thread as a quote, the last
+     * message of a copy of the run's turn, its work and its reply without its cards, posted once the
+     * turn ends with something for the member and never changed after. The routine's name as it was
+     * then, the run, the routine's thread (`threadId`) and the run's turn and reply there (`turnId`,
+     * `itemId`), which the quote opens the thread at.
      */
     routine: z
       .object({
@@ -860,6 +861,8 @@ export const item = z.discriminatedUnion("type", [
         runId: id,
         name: z.string().min(1).max(MAX_ROUTINE_NAME),
         threadId: id.optional(),
+        turnId: id.optional(),
+        itemId: id.optional(),
         /** The member started the run, with Test or Run now. */
         manual: z.enum(["test", "runNow"]).optional(),
       })
@@ -968,6 +971,18 @@ export const item = z.discriminatedUnion("type", [
     ...byReview,
     callId: id.optional(),
   }),
+  /**
+   * A routine's own line in its agent's chat: a system line its thread hangs on, added
+   * when the routine is saved and again whenever it has no thread there. It holds only the routine's
+   * ID, so the app words it from the routine as it is now (its name, schedule and state); silent
+   * under the notification rules, and never deleted.
+   */
+  z.object({
+    type: z.literal("routine"),
+    id,
+    ...itemAt,
+    routineId: id,
+  }),
   /** The agent or a background review created or updated a skill: "Skill 'x' created". */
   z.object({
     type: z.literal("skillChanged"),
@@ -1055,6 +1070,11 @@ const completedTurn = z.object({
    * by it. Absent on a silent turn from before reactions.
    */
   reacted: z.literal(true).optional(),
+  /**
+   * On a turn of a routine's run thread: the agent marked its reply as a result that needs nobody
+   *, so the run stays out of the chat; the reply shows in the thread as any reply does.
+   */
+  quiet: z.literal(true).optional(),
   completedAt: timestamp,
 });
 const failedTurn = z.object({
@@ -1201,7 +1221,8 @@ const messageMatch = z.object({
 });
 
 /**
- * One run of a routine, as its history keeps it: the newest `MAX_ROUTINE_RUNS` of each routine.
+ * One run of a routine, as its history keeps it: the newest `MAX_ROUTINE_RUNS` of
+ * each routine, each with its thread.
  */
 export const routineRun = z.object({
   id,
@@ -1216,11 +1237,32 @@ export const routineRun = z.object({
    * before was still going or waited on a card.
    */
   status: z.enum(["running", "completed", "failed", "missed"]),
+  /** Completed, and the agent marked that nothing in it needed the member. */
+  quiet: z.literal(true).optional(),
+  /** It ended with a card open for the member, in the routine's thread: a fact of how it ended. */
+  asked: z.literal(true).optional(),
   /**
-   * Why a `missed` time did not run: the host was `off`, the run before was still going (`busy`), or
-   * it waited for the member's answer to a card (`waiting`).
+   * How it ended without a first line of its own, as a code the app words: Stop (`stopped`),
+   * stopped at its hour (`timeLimit`), the host stopped mid-run (`hostStopped`), the turn's most
+   * steps (`stepLimit`) or the model's output limit (`outputLimit`), or no reply (`noReply`).
    */
-  missed: z.enum(["off", "busy", "waiting"]).optional(),
+  end: z
+    .enum([
+      "stopped",
+      "timeLimit",
+      "hostStopped",
+      "stepLimit",
+      "outputLimit",
+      "noReply",
+    ])
+    .optional(),
+  /**
+   * Why a `missed` time did not run: the host was `off`, the run before was still going (`busy`), it
+   * waited for the member's answer to a card (`waiting`), its agent was archived
+   * (`archived`), or a connection of its agent needs the member to sign in again (`signIn`),
+   * after which its newest such time runs.
+   */
+  missed: z.enum(["off", "busy", "waiting", "archived", "signIn"]).optional(),
   /** A `missed` line the member ran with Run now: the run it started. */
   rerun: id.optional(),
   /** A `failed` run the hourly caps refused, which started nothing. */
@@ -1231,13 +1273,22 @@ export const routineRun = z.object({
    */
   until: timestamp.optional(),
   /**
-   * Once it ended: its result on one line, the first line of the agent's reply, or why it failed;
-   * null while it runs and for a missed time.
+   * Once it ended: the first line of the run's answer, its first reply, as plain text on one line,
+   * which a later turn of its thread never replaces; the error a failed turn ended with; or
+   * why a run never started. Null while it runs, for a missed time and for a run that ended
+   * without a line (`end`) until a turn its own work wakes gives one.
    */
   result: z.string().max(MAX_LAST_MESSAGE_LENGTH).nullable(),
-  /** The run's thread, on its summary message; null when it never started or the thread is gone. */
+  /**
+   * The routine's thread the run took its turn in, and that turn (`turnId`), which the history
+   * opens at; null when it never started or its thread was deleted.
+   */
   threadId: id.nullable(),
-  /** Its summary message in the agent's chat, which the thread hangs on; null as `threadId`. */
+  turnId: id.nullable(),
+  /**
+   * Its message in the agent's chat (`agentMessage.routine`); null while it has none: a run of a
+   * routine that reports only what needs the member, which nothing has needed them for yet.
+   */
   message: messageRef.nullable(),
 });
 
@@ -1248,28 +1299,46 @@ export const routineRun = z.object({
 export const routine = z.object({
   id,
   agentId: id,
+  /** Its thread, on its own message in its agent's chat; null until it has one. */
+  threadId: id.nullable(),
   name: z.string().min(1).max(MAX_ROUTINE_NAME),
   /** What the agent does on each run. */
   instruction: z.string().min(1).max(MAX_ROUTINE_INSTRUCTION),
   /** When it runs in words, as the agent saved it, such as "Every Monday at 9:00". */
   when: z.string().min(1).max(200),
-  /** The same as a cron expression of five fields, in `timeZone`. */
+  /**
+   * The same in one of three forms, in `timeZone`: a cron expression of five fields, "once
+   * YYYY-MM-DD HH:MM", which runs once and ends, or "every N weeks from YYYY-MM-DD HH:MM", counted
+   * from that first date.
+   */
   schedule: z.string().min(1).max(200),
   /** The IANA time zone its schedule runs in, the host's when it was saved, such as "Europe/Brussels". */
   timeZone: z.string().min(1).max(64),
   /**
-   * Which runs show in the chat: `every` run shows its summary there, or only one that needs the
-   * member (`attention`): a reply, a card waiting or a failure; the others only in its history.
+   * Setting ②: `every` run posts its message to the chat as it starts, or only one
+   * that needs the member (`attention`), once it does: a result the agent did not mark as one that
+   * needs nobody, a card waiting, or a failure, the first of failures in a row. Every run is
+   * in its history either way.
    */
   report: z.enum(["every", "attention"]),
   paused: z.boolean(),
   createdAt: timestamp,
-  /** Its next scheduled run; null while paused. */
+  /**
+   * Its next scheduled run; null while paused, and once a schedule that runs once has run. Its
+   * agent archived, it is not due: it runs again once the agent is restored.
+   */
   nextRunAt: timestamp.nullable(),
   /** Its newest run; null before its first. */
   lastRun: routineRun.nullable(),
   /** It reached an hourly cap: Test and Run now are refused until the hour moves on. */
   capped: z.literal(true).optional(),
+  /** Its schedule runs once and it has run: it is kept, with its history, but runs no more. */
+  finished: z.literal(true).optional(),
+  /**
+   * Its runs that failed in a row, newest first, since one last completed, which the
+   * Routines tab shows; absent while none has.
+   */
+  failing: z.int().positive().optional(),
   /**
    * A run of it waits for the member's answer to a card: no run starts, Test and Run now
    * included, until the card is answered or closed; the card never expires.
@@ -1285,36 +1354,52 @@ export const activity = z.object({
   /** Rises with each new row, so the newest row has the highest; the cursor of `activity/list` and `activity/read`. */
   id: z.int().positive(),
   /**
-   * `reply`: a turn of a thread on a message ended with a reply; `question` and `connect`: the agent
-   * opened a card, in its chat or a thread; `task`: background work failed on its own: it failed, was
-   * lost, or was stopped at a limit or by a cause the runner does not know, not by the member or the
-   * agent as far as it knows (a finished task makes no row).
+   * Which event of the desktop README's Notifications made it: `reply`, a turn of a thread on a
+   * message ended with a reply; `question` and `connect`, the agent opened a card, in its chat or a
+   * thread; `signIn`, a connection of the agent needs the member to sign in again; `task`,
+   * background work failed on its own: it failed, was lost, or was stopped at a limit or by a cause
+   * the runner does not know; `run`, a routine's run failed or could not start, one row per
+   * run.
    */
-  kind: z.enum(["reply", "question", "connect", "task"]),
+  kind: z.enum(["reply", "question", "connect", "signIn", "task", "run"]),
   agentId: id,
-  /** Where it happened: the agent's chat, or a thread on one of its messages. */
+  /**
+   * Where it happened: the agent's chat, or a thread on one of its messages or a run's; a sign-in's
+   * and a run's that never started, the agent's chat.
+   */
   threadId: id,
   /**
    * What to show: the turn and the item, the reply (or the result it posted to the chat without
-   * one), the card or the task.
+   * one), the card or the task; null for a `signIn` and a `run`, which open the agent's details.
    */
-  turnId: id,
-  itemId: id,
+  turnId: id.nullable(),
+  itemId: id.nullable(),
   /** For a thread on a message, its title as it is now; null for the chat. */
   thread: title.nullable(),
   /**
-   * On one line, cut to `MAX_LAST_MESSAGE_LENGTH`: the reply, the question, the server's name or the
-   * work's title.
+   * On one line, cut to `MAX_LAST_MESSAGE_LENGTH`: the reply, the question, the server's name, the
+   * work's title, or a run's failure with its cause and fix.
    */
   text: z.string().min(1).max(MAX_LAST_MESSAGE_LENGTH),
   /** A `question` row of a card of several questions: how many it asks; absent otherwise. */
   questions: z.int().min(2).max(4).optional(),
+  /** A `run` row: its routine, and how many of its runs had failed in a row with this one. */
+  routine: z
+    .object({
+      id,
+      name: z.string().min(1).max(MAX_ROUTINE_NAME),
+      inRow: z.int().positive(),
+    })
+    .optional(),
+  /** A `signIn` row: the connection to sign in to again. */
+  serverId: id.optional(),
   /** A settled card's: who answered or closed it, as the card's `by`. */
   by: settledBy.optional(),
   /**
    * A task's end: `failed`, `stopped` (at a limit), `interrupted` (stopped, by a cause the runner
    * does not know) or `lost`; a card's once it is settled: `answered`, `closed` (skipped or declined)
-   * or `withdrawn`; null for a reply or an open card.
+   * or `withdrawn`; a sign-in's once the connection connected again: `answered`; null for a
+   * reply, a run or an open request.
    */
   status: z
     .enum([
@@ -1720,12 +1805,16 @@ export const clientRequests = {
       pinned: z.boolean().optional(),
       hidden: z.boolean().optional(),
       archived: z.boolean().optional(),
+      /**
+       * `false` reads its chat to the end; `true`, Mark as unread, puts the read position before
+       * the chat's newest message, and fails with `invalid_params` when the chat has none.
+       */
       unread: z.boolean().optional(),
       primary: z.literal(true).optional(),
     }),
     result: z.object({ agent }),
   },
-  /** The member opened the agent: it is no longer unread or failed. */
+  /** The member opened the agent: its chat is read to the end, so it is no longer unread or failed. */
   "agent/open": {
     params: z.object({ agentId: id }),
     result: z.object({ agent }),
@@ -1858,10 +1947,16 @@ export const clientRequests = {
     params: z.object({ agentId: id }),
     result: z.object({ routines: z.array(routine).max(MAX_ROUTINES) }),
   },
-  /** The routine's run history, newest first: at most `MAX_ROUTINE_RUNS`. */
+  /**
+   * A page of the routine's run history, newest first: the first `ROUTINE_RUNS_PAGE`, or
+   * those after the run `before` (the last of the page before); `more` while older runs follow.
+   */
   "routine/runs": {
-    params: z.object({ routineId: id }),
-    result: z.object({ runs: z.array(routineRun).max(MAX_ROUTINE_RUNS) }),
+    params: z.object({ routineId: id, before: id.optional() }),
+    result: z.object({
+      runs: z.array(routineRun).max(ROUTINE_RUNS_PAGE),
+      more: z.boolean(),
+    }),
   },
   /** Pause or Resume: a resumed routine waits for its next scheduled time. */
   "routine/update": {
@@ -1882,8 +1977,8 @@ export const clientRequests = {
     result: z.object({ run: routineRun }),
   },
   /**
-   * Deletes the routine and its history; runs already posted stay in the chat. Fails with
-   * `thread_busy` while a run of it runs.
+   * Deletes the routine and its history, with its runs' threads; runs' messages already
+   * posted stay in the chat. Fails with `thread_busy` while a run of it runs.
    */
   "routine/delete": {
     params: z.object({ routineId: id }),
@@ -2045,8 +2140,6 @@ export const runnerNotifications = {
     routine,
     /** The run that started, ended or was recorded with this change, for an open history. */
     run: routineRun.optional(),
-    /** The run whose line folded into `run`'s and left the history: a failure after a failure. */
-    dropped: id.optional(),
   }),
   /** A routine was deleted, by the member, the agent or with its agent; sent to every connection. */
   "routine/deleted": z.object({ agentId: id, routineId: id }),
@@ -2153,6 +2246,14 @@ export type AgentColor = z.infer<typeof agentColor>;
 export type AgentFile = z.infer<typeof file>;
 export type ForwardedMessage = z.infer<typeof forwardedMessage>;
 export type Thread = z.infer<typeof thread>;
+
+/**
+ * Whether the thread belongs to its agent's chat as one of its threads, on one of its messages or a
+ * routine's, rather than being a chat itself.
+ */
+export const isThread = (
+  thread: Pick<Thread, "parent" | "routineId">,
+): boolean => thread.parent !== null || thread.routineId !== undefined;
 export type MessageRef = z.infer<typeof messageRef>;
 export type Item = z.infer<typeof item>;
 export type Turn = z.infer<typeof turn>;
@@ -2230,6 +2331,7 @@ export function whenLive(item: Item): LiveItem | null {
     case "memoryChanged":
     case "skillChanged":
     case "skillNotCleared":
+    case "routine":
       return null;
     default:
       return unhandled(item);

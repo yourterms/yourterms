@@ -361,7 +361,7 @@ function Preview() {
         <Rail
           view="agents"
           onView={() => {}}
-          agents={{ waiting: 1, unread: true }}
+          agents={{ count: 1, unread: true }}
           unreadActivity={3}
           close={nav.close}
         />
@@ -396,6 +396,7 @@ function Preview() {
             error: null,
           }}
           onOpenActivity={() => {}}
+          onActivityAction={() => {}}
           onReadAllActivity={() => {}}
           onMoreActivity={() => {}}
           view="agents"
@@ -412,6 +413,7 @@ function Preview() {
           thread={thread}
           agent={{
             agent,
+            routines: null,
             attachments: [],
             sendingFiles: false,
             onAddFiles: () => {},

@@ -90,16 +90,17 @@ export type Prompts = {
    */
   title: Record<"auto" | Language, string>;
   /**
-   * The notice of a routine's run in its thread: the run's work, its first reply line as the
-   * chat's summary (`routine-run.en.md`); the runner adds the routine, how the run started and its
-   * instruction.
+   * The routine's own text, before its thread's first turn in every request: what a routine's
+   * thread is, the run's rules, `SILENT_REPLY` and `FAILED_RUN`
+   * (`routine.en.md`); the runner adds the routine's name, ID and instruction.
+   */
+  routine: string;
+  /**
+   * The notice of each run's turn: a new run starts, and what came before is history whose
+   * sources are read again (`routine-run.en.md`); the runner adds when and how the run started and
+   * how its previous run went.
    */
   routineRun: string;
-  /**
-   * After `routineRun` for a routine that reports only what needs the user: when to end without a
-   * reply, then how (`no-reply.en.md`, `SILENT_REPLY`).
-   */
-  routineQuiet: string;
 };
 
 /**
@@ -160,8 +161,8 @@ export function loadPrompts(
       fr: titleIn("French"),
       en: titleIn("English"),
     },
+    routine: load("routine"),
     routineRun: load("routine-run"),
-    routineQuiet: `${load("routine-quiet")} ${noReply}`,
   };
 }
 
@@ -620,6 +621,17 @@ function imageMessage(image: ToolImage): UserModelMessage {
 }
 
 /**
+ * The items of the turn the model reads: a routine's run quoted in the chat is read as its
+ * reply's record alone, since its work is the run's own, in its thread.
+ */
+function readItems(turn: Turn): Turn["items"] {
+  const post = turn.items.find(
+    (item) => item.type === "agentMessage" && item.routine !== undefined,
+  );
+  return post === undefined ? turn.items : [post];
+}
+
+/**
  * The deliveries the turn claimed at its start, then the user's message, then the reply as the
  * model gave it: each model call's text and tool calls, and that call's results after them, then
  * any images they returned, then the deliveries claimed after that model call, each a user
@@ -778,7 +790,7 @@ function turnMessages(
       images.push({ message: imageMessage(result.image), itemId: item.id });
   };
   deliver(null);
-  for (const item of turn.items) {
+  for (const item of readItems(turn)) {
     const worded = runnerWorded(item, wholeText);
     if (worded !== undefined) {
       // A deleted message or a thread's message in its chat is no message to answer.
@@ -813,6 +825,12 @@ function turnMessages(
  * member's own included: the member sees no message for it.
  */
 export const SILENT_REPLY = "NO_REPLY";
+
+/**
+ * The mark a routine's run starts its reply with when it could not do its job (as Hermes's
+ * `[CRON_FAILURE]`): the run fails with the rest of the reply as its reason, and posts nothing.
+ */
+export const FAILED_RUN = "RUN_FAILED";
 
 /** Whether `text` is the whole reply `SILENT_REPLY`, without the spaces around it, in any case. */
 export function isSilentReply(text: string): boolean {
@@ -859,20 +877,21 @@ function startedThread(threadId: string, text: string): string {
 }
 
 /**
- * A run's summary message in the chat, as the chat's agent reads it: a record of the run,
- * which worked in the thread on it, with its one-line result once it ended or why it never started;
- * or a quiet run's, posted once it needed the user, naming the thread it worked in.
+ * A run's quote in the chat, as the chat's agent reads it: a record of the run, which worked in
+ * its routine's thread, with its reply.
  */
 function routineSummary(
   routine: { name: string; threadId?: string },
   result: string,
 ): string {
   const name = JSON.stringify(routine.name);
-  if (routine.threadId !== undefined)
-    return `A run of your routine ${name}, as a record: it worked in a thread of its own, ${routine.threadId}, and now needs the user:\n${outsideContent("your routine's run summary", result)}`;
+  const where =
+    routine.threadId === undefined
+      ? "the thread on this message"
+      : `its thread, ${routine.threadId}`;
   return result === ""
-    ? `A run of your routine ${name}, as a record: it works in the thread on this message, apart from this chat, and has not ended yet.`
-    : `A run of your routine ${name}, as a record, with this summary; its work, when it started, is in the thread on this message:\n${outsideContent("your routine's run summary", result)}`;
+    ? `A run of your routine ${name}, as a record: it works in ${where}, apart from this chat.`
+    : `A run of your routine ${name}, as a record: its work is in ${where}, apart from this chat; its reply:\n${outsideContent("your routine's run summary", result)}`;
 }
 
 /**

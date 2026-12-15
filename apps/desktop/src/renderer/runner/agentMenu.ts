@@ -27,8 +27,10 @@ export type AgentMenuState = {
   servers: Record<string, McpServer[]>;
   /** Each agent's routines, oldest first, by agent ID. */
   routines: Record<string, Routine[]>;
-  /** Each routine's run history as read, newest first, by routine ID. */
+  /** Each routine's run history as read, a page at a time, newest first, by routine ID. */
   runs: Record<string, RoutineRun[]>;
+  /** By routine ID, whether older runs follow those read (Show more). */
+  moreRuns: Record<string, boolean>;
 };
 
 export type AgentMenu = ReturnType<typeof createAgentMenu>;
@@ -47,6 +49,7 @@ export function createAgentMenu(
     servers: {},
     routines: {},
     runs: {},
+    moreRuns: {},
   };
   const listeners = new Set<() => void>();
 
@@ -203,21 +206,42 @@ export function createAgentMenu(
   async function loadRuns(routineId: string): Promise<MessageKey | null> {
     const reply = await request("routine/runs", { routineId });
     if (reply.outcome !== "result") return failure(reply);
-    update({ runs: { [routineId]: reply.result.runs } });
+    update({
+      runs: { [routineId]: reply.result.runs },
+      moreRuns: { [routineId]: reply.result.more },
+    });
+    return null;
+  }
+
+  /** Show more: the page of the routine's runs after those read. */
+  async function loadMoreRuns(routineId: string): Promise<MessageKey | null> {
+    const held = state.runs[routineId] ?? [];
+    const before = held.at(-1)?.id;
+    const reply = await request("routine/runs", {
+      routineId,
+      ...(before !== undefined && { before }),
+    });
+    if (reply.outcome !== "result") return failure(reply);
+    const known = new Set(held.map(({ id }) => id));
+    update({
+      runs: {
+        ...state.runs,
+        [routineId]: [
+          ...held,
+          ...reply.result.runs.filter(({ id }) => !known.has(id)),
+        ],
+      },
+      moreRuns: { ...state.moreRuns, [routineId]: reply.result.more },
+    });
     return null;
   }
 
   /**
    * A routine as the host now has it (`routine/updated`), in the agent's list held; the run that
    * changed with it joins the history held, or replaces its earlier form there, the one that
-   * ended last first (`until`, else `at`, as the host orders it); a run whose line folded into it
-   * (`dropped`) leaves.
+   * ended last first (`until`, else `at`, as the host orders it).
    */
-  function setRoutine(
-    routine: Routine,
-    run?: RoutineRun,
-    dropped?: string,
-  ): void {
+  function setRoutine(routine: Routine, run?: RoutineRun): void {
     const listed = state.routines[routine.agentId];
     const runs = state.runs[routine.id];
     update({
@@ -233,7 +257,6 @@ export function createAgentMenu(
               ? runs.map((other) => (other.id === run.id ? run : other))
               : [run, ...runs]
             )
-              .filter(({ id }) => id !== dropped)
               .sort((a, b) => (b.until ?? b.at) - (a.until ?? a.at))
               .slice(0, MAX_ROUTINE_RUNS),
           },
@@ -244,8 +267,10 @@ export function createAgentMenu(
   function dropRoutine(agentId: string, routineId: string): void {
     const listed = state.routines[agentId];
     const { [routineId]: _, ...runs } = state.runs;
+    const { [routineId]: __, ...moreRuns } = state.moreRuns;
     update({
       runs,
+      moreRuns,
       ...(listed && {
         routines: {
           ...state.routines,
@@ -307,11 +332,7 @@ export function createAgentMenu(
 
   function onNotification(notification: RunnerNotification): void {
     if (notification.method === "routine/updated")
-      setRoutine(
-        notification.params.routine,
-        notification.params.run,
-        notification.params.dropped,
-      );
+      setRoutine(notification.params.routine, notification.params.run);
     else if (notification.method === "routine/deleted")
       dropRoutine(notification.params.agentId, notification.params.routineId);
   }
@@ -358,8 +379,10 @@ export function createAgentMenu(
     signIn,
     /** Reads the agent's routines into `routines`. */
     loadRoutines,
-    /** Reads a routine's run history into `runs`. */
+    /** Reads the first page of a routine's run history into `runs`. */
     loadRuns,
+    /** Show more: reads the next page of a routine's run history after those in `runs`. */
+    loadMoreRuns,
     /** Pause or Resume. */
     pauseRoutine,
     /** Test, or Run now: resolves the run the host started, or why not. */

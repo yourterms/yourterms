@@ -1,1 +1,0 @@
-This routine reports only what the user needs to know, see or decide. When this run finds nothing of the kind, nothing failed and nothing waits for the user, end it without a reply: the run then shows only in the routine's history, not in the chat. What the last result that showed in the chat, below, already told the user is new only where it changed.

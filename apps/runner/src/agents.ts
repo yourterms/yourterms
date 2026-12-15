@@ -358,8 +358,9 @@ export function agentLife({
       pinned: false,
       hidden: false,
       archived: false,
-      unread: false,
+      unread: 0,
       failed: false,
+      signIns: 0,
       createdAt: clock.now(),
     };
     try {
@@ -395,23 +396,29 @@ export function agentLife({
   }
 
   /**
-   * The turn `turnId` of the thread ended: its agent, if it has one, is unread until the member
-   * opens it, unless the turn was silent, and failed when the turn was its chat's and
-   * failed. A failure before it stays: a turn on the member's message cleared it as it started. A
-   * background task that failed marks no agent: the agent hears of it and handles it, so nothing
-   * waits on the member, and Activity lists it.
+   * A turn of one of the agent's threads ended: the agent's marks are its chat's, which the
+   * turn may have changed, directly or by a routine's post, so every client hears the agent again.
    */
-  function turnEnded(threadId: string, turnId: string): void {
+  function turnEnded(threadId: string): void {
     const agentId = store.thread(threadId)?.agentId;
-    const turn = store.turnHeader(turnId)?.turn;
-    if (agentId === undefined || (turn !== undefined && "silent" in turn))
-      return;
-    const agent = store.agent(agentId);
-    if (agent === undefined || deleting.has(agentId)) return;
-    const failed =
-      agent.failed || (agent.chatId === threadId && turn?.status === "failed");
-    if (!agent.unread || failed !== agent.failed)
-      updateAgent(agentId, { unread: true, failed });
+    if (agentId !== undefined && !deleting.has(agentId)) notifyAgent(agentId);
+  }
+
+  /**
+   * Reads the agent's chat to its end, or with `unread` marks its newest message unread (Mark as
+   * unread), which fails when it has none; tells every client.
+   */
+  function readChat(agentId: string, unread = false): Agent {
+    const agent = requireAgent(agentId);
+    if (unread) {
+      if (!store.markUnread(agent.chatId))
+        throw new RequestError(
+          "invalid_params",
+          "This chat has no message from the agent to mark as unread.",
+        );
+    } else store.read(agent.chatId);
+    notifyAgent(agentId);
+    return requireAgent(agentId);
   }
 
   /**
@@ -445,8 +452,6 @@ export function agentLife({
       const changed = {
         ...latest,
         chatId: randomUUID(),
-        unread: false,
-        failed: false,
       };
       for (const id of threads) {
         // Files stay the agent's: one sent with a message offered back may be in no computer.
@@ -460,7 +465,8 @@ export function agentLife({
     threadsDeleted(threads);
     notifyAgent(agentId);
     notifyActivity();
-    return { agent: reset };
+    // Read again for the new chat's marks.
+    return { agent: store.agent(reset.id) ?? reset };
   }
 
   /**
@@ -504,6 +510,7 @@ export function agentLife({
     createAgent,
     updateAgent,
     turnEnded,
+    readChat,
     resetChat,
     deleteAgent,
   };
