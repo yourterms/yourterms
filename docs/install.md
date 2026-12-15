@@ -150,11 +150,11 @@ python3 scripts/host-firewall.py status         # installed and loaded? (with su
 
 ### Disk encryption
 
-The host runs the same on an encrypted or a plain disk. Encrypting the volume that holds the host's data is the machine owner's choice, as with Home Assistant, and recommended, because the chats and files are stored there; use whatever fits the machine, such as LUKS on Linux or the cloud provider's volume encryption. What the app protects itself is separate: it is to keep credentials encrypted in its vault and its backups encrypted. Until the vault and backups are built, today's host keeps connector secrets unencrypted in its database and makes no backups, so the disk is all that protects them and a backup is the owner's to make.
+The host runs the same on an encrypted or a plain disk. Encrypting it is the machine owner's choice, as with Home Assistant, and recommended, because a host run from a checkout keeps everything unencrypted on disk: the chats, uploaded files and connector secrets (header and environment values, sign-in tokens) in the stack's data folder ([the stack](../apps/runner/README.md#the-stack), [MCP servers](../apps/runner/README.md#mcp-servers)), and the agents' files, copies of attachments included, in Docker's volumes ([the agent's computer](../apps/runner/README.md#the-agents-computer)). Docker keeps its volumes in its own data folder, which can sit on another disk than the checkout, so encrypt every disk that holds either; use whatever fits the machine, such as LUKS on Linux or the cloud provider's volume encryption. A host run from a checkout makes no backups, so a backup is the owner's to make. What an installed host encrypts and backs up itself is in [the host's release requirements](releasing.md#the-host).
 
 ### Support access
 
-YourTerms has no way into a self-hosted machine of its own. An owner who wants our help grants access through their own infrastructure, such as an SSH key added for the session, an invitation to their tailnet or a role in their cloud account, and removes it when the work is done.
+YourTerms has no way into a self-hosted machine of its own. An owner who wants our help grants access through their own infrastructure, limited to what the work needs, such as an SSH key added for the session or a role in their cloud account, and removes it when the work is done. Never grant access that reaches the host's port or the VNC screen, such as an open invitation to the tailnet they listen on, because neither asks for a sign-in ([its address](#its-address), [VNC](#trying-the-app-over-vnc)).
 
 ### Its address
 
