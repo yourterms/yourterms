@@ -5,7 +5,7 @@
  * The schema's version. A database at an older version is moved aside and a new one takes its
  * place (`Store`'s constructor); one at a newer version is refused.
  */
-export const SCHEMA_VERSION = 60;
+export const SCHEMA_VERSION = 61;
 
 /**
  * A thread's `repliers` as JSON text for the thread whose ID the SQL `thread` gives, by the rule
@@ -109,7 +109,8 @@ CREATE INDEX turns_by_thread ON turns (thread_id);
 -- deletion's number once the member deleted it (0 while not), the latest of which items_deleted
 -- holds last, so the runner reads it at start in one step. The said items that stay
 -- (items_shown) are a message's neighbours; the agent's replies that are no result posted from a
--- thread (items_agent_replies) count for the thread's repliers.
+-- thread (items_agent_replies) count for the thread's repliers. A thread's cards in the order they opened
+-- (items_requests) say which is its newest, which its line marks.
 CREATE TABLE items (
   n INTEGER PRIMARY KEY AUTOINCREMENT,
   id TEXT NOT NULL UNIQUE,
@@ -128,6 +129,7 @@ CREATE INDEX items_by_thread ON items (thread_id);
 CREATE INDEX items_said ON items (thread_id, n) WHERE type IN ('userMessage', 'agentMessage', 'toolCall');
 CREATE INDEX items_live ON items (thread_id, n) WHERE live = 1;
 CREATE INDEX items_tasks ON items (thread_id, n) WHERE type = 'task';
+CREATE INDEX items_requests ON items (thread_id, n) WHERE type = 'request';
 CREATE INDEX items_by_link ON items (link) WHERE link IS NOT NULL;
 CREATE INDEX items_deleted ON items (deleted) WHERE deleted > 0;
 CREATE INDEX items_shown ON items (thread_id, n)

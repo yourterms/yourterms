@@ -168,7 +168,12 @@ export function requestMethods({
           store,
           current.id,
           card,
-          { status: "answered", given: params.answer, kept: answer },
+          {
+            status: "answered",
+            given: params.answer,
+            kept: answer,
+            ...(params.by !== undefined && { by: params.by }),
+          },
           connection.language,
         );
       });
@@ -178,7 +183,7 @@ export function requestMethods({
     },
 
     // A skip: the agent is told the member closed the card without answering.
-    "request/close": ({ threadId, requestId }, connection) => {
+    "request/close": ({ threadId, requestId, by }, connection) => {
       const thread = requireThread(threadId);
       const card = requireOpenCard(thread, requestId);
       store.transaction(() =>
@@ -186,7 +191,7 @@ export function requestMethods({
           store,
           threadId,
           card,
-          { status: "closed" },
+          { status: "closed", ...(by !== undefined && { by }) },
           connection.language,
         ),
       );
@@ -206,7 +211,7 @@ export function requestMethods({
 
     // Close all closes the cards the member was shown that are still open, never one asked since,
     // and no running work; a thread deleted meanwhile is passed over.
-    "request/closeAll": ({ requests }, connection) => {
+    "request/closeAll": ({ requests, by }, connection) => {
       const threads = new Map<string, Thread>();
       for (const { threadId } of requests) {
         const thread = store.thread(threadId);
@@ -226,7 +231,7 @@ export function requestMethods({
               store,
               threadId,
               card,
-              { status: "closed" },
+              { status: "closed", ...(by !== undefined && { by }) },
               connection.language,
             );
         }

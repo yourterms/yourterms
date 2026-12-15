@@ -382,6 +382,8 @@ async function start(
         ...entry,
       },
       testModel("large", "Large", 10_000_000),
+      testModel("twin", "Twin", budget.contextWindow, budget.maxTokens),
+      testModel("roomy", "Roomy", HOST.contextWindow, HOST.maxTokens),
     ],
     clock,
   });
@@ -839,6 +841,64 @@ describe("the summary", () => {
     logged.mockRestore();
   });
 
+  // A summary refused for want of credit was asked a second time, and the second attempt's error,
+  // such as a 503, replaced the credit one that says what to do.
+  test("a Compact refused for want of credit asks no second time and fails as out of credit", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { model, nextCall } = scriptedModel();
+    const { client, send, ended, threadId } = await start(model);
+    await send(big("1", 2800));
+    await reply(nextCall, "One.");
+    const second = await send(big("2", 2800));
+    await reply(nextCall, "Two.");
+    await ended(second);
+    const { turnId } = await client.request("thread/compact", {
+      threadId: threadId(),
+    });
+    const summary = await nextCall();
+    expect(isSummaryRequest(summary)).toBe(true);
+    summary.refuse(
+      new APICallError({
+        message: "Payment required",
+        url: "http://127.0.0.1:8317/v1/chat/completions",
+        requestBodyValues: {},
+        statusCode: 402,
+      }),
+    );
+    expect(await ended(turnId)).toMatchObject({
+      status: "failed",
+      error: { code: "provider_out_of_credit" },
+    });
+    logged.mockRestore();
+  });
+
+  // A turn refused for want of credit grew the stored chat with a message no call answered, which
+  // pushed it past three quarters, so an early summary was asked at once and refused the same way.
+  test("a turn refused for want of credit starts no early summary", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { model, nextCall } = scriptedModel();
+    const { send, ended, clock } = await start(model);
+    const first = await send(big("1", 3000));
+    await reply(nextCall, "One.");
+    await ended(first);
+    const refused = await send(big("2", 3000));
+    (await nextCall()).refuse(
+      new APICallError({
+        message: "Payment required",
+        url: "http://127.0.0.1:8317/v1/chat/completions",
+        requestBodyValues: {},
+        statusCode: 402,
+      }),
+    );
+    expect(await ended(refused)).toMatchObject({
+      status: "failed",
+      error: { code: "provider_out_of_credit" },
+    });
+    // Nothing is due at once, as it is after a completed turn this full; the pause's hour still is.
+    expect(clock.pending()).not.toContain(0);
+    logged.mockRestore();
+  });
+
   test("Stop during the summary stores nothing and ends the turn stopped", async () => {
     const { model, nextCall } = scriptedModel();
     const { client, send, ended, threadId } = await start(model);
@@ -1153,6 +1213,26 @@ describe("the summary after a pause", () => {
     ]);
   });
 
+  // A chat that holds three quarters of its compaction point is summarised right after its turn,
+  // while the provider's cache is warm, so the next turn has room and never waits.
+  test("a chat past three quarters of its compaction point is summarised in the background right after its turn, not an hour later", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, send, ended, thread, clock } = await start(model);
+    await longChat(send, nextCall, ended);
+    const before = thread().context?.tokens ?? 0;
+    expect(before).toBeGreaterThan(12_000);
+    expect(before).toBeLessThan(16_000);
+    // Due at once: the clock moves by nothing, never by the hour.
+    expect(clock.pending()).toContain(0);
+    clock.advance(0);
+    const summary = await nextCall();
+    const stored = meterFalls(client, before - 5_000);
+    summary.text(headed("The user sent four long messages."));
+    summary.finish();
+    await stored;
+    expect(compactionLines(client)).toEqual([]);
+  });
+
   test("on a host, an hour after their latest calls the chat and an idle thread on its message are each summarised in the background, without a line", async () => {
     const scripted = scriptedModel();
     const { client, clock } = await chatWithThread(scripted);
@@ -1203,6 +1283,61 @@ describe("the summary after a pause", () => {
       modelId: "large",
     });
     expect(summary.aborted()).toBe(true);
+  });
+
+  // A chat due early whose summary waited behind another's was measured again when its turn came, so
+  // a switch to a model it no longer filled three quarters of dropped it until the hour.
+  test("a chat due early keeps its summary while it waits behind another's, through a model switch", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, send, ended, clock, thread } = await start(model);
+    await longChat(send, nextCall, ended);
+    const before = thread().context?.tokens ?? 0;
+    const { agent: other } = await client.request("agent/create", {
+      name: "Other",
+    });
+    await setModel(client, other.id, "scripted");
+    await client.request("thread/subscribe", {
+      threadId: other.chatId,
+      afterSeq: null,
+    });
+    const sendOther = async (text: string) =>
+      (
+        await client.request("turn/start", {
+          submissionId: crypto.randomUUID(),
+          threadId: other.chatId,
+          text,
+        })
+      ).turnId;
+    await longChat(sendOther, nextCall, (turnId) => client.endedTurn(turnId));
+    clock.advance(0);
+    const first = await nextCall();
+    expect(isSummaryRequest(first)).toBe(true);
+    // The other chat waits; its agent moves to a model it fills less than three quarters of.
+    await setModel(client, other.id, "roomy");
+    const stored = meterFalls(client, before - 5_000);
+    first.text(headed("The user sent three long messages."));
+    first.finish();
+    await stored;
+    await send("Next.");
+    expect(isSummaryRequest(await nextCall())).toBe(true);
+  });
+
+  // A model switch that stopped a summary lost the chat's pause, so a chat as full on the new model
+  // was never summarised.
+  test("a chat whose summary a model switch stopped is summarised on the new model", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, send, ended, clock, agentId } = await start(model);
+    await longChat(send, nextCall, ended);
+    clock.advance(IDLE_MS);
+    const summary = await nextCall();
+    await client.request("agent/update", {
+      agentId: String(agentId),
+      modelId: "twin",
+    });
+    expect(summary.aborted()).toBe(true);
+    await vi.waitFor(() => expect(clock.pending()).toContain(0));
+    clock.advance(0);
+    expect(chat(await nextCall())).toEqual(SUMMARISED);
   });
 
   // A window whose half, 22,583 of a limit of 58,000 − 29,000 ÷ 6 − 8,000 = 45,166 tokens, holds

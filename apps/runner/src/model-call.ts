@@ -255,8 +255,37 @@ async function attemptOf(
 function transient(error: unknown): boolean {
   return (
     error instanceof Stalled ||
-    (APICallError.isInstance(error) && error.isRetryable)
+    (APICallError.isInstance(error) &&
+      error.isRetryable &&
+      !refusedForCredit(error))
   );
+}
+
+/** Whether `error` is a provider's refusal for want of credit (`outOfCredit`). */
+export function refusedForCredit(error: unknown): boolean {
+  return APICallError.isInstance(error) && outOfCredit(error);
+}
+
+/**
+ * Whether the provider refused for want of credit on its account: Anthropic's 402, or a 429 whose
+ * body's own error code (`error.code`, OpenAI's) says the balance or quota ran out, which no wait
+ * cures, so neither a call nor a summary's attempt is asked again, and it is worded as such, not as
+ * rate limiting. A code anywhere else in the body, or in a message, decides nothing.
+ */
+export function outOfCredit(error: APICallError): boolean {
+  if (error.statusCode === 402) return true;
+  if (error.statusCode !== 429) return false;
+  const code = errorCode(error.responseBody);
+  return code === "credit_balance_exhausted" || code === "insufficient_quota";
+}
+
+/** The `error.code` of a provider's JSON error body; undefined for any other body. */
+function errorCode(body: string | undefined): unknown {
+  try {
+    return JSON.parse(body ?? "")?.error?.code;
+  } catch {
+    return undefined;
+  }
 }
 
 /**

@@ -601,6 +601,49 @@ function cardRow({ id, request }: RequestItem): ItemRow {
 }
 
 /**
+ * A card as its thread's line marks it: open, or how it was settled with the answer as the
+ * member gave it, the options picked by their labels or the text's first line; none for a
+ * Connect card's server.
+ */
+function cardOf(card: RequestItem): NonNullable<Thread["card"]> {
+  const { request, answer } = card;
+  const labels = (ids: string[], options: { id: string; label: string }[]) =>
+    options.flatMap(({ id, label }) => (ids.includes(id) ? [label] : []));
+  const given =
+    answer?.type === "option" && request.kind === "question"
+      ? labels([answer.optionId], request.options)
+      : answer?.type === "text"
+        ? [firstLine(answer.text)]
+        : answer?.type === "answers" && request.kind === "questions"
+          ? answer.answers.flatMap((each, index) =>
+              each.type === "options"
+                ? labels(
+                    each.optionIds,
+                    request.questions[index]?.options ?? [],
+                  )
+                : each.type === "text"
+                  ? [firstLine(each.text)]
+                  : [],
+            )
+          : [];
+  return {
+    kind: request.kind === "connect" ? "connect" : "question",
+    status: card.status,
+    answer: given.length === 0 ? null : (preview(given.join(", ")) ?? null),
+    ...(card.by !== undefined && { by: card.by }),
+  };
+}
+
+/**
+ * A typed answer's first line that holds text, as a card's mark shows it, split at every line break
+ * Unicode has (LF, CR, CRLF, the line and paragraph separators, and the others `\v`, `\f` and NEL).
+ */
+const firstLine = (text: string) =>
+  text
+    .split(/\r\n|[\n\v\f\r\u0085\u2028\u2029]/)
+    .find((line) => line.trim() !== "") ?? "";
+
+/**
  * An Activity row's text on one line, cut to `MAX_LAST_MESSAGE_LENGTH`: between graphemes as a
  * thread's last message is, or between code points when even the first grapheme is longer.
  */
@@ -881,7 +924,7 @@ export class Store {
     this.#noteActivity(threadId, event, recount);
     if (event.type === "item/updated")
       this.#settleActivity(threadId, event.item);
-    if (recount) this.#recount(threadId);
+    if (recount) this.#recount(threadId, event.item);
   }
 
   /**
@@ -894,14 +937,17 @@ export class Store {
     const row = this.#db
       .prepare(
         `UPDATE activity INDEXED BY activity_by_item
-         SET activity = json_set(activity, '$.status', ?), read = 1
+         SET activity = json_patch(activity, ?), read = 1
          WHERE thread_id = ? AND activity ->> '$.itemId' = ?
            AND activity ->> '$.kind' IN ('question', 'connect')
          RETURNING n, activity`,
       )
-      .get(item.status, threadId, item.id) as
-      | { n: number; activity: string }
-      | undefined;
+      // A patch drops a key given null, so a card settled without a name keeps no `by`.
+      .get(
+        JSON.stringify({ status: item.status, by: item.by ?? null }),
+        threadId,
+        item.id,
+      ) as { n: number; activity: string } | undefined;
     const thread = this.thread(threadId);
     if (row === undefined || thread === undefined) return;
     this.#changedRow(row, thread, true);
@@ -934,7 +980,7 @@ export class Store {
     this.#record(threadId, started);
     this.#noteActivity(threadId, started, recount);
     this.#record(threadId, { type: "item/completed", turnId, item });
-    if (recount) this.#recount(threadId);
+    if (recount) this.#recount(threadId, item);
   }
 
   /** Whether `item`, as an event now carries it, opens or closes a card or a running task. */
@@ -960,7 +1006,7 @@ export class Store {
   }
 
   /** Appends the thread with its open cards and running tasks counted from the item index. */
-  #recount(threadId: string): void {
+  #recount(threadId: string, item: Item): void {
     const thread = this.thread(threadId);
     if (thread === undefined) throw new Error(`no thread ${threadId}`);
     this.#record(threadId, {
@@ -970,8 +1016,22 @@ export class Store {
         openCards: this.openCards(threadId),
         openQuestions: this.openQuestions(threadId),
         runningTasks: this.runningTasks(threadId),
+        // Its newest card, by the order cards opened: settling an older one leaves it.
+        ...(item.type === "request" &&
+          this.#newestCard(threadId) === item.id && { card: cardOf(item) }),
       },
     });
+  }
+
+  /** The ID of the card the thread opened last, one step into `items_requests`. */
+  #newestCard(threadId: string): string | undefined {
+    const row = this.#db
+      .prepare(
+        `SELECT id FROM items INDEXED BY items_requests WHERE thread_id = ? AND type = 'request'
+         ORDER BY n DESC LIMIT 1`,
+      )
+      .get(threadId) as { id: string } | undefined;
+    return row?.id;
   }
 
   /**

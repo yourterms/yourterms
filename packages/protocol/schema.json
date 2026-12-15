@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "YourTerms desktop-runner protocol",
   "description": "JSON-RPC 2.0 messages, one per line. x-clientRequests and x-runnerNotifications map each method to the $defs entries of its params and result. Generated from packages/protocol/src/protocol.ts by `pnpm --filter @yourterms/protocol schema`.",
-  "x-protocolVersion": 49,
+  "x-protocolVersion": 50,
   "x-clientRequests": {
     "runner/status": {
       "params": {
@@ -1061,6 +1061,49 @@
           "required": [
             "routineId",
             "at"
+          ],
+          "additionalProperties": false
+        },
+        "card": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "question",
+                "connect"
+              ]
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "open",
+                "answered",
+                "closed",
+                "withdrawn"
+              ]
+            },
+            "answer": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "by": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
+            }
+          },
+          "required": [
+            "kind",
+            "status",
+            "answer"
           ],
           "additionalProperties": false
         }
@@ -2881,6 +2924,7 @@
           "enum": [
             "provider_auth_failed",
             "provider_rate_limited",
+            "provider_out_of_credit",
             "provider_unreachable",
             "context_too_long",
             "provider_error",
@@ -4335,6 +4379,11 @@
               "type": "null"
             }
           ]
+        },
+        "by": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
         }
       },
       "required": [
@@ -6241,6 +6290,11 @@
                 "minimum": 2,
                 "maximum": 4
               },
+              "by": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000
+              },
               "status": {
                 "anyOf": [
                   {
@@ -6502,6 +6556,11 @@
         },
         "answer": {
           "$ref": "#/$defs/RequestAnswer"
+        },
+        "by": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
         }
       },
       "required": [
@@ -6523,6 +6582,11 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 128
+        },
+        "by": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
         }
       },
       "required": [
@@ -6558,6 +6622,11 @@
             ],
             "additionalProperties": false
           }
+        },
+        "by": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
         }
       },
       "required": [
@@ -8683,6 +8752,11 @@
               "minimum": 2,
               "maximum": 4
             },
+            "by": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
+            },
             "status": {
               "anyOf": [
                 {
@@ -8784,6 +8858,11 @@
               "type": "integer",
               "minimum": 2,
               "maximum": 4
+            },
+            "by": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
             },
             "status": {
               "anyOf": [
