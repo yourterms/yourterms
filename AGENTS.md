@@ -69,7 +69,7 @@ A reported bug is one instance of a kind of mistake, and the maintainer expects 
 
 ## Reading files
 
-Read one file, or one section, per tool output; in Codex that means per `exec` result, counting every command batched inside it. Check the size first (`wc -lc`); over about 200 lines or 30 KB, read the heading outline (`grep -n '^#' <file>`) or a symbol search, then only the ranges you need, and cap searches and listings (`| head`). Codex cuts long output from the middle with a marker that is easy to miss, so re-read any range that came back cut and count what you did not see as unread.
+Batch reads: one tool call (in Codex, one `exec`) may read several small files, sections or searches, as long as its whole output stays under about 30 KB, because in Codex each call costs a model turn that re-sends the whole context (Claude Code can also send several reads in one reply), and harnesses cut or move larger output ([known gaps](docs/harness-compatibility.md#known-gaps)). Check sizes first (`wc -lc`); over about 200 lines or 30 KB, read the heading outline (`grep -n '^#' <file>`) or a symbol search, then only the ranges you need, and cap searches and listings (`| head`). Codex cuts long output from the middle with a marker that is easy to miss, so re-read any range that came back cut and count what you did not see as unread.
 
 ## Outside your task
 
