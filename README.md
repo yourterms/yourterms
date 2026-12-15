@@ -42,7 +42,7 @@ On macOS, Windows or another Linux machine, follow [a laptop on the agent host](
 
 ## Reporting
 
-Report bugs and problems as GitHub issues: fill in the [bug template](.github/ISSUE_TEMPLATE/bug_report.md) and file it as the body, with a title that names the problem (`gh issue create -R yourterms/yourterms --title "<the problem>" --body-file <the filled template>`). Bring ideas and questions to Discussions. Report a vulnerability privately as [SECURITY.md](SECURITY.md) says, never in an issue.
+Report bugs and problems as GitHub issues: fill in the Markdown source of the [bug template](.github/ISSUE_TEMPLATE/bug_report.md) below its `---` header, following its comments (they say when to file nothing and what to leave out), and file it as the body, with a title that names the problem (`gh issue create -R yourterms/yourterms --title "<the problem>" --body-file <the filled template>`). Bring ideas and questions to Discussions. Report a vulnerability privately as [SECURITY.md](SECURITY.md) says, never in an issue.
 
 ## Contributions
 
