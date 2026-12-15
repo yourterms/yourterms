@@ -1,7 +1,15 @@
 // Forward message… and Share file…: Show more reaches agents past the picker's page, a name typed
 // but not chosen holds the forward, Forward again pressed twice sends once, and the Share dialog
 // cannot be closed while its upload is on its way.
-import { agentRow, deliver, expect, parts, settled, test, toolbarOf } from "./app.ts";
+import {
+  agentRow,
+  deliver,
+  expect,
+  parts,
+  settled,
+  test,
+  toolbarOf,
+} from "./app.ts";
 
 test("Show more reaches every agent, a forward waits while another name is typed, Forward again sends once, and Share holds while its upload goes", async ({
   profile,

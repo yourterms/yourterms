@@ -450,7 +450,7 @@ Tests sit next to the code they test, as the [tests rule](../../.agents/rules/te
 
 ### End-to-end flows
 
-**End-to-end flows** in [`e2e/`](e2e/) drive the built app and an agent host with Playwright, for what only the whole app shows ([docs/testing.md](../../docs/testing.md#what-we-test-and-how)): the main process with the system's dialogs and menus, a real host restarting, and the real layout. Each test is named by the behaviour it checks, so the test names in `e2e/` say what is covered. A recovery flow records every text the window shows that would tell the member of a loss, the connection banner's included (`watchForFlashes`), and expects none; where a flow meets a system dialog or app, the profile answers it on the test's profile (`answerDownload`, `answerOpen`).
+**End-to-end flows** in [`e2e/`](e2e/) drive the built app and an agent host with Playwright, for what only the whole app shows ([docs/testing.md](../../docs/testing.md#what-we-test-and-how)): the main process with the system's dialogs and menus, a real host restarting, and the real layout. Each test is named by the behaviour it checks, so the test names in `e2e/` say what is covered. A recovery flow records every text the window shows that would tell the member of a loss, the connection banner's included (`watchForFlashes`), and expects none; where a flow meets a system dialog or app, the profile answers it on the test's profile (`answerDownload`, `answerOpen`). A step that uses a message's toolbar gets it with `await toolbarOf(row)`, which moves the pointer again until the toolbar shows, because a row takes no hover from content that settles under a pointer at rest ([Hover](#scrolling-and-the-streamed-reveal)).
 
 Run them with:
 

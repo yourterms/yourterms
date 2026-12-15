@@ -559,7 +559,7 @@ export function agentRow(window: Page, name: string): Locator {
  * beside the row for good; a member then moves the pointer again, and so does this.
  */
 export async function toolbarOf(row: Locator): Promise<Locator> {
-  const toolbar = row.locator("[data-toolbar]");
+  const toolbar = row.getByRole("group", { name: "Message actions" });
   await expect(async () => {
     await row.page().mouse.move(0, 0);
     await row.hover();
