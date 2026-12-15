@@ -8,9 +8,12 @@
 
 It works on the tree YOURTERMS_TREE names, or on this repository when that is unset, and does
 nothing in a tree without a root Cargo.toml. The settings are this repository's, passed
-explicitly, so a tree needs no copy of them: the toolchain from rust-toolchain.toml, clippy.toml
-through CLIPPY_CONF_DIR, .cargo/config.toml through `cargo --config`, and deny.toml through
-`cargo deny --config`. Each step runs even when one before it failed; exits 1 if any failed.
+explicitly, so a tree needs no copy of them and its own cannot change them: the toolchain and
+components from rust-toolchain.toml, rustfmt.toml through rustfmt's --config-path, clippy.toml
+through CLIPPY_CONF_DIR, .cargo/config.toml through --config after the cargo subcommand (where
+Clippy's own cargo run sees it too), and deny.toml through `cargo deny --config`. cargo deny gets
+no .cargo/config.toml: with --locked it resolves no versions, which is all that file governs.
+Each step runs even when one before it failed; exits 1 if any failed.
 """
 
 import argparse
@@ -40,17 +43,23 @@ def main() -> int:
     command = parser.parse_args().command
     if not (ROOT / "Cargo.toml").is_file():
         return 0
-    toolchain = tomllib.loads((HERE / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
-    env = os.environ | {"RUSTUP_TOOLCHAIN": toolchain, "CLIPPY_CONF_DIR": str(HERE)}
-    cargo = ["cargo", "--config", str(HERE / ".cargo" / "config.toml")]
+    toolchain = tomllib.loads((HERE / "rust-toolchain.toml").read_text())["toolchain"]
+    # The toolchain is chosen by RUSTUP_TOOLCHAIN below, which skips the components a toolchain
+    # file would install, so add them here; with them present this needs no network.
+    add = ["rustup", "--quiet", "component", "add", "--toolchain", toolchain["channel"], *toolchain["components"]]
+    if subprocess.run(add).returncode != 0:
+        return 1
+    env = os.environ | {"RUSTUP_TOOLCHAIN": toolchain["channel"], "CLIPPY_CONF_DIR": str(HERE)}
+    config = ["--config", str(HERE / ".cargo" / "config.toml")]
+    rustfmt = ["--", "--config-path", str(HERE / "rustfmt.toml")]
     steps = {
         "check": [
-            ("cargo fmt --check", [*cargo, "fmt", "--all", "--check"]),
-            ("cargo clippy", [*cargo, "clippy", "--workspace", "--all-targets", "--locked", "--", *LINTS]),
+            ("cargo fmt --check", ["cargo", "fmt", "--all", "--check", *rustfmt]),
+            ("cargo clippy", ["cargo", "clippy", *config, "--workspace", "--all-targets", "--locked", "--", *LINTS]),
             ("cargo deny", ["cargo", "deny", "--config", str(HERE / "deny.toml"), "--locked", "check"]),
         ],
-        "test": [("cargo test", [*cargo, "test", "--workspace", "--locked"])],
-        "fmt": [("cargo fmt", [*cargo, "fmt", "--all"])],
+        "test": [("cargo test", ["cargo", "test", *config, "--workspace", "--locked"])],
+        "fmt": [("cargo fmt", ["cargo", "fmt", "--all", *rustfmt])],
     }[command]
     failed = False
     for name, step in steps:
