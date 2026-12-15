@@ -84,6 +84,13 @@ test("runs commands as box, whose sudo installs packages with apt", async () => 
   expect(result.stdout).toBe("box\nroot\nabsent\nHello, world!\n");
 });
 
+// Debian's Node.js 20 failed current official MCP servers (filesystem, memory, everything 2.x),
+// which need 24.
+test("its Node.js is 24 or later, as current official MCP servers need", async () => {
+  const { stdout } = await run(computer, "node -p process.versions.node");
+  expect(Number(stdout.split(".")[0])).toBeGreaterThanOrEqual(24);
+});
+
 test("writes and reads back a binary file, creating its folders, owned by box", async () => {
   const data = new Uint8Array(512).map((_, i) => (i * 7) % 256); // every byte value, invalid UTF-8 included
   await computer.writeFile("/workspace/new/folder/data.bin", data);
@@ -1148,7 +1155,8 @@ test("a local MCP server runs in the agent's real computer with its values, and 
   expect(server).toMatchObject({ state: "connected", error: null });
   expect(server.tools.map((tool) => tool.name)).toEqual(["read_env"]);
   // It runs as box, in the computer, beside the agent's own commands.
-  expect((await run(target, "ps -o user= -o args= -C node")).stdout).toMatch(
+  // By its command line: Node.js 24 names its main thread, so `ps -C node` finds no process.
+  expect((await run(target, "ps -eo user=,args=")).stdout).toMatch(
     /^box\s+node server\.cjs$/m,
   );
 

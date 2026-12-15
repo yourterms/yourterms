@@ -193,5 +193,6 @@ Every version is exact, and a new release must be at least 7 days old before it 
 | just, cargo-deny | `tool:` of the install steps in `.github/workflows/` (cargo-deny only in `ci.yml`) | the action checks each download against its own checksum list |
 | Betterleaks | `BETTERLEAKS_VERSION` and `BETTERLEAKS_SHA256` in `ci.yml` | the sha256 from the release's `checksums.txt`, cross-checked against the asset digest (`gh api repos/betterleaks/betterleaks/releases/tags/v<version>`) |
 | gVisor in CI | `GVISOR_VERSION` and `GVISOR_SHA512` in `full.yml` | a dated release from `https://storage.googleapis.com/gvisor/releases/release/<version>/x86_64/`, and the sha512 from `gvisor.tar.zstd.sha512` beside it; the agent host takes gVisor's current release from apt |
+| Node.js in the agent image | `version` and each architecture's `sum` in `apps/runner/agent-image/Dockerfile` | a release of the newest Node.js line that current MCP servers ask for (24 now), at least 7 days old; each `sum` is its tarball's line in the release's `SHASUMS256.txt` (`https://nodejs.org/dist/v<version>/`) |
 | The agent image's base | `FROM` in `apps/runner/agent-image/Dockerfile` | a dated `debian:trixie-<date>-slim` tag with its digest (`docker pull` prints it); the packages come from Debian's archive at build time |
 

@@ -10,7 +10,7 @@ ENV PIP_BREAK_SYSTEM_PACKAGES=1
 # Microsoft's (Arial, Times New Roman, Courier New, Calibri, Cambria) with the same metrics, so
 # LibreOffice lays out a Word file's lines and pages as Word does when the agent converts one.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libreoffice-nogui nodejs npm \
+    && apt-get install -y --no-install-recommends libreoffice-nogui \
         fonts-liberation2 fonts-crosextra-carlito fonts-crosextra-caladea \
     && rm -rf /var/lib/apt/lists/*
 
@@ -23,6 +23,18 @@ RUN apt-get update \
         pandoc \
         file ripgrep wget xz-utils jq poppler-utils zip unzip sqlite3 bc tree bzip2 \
     && rm -rf /var/lib/apt/lists/*
+
+# Node.js from its official release, checked against the release's sha256, because Debian's is
+# Node 20 and current MCP servers need 24 (docs/install.md, "Changing a version").
+RUN version=24.22.3 \
+    && case "$(dpkg --print-architecture)" in \
+        amd64) arch=x64 sum=4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb ;; \
+        arm64) arch=arm64 sum=6e51a2ada00f0011cc266f65d98922b403d7ad88f809ca2aa615a5fe1ce6e86c ;; \
+    esac \
+    && curl -fsSLo /tmp/node.tar.xz "https://nodejs.org/dist/v$version/node-v$version-linux-$arch.tar.xz" \
+    && echo "$sum  /tmp/node.tar.xz" | sha256sum -c - \
+    && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 --no-same-owner \
+    && rm /tmp/node.tar.xz
 
 RUN useradd --create-home --shell /bin/bash box \
     && echo 'box ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/box \
