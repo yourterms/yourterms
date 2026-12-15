@@ -176,8 +176,9 @@ up: pinned-node
     # The image the stack's computers run, rebuilt from cache when nothing changed.
     just agent-image
     # Only our own source restarts it: plain --watch also follows node_modules, whose files pnpm
-    # hard-links across worktrees, so an install in another worktree restarted this host.
-    exec just with-model-keys node --watch-path=apps/runner/src --watch-path=apps/runner/prompts --watch-path=packages/protocol/src apps/runner/src/main.ts
+    # hard-links across worktrees, so an install in another worktree restarted this host. Each
+    # start installs first when the lockfile changed, so a merge that adds a dependency restarts it.
+    exec just with-model-keys node --watch-path=apps/runner/src --watch-path=apps/runner/prompts --watch-path=packages/protocol/src --import ./apps/runner/scripts/install-first.ts apps/runner/src/main.ts
 
 # The destructive reset: remove this worktree's stopped agent host's Docker objects (label yourterms.stack=<stack>) and delete .local/stack/, its chats included. Linux only.
 down:
