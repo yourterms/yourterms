@@ -343,7 +343,7 @@ test("a wake whose whole reply is NO_REPLY ends silently: no message streams, no
       ),
   ).toBe(false);
   const { agents } = await client.request("agent/list", {});
-  expect(agents.find(({ id }) => id === agentId)?.unread).toBe(false);
+  expect(agents.find(({ id }) => id === agentId)?.unread).toBe(0);
   const { activities } = await client.request("activity/list", { limit: 50 });
   expect(activities.filter((row) => row.turnId === woken)).toEqual([]);
   expect(latest(client, threadId)).toMatchObject({
@@ -369,8 +369,9 @@ test("a wake whose whole reply is NO_REPLY ends silently: no message streams, no
 });
 
 // Silence covers only the reply's text, so what the wake asked or posted stays the event's own
-// trace, with its Activity rows and the chat's last message.
-test("a silent wake keeps the card it opened and the result it posted, with their Activity rows, and still marks nothing unread", async () => {
+// trace, with its Activity rows and the chat's last message; the result posted to the chat is a
+// message there, which the agent's count holds.
+test("a silent wake keeps the card it opened and the result it posted, with their Activity rows, and the posted result counts as the chat's one unread message", async () => {
   const { model, nextCall } = scriptedModel();
   const { client, agentId } = await startHost(model);
   const { threadId: chatId, turnId: chatTurn } = await send(
@@ -421,7 +422,7 @@ test("a silent wake keeps the card it opened and the result it posted, with thei
     text: "The VAT is for 2026.",
   });
   const { agents } = await client.request("agent/list", {});
-  expect(agents.find(({ id }) => id === agentId)?.unread).toBe(false);
+  expect(agents.find(({ id }) => id === agentId)?.unread).toBe(1);
 });
 
 test("a wake's reply that only begins like NO_REPLY shows whole, and the turn is not silent", async () => {
@@ -450,7 +451,7 @@ test("a wake's reply that only begins like NO_REPLY shows whole, and the turn is
   });
   expect(turn).not.toHaveProperty("silent");
   const { agents } = await client.request("agent/list", {});
-  expect(agents.find(({ id }) => id === agentId)?.unread).toBe(true);
+  expect(agents.find(({ id }) => id === agentId)?.unread).toBe(1);
 });
 
 // The filter matched each text on its own, so a reply that began NO_REPLY lost that part, held "NO "
@@ -564,7 +565,7 @@ test("NO_REPLY to the member's message ends silently: their message stays, with 
   });
   expect(before.lastMessage).toMatchObject({ author: "member" });
   const { agents } = await client.request("agent/list", {});
-  expect(agents.find(({ id }) => id === agentId)?.unread).toBe(false);
+  expect(agents.find(({ id }) => id === agentId)?.unread).toBe(0);
 });
 
 test("NO_REPLY to a wake a steer joined ends silently too, the member's message kept and read", async () => {

@@ -1,6 +1,6 @@
 import type { Activity } from "@yourterms/protocol";
 import { expect, test } from "vitest";
-import { activityLines, openedNow } from "./Activity.tsx";
+import { actionOf, activityLines, openedNow } from "./Activity.tsx";
 
 const base: Activity = {
   id: 1,
@@ -175,4 +175,53 @@ test("a conversation is read as it comes into view, and stays opened while a rec
   expect(openedNow(["chat", "pane"], ["chat"], ["chat"]).opened).toEqual([
     "chat",
   ]);
+});
+
+// A sign-in and a run's failure name no message; the row says what needs doing,
+// carries the one action that settles it, Reconnect while the sign-in is needed and Pause from a
+// routine's third failure in a row, and a settled card says who settled it.
+test("a sign-in's and a run's row say their cause, carry the action that settles it, and a settled card names who settled it", () => {
+  const signIn: Activity = {
+    ...base,
+    kind: "signIn",
+    turnId: null,
+    itemId: null,
+    thread: null,
+    text: "Google Drive",
+    serverId: "s1",
+  };
+  expect(activityLines(signIn)).toMatchObject({
+    what: "Needs you to sign in",
+    text: "Google Drive",
+    settled: null,
+  });
+  expect(actionOf(signIn)).toBe("reconnect");
+  const reconnected = { ...signIn, status: "answered" as const };
+  expect(actionOf(reconnected)).toBeNull();
+  expect(activityLines(reconnected).settled).toBe("Reconnected");
+
+  const run = (inRow: number): Activity => ({
+    ...base,
+    kind: "run",
+    turnId: null,
+    itemId: null,
+    text: "The invoices file is missing.",
+    routine: { id: "r1", name: "Open invoices", inRow },
+  });
+  expect(activityLines(run(1))).toMatchObject({
+    what: "Open invoices",
+    text: "The invoices file is missing.",
+  });
+  expect(actionOf(run(2))).toBeNull();
+  expect(actionOf(run(3))).toBe("pause");
+  expect(actionOf(base)).toBeNull();
+
+  expect(
+    activityLines({
+      ...base,
+      kind: "question",
+      status: "closed",
+      by: "Sarah",
+    }).settled,
+  ).toBe("Skipped by Sarah");
 });

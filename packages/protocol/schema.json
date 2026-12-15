@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "YourTerms desktop-runner protocol",
   "description": "JSON-RPC 2.0 messages, one per line. x-clientRequests and x-runnerNotifications map each method to the $defs entries of its params and result. Generated from packages/protocol/src/protocol.ts by `pnpm --filter @yourterms/protocol schema`.",
-  "x-protocolVersion": 50,
+  "x-protocolVersion": 52,
   "x-clientRequests": {
     "runner/status": {
       "params": {
@@ -768,10 +768,17 @@
           "type": "boolean"
         },
         "unread": {
-          "type": "boolean"
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
         },
         "failed": {
           "type": "boolean"
+        },
+        "signIns": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
         },
         "createdAt": {
           "type": "integer",
@@ -792,6 +799,7 @@
         "archived",
         "unread",
         "failed",
+        "signIns",
         "createdAt"
       ],
       "additionalProperties": false
@@ -1033,36 +1041,10 @@
           "minimum": 0,
           "maximum": 9007199254740991
         },
-        "quiet": {
-          "type": "boolean",
-          "const": true
-        },
-        "run": {
-          "type": "object",
-          "properties": {
-            "routineId": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "at": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
-            },
-            "manual": {
-              "type": "string",
-              "enum": [
-                "test",
-                "runNow"
-              ]
-            }
-          },
-          "required": [
-            "routineId",
-            "at"
-          ],
-          "additionalProperties": false
+        "routineId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
         },
         "card": {
           "type": "object",
@@ -1508,6 +1490,16 @@
                   "maxLength": 80
                 },
                 "threadId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "turnId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "itemId": {
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 128
@@ -2298,6 +2290,36 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "routine"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "at": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "routineId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "routineId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "skillChanged"
             },
             "id": {
@@ -2600,6 +2622,10 @@
               "const": true
             },
             "reacted": {
+              "type": "boolean",
+              "const": true
+            },
+            "quiet": {
               "type": "boolean",
               "const": true
             },
@@ -3117,6 +3143,10 @@
                       "const": true
                     },
                     "reacted": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "quiet": {
                       "type": "boolean",
                       "const": true
                     },
@@ -6245,7 +6275,9 @@
                   "reply",
                   "question",
                   "connect",
-                  "task"
+                  "signIn",
+                  "task",
+                  "run"
                 ]
               },
               "agentId": {
@@ -6259,14 +6291,28 @@
                 "maxLength": 128
               },
               "turnId": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 128
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "itemId": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 128
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "thread": {
                 "anyOf": [
@@ -6289,6 +6335,37 @@
                 "type": "integer",
                 "minimum": 2,
                 "maximum": 4
+              },
+              "routine": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                  },
+                  "inRow": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "id",
+                  "name",
+                  "inRow"
+                ],
+                "additionalProperties": false
+              },
+              "serverId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
               },
               "by": {
                 "type": "string",
@@ -6753,6 +6830,18 @@
                 "minLength": 1,
                 "maxLength": 128
               },
+              "threadId": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "name": {
                 "type": "string",
                 "minLength": 1,
@@ -6841,12 +6930,33 @@
                           "missed"
                         ]
                       },
+                      "quiet": {
+                        "type": "boolean",
+                        "const": true
+                      },
+                      "asked": {
+                        "type": "boolean",
+                        "const": true
+                      },
+                      "end": {
+                        "type": "string",
+                        "enum": [
+                          "stopped",
+                          "timeLimit",
+                          "hostStopped",
+                          "stepLimit",
+                          "outputLimit",
+                          "noReply"
+                        ]
+                      },
                       "missed": {
                         "type": "string",
                         "enum": [
                           "off",
                           "busy",
-                          "waiting"
+                          "waiting",
+                          "archived",
+                          "signIn"
                         ]
                       },
                       "rerun": {
@@ -6875,6 +6985,18 @@
                         ]
                       },
                       "threadId": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "turnId": {
                         "anyOf": [
                           {
                             "type": "string",
@@ -6921,6 +7043,7 @@
                       "status",
                       "result",
                       "threadId",
+                      "turnId",
                       "message"
                     ],
                     "additionalProperties": false
@@ -6934,6 +7057,15 @@
                 "type": "boolean",
                 "const": true
               },
+              "finished": {
+                "type": "boolean",
+                "const": true
+              },
+              "failing": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
               "waiting": {
                 "type": "boolean",
                 "const": true
@@ -6942,6 +7074,7 @@
             "required": [
               "id",
               "agentId",
+              "threadId",
               "name",
               "instruction",
               "when",
@@ -6966,6 +7099,11 @@
       "type": "object",
       "properties": {
         "routineId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "before": {
           "type": "string",
           "minLength": 1,
           "maxLength": 128
@@ -7016,12 +7154,33 @@
                   "missed"
                 ]
               },
+              "quiet": {
+                "type": "boolean",
+                "const": true
+              },
+              "asked": {
+                "type": "boolean",
+                "const": true
+              },
+              "end": {
+                "type": "string",
+                "enum": [
+                  "stopped",
+                  "timeLimit",
+                  "hostStopped",
+                  "stepLimit",
+                  "outputLimit",
+                  "noReply"
+                ]
+              },
               "missed": {
                 "type": "string",
                 "enum": [
                   "off",
                   "busy",
-                  "waiting"
+                  "waiting",
+                  "archived",
+                  "signIn"
                 ]
               },
               "rerun": {
@@ -7050,6 +7209,18 @@
                 ]
               },
               "threadId": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "turnId": {
                 "anyOf": [
                   {
                     "type": "string",
@@ -7096,14 +7267,19 @@
               "status",
               "result",
               "threadId",
+              "turnId",
               "message"
             ],
             "additionalProperties": false
           }
+        },
+        "more": {
+          "type": "boolean"
         }
       },
       "required": [
-        "runs"
+        "runs",
+        "more"
       ],
       "additionalProperties": false
     },
@@ -7140,6 +7316,18 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 128
+            },
+            "threadId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "name": {
               "type": "string",
@@ -7229,12 +7417,33 @@
                         "missed"
                       ]
                     },
+                    "quiet": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "asked": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "end": {
+                      "type": "string",
+                      "enum": [
+                        "stopped",
+                        "timeLimit",
+                        "hostStopped",
+                        "stepLimit",
+                        "outputLimit",
+                        "noReply"
+                      ]
+                    },
                     "missed": {
                       "type": "string",
                       "enum": [
                         "off",
                         "busy",
-                        "waiting"
+                        "waiting",
+                        "archived",
+                        "signIn"
                       ]
                     },
                     "rerun": {
@@ -7263,6 +7472,18 @@
                       ]
                     },
                     "threadId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "turnId": {
                       "anyOf": [
                         {
                           "type": "string",
@@ -7309,6 +7530,7 @@
                     "status",
                     "result",
                     "threadId",
+                    "turnId",
                     "message"
                   ],
                   "additionalProperties": false
@@ -7322,6 +7544,15 @@
               "type": "boolean",
               "const": true
             },
+            "finished": {
+              "type": "boolean",
+              "const": true
+            },
+            "failing": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
             "waiting": {
               "type": "boolean",
               "const": true
@@ -7330,6 +7561,7 @@
           "required": [
             "id",
             "agentId",
+            "threadId",
             "name",
             "instruction",
             "when",
@@ -7405,12 +7637,33 @@
                 "missed"
               ]
             },
+            "quiet": {
+              "type": "boolean",
+              "const": true
+            },
+            "asked": {
+              "type": "boolean",
+              "const": true
+            },
+            "end": {
+              "type": "string",
+              "enum": [
+                "stopped",
+                "timeLimit",
+                "hostStopped",
+                "stepLimit",
+                "outputLimit",
+                "noReply"
+              ]
+            },
             "missed": {
               "type": "string",
               "enum": [
                 "off",
                 "busy",
-                "waiting"
+                "waiting",
+                "archived",
+                "signIn"
               ]
             },
             "rerun": {
@@ -7439,6 +7692,18 @@
               ]
             },
             "threadId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "turnId": {
               "anyOf": [
                 {
                   "type": "string",
@@ -7485,6 +7750,7 @@
             "status",
             "result",
             "threadId",
+            "turnId",
             "message"
           ],
           "additionalProperties": false
@@ -8320,6 +8586,18 @@
               "minLength": 1,
               "maxLength": 128
             },
+            "threadId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "name": {
               "type": "string",
               "minLength": 1,
@@ -8408,12 +8686,33 @@
                         "missed"
                       ]
                     },
+                    "quiet": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "asked": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "end": {
+                      "type": "string",
+                      "enum": [
+                        "stopped",
+                        "timeLimit",
+                        "hostStopped",
+                        "stepLimit",
+                        "outputLimit",
+                        "noReply"
+                      ]
+                    },
                     "missed": {
                       "type": "string",
                       "enum": [
                         "off",
                         "busy",
-                        "waiting"
+                        "waiting",
+                        "archived",
+                        "signIn"
                       ]
                     },
                     "rerun": {
@@ -8442,6 +8741,18 @@
                       ]
                     },
                     "threadId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "turnId": {
                       "anyOf": [
                         {
                           "type": "string",
@@ -8488,6 +8799,7 @@
                     "status",
                     "result",
                     "threadId",
+                    "turnId",
                     "message"
                   ],
                   "additionalProperties": false
@@ -8501,6 +8813,15 @@
               "type": "boolean",
               "const": true
             },
+            "finished": {
+              "type": "boolean",
+              "const": true
+            },
+            "failing": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
             "waiting": {
               "type": "boolean",
               "const": true
@@ -8509,6 +8830,7 @@
           "required": [
             "id",
             "agentId",
+            "threadId",
             "name",
             "instruction",
             "when",
@@ -8556,12 +8878,33 @@
                 "missed"
               ]
             },
+            "quiet": {
+              "type": "boolean",
+              "const": true
+            },
+            "asked": {
+              "type": "boolean",
+              "const": true
+            },
+            "end": {
+              "type": "string",
+              "enum": [
+                "stopped",
+                "timeLimit",
+                "hostStopped",
+                "stepLimit",
+                "outputLimit",
+                "noReply"
+              ]
+            },
             "missed": {
               "type": "string",
               "enum": [
                 "off",
                 "busy",
-                "waiting"
+                "waiting",
+                "archived",
+                "signIn"
               ]
             },
             "rerun": {
@@ -8590,6 +8933,18 @@
               ]
             },
             "threadId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "turnId": {
               "anyOf": [
                 {
                   "type": "string",
@@ -8636,14 +8991,10 @@
             "status",
             "result",
             "threadId",
+            "turnId",
             "message"
           ],
           "additionalProperties": false
-        },
-        "dropped": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
         }
       },
       "required": [
@@ -8707,7 +9058,9 @@
                 "reply",
                 "question",
                 "connect",
-                "task"
+                "signIn",
+                "task",
+                "run"
               ]
             },
             "agentId": {
@@ -8721,14 +9074,28 @@
               "maxLength": 128
             },
             "turnId": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "itemId": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "thread": {
               "anyOf": [
@@ -8751,6 +9118,37 @@
               "type": "integer",
               "minimum": 2,
               "maximum": 4
+            },
+            "routine": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                "inRow": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "inRow"
+              ],
+              "additionalProperties": false
+            },
+            "serverId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
             },
             "by": {
               "type": "string",
@@ -8814,7 +9212,9 @@
                 "reply",
                 "question",
                 "connect",
-                "task"
+                "signIn",
+                "task",
+                "run"
               ]
             },
             "agentId": {
@@ -8828,14 +9228,28 @@
               "maxLength": 128
             },
             "turnId": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "itemId": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "thread": {
               "anyOf": [
@@ -8858,6 +9272,37 @@
               "type": "integer",
               "minimum": 2,
               "maximum": 4
+            },
+            "routine": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                "inRow": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "inRow"
+              ],
+              "additionalProperties": false
+            },
+            "serverId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
             },
             "by": {
               "type": "string",

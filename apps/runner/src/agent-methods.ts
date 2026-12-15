@@ -183,15 +183,16 @@ export function agentMethods({
     // Archiving archives the agent's threads, which stops their background tasks, so it waits
     // for a restart's recovery of them (`stopAll`), as archiving a thread does. `primary` moves the
     // primary agent to this one from the one before it (`takePrimary`).
-    "agent/update": async ({ agentId, name, ...change }) => {
+    "agent/update": async ({ agentId, name, unread, ...change }) => {
       const agent = requireAgent(agentId);
-      // Reading or marking unread touches this agent alone, as `agent/open` does, so the app's
-      // read of a reply it showed does not settle every agent's primary flag.
+      // Reading or marking unread touches this agent's chat alone, as `agent/open` does, so the
+      // app's read of a reply it showed does not settle every agent's primary flag.
       if (
+        unread !== undefined &&
         name === undefined &&
-        Object.keys(change).every((key) => key === "unread")
+        Object.keys(change).length === 0
       )
-        return { agent: agents.updateAgent(agentId, change) };
+        return { agent: agents.readChat(agentId, unread) };
       if (change.modelId !== undefined && change.modelId !== agent.modelId) {
         if (agent.archived && change.archived !== false)
           throw new RequestError(
@@ -201,11 +202,15 @@ export function agentMethods({
         requireAssignable(change.modelId);
         requireAnswersFit(agentId, change.modelId);
       }
+      // Every part is checked before any is written, so a refusal of one changes nothing: Mark as
+      // unread first, which writes only once the rest is saved.
+      if (unread === true) agents.requireMarkable(agentId);
       const update = async () => {
         await agents.saveAgent(agentId, {
           ...change,
           ...(name !== undefined && { name: agentName(name) }),
         });
+        if (unread !== undefined) agents.readChat(agentId, unread);
         return { agent: requireAgent(agentId) };
       };
       return change.archived === undefined
@@ -213,9 +218,7 @@ export function agentMethods({
         : agents.archivingInTurn(agentId, update);
     },
 
-    "agent/open": ({ agentId }) => ({
-      agent: agents.updateAgent(agentId, { unread: false, failed: false }),
-    }),
+    "agent/open": ({ agentId }) => ({ agent: agents.readChat(agentId) }),
 
     "agent/resetChat": ({ agentId }) => agents.resetChat(agentId),
 
@@ -225,7 +228,7 @@ export function agentMethods({
       requireAgent(agentId);
       return { routines: routines.list(agentId) };
     },
-    "routine/runs": ({ routineId }) => ({ runs: routines.runs(routineId) }),
+    "routine/runs": ({ routineId, before }) => routines.runs(routineId, before),
     "routine/update": ({ routineId, paused }) => ({
       routine: routines.pause(routineId, paused),
     }),

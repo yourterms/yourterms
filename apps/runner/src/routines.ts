@@ -1,9 +1,10 @@
 // Routines, as Grok Bot's: an instruction the agent runs on a schedule. The agent saves one with
 // its tools, in any turn, since approvals and the hourly caps, not who started the turn, keep a
-// routine safe; each run posts one summary message to the agent's chat, so the chat stays a list of
-// results, and works in a thread on it (`startRun`, turns.ts). The scheduler keeps one timer, set
-// for the soonest next run of all routines (`routines_due`), so its work does not grow with the
-// routines or their history. A time the host was off at, or that came while the routine's run
+// routine safe. Each routine is one thread on its own line in the agent's chat (`routineThread`,
+// turns.ts), and every run is a turn there; a run with words for the member is quoted in the chat
+// once it ends (`turnEnded`), so the chat stays a list of results. The scheduler keeps one timer,
+// set for the soonest next run of all routines (`routines_due`), so its work does not grow with
+// the routines or their history. A time the host was off at, or that came while the routine's run
 // before was still going, is missed and not run late, so the member decides whether it is still
 // worth running; past the hourly caps a run fails and is not retried. Each time's line in the
 // history is written in the transaction that moves the routine past it.
@@ -12,19 +13,20 @@ import { randomUUID } from "node:crypto";
 import {
   type EndedTurn,
   type Item,
-  MAX_ROUTINE_RUNS,
   MAX_ROUTINES,
   type MessageRef,
   plainText,
+  ROUTINE_RUNS_PAGE,
   type Routine,
   type RoutineRun,
   type RunnerNotification,
   type Thread,
 } from "@yourterms/protocol";
 import { config } from "./config.ts";
+import { FAILED_RUN } from "./prompt.ts";
 import { errorText, RequestError } from "./request-error.ts";
 import type { Clock } from "./runner.ts";
-import { cronOf, nextTime, nextTimes } from "./schedule.ts";
+import { nextTime, nextTimes, runsOnce, scheduleOf } from "./schedule.ts";
 import { lastMessage, type Store } from "./store.ts";
 
 /** Why a routine cannot be deleted while a run of it runs. */
@@ -59,12 +61,11 @@ const STILL_WAITING =
 const MAX_TIMER_MS = 60_000;
 /** The longest a run goes on before the scheduler stops it, as OpenClaw's watchdog does. */
 export const RUN_LIMIT_MS = 60 * 60_000;
-/** Why a run the scheduler stopped at its limit failed. */
-const TIMED_OUT = "Stopped after an hour, the most a run may take.";
-/** Why a run whose host stopped before it ended failed. */
-const HOST_STOPPED = "The host stopped before the run finished.";
-/** A run's result while a card it left open waits for the member. */
-const WAITING = "Waiting for your answer.";
+/**
+ * The most lines the times missed in one go take, the newest a line each and one for the rest, so a
+ * long time off never pushes runs out of the history.
+ */
+const MISSED_LINES = ROUTINE_RUNS_PAGE;
 /** How many due routines one pass takes; the next pass takes the rest at once. */
 const DUE_BATCH = 50;
 const HOUR_MS = 60 * 60_000;
@@ -81,29 +82,33 @@ export type RoutineInput = Pick<
 > & { id?: string };
 
 /**
- * What a routine's run needs from the runner (`routineRuns` in turns.ts): its message in the chat and its thread,
- * started in one transaction with `commit`'s writes.
+ * What a routine's run needs from the runner (`routineRuns` in turns.ts): its turn in the routine's
+ * thread, started in one transaction with `commit`, which keeps the run's line with that turn.
  */
 export type StartRun = (
   routine: Routine,
   run: Pick<RoutineRun, "id" | "routineId" | "at" | "manual">,
-  commit: () => void,
+  commit: (run: RoutineRun, turnId: string) => void,
+  /** For Run now: the line of the time that did not run, which the run is for. */
+  missed?: RoutineRun,
 ) => RoutineRun;
 
 /**
- * Posts a run's summary `text` as the routine's message in the agent `agentId`'s chat, a new one:
- * why a run did not start, or what a quiet run's thread (`routine.threadId`) now needs; null where
- * it cannot post, such as an archived agent's chat. Call inside a transaction.
+ * Sends a run's result to its agent's chat as a quote: a copy of the run's turn `turnId` in the
+ * routine's thread, its work and its reply without its cards, as one turn of the chat whose reply
+ * carries `routine`, naming that turn and its reply; null where it cannot post, such as an archived
+ * agent's chat. Call inside a transaction.
  */
-export type PostSummary = (
+export type PostRun = (
   routine: NonNullable<Extract<Item, { type: "agentMessage" }>["routine"]>,
   agentId: string,
-  text: string,
+  turnId: string,
 ) => MessageRef | null;
 
 /**
- * Why the cron expression `schedule` cannot be a routine's, for the agent to fix; null when it can:
- * five fields, a next time, and at least `MIN_GAP_MS` between its runs.
+ * Why `schedule` cannot be a routine's, for the agent to fix; null when it can: one of its three
+ * forms, a cron expression of five fields, "once" or "every N weeks", with a next time, and at
+ * least `MIN_GAP_MS` between its runs.
  */
 export function checkSchedule(
   schedule: string,
@@ -111,13 +116,16 @@ export function checkSchedule(
   now: number,
 ): string | null {
   const notCron =
-    "The schedule is not a cron expression of five fields (minute, hour, day of the month, month, day of the week)";
-  if (!FIVE_FIELDS.test(schedule)) return `${notCron}.`;
+    "The schedule is not a cron expression of five fields (minute, hour, day of the month, month, day of the week), “once YYYY-MM-DD HH:MM” or “every N weeks from YYYY-MM-DD HH:MM”";
+  const cron = !/^(once|every) /.test(schedule);
+  if (cron && !FIVE_FIELDS.test(schedule)) return `${notCron}.`;
   let times: number[];
   try {
     times = nextTimes(schedule, timeZone, now, GAP_CHECKS);
-  } catch {
-    return badField(schedule, timeZone, now) ?? `${notCron}.`;
+  } catch (error) {
+    return cron
+      ? (badField(schedule, timeZone, now) ?? `${notCron}.`)
+      : `${notCron}: ${errorText(error)}.`;
   }
   if (times.length === 0) return "The schedule has no next time.";
   for (let index = 1; index < times.length; index++)
@@ -125,7 +133,6 @@ export function checkSchedule(
       return "The schedule runs more often than every 5 minutes, the most often a routine can run.";
   return null;
 }
-
 /** A schedule's five fields, by name, with what each takes. */
 const CRON_FIELDS = [
   ["minute", "0–59"],
@@ -184,6 +191,12 @@ export function timeOf(time: number, timeZone: string): string {
   return `${parts.year}-${parts.month}-${parts.day}, ${parts.weekday} ${parts.hour}:${parts.minute}`;
 }
 
+/** How a run stands, the facts its line keeps. */
+type RunState = Pick<
+  RoutineRun,
+  "status" | "result" | "quiet" | "asked" | "end"
+>;
+
 /** The first line of the agent's reply, as plain text on one line, for a run's result. */
 export function resultOf(reply: string): string | null {
   const line = reply.split("\n").find((each) => plainText(each) !== "");
@@ -197,7 +210,9 @@ export function routineLife({
   timeZone = hostTimeZone(),
   notifyAll,
   startRun,
-  postSummary,
+  postRun,
+  routineThread,
+  dropThreads,
   stopTurn,
 }: {
   store: Store;
@@ -208,7 +223,14 @@ export function routineLife({
   timeZone?: string | undefined;
   notifyAll: (notification: RunnerNotification) => void;
   startRun: StartRun;
-  postSummary: PostSummary;
+  postRun: PostRun;
+  /**
+   * Gives the routine its thread on its own line in its agent's chat when it has none there, and
+   * titles it anew when the routine was `renamed`; call inside a transaction.
+   */
+  routineThread: (routine: Routine, renamed?: boolean) => Thread;
+  /** Deletes a deleted routine's thread, once idle. */
+  dropThreads: (threadIds: string[]) => void;
   /** Stops the turn `turnId` of a run past its hour, which ends `time_limit`. */
   stopTurn: (turnId: string) => void;
 }) {
@@ -232,13 +254,17 @@ export function routineLife({
   const timedOut = new Set<string>();
 
   const view = routineView({ store, clock, caps, notifyAll });
-  const { capOf, routineOf, notify } = view;
+  const { capOf, routineOf, notify, missedUntil } = view;
   const { refused, turnEnded, reconcile } = runOutcomes({
     store,
-    postSummary,
-    notifyAll,
+    postRun,
     timedOut,
     view,
+    dropThreads,
+    resumeHeld: (routineId) => {
+      const routine = store.routine(routineId);
+      if (routine !== undefined) resumeHeld(routine);
+    },
   });
 
   /**
@@ -336,30 +362,27 @@ export function routineLife({
    * now is missed.
    */
   function catchUp(routine: Routine, now: number): void {
-    const newest = cronOf(routine.schedule, routine.timeZone)
+    const newest = scheduleOf(routine.schedule, routine.timeZone)
       .previousRuns(1, new Date(now + 1))[0]
       ?.getTime();
     const at = routine.nextRunAt ?? now;
     if (newest === undefined || newest < at || startedAt - newest > GRACE_MS)
       missedUntil(routine, now);
     else {
-      // The run's line takes one of the history's lines, so the line for the older times stays.
-      if (newest > at) missedUntil(routine, newest - 1, MAX_ROUTINE_RUNS - 1);
+      // The run's line takes one of the lines, so the line for the older times stays.
+      if (newest > at) missedUntil(routine, newest - 1, MISSED_LINES - 1);
       begin({ ...routine, nextRunAt: newest }, newest);
     }
   }
 
   /**
-   * Starts the routine's run for its time `at`, or records the time missed while its run before
-   * still runs, or waits on a card the member has not answered, which holds it so a second run
-   * does not ask the same question again.
+   * Starts the routine's run for its time `at`, or records the time missed while its run before,
+   * or another turn of its thread, still runs, while a card the member has not answered waits in
+   * its thread, which holds it so a second run does not ask the same question again, or while a
+   * connection of its agent needs the member to sign in again.
    */
   function begin(routine: Routine, at: number): void {
-    const busy = store.routineRunning(routine.id)
-      ? "busy"
-      : store.routineWaiting(routine.id)
-        ? "waiting"
-        : null;
+    const busy = holdOf(store, routine);
     if (busy === null) {
       run(routine, at, undefined, movedPast(routine, at));
       return;
@@ -375,59 +398,20 @@ export function routineLife({
   /**
    * A routine whose time could not be taken: that time recorded failed with why, and the routine
    * moved past now, in one transaction. A stored schedule that no longer reads leaves it with no
-   * next time until it is saved again, so it fails once, not at every pass, and says so in a line
-   * of its own, even after other failures, as only the agent can repair it.
+   * next time until it is saved again, so it fails once, not at every pass.
    */
   function broken(routine: Routine, error: unknown): void {
     const now = clock.now();
     let next: number | null = null;
     let reason = `Not run: ${errorText(error)}`;
-    let unreadable = false;
     try {
       next = nextTime(routine.schedule, routine.timeZone, now);
     } catch (refusal) {
-      unreadable = true;
       reason = `Not run: its schedule ${JSON.stringify(routine.schedule)} no longer reads (${errorText(refusal)}). Ask the agent to set it again.`;
     }
     refused(routine, routine.nextRunAt ?? now, reason, {
       moved: { ...routine, nextRunAt: next },
-      ownLine: unreadable,
     });
-  }
-
-  /**
-   * Records every time from the routine's next one up to `now` as missed and moves it past `now`,
-   * in one transaction, in at most `room` lines: a line each for the newest, and when there were
-   * more, one line before them that stands for the older ones.
-   */
-  function missedUntil(
-    routine: Routine,
-    now: number,
-    room = MAX_ROUTINE_RUNS,
-  ): void {
-    const from = routine.nextRunAt ?? now;
-    const cron = cronOf(routine.schedule, routine.timeZone);
-    const newest = cron
-      .previousRuns(room, new Date(now + 1))
-      .map((time) => time.getTime())
-      .filter((time) => time >= from)
-      .reverse();
-    const oldest = newest[0] ?? from;
-    const before = cron.previousRuns(1, new Date(oldest))[0]?.getTime();
-    const lines =
-      before !== undefined && before >= from
-        ? [
-            missedRun(routine, from, "off", oldest),
-            ...newest.slice(1).map((at) => missedRun(routine, at)),
-          ]
-        : newest.length === 0
-          ? [missedRun(routine, from)]
-          : newest.map((at) => missedRun(routine, at));
-    store.transaction(() => {
-      for (const line of lines) store.saveRun(line);
-      store.saveRoutine(movedPast(routine, now));
-    });
-    notify(routine.id, ...lines);
   }
 
   /**
@@ -450,13 +434,15 @@ export function routineLife({
       const started = startRun(
         routine,
         { ...begun, ...(manual !== undefined && { manual }) },
-        () => {
+        (line, turnId) => {
+          store.saveRun(line, turnId);
           store.recordStart(routine.id, now, now - HOUR_MS);
           if (moved !== undefined) store.saveRoutine(moved);
           // A missed time run with Run now names its run, and is not run again from its line.
           if (missed !== undefined)
             store.saveRun({ ...missed, rerun: begun.id });
         },
+        missed,
       );
       if (missed !== undefined)
         notify(routine.id, { ...missed, rerun: begun.id });
@@ -465,10 +451,29 @@ export function routineLife({
       arm();
       return started;
     } catch (error) {
-      // Test and Run now tell the member at once; a scheduled run says so in the chat.
+      // Test and Run now tell the member at once; a scheduled run fails with why.
       if (manual !== undefined || !(error instanceof RequestError)) throw error;
       return refused(routine, at, error.message, { moved });
     }
+  }
+
+  /**
+   * Runs the time the routine held for a sign-in, named by its line, as soon as nothing holds it: no
+   * sign-in needed, no run or turn going in its thread, no card open there. It is taken from its
+   * line as Run now takes a missed time, so the line names the run and is not run again; while
+   * something holds it, it waits for the next chance (signing in again, or a turn of its thread
+   * ending).
+   */
+  function resumeHeld(routine: Routine): void {
+    const [line] = store.runs(routine.id, 1).runs;
+    if (
+      routine.paused ||
+      line?.missed !== "signIn" ||
+      line.rerun !== undefined ||
+      holdOf(store, routine) !== null
+    )
+      return;
+    run(routine, line.at, undefined, undefined, line);
   }
 
   /** The routine `routineId`, or `not_found`. */
@@ -495,10 +500,11 @@ export function routineLife({
   const list = (agentId: string): Routine[] =>
     store.routines(agentId).map((routine) => routineOf(routine.id) ?? routine);
 
-  /** Deletes the routine and its history, and tells every client. */
+  /** Deletes the routine and its history, with its thread, and tells every client. */
   function remove(routineId: string): Routine {
     const routine = requireRoutine(routineId);
     store.transaction(() => store.deleteRoutine(routineId));
+    if (routine.threadId !== null) dropThreads([routine.threadId]);
     arm();
     notifyAll({
       method: "routine/deleted",
@@ -522,11 +528,40 @@ export function routineLife({
       stopped = true;
       cancel();
     },
+    /**
+     * For trying routines (`kill -USR2`, main.ts): every routine not paused is due now, so the
+     * scheduler runs each as its schedule would, and moves it on to its next time after now.
+     */
+    dueNow(): void {
+      store.transaction(() => store.dueNow(clock.now()));
+      due();
+    },
     turnEnded,
+    /** The agent's connection signed in again: its routines run the times held for it. */
+    signedIn(agentId: string): void {
+      for (const routine of list(agentId)) resumeHeld(routine);
+    },
     list,
-    runs: (routineId: string) => {
+    /** A page of the routine's history: `ROUTINE_RUNS_PAGE` runs after `before`. */
+    runs: (routineId: string, before?: string) => {
       requireRoutine(routineId);
-      return store.runs(routineId);
+      return store.runs(routineId, ROUTINE_RUNS_PAGE, before);
+    },
+    /**
+     * The agent `agentId` was restored from the archive: its routines' times that passed while it
+     * was archived are missed, each routine moved past now, and the timer set; its routines the
+     * member paused stay paused. A routine of an archived agent is not due (`Store.dueRoutines`),
+     * its next time kept, so the times passed while archived are known here.
+     */
+    restored(agentId: string): void {
+      const now = clock.now();
+      // Else a time held for a sign-in before the archive, still the newest line, runs as on
+      // Reconnect.
+      for (const routine of store.routines(agentId))
+        if (routine.nextRunAt !== null && routine.nextRunAt <= now)
+          missedUntil(routine, now, MISSED_LINES, "archived");
+        else resumeHeld(routine);
+      arm();
     },
     /** Pause or Resume: a resumed routine waits for its next time, as a new one does. */
     pause(routineId: string, paused: boolean): Routine {
@@ -556,7 +591,7 @@ export function routineLife({
         return errorText(error);
       }
     },
-    /** Test and Run now: a real run now, as Grok Bot's, one at a time, always shown in the chat. */
+    /** Test and Run now: a real run now, as Grok Bot's, one at a time. */
     runNow(routineId: string, missedRunId?: string): RoutineRun {
       const routine = requireRoutine(routineId);
       const missed = runNowMissed(store, routineId, missedRunId);
@@ -568,16 +603,16 @@ export function routineLife({
         missed,
       );
     },
-    /** Delete; refused while a run runs, whose message the run's end still writes. */
+    /** Delete; refused while a run runs, whose line the run's end still writes. */
     remove(routineId: string): Routine {
       if (store.routineRunning(routineId))
         throw new RequestError("thread_busy", STILL_RUNNING);
       return remove(routineId);
     },
     /**
-     * Creates or changes the agent's routine (`save_routine`); an error the agent can fix comes
-     * back as a string. A new or changed routine runs in the host's time zone now and waits for its
-     * next time (Grok Bot's rule).
+     * Creates or changes the agent's routine (`save_routine`), with its thread on its own line in
+     * the agent's chat; an error the agent can fix comes back as a string. A new or changed routine
+     * runs in the host's time zone now and waits for its next time (Grok Bot's rule).
      */
     save(agentId: string, input: RoutineInput): Routine | string {
       const routine = savedRoutine(
@@ -588,7 +623,11 @@ export function routineLife({
         clock.now(),
       );
       if (typeof routine === "string") return routine;
-      store.transaction(() => store.saveRoutine(routine));
+      const before = store.routine(routine.id)?.name;
+      store.transaction(() => {
+        store.saveRoutine(routine);
+        routineThread(routine, before !== routine.name);
+      });
       arm();
       notify(routine.id);
       return requireRoutine(routine.id);
@@ -611,8 +650,9 @@ export function routineLife({
 export type Routines = ReturnType<typeof routineLife>;
 
 /**
- * How clients see a routine: marked while an hourly cap refuses its runs or a run of it waits on a
- * card, and told each time it changes.
+ * How clients see a routine: marked while an hourly cap refuses its runs, while its runs fail in a
+ * row, once a schedule that runs once has run, and while a card waits in its thread, and told each
+ * time it changes, its missed times' lines included (`missedUntil`).
  */
 function routineView({
   store,
@@ -638,18 +678,23 @@ function routineView({
   }
 
   /**
-   * The routine as clients get it, marked while an hourly cap refuses its runs and while a run of
-   * it waits on a card, which holds it.
+   * The routine as clients get it, marked while an hourly cap refuses its runs, with its failures
+   * in a row, once it has run its one time, and while a card in its thread holds it.
    */
   function routineOf(routineId: string): Routine | undefined {
     const routine = store.routine(routineId);
-    return (
-      routine && {
-        ...routine,
-        ...(capOf(routineId) !== null && { capped: true as const }),
-        ...(store.routineWaiting(routineId) && { waiting: true as const }),
-      }
-    );
+    if (routine === undefined) return undefined;
+    const failing = store.failuresInRow(routineId);
+    return {
+      ...routine,
+      ...(capOf(routineId) !== null && { capped: true as const }),
+      ...(failing > 0 && { failing }),
+      ...(!routine.paused &&
+        routine.nextRunAt === null &&
+        routine.lastRun?.status !== "running" &&
+        runsOnce(routine.schedule) && { finished: true as const }),
+      ...(store.routineWaiting(routineId) && { waiting: true as const }),
+    };
   }
 
   /** Tells every client the routine changed, with `runs` when they are what changed. */
@@ -662,33 +707,52 @@ function routineView({
       notifyAll({ method: "routine/updated", params: { routine, run } });
   }
 
-  return { capOf, routineOf, notify };
+  /**
+   * Records every time from the routine's next one up to `now` as missed, for why (`missed`), and
+   * moves it past `now`, in one transaction, in at most `room` lines: a line each for the newest,
+   * and when there were more, one line before them that stands for the older ones.
+   */
+  function missedUntil(
+    routine: Routine,
+    now: number,
+    room = MISSED_LINES,
+    missed: NonNullable<RoutineRun["missed"]> = "off",
+  ): void {
+    const lines = missedLines(routine, now, room, missed);
+    store.transaction(() => {
+      for (const line of lines) store.saveRun(line);
+      store.saveRoutine(movedPast(routine, now));
+    });
+    notify(routine.id, ...lines);
+  }
+
+  return { capOf, routineOf, notify, missedUntil };
 }
 
 /**
  * How a routine's runs end: one that could not start, recorded failed, and one whose turn ended,
- * its line and its summary message taking the turn's outcome. `timedOut` holds the runs the
- * scheduler stopped at their hour.
+ * its line taking the turn's outcome and its quote sent to the chat when it has words for the
+ * member. `timedOut` holds the runs the scheduler stopped at their hour; `resumeHeld` runs a time
+ * the routine held for a sign-in once nothing holds it.
  */
 function runOutcomes({
   store,
-  postSummary,
-  notifyAll,
+  postRun,
   timedOut,
-  view: { routineOf, notify },
+  view: { notify },
+  dropThreads,
+  resumeHeld,
 }: {
   store: Store;
-  postSummary: PostSummary;
-  notifyAll: (notification: RunnerNotification) => void;
+  postRun: PostRun;
   timedOut: Set<string>;
   view: ReturnType<typeof routineView>;
+  dropThreads: (threadIds: string[]) => void;
+  resumeHeld: (routineId: string) => void;
 }) {
   /**
    * A run that did not start, with why, recorded failed with `moved`, the routine past this time,
-   * in one transaction. A scheduled one while the routine's failures run in a row (`Store.streak`; missed
-   * times, failed Tests and Run nows and the history's limit end none) folds into the line that began them (`until`) and posts nothing, unless it needs a line of its
-   * own (`ownLine`), so repeated refusals neither flood the chat nor push runs out of the history;
-   * otherwise it is posted as the routine's message in its chat.
+   * in one transaction: a failure like any run's, one line and one Activity row.
    */
   function refused(
     routine: Routine,
@@ -698,239 +762,109 @@ function runOutcomes({
       manual,
       capped = false,
       moved,
-      ownLine = false,
     }: {
       manual?: RoutineRun["manual"];
       capped?: boolean;
       moved?: Routine;
-      ownLine?: boolean;
     } = {},
   ): RoutineRun {
-    const result = lastMessage("agent", reason)?.text ?? null;
-    const last =
-      manual === undefined && !ownLine
-        ? (store.streak(routine.id) ?? null)
-        : null;
-    const id = randomUUID();
-    const run = store.transaction((): RoutineRun => {
-      const failed: RoutineRun =
-        last !== null
-          ? { ...last, until: at }
-          : {
-              id,
-              routineId: routine.id,
-              at,
-              ...(manual !== undefined && { manual }),
-              status: "failed",
-              ...(capped && { capped: true }),
-              result,
-              threadId: null,
-              message: postSummary(
-                {
-                  id: routine.id,
-                  runId: id,
-                  name: routine.name,
-                  ...(manual !== undefined && { manual }),
-                },
-                routine.agentId,
-                reason,
-              ),
-            };
+    const failed: RoutineRun = {
+      id: randomUUID(),
+      routineId: routine.id,
+      at,
+      ...(manual !== undefined && { manual }),
+      status: "failed",
+      ...(capped && { capped: true }),
+      result: lastMessage("agent", reason)?.text ?? null,
+      threadId: null,
+      turnId: null,
+      message: null,
+    };
+    store.transaction(() => {
       store.saveRun(failed);
-      if (last === null && failed.message !== null)
-        store.saveShown(routine.id, at, failed.result ?? "");
       if (moved !== undefined) store.saveRoutine(moved);
-      return failed;
     });
-    notify(routine.id, run);
-    return run;
+    notify(routine.id, failed);
+    return failed;
   }
 
   /**
-   * After a turn of a routine's run thread ended: its first turn ends the run, whose result is how
-   * the turn ended and its summary message takes it; a quiet run, which has no summary, posts one
-   * the first time it needs the member, at its first turn's end or any later one, saying what does.
+   * After a turn of a routine's thread ended: a run's own turn gives the run how it ended, its line
+   * takes it, and it sends its quote when it has words for the member (`postsNow`). Every other
+   * turn of the thread, the member's and the wakes a card's answer or a task's end starts, is a
+   * turn of the thread like any and changes no run; a card open in the thread holds the routine
+   * (`Store.routineWaiting`).
    */
   function turnEnded(threadId: string, turnId: string): void {
     const thread = store.thread(threadId);
     const turn = store.turnHeader(turnId)?.turn as EndedTurn | undefined;
-    const ofRun = store.runThread(threadId);
-    if (thread === undefined || turn === undefined || ofRun === undefined)
+    const run = store.runOfTurn(turnId);
+    if (thread?.routineId === undefined || turn === undefined) return;
+    // Its routine was deleted while this turn went on: the thread goes now that it is idle.
+    if (store.routine(thread.routineId) === undefined) {
+      dropThreads([threadId]);
       return;
-    const first = runStartedBy(threadId, turnId);
-    const outcome = endOf(first, turn, thread);
-    if (folded(thread, first, outcome)) return;
-    // The run's line and message follow its first turn, and later turns while a card it left
-    // open waits; a quiet run posts a message the first time it needs the member.
-    const follows = first !== undefined || ofRun.waiting;
-    const posts =
-      thread.quiet === true && ofRun.summaryId === null
-        ? attentionOf(first !== undefined, outcome, thread)
-        : null;
-    if (!follows && posts === null) return;
-    const ended = store.transaction(() => {
-      const posted = posts === null ? null : postAttention(thread, posts);
-      if (posted !== null && thread.run !== undefined)
-        store.saveShown(thread.run.routineId, thread.run.at, posts ?? "");
-      store.saveRunState(
-        threadId,
-        posted?.itemId ?? null,
-        thread.openCards > 0,
-      );
-      return follows
-        ? follow(thread, first ?? store.runById(ofRun.runId), outcome, posted)
-        : undefined;
-    });
-    if (ended !== undefined) notify(ended.routineId, ended);
-  }
-
-  /** How the turn ended, for the run it started. */
-  function endOf(
-    run: RoutineRun | undefined,
-    turn: EndedTurn,
-    thread: Thread,
-  ): ReturnType<typeof outcomeOf> {
-    if (run !== undefined) timedOut.delete(run.id);
-    return outcomeOf(turn, store.lastReply(turn.id), thread.openCards);
-  }
-
-  /**
-   * A quiet scheduled run that failed while the routine's failures run in a row (`Store.streak`) posts
-   * nothing, as the failure that began them already told the member: its line folds into that
-   * one's, which runs `until` its time. True when it did.
-   */
-  function folded(
-    thread: Thread,
-    run: RoutineRun | undefined,
-    outcome: ReturnType<typeof outcomeOf>,
-  ): boolean {
-    if (
-      run === undefined ||
-      thread.quiet !== true ||
-      outcome.status !== "failed" ||
-      run.manual !== undefined
-    )
-      return false;
-    const last = store.streak(run.routineId) ?? null;
-    if (last === null) return false;
-    const line = { ...last, until: run.at };
-    store.transaction(() => {
-      store.saveRun(line);
-      store.deleteRun(run.id);
-    });
-    const routine = routineOf(run.routineId);
-    if (routine !== undefined)
-      notifyAll({
-        method: "routine/updated",
-        params: { routine, run: line, dropped: run.id },
-      });
-    return true;
-  }
-
-  /**
-   * The run's message in the chat and its line take the outcome of the turn they follow, unless a
-   * message was just posted with it.
-   */
-  function follow(
-    thread: Thread,
-    known: RoutineRun | undefined,
-    outcome: ReturnType<typeof outcomeOf>,
-    posted: MessageRef | null,
-  ): RoutineRun | undefined {
-    const summary =
-      thread.parent ??
-      summaryOf(thread, store.runThread(thread.id)?.summaryId ?? undefined);
-    if (summary !== undefined && posted === null) {
-      summarise(summary, outcome.result ?? "");
-      if (thread.run !== undefined)
-        store.saveShown(
-          thread.run.routineId,
-          thread.run.at,
-          outcome.result ?? "",
-        );
     }
-    if (known === undefined) return undefined;
-    const run: RoutineRun = {
-      ...known,
-      status: outcome.status,
-      result: outcome.result,
-      message: known.message ?? posted,
-    };
-    store.saveRun(run);
-    return run;
+    // Any other turn may have opened or settled a card, which holds the routine: clients hear it,
+    // and a time held for a sign-in runs once nothing holds it.
+    if (run?.status !== "running") {
+      notify(thread.routineId);
+      resumeHeld(thread.routineId);
+      return;
+    }
+    timedOut.delete(run.id);
+    const outcome = outcomeOf(
+      turn,
+      store.finalReply(turn.id),
+      thread.openCards,
+    );
+    const saved = store.transaction((): RoutineRun => {
+      const message = postsNow(outcome) ? postFor(run, thread, turnId) : null;
+      const next: RoutineRun = { ...run, ...outcome, message };
+      store.saveRun(next);
+      if (message !== null) store.saveShown(run.routineId, next);
+      return next;
+    });
+    notify(saved.routineId, saved);
+    resumeHeld(saved.routineId);
   }
 
-  /** A quiet run's summary, posted to the chat as it first needs the member, naming its thread. */
-  function postAttention(thread: Thread, text: string): MessageRef | null {
-    const ofRun = store.runThread(thread.id);
-    if (ofRun === undefined) return null;
-    return postSummary(
-      {
-        id: ofRun.routineId,
-        runId: ofRun.runId,
-        name: thread.title,
-        threadId: thread.id,
-        ...(thread.run?.manual !== undefined && { manual: thread.run.manual }),
-      },
-      thread.agentId,
-      text,
+  /**
+   * Whether a run sends its quote now that it ended: only words the agent wrote for the member,
+   * never a failure, which is an Activity row and the routine's failing on the Routines tab, a quiet
+   * run, which stays in the routine's thread, or a run with no reply, whose card waits in the
+   * thread. What reaches the chat is the agent's call, with the routine's report setting in its
+   * text (`leadOf` in turns.ts).
+   */
+  function postsNow(state: RunState): boolean {
+    return (
+      state.status !== "failed" && state.quiet !== true && state.result !== null
     );
   }
 
-  /** Where a quiet run's posted summary is: in its agent's chat. */
-  function summaryOf(
+  /** The run's quote: its turn `turnId`, copied to its agent's chat under the routine's name now. */
+  function postFor(
+    run: RoutineRun,
     thread: Thread,
-    itemId: string | undefined,
-  ): MessageRef | undefined {
-    const chatId = store.agent(thread.agentId)?.chatId;
-    return itemId === undefined || chatId === undefined
-      ? undefined
-      : { threadId: chatId, itemId };
-  }
-
-  /** The run still running whose first turn is `turnId`, if a routine's run made the thread. */
-  function runStartedBy(
-    threadId: string,
     turnId: string,
-  ): RoutineRun | undefined {
-    const found = store.runOfThread(threadId);
-    return found?.run.status === "running" && found.turnId === turnId
-      ? found.run
-      : undefined;
-  }
-
-  /**
-   * The run's summary message takes its result; while it is the chat's last message, the chat's
-   * preview says it too.
-   */
-  function summarise(ref: MessageRef, text: string): void {
-    const found = store.message(ref.threadId, ref.itemId);
-    const chat = store.thread(ref.threadId);
-    if (found?.item.type !== "agentMessage" || chat === undefined) return;
-    const item = { ...found.item, text };
-    store.append(ref.threadId, {
-      type: "item/updated",
-      turnId: found.turnId,
-      item,
-    });
-    store.indexText(ref.threadId, item.id, text);
-    if (store.previewSource(ref.threadId) !== item.id) return;
-    store.textsFrom({ preview: item.id });
-    store.append(ref.threadId, {
-      type: "thread/updated",
-      thread: {
-        ...chat,
-        lastMessage: lastMessage(
-          "agent",
-          `${item.routine?.name ?? chat.title}: ${text}`,
-        ),
+  ): MessageRef | null {
+    return postRun(
+      {
+        id: run.routineId,
+        runId: run.id,
+        name: store.routine(run.routineId)?.name ?? thread.title,
+        threadId: thread.id,
+        turnId,
+        ...(run.manual !== undefined && { manual: run.manual }),
       },
-    });
+      thread.agentId,
+      turnId,
+    );
   }
 
   /**
-   * Ends each run a host before this one left running: its first turn ended, but the process
-   * stopped before the run took its result, or the turn is gone.
+   * Ends each run a host before this one left running: its turn ended, but the process stopped
+   * before the run took its result, or the turn is gone.
    */
   function reconcile(): void {
     for (const { run: left, turnId } of store.runningRuns()) {
@@ -943,7 +877,8 @@ function runOutcomes({
       const lost: RoutineRun = {
         ...left,
         status: "failed",
-        result: HOST_STOPPED,
+        result: null,
+        end: "hostStopped",
       };
       store.transaction(() => store.saveRun(lost));
       notify(left.routineId, lost);
@@ -974,8 +909,59 @@ const missedRun = (
   missed,
   result: null,
   threadId: null,
+  turnId: null,
   message: null,
 });
+
+/**
+ * What holds the routine's run now, which misses its time: its run before, or another turn of its
+ * thread, still going (`busy`); a card waiting for the member's answer in its thread (`waiting`),
+ * so a second run does not ask the same question again; or a connection of its agent that needs the
+ * member to sign in again (`signIn`); its agent archived (`archived`); null when nothing does.
+ */
+function holdOf(
+  store: Store,
+  routine: Routine,
+): "busy" | "waiting" | "signIn" | "archived" | null {
+  const agent = store.agent(routine.agentId);
+  if (agent?.archived) return "archived";
+  const thread =
+    routine.threadId === null ? undefined : store.thread(routine.threadId);
+  if (store.routineRunning(routine.id) || thread?.activeTurnId != null)
+    return "busy";
+  if (store.routineWaiting(routine.id)) return "waiting";
+  return (agent?.signIns ?? 0) > 0 ? "signIn" : null;
+}
+
+/**
+ * The lines of every time from the routine's next one up to `now`, missed for why (`missed`), in at
+ * most `room` lines: a line each for the newest, and when there were more, one line before them
+ * that stands for the older ones.
+ */
+function missedLines(
+  routine: Routine,
+  now: number,
+  room: number,
+  missed: NonNullable<RoutineRun["missed"]>,
+): RoutineRun[] {
+  const from = routine.nextRunAt ?? now;
+  const times = scheduleOf(routine.schedule, routine.timeZone);
+  const newest = times
+    .previousRuns(room, new Date(now + 1))
+    .map((time) => time.getTime())
+    .filter((time) => time >= from)
+    .reverse();
+  const oldest = newest[0] ?? from;
+  const before = times.previousRuns(1, new Date(oldest))[0]?.getTime();
+  if (before !== undefined && before >= from)
+    return [
+      missedRun(routine, from, missed, oldest),
+      ...newest.slice(1).map((at) => missedRun(routine, at, missed)),
+    ];
+  return newest.length === 0
+    ? [missedRun(routine, from, missed)]
+    : newest.map((at) => missedRun(routine, at, missed));
+}
 
 /**
  * The missed time a Run now runs (`missedRunId`), or none for a Test; throws when the routine
@@ -1044,6 +1030,7 @@ function savedRoutine(
   const routine: Routine = {
     id: before?.id ?? randomUUID(),
     agentId,
+    threadId: before?.threadId ?? null,
     ...fields,
     timeZone,
     paused,
@@ -1075,66 +1062,64 @@ function problemOf(
 }
 
 /**
- * What a quiet run's summary says once it needs the member, or null while it does not: at its
- * first turn's end the run's result unless it was silent with no card open; at a later turn's end
- * a failure, a card left open, or its thread's background work failing on its own.
- */
-function attentionOf(
-  first: boolean,
-  outcome: ReturnType<typeof outcomeOf>,
-  thread: Thread,
-): string | null {
-  if (first) return outcome.needsYou ? (outcome.result ?? "") : null;
-  if (outcome.status === "failed") return outcome.result ?? "";
-  if (thread.openCards > 0) return WAITING;
-  if (thread.failed) return "Its background work failed.";
-  return null;
-}
-
-/**
- * How a run's first turn ended, from the turn itself: failed when the turn failed, was stopped or
- * ended before the model finished (its step or output limit); otherwise completed, with the first
- * line of its reply, "Waiting for your answer." for a card it left open without one, "Nothing
- * needed your attention." only for an explicit silent turn, and "Finished without a reply." else.
- * It needs the member unless it was that silent turn with no card open.
+ * How a run's turn ended, from the turn itself, as codes the app words: failed when the turn
+ * failed, was stopped or ended before the model finished (`endedEarly`), or when the agent's reply
+ * starts with `FAILED_RUN`; otherwise completed, with the first line of its reply as its result,
+ * `quiet` when the agent marked it as needing nobody or replied nothing on purpose, `asked` when it
+ * left a card open, and `noReply` when it ended without a reply otherwise.
  */
 function outcomeOf(
   turn: EndedTurn,
   reply: string | undefined,
   openCards: number,
-): {
-  status: "completed" | "failed";
-  result: string | null;
-  needsYou: boolean;
-} {
-  const failed = (result: string | null) => ({
-    status: "failed" as const,
-    result,
-    needsYou: true,
-  });
-  if (turn.status === "failed") return failed(resultOf(turn.error.message));
+): RunState {
+  const early = endedEarly(turn);
+  if (early !== undefined) return { status: "failed", ...early };
+
+  const failure = reply === undefined ? null : FAILED_LEAD.exec(reply);
+  if (failure !== null && reply !== undefined)
+    return {
+      status: "failed",
+      result: resultOf(reply.slice(failure[0].length) || reply),
+    };
+  const quiet =
+    turn.status === "completed" &&
+    (turn.quiet === true || turn.silent === true);
+  // A card left open is the run's request to the member, which it asked whether or not it also
+  // marked its reply quiet: a fact of how it ended.
+  const asked = openCards > 0;
+  return {
+    status: "completed",
+    result: reply === undefined ? null : resultOf(reply),
+    ...(quiet && { quiet: true as const }),
+    ...(asked && { asked: true as const }),
+    ...(reply === undefined && !quiet && !asked && { end: "noReply" as const }),
+  };
+}
+
+/** `FAILED_RUN` at the start of a run's reply, with the spaces and punctuation after it. */
+const FAILED_LEAD = new RegExp(`^\\s*${FAILED_RUN}[\\s:.,;\\-–—]*`, "i");
+
+/** How a turn that did not finish ended: its error's first line, or why it stopped. */
+function endedEarly(
+  turn: EndedTurn,
+): Pick<RoutineRun, "result" | "end"> | undefined {
+  if (turn.status === "failed") return { result: resultOf(turn.error.message) };
   if (turn.status === "interrupted")
-    return failed(
-      turn.reason === "user_cancelled"
-        ? "Stopped."
-        : turn.reason === "time_limit"
-          ? TIMED_OUT
-          : HOST_STOPPED,
-    );
+    return {
+      result: null,
+      end:
+        turn.reason === "user_cancelled"
+          ? "stopped"
+          : turn.reason === "time_limit"
+            ? "timeLimit"
+            : "hostStopped",
+    };
   if (turn.incomplete !== undefined)
-    return failed(
-      turn.incomplete.reason === "step_limit"
-        ? "Stopped at the most steps a turn may take, before it finished."
-        : "Cut off at the model's output limit, before it finished.",
-    );
-  const done = (result: string | null, needsYou = true) => ({
-    status: "completed" as const,
-    result,
-    needsYou,
-  });
-  if (reply !== undefined) return done(resultOf(reply));
-  if (openCards > 0) return done(WAITING);
-  if (turn.silent === true)
-    return done("Nothing needed your attention.", false);
-  return done("Finished without a reply.");
+    return {
+      result: null,
+      end:
+        turn.incomplete.reason === "step_limit" ? "stepLimit" : "outputLimit",
+    };
+  return undefined;
 }

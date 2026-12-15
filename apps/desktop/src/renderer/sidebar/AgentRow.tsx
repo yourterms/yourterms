@@ -11,6 +11,7 @@ import { Avatar } from "../Avatar.tsx";
 import type { AgentMenuTab } from "../agent/AgentMenu.tsx";
 import {
   type AgentStatus,
+  badgeOf,
   type ListedAgent,
   statusWords,
   timeOf,
@@ -87,6 +88,7 @@ export const AgentRow = memo(function AgentRow({
   agent,
   chat,
   waiting,
+  signIns,
   approvals,
   questions,
   failed,
@@ -124,7 +126,9 @@ export const AgentRow = memo(function AgentRow({
   const name = agent.name;
   const preview = previewOf(chat);
   const status = {
+    unread: agent.unread,
     waiting,
+    signIns,
     approvals,
     questions,
     failed,
@@ -161,7 +165,7 @@ export const AgentRow = memo(function AgentRow({
             avatar={<Avatar name={name} color={agent.color} kind="agent" />}
             name={name}
             nameClass={muted ? "text-fg-2" : ""}
-            unread={agent.unread}
+            unread={agent.unread > 0}
             marks={
               <>
                 {agent.primary ? (
@@ -187,7 +191,9 @@ export const AgentRow = memo(function AgentRow({
               )
             }
             preview={preview}
-            badge={waiting > 0 && <CountBadge count={waiting} />}
+            badge={
+              badgeOf(status) > 0 && <CountBadge count={badgeOf(status)} />
+            }
           />
         </button>
       </ContextMenuOn>
@@ -223,7 +229,7 @@ export function describeRow(
     agent.primary && t("agent.primary"),
     agent.pinned && !agent.primary && t("agent.pinned"),
     ...statusWords(status),
-    agent.unread && t("agent.unread"),
+    agent.unread > 0 && t("agent.unread"),
     chat?.lastMessage ? timeOf(chat.lastActivityAt, Date.now()) : null,
     previewOf(chat),
   ].filter((each): each is string => typeof each === "string" && each !== "");
@@ -480,12 +486,12 @@ export function AgentItems({
           <MenuItem
             waits={away}
             reason={reason}
-            onSelect={() => onQuick({ unread: !agent.unread })}
+            onSelect={() => onQuick({ unread: agent.unread === 0 })}
           >
             <span className="grid size-4 flex-none place-items-center">
               <span className="size-2 rounded-full bg-current" />
             </span>
-            {t(agent.unread ? "agent.markRead" : "agent.markUnread")}
+            {t(agent.unread > 0 ? "agent.markRead" : "agent.markUnread")}
           </MenuItem>
           {!agent.primary && (
             <MenuItem

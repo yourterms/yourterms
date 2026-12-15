@@ -5,6 +5,7 @@ import {
   type Item,
   isThreadParent,
   type Reaction,
+  type Thread,
   type ThreadParentItem,
   type Turn,
 } from "@yourterms/protocol";
@@ -36,7 +37,7 @@ import {
   ThreadIcon,
   TrashIcon,
 } from "../icons.tsx";
-import { errorBox, quietLine, workLine } from "../look.ts";
+import { errorBox, quietLine } from "../look.ts";
 import { DropdownOn, MenuItem } from "../MenuParts.tsx";
 import {
   actionKeys,
@@ -63,8 +64,9 @@ import {
   isCompact,
   isPrompt,
   isReaction,
-  isRunSummary,
+  isRunPost,
   isSilent,
+  partGroups,
 } from "./grouping.ts";
 import { MarkdownTokens } from "./Markdown.tsx";
 import { Reactions } from "./Reactions.tsx";
@@ -100,6 +102,7 @@ import {
   startsRun,
   toolRow,
 } from "./toolRows.ts";
+import type { JumpTarget } from "./useJump.ts";
 import { useRowState } from "./virtualRows.tsx";
 import { wakeMarks, wakeWords } from "./wakes.ts";
 
@@ -114,6 +117,10 @@ export const turnAction =
 export type AgentTurns = RequestHandlers & {
   /** The agent as its messages' sender. */
   sender: Sender;
+  /** A routine's line in words, from the routine as it is now. */
+  routineWords: (routineId: string) => string;
+  /** Shows a message in the conversation that holds it, as a search match is shown. */
+  onShowAt: (target: JumpTarget) => void;
   /** In a chat: its messages' threads and Reply in thread; absent in a thread. */
   threads?: TurnThreads;
   /**
@@ -260,6 +267,13 @@ export const TurnGroup = memo(function TurnGroup({
         <CompactLine turn={turn} fadeIn={startedLive} agent={agent} />
       </div>
     );
+  const [routine] = turn.items;
+  if (routine?.type === "routine")
+    return (
+      <div data-turn={turn.id}>
+        <RoutineLine item={routine} at={turn.startedAt} agent={agent} />
+      </div>
+    );
   if (
     shown.length === 0 &&
     reviewed.length === 0 &&
@@ -326,7 +340,7 @@ export const TurnGroup = memo(function TurnGroup({
                 items={part}
                 turnId={turn.id}
                 at={turn.startedAt}
-                grouped={first && !said && !unreadFrom && grouped}
+                grouped={partGroups(first, said !== undefined, grouped)}
                 live={live}
                 agent={agent}
               >
@@ -524,6 +538,8 @@ export function systemLineOf(
   },
 ): { icon: ReactNode; words: string } {
   switch (item.type) {
+    case "routine":
+      return { icon: <RoutineIcon />, words: t("routines.line") };
     case "compaction":
       return {
         icon: <StatusMark status="completed" />,
@@ -552,6 +568,46 @@ export function systemLineOf(
       return { icon, words };
     }
   }
+}
+
+/** Opens the routine's thread at the run a quote copies: at its reply, else at its turn. */
+function openRun(
+  agent: AgentTurns,
+  threadId: string,
+  run: NonNullable<Extract<Item, { type: "agentMessage" }>["routine"]>,
+): void {
+  agent.threads?.onOpen(threadId);
+  if (run.turnId !== undefined)
+    agent.onShowAt({
+      threadId,
+      turnId: run.turnId,
+      itemId: run.itemId ?? run.turnId,
+      words: [],
+      wash: true,
+    });
+}
+
+// A routine's own line, the system line its thread hangs on: its mark and its words, from the
+// routine as it is now, drawn as any system line.
+function RoutineLine({
+  item,
+  at,
+  agent,
+}: {
+  item: Extract<Item, { type: "routine" }>;
+  at: number;
+  agent: AgentTurns;
+}) {
+  const words = agent.routineWords(item.routineId);
+  return (
+    <SystemLine
+      icon={<RoutineIcon />}
+      at={at}
+      {...systemTools(agent, item, words)}
+    >
+      <span className="min-w-0 truncate">{words}</span>
+    </SystemLine>
+  );
 }
 
 // A Compact turn (`thread/compact`) as a system line: its mark in the gutter and one line,
@@ -671,10 +727,9 @@ function AgentMessage({
     ? undefined
     : items.findLast(
         (item): item is ThreadParentItem =>
-          item.type === "agentMessage" &&
-          (item.text !== "" || isRunSummary(item)) &&
-          !(isRunSummary(item) && item.routine.threadId),
+          item.type === "agentMessage" && (item.text !== "" || isRunPost(item)),
       );
+  const run = items.find(isRunPost)?.routine;
   const moreTrigger = useRef<HTMLButtonElement>(null);
   const forward =
     target && turnId !== undefined
@@ -710,11 +765,22 @@ function AgentMessage({
         at={at}
         grouped={grouped}
         menu={menu}
+        mark={run && <RoutineMark name={run.name} manual={run.manual} />}
         toolbar={
           (text !== "" || target) && (
             <MessageTools
               threads={agent.threads}
               target={target}
+              runThread={
+                run?.threadId === undefined
+                  ? undefined
+                  : agent.threads?.get(run.threadId)
+              }
+              onOpenThread={
+                run === undefined
+                  ? undefined
+                  : (threadId) => openRun(agent, threadId, run)
+              }
               copy={text}
               onForward={forward}
               more={
@@ -788,9 +854,15 @@ function MessageTools({
   copy,
   onForward,
   more,
+  runThread,
+  onOpenThread,
 }: {
   threads: TurnThreads | undefined;
   target: ThreadParentItem | undefined;
+  /** Opens the thread, where the message names its place: a run's quote, at the run. */
+  onOpenThread?: (threadId: string) => void;
+  /** A routine's thread, which a quote of its run names and Reply in thread continues. */
+  runThread?: Thread;
   /** Reply in thread's name for screen readers, such as on the member's own message. */
   replyLabel?: string;
   copy: string;
@@ -799,16 +871,19 @@ function MessageTools({
   /** More actions, with its menu's items. */
   more?: ReactNode;
 }) {
-  const thread = target && threads?.on(target.id);
+  const thread = runThread ?? (target && threads?.on(target.id));
+  const shown = thread !== undefined;
   return (
     <>
       {threads && target && (
         <IconButton
           toolbar
           shortcut={actionKeys.reply}
-          label={thread ? t("thread.view") : (replyLabel ?? t("thread.reply"))}
+          label={shown ? t("thread.view") : (replyLabel ?? t("thread.reply"))}
           onClick={() =>
-            thread ? threads.onOpen(thread.id) : threads.onReply(target)
+            thread
+              ? (onOpenThread ?? threads.onOpen)(thread.id)
+              : threads.onReply(target)
           }
         >
           <ThreadIcon />
@@ -1290,19 +1365,11 @@ function ReplyItem({
 }) {
   switch (item.type) {
     case "agentMessage": {
-      const thread = live ? undefined : agent.threads?.on(item.id);
+      const thread = live ? undefined : threadOf(item, agent);
       const from = item.fromThread;
       return (
         <div data-message={item.id} className="grid gap-1">
-          {isRunSummary(item) ? (
-            <RunSummary
-              id={item.id}
-              name={item.routine.name}
-              text={item.text}
-              manual={item.routine.manual}
-              onOpen={runThreadOpener(item.routine.threadId, agent)}
-            />
-          ) : from ? (
+          {from ? (
             <PostedNotice
               id={item.id}
               text={item.text}
@@ -1320,7 +1387,11 @@ function ReplyItem({
             <ThreadLine
               thread={thread}
               agent={agent.sender}
-              onOpen={() => agent.threads?.onOpen(thread.id)}
+              onOpen={() =>
+                item.routine === undefined
+                  ? agent.threads?.onOpen(thread.id)
+                  : openRun(agent, thread.id, item.routine)
+              }
             />
           )}
         </div>
@@ -1350,65 +1421,42 @@ function ReplyItem({
   }
 }
 
-// A routine's run in the chat, as a Slack bot's post: the routine's name on top with its
-// icon, then "Working…" after a breathing dot while the run works, then its one-line result; the
-// run's work is in the thread on it, whose line follows.
-export function RunSummary({
-  id,
-  name,
-  text,
-  manual,
-  onOpen,
-}: {
-  id: string;
-  name: string;
-  text: string;
-  /** How the member started the run, said beside its name. */
-  manual?: "test" | "runNow";
-  /** A quiet run's later summary: opens the thread it worked in, which hangs on no message. */
-  onOpen?: () => void;
-}) {
-  return (
-    <div data-item={id} className="grid gap-0.5">
-      <p className="flex items-center gap-1.5 font-semibold text-fg [&>svg]:size-3.5 [&>svg]:text-fg-2">
-        <RoutineIcon />
-        <span className="sr-only">{t("routines.summaryLabel")}</span>
-        <span className="min-w-0 truncate">{name}</span>
-        {manual && (
-          <span className="flex-none font-normal text-fg-2">
-            ·{" "}
-            {t(
-              manual === "runNow" ? "routines.manualRunNow" : "routines.manual",
-            )}
-          </span>
-        )}
-      </p>
-      {text === "" ? (
-        <p className={quietLine}>
-          <StatusMark status="running" />
-          {t("routines.working")}
-        </p>
-      ) : (
-        <ReplyMarkdown text={text} live={false} />
-      )}
-      {onOpen && (
-        <button type="button" onClick={onOpen} className={workLine}>
-          <ThreadIcon />
-          {t("routines.openRun")}
-        </button>
-      )}
-    </div>
-  );
+/**
+ * The thread whose line shows under the agent's message: the routine's a quote of its run names, or
+ * the one on the message.
+ */
+function threadOf(
+  item: Extract<Item, { type: "agentMessage" }>,
+  agent: AgentTurns,
+): Thread | undefined {
+  const owned = item.routine?.threadId;
+  return owned === undefined
+    ? agent.threads?.on(item.id)
+    : agent.threads?.get(owned);
 }
 
-/** Opens a quiet run's thread from its later summary, when the summary names one. */
-function runThreadOpener(
-  threadId: string | undefined,
-  agent: AgentTurns,
-): (() => void) | undefined {
-  const threads = agent.threads;
-  if (threadId === undefined || threads === undefined) return undefined;
-  return () => threads.onOpen(threadId);
+// A routine's mark beside the agent's name on a quote of its run: the routine's icon and name as the
+// quote saved them, and Test or Run now for a run the member started.
+function RoutineMark({
+  name,
+  manual,
+}: {
+  name: string;
+  manual?: "test" | "runNow";
+}) {
+  return (
+    <span className="flex min-w-0 items-center gap-1 text-fg-2 text-small [&>svg]:size-3.5">
+      <RoutineIcon />
+      <span className="sr-only">{t("routines.summaryLabel")}</span>
+      <span className="truncate">{name}</span>
+      {manual && (
+        <span className="flex-none">
+          ·{" "}
+          {t(manual === "runNow" ? "routines.manualRunNow" : "routines.manual")}
+        </span>
+      )}
+    </span>
+  );
 }
 
 // Where the runner condensed the chat's earlier part for the model during a turn, after a

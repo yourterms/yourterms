@@ -95,8 +95,6 @@ export class Client {
   readonly routines: Routine[] = [];
   /** Each run `routine/updated` named as changed, in order. */
   readonly routineRuns: RoutineRun[] = [];
-  /** The runs `routine/updated` named as dropped from their history, in order. */
-  readonly droppedRuns: string[] = [];
   /** The routines `routine/deleted` named, in order. */
   readonly deletedRoutines: string[] = [];
   readonly #socket: Socket;
@@ -186,11 +184,10 @@ export class Client {
 
   #routine(method: string, params: unknown): void {
     if (method === "routine/updated") {
-      const { routine, run, dropped } =
+      const { routine, run } =
         runnerNotifications["routine/updated"].parse(params);
       this.routines.push(routine);
       if (run !== undefined) this.routineRuns.push(run);
-      if (dropped !== undefined) this.droppedRuns.push(dropped);
     } else {
       const { routineId } =
         runnerNotifications["routine/deleted"].parse(params);

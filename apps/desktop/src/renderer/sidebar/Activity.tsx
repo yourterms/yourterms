@@ -1,5 +1,5 @@
 import type { Activity, Agent } from "@yourterms/protocol";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { AgentLabel, Avatar } from "../Avatar.tsx";
 import { timeOf } from "../agents.ts";
 import { settledBy } from "../chat/RequestCard.tsx";
@@ -7,6 +7,7 @@ import {
   BackgroundIcon,
   ConnectionIcon,
   QuestionIcon,
+  RoutineIcon,
   ThreadIcon,
 } from "../icons.tsx";
 import { ListRow, rowFill } from "../ListRow.tsx";
@@ -17,8 +18,16 @@ export type ActivityProps = {
   activity: ActivityState;
   /** The host's agents, whose rows show; null until the host has listed them. */
   agents: Agent[] | null;
-  /** Opens the row's chat at what it names, or its thread in the pane beside the chat. */
+  /**
+   * Opens the row's chat at what it names, or its thread in the pane beside the chat; a sign-in's
+   * or a run's, the agent's details.
+   */
   onOpen: (row: Activity) => void;
+  /**
+   * The one action that settles the row's cause (`actionOf`): Reconnect, or Pause; resolves why it
+   * did not happen, which shows under the row, or null.
+   */
+  onAction: (row: Activity, action: RowAction) => Promise<MessageKey | null>;
   /** The next page, or the first again after it failed. */
   onMore: () => void;
 };
@@ -31,11 +40,26 @@ const ended: Partial<Record<NonNullable<Activity["status"]>, MessageKey>> = {
   lost: "activity.taskLost",
 };
 
+/** The action a row may carry, which settles its cause. */
+export type RowAction = "reconnect" | "pause";
+
+/**
+ * The row's action: Reconnect on a sign-in still needed, Pause on a routine's run from its third
+ * failure in a row; none otherwise, the row being a link.
+ */
+export function actionOf(row: Activity): RowAction | null {
+  if (row.kind === "signIn" && row.status === null) return "reconnect";
+  if (row.kind === "run" && (row.routine?.inRow ?? 0) >= 3) return "pause";
+  return null;
+}
+
 /** How a card was settled, on a line of its own under it, in the transcript's words. */
 function settledOf(row: Activity): MessageKey | null {
   switch (row.status) {
     case "answered":
-      return "request.answered";
+      return row.kind === "signIn"
+        ? "activity.reconnected"
+        : "request.answered";
     case "closed":
       return row.kind === "connect" ? "request.declined" : "request.skipped";
     case "withdrawn":
@@ -50,7 +74,9 @@ const whatOf: Record<Activity["kind"], MessageKey> = {
   reply: "activity.reply",
   question: "activity.question",
   connect: "activity.connect",
+  signIn: "activity.signIn",
   task: "activity.task",
+  run: "activity.run",
 };
 
 /**
@@ -69,9 +95,11 @@ export function activityLines(row: Activity): {
   const settled = settledOf(row);
   return {
     what:
-      row.questions === undefined
-        ? t(whatOf[row.kind])
-        : t("activity.questions", { n: String(row.questions) }),
+      row.routine !== undefined
+        ? row.routine.name
+        : row.questions === undefined
+          ? t(whatOf[row.kind])
+          : t("activity.questions", { n: String(row.questions) }),
     inThread:
       row.thread === null
         ? null
@@ -104,7 +132,9 @@ const icons: Record<Activity["kind"], () => ReactNode> = {
   reply: ThreadIcon,
   question: QuestionIcon,
   connect: ConnectionIcon,
+  signIn: ConnectionIcon,
   task: BackgroundIcon,
+  run: RoutineIcon,
 };
 
 // The Activity tab, as Slack's Activity: what happened in the agents' threads that the member
@@ -117,10 +147,16 @@ export function ActivityList({
   activity,
   agents,
   onOpen,
+  onAction,
   onMore,
   openedRow,
 }: ActivityProps & { openedRow: number | null }) {
   const { rows, loaded, error, next, loadingMore } = activity;
+  // Why the latest Reconnect or Pause did not happen, under its row until another is tried.
+  const [failed, setFailed] = useState<{
+    id: number;
+    error: MessageKey;
+  } | null>(null);
   // The rows show by their agents, so the list loads until both have come.
   if (!loaded || agents === null)
     return error ? (
@@ -162,6 +198,7 @@ export function ActivityList({
           const lines = activityLines(row);
           const time = timeOf(row.at, Date.now());
           const Icon = icons[row.kind];
+          const action = actionOf(row);
           const whole = [
             lines.what,
             time,
@@ -224,6 +261,28 @@ export function ActivityList({
                   }
                 />
               </button>
+              {action !== null && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setFailed(null);
+                    const why = await onAction(row, action);
+                    if (why !== null) setFailed({ id: row.id, error: why });
+                  }}
+                  className="control mb-2 ms-12 rounded-md border border-line px-2 py-0.5 font-medium text-small hover:bg-hover"
+                >
+                  {t(
+                    action === "reconnect"
+                      ? "activity.reconnect"
+                      : "activity.pause",
+                  )}
+                </button>
+              )}
+              {failed?.id === row.id && (
+                <p role="alert" className="mb-2 ms-12 text-fg-2 text-small">
+                  {t(failed.error)}
+                </p>
+              )}
             </li>
           );
         })}

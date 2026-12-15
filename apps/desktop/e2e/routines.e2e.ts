@@ -1,9 +1,12 @@
-// Routines: a run waiting on its card holds its routine.
+// Routines: a run's news quoted in the chat beside its card, which waits in the routine's thread on
+// its own line and holds the routine until it is answered there.
 import { expect, parts, test } from "./app.ts";
 
 // A run that waits on its card holds its routine, so the next run cannot ask the same thing again.
-// The routine's row and details say so and hold Test.
-test("a run waiting on its card holds its routine and its Test in the agent's details", async ({
+// The routine's row and details say so and hold Test; the run's news reaches the chat as a quote
+// while the card stays in the routine's thread, whose line in the chat says it waits and then the
+// answer given.
+test("a run waiting on its card holds its routine and its Test until the card is answered in the routine's thread", async ({
   profile,
 }) => {
   const host = await profile.startHost();
@@ -41,6 +44,7 @@ test("a run waiting on its card holds its routine and its Test in the agent's de
       ],
     },
     { text: "Waiting for your answer on the reminder to Café Example." },
+    { text: "Sent the reminder to Café Example." },
   );
   const window = await profile.launch({ host });
   const { editor, transcript, title } = parts(window);
@@ -56,7 +60,7 @@ test("a run waiting on its card holds its routine and its Test in the agent's de
   const test = details.getByRole("button", { name: "Test", exact: true });
   await test.click();
   const history = details.getByRole("region", { name: "Run history" });
-  await expect(history).toContainText("Waiting for your answer");
+  await expect(history).toContainText("Asked you");
   await expect(row).toContainText(
     "Every Monday at 9:00 · Waiting for your answer",
   );
@@ -64,4 +68,49 @@ test("a run waiting on its card holds its routine and its Test in the agent's de
     "A run of this routine waits for your answer to its card. No run starts until you answer or close it.",
   );
   await expect(test).toHaveAttribute("aria-disabled", "true");
+  // The card is the run's, inside the routine's thread alone: with the thread closed, the chat
+  // shows none.
+  const card = window.getByRole("region", { name: "Question from the agent" });
+  await expect(card).toHaveCount(0);
+  // The run's news is quoted in the chat beside its card, marked with the routine, and the thread
+  // line under the routine's own line says it waits.
+  await details.getByRole("button", { name: "Close", exact: true }).click();
+  const quote = transcript
+    .getByRole("group", { name: /^Message from Assistant/ })
+    .filter({ hasText: "Waiting for your answer on the reminder" });
+  await expect(quote).toContainText("Reminders");
+  await expect(quote).toContainText("Test");
+  await expect(
+    transcript
+      .getByRole("group", { name: "Event in the chat" })
+      .getByRole("button", { name: /Waiting on you/ }),
+  ).toBeVisible();
+
+  // Answered in the routine's thread, the card lets the routine go; what the agent replies then is
+  // in the thread, the run keeps its answer, and the line says the answer given.
+  await title.getByRole("button").click();
+  await details.getByRole("tab", { name: "Routines" }).click();
+  await details.getByRole("button", { name: /^Reminders/ }).click();
+  await history.getByRole("button", { name: /^Open the run’s thread/ }).click();
+  await card.getByRole("button", { name: "Send it", exact: true }).click();
+  await expect(card).toHaveCount(0);
+  const pane = window.getByRole("complementary", { name: "Thread" });
+  await expect(pane).toContainText("Sent the reminder to Café Example.");
+  await expect(
+    transcript
+      .getByRole("group", { name: "Event in the chat" })
+      .getByRole("button", { name: /✓ Send it/ }),
+  ).toBeVisible();
+  await title.getByRole("button").click();
+  await details.getByRole("tab", { name: "Routines" }).click();
+  await details.getByRole("button", { name: /^Reminders/ }).click();
+  // The run's line says how it ended, asking, with its first answer.
+  await expect(history).toContainText("Asked you");
+  await expect(history).toContainText(
+    "Waiting for your answer on the reminder to Café Example.",
+  );
+  await expect(
+    details.getByRole("button", { name: /^Reminders/ }),
+  ).toContainText("Every Monday at 9:00 · Next Mon");
+  await expect(test).toHaveAttribute("aria-disabled", "false");
 });

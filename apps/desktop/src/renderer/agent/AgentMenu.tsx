@@ -75,6 +75,7 @@ const tabs: { id: AgentMenuTab; label: MessageKey }[] = [
 export function AgentMenu({
   agent,
   tab,
+  routineId,
   onTab,
   onClose,
   returnFocus,
@@ -90,6 +91,8 @@ export function AgentMenu({
   /** The agent whose menu is open; null when it is closed. */
   agent: Agent | null;
   tab: AgentMenuTab;
+  /** On the Routines tab, the routine to show opened. */
+  routineId?: string;
   onTab: (tab: AgentMenuTab) => void;
   onClose: () => void;
   /** Where focus goes once it closes, when its opener has no other way back, such as More. */
@@ -274,12 +277,14 @@ export function AgentMenu({
                 )}
                 {tab === "routines" && (
                   <RoutinesTab
-                    key={agent.id}
+                    key={`${agent.id} ${routineId}`}
                     agent={agent}
+                    opened={routineId}
                     ready={ready}
                     menu={menu}
                     routines={state.routines[agent.id]}
                     runs={state.runs}
+                    moreRuns={state.moreRuns}
                     actions={routineActions}
                   />
                 )}

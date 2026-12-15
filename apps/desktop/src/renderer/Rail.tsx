@@ -32,7 +32,7 @@ export function Rail({
 }: {
   view: View;
   onView: (view: View) => void;
-  agents: { waiting: number; unread: boolean };
+  agents: { count: number; unread: boolean };
   unreadActivity: number;
   /** In the narrow window's drawer, its Close button, on top. */
   close: ReactNode;
@@ -51,8 +51,8 @@ export function Rail({
       id: "agents",
       label: "rail.agents",
       icon: <AgentsIcon />,
-      count: agents.waiting,
-      counted: "agent.waiting",
+      count: agents.count,
+      counted: "agent.forYou",
       dot: agents.unread,
     },
     {

@@ -124,11 +124,21 @@ export function mcpServers({
   store,
   computers,
   clock,
+  signInChanged = () => {},
 }: {
   store: Store;
   /** The agents' computers, which local programs run in. */
   computers: Computers;
   clock: Clock;
+  /**
+   * A server came to need the member to sign in (`needed`), connected from any other state
+   * (`reconnected`), which settles a sign-in left open, or was removed (`removed`), once its record
+   * is saved.
+   */
+  signInChanged?: (
+    record: McpServerRecord,
+    change: "needed" | "reconnected" | "removed",
+  ) => void;
 }) {
   const { now } = clock;
   /** Each server's connection, from its first attempt until it closes or fails. */
@@ -163,6 +173,10 @@ export function mcpServers({
     const next = { ...record, ...change };
     store.transaction(() => store.saveMcpServer(next));
     offer(next);
+    if (next.state === "needs_sign_in" && record.state !== "needs_sign_in")
+      signInChanged(next, "needed");
+    if (next.state === "connected" && record.state !== "connected")
+      signInChanged(next, "reconnected");
     return next;
   }
 
@@ -390,11 +404,12 @@ export function mcpServers({
     },
 
     async remove(serverId: string): Promise<void> {
-      const { agentId } = require(serverId);
-      forget(serverId, agentId);
+      const record = require(serverId);
+      forget(serverId, record.agentId);
       await disconnect(serverId);
       store.transaction(() => store.deleteMcpServer(serverId));
-      fresh.delete(agentId);
+      fresh.delete(record.agentId);
+      signInChanged(record, "removed");
     },
 
     setTool(serverId: string, tool: string, enabled: boolean): McpServer {

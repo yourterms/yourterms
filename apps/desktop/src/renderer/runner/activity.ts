@@ -31,12 +31,16 @@ export type ActivityState = {
   error: MessageKey | null;
 };
 
-/** Whether a read the host announced covers `row`. */
+/**
+ * Whether a read the host announced covers `row`: one row, every row, or a conversation's rows
+ * that open in it, not a sign-in's or a run's, which open the agent's details.
+ */
 function isRead(row: Activity, read: ActivityRead): boolean {
   if ("id" in read) return row.id === read.id;
   return (
     row.id <= read.through &&
-    (read.threadId === null || row.threadId === read.threadId)
+    (read.threadId === null ||
+      (row.threadId === read.threadId && row.turnId !== null))
   );
 }
 
@@ -103,7 +107,9 @@ export function createActivity(
     if (changed)
       rows = rows.map((row) => (row.id === changed.id ? changed : row));
     if (added && !rows.some(({ id }) => id === added.id)) {
-      const seen = seesNow(added.threadId);
+      // A sign-in's or a run failure's row opens the agent's details, so a conversation in view
+      // does not show it.
+      const seen = added.turnId !== null && seesNow(added.threadId);
       const next = within([{ ...added, read: seen }, ...rows]);
       if (seen) {
         readActivity({ id: added.id });
@@ -168,6 +174,10 @@ export function createActivity(
         const newest = activity.rows[0];
         if (activity.unread > 0 && newest)
           readActivity({ threadId, through: newest.id });
+      },
+      /** Marks read the one row `id`, which opens no conversation: a sign-in's or a run's. */
+      readActivityRow(id: number): void {
+        readActivity({ id });
       },
       /** Back to the newest page of rows, as the member leaves the Activity tab. */
       trimActivity(): void {

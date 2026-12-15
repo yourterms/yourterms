@@ -158,6 +158,7 @@ export function agentLife({
   withModel,
   stopAndSettle,
   threadsDeleted,
+  restored,
 }: {
   store: Store;
   clock: Clock;
@@ -185,11 +186,13 @@ export function agentLife({
   ) => Promise<void>;
   /** The threads are deleted and committed. */
   threadsDeleted: (threadIds: string[]) => void;
+  /** The agent was restored from the archive, by its row or its chat: its routines go on. */
+  restored: (agentId: string) => void;
 }) {
   /**
    * Checks a thread's `archived` change, then `check`s the rest, then makes the change: an agent's
-   * chat is archived or restored with its agent (`saveAgent`), and the other threads of an archived
-   * agent stay archived. Archiving then stops the thread's background tasks, whose notices wait
+   * chat is archived or restored with its agent (`saveAgent`), a routine's thread only with its
+   * agent, and the other threads of an archived agent stay archived. Archiving then stops the thread's background tasks, whose notices wait
    * until it is restored (`stopArchived`).
    */
   async function archiveThread(
@@ -198,6 +201,16 @@ export function agentLife({
     check: () => void,
   ): Promise<void> {
     const chatOf = checkArchive(store, current, archived);
+    // A routine's thread is archived with its agent: archived alone, its runs would go on in it.
+    if (
+      archived !== undefined &&
+      archived !== current.archived &&
+      current.routineId !== undefined
+    )
+      throw new RequestError(
+        "invalid_params",
+        "A routine's thread is archived with its agent. Pause the routine to stop its runs.",
+      );
     check();
     if (archived === undefined || archived === current.archived) return;
     if (chatOf !== undefined) return saveAgent(chatOf, { archived });
@@ -243,7 +256,7 @@ export function agentLife({
    * old model, which is counted for the new one in the background; a running turn keeps its
    * own, and each thread's next turn takes the new one.
    */
-  async function saveAgent(
+  async function saveAgentChange(
     agentId: string,
     change: Partial<Agent>,
   ): Promise<void> {
@@ -291,6 +304,16 @@ export function agentLife({
     });
     for (const id of new Set([agentId, ...primaries])) notifyAgent(id);
     for (const thread of threads) wake(thread.id);
+  }
+
+  /** Saves the change (`saveAgentChange`); an agent restored from the archive tells its routines. */
+  async function saveAgent(
+    agentId: string,
+    change: Partial<Agent>,
+  ): Promise<void> {
+    const wasArchived = requireAgent(agentId).archived;
+    await saveAgentChange(agentId, change);
+    if (wasArchived && change.archived === false) restored(agentId);
   }
 
   /**
@@ -358,8 +381,9 @@ export function agentLife({
       pinned: false,
       hidden: false,
       archived: false,
-      unread: false,
+      unread: 0,
       failed: false,
+      signIns: 0,
       createdAt: clock.now(),
     };
     try {
@@ -395,23 +419,35 @@ export function agentLife({
   }
 
   /**
-   * The turn `turnId` of the thread ended: its agent, if it has one, is unread until the member
-   * opens it, unless the turn was silent, and failed when the turn was its chat's and
-   * failed. A failure before it stays: a turn on the member's message cleared it as it started. A
-   * background task that failed marks no agent: the agent hears of it and handles it, so nothing
-   * waits on the member, and Activity lists it.
+   * A turn of one of the agent's threads ended: the agent's marks are its chat's, which the
+   * turn may have changed, directly or by a routine's post, so every client hears the agent again.
    */
-  function turnEnded(threadId: string, turnId: string): void {
+  function turnEnded(threadId: string): void {
     const agentId = store.thread(threadId)?.agentId;
-    const turn = store.turnHeader(turnId)?.turn;
-    if (agentId === undefined || (turn !== undefined && "silent" in turn))
-      return;
-    const agent = store.agent(agentId);
-    if (agent === undefined || deleting.has(agentId)) return;
-    const failed =
-      agent.failed || (agent.chatId === threadId && turn?.status === "failed");
-    if (!agent.unread || failed !== agent.failed)
-      updateAgent(agentId, { unread: true, failed });
+    if (agentId !== undefined && !deleting.has(agentId)) notifyAgent(agentId);
+  }
+
+  /**
+   * Reads the agent's chat to its end, or with `unread` marks its newest message unread (Mark as
+   * unread), which fails when it has none; tells every client.
+   */
+  function readChat(agentId: string, unread = false): Agent {
+    const agent = requireAgent(agentId);
+    if (unread) {
+      requireMarkable(agentId);
+      store.markUnread(agent.chatId);
+    } else store.read(agent.chatId);
+    notifyAgent(agentId);
+    return requireAgent(agentId);
+  }
+
+  /** Refuses Mark as unread on a chat with no message from the agent to mark, writing nothing. */
+  function requireMarkable(agentId: string): void {
+    if (!store.canMarkUnread(requireAgent(agentId).chatId))
+      throw new RequestError(
+        "invalid_params",
+        "This chat has no message from the agent to mark as unread.",
+      );
   }
 
   /**
@@ -445,22 +481,23 @@ export function agentLife({
       const changed = {
         ...latest,
         chatId: randomUUID(),
-        unread: false,
-        failed: false,
       };
+      store.saveAgent(changed);
+      saveChat(store, changed, clock.now());
+      // An open sign-in request is no part of the chat: it moves to the new one.
+      store.moveSignIns(agentId, changed.chatId);
       for (const id of threads) {
         // Files stay the agent's: one sent with a message offered back may be in no computer.
         store.releaseFiles(id);
         store.deleteThread(id);
       }
-      store.saveAgent(changed);
-      saveChat(store, changed, clock.now());
       return changed;
     });
     threadsDeleted(threads);
     notifyAgent(agentId);
     notifyActivity();
-    return { agent: reset };
+    // Read again for the new chat's marks.
+    return { agent: store.agent(reset.id) ?? reset };
   }
 
   /**
@@ -504,6 +541,8 @@ export function agentLife({
     createAgent,
     updateAgent,
     turnEnded,
+    readChat,
+    requireMarkable,
     resetChat,
     deleteAgent,
   };

@@ -3,6 +3,7 @@ import { expect, test } from "vitest";
 import {
   agentsMark,
   arrange,
+  badgeOf,
   endedSilently,
   nextColor,
   primaryAgent,
@@ -27,8 +28,9 @@ const agent = (id: string, change: Partial<Agent> = {}): Agent => ({
   pinned: false,
   hidden: false,
   archived: false,
-  unread: false,
+  unread: 0,
   failed: false,
+  signIns: 0,
   createdAt: 1,
   ...change,
 });
@@ -71,8 +73,10 @@ test("an agent's statuses come apart from its threads and its failed mark", () =
     chat("a1", { id: "old", archived: true, openCards: 5, openQuestions: 5 }),
   ];
 
-  expect(statusOf(agent("a1", { failed: true }), threads)).toEqual({
+  expect(statusOf(agent("a1", { unread: 2, failed: true }), threads)).toEqual({
+    unread: 2,
     waiting: 4,
+    signIns: 0,
     approvals: 2,
     questions: 2,
     failed: true,
@@ -82,7 +86,9 @@ test("an agent's statuses come apart from its threads and its failed mark", () =
   expect(
     arrange([agent("a1"), agent("a2")], threads).listed[1]?.status,
   ).toEqual({
+    unread: 0,
     waiting: 0,
+    signIns: 0,
     approvals: 0,
     questions: 0,
     failed: false,
@@ -96,7 +102,9 @@ test("an agent's statuses come apart from its threads and its failed mark", () =
 // splits approvals and questions again.
 test("a row's words name every status apart", () => {
   const none = {
+    unread: 0,
     waiting: 0,
+    signIns: 0,
     approvals: 0,
     questions: 0,
     failed: false,
@@ -105,7 +113,9 @@ test("a row's words name every status apart", () => {
   };
   expect(statusWords(none)).toEqual([]);
   const all = {
+    unread: 2,
     waiting: 4,
+    signIns: 1,
     approvals: 1,
     questions: 3,
     failed: true,
@@ -113,8 +123,10 @@ test("a row's words name every status apart", () => {
     runningTasks: 2,
   };
   expect(statusWords(all)).toEqual([
+    "2 unread messages",
     "4 waiting on you",
     "Needs your approval",
+    "Needs you to sign in",
     "3 questions for you",
     "Failed",
     "Working…",
@@ -123,6 +135,7 @@ test("a row's words name every status apart", () => {
   expect(statusWords({ ...none, questions: 1 })).toEqual([
     "Asked you a question",
   ]);
+  expect(statusWords({ ...none, unread: 1 })).toEqual(["1 unread message"]);
 });
 
 // The primary agent first, then the pinned agents, then the others, each by the latest activity of
@@ -186,11 +199,15 @@ const inPane = (
   turnId: string | null = null,
   endedLive: string | null = null,
 ): Shown => ({ threadId: "p1", turnId, endedLive });
-const start: Seen = { agentId: null, running: [], ended: false };
+const start: Seen = { agentId: null, shown: [], ended: false };
 
 // The code review's case: another app marked the shown agent unread, and this app read it at once.
 test("the shown agent is read when it is shown and when a turn the window saw running ends, never for a mark it did not see come", () => {
-  const a1 = (unread: boolean) => ({ id: "a1", unread, failed: false });
+  const a1 = (unread: boolean) => ({
+    id: "a1",
+    unread: unread ? 1 : 0,
+    failed: false,
+  });
   const shown = readNow(start, a1(true), [inChat()]);
   expect(shown.read).toBe("open");
 
@@ -209,27 +226,42 @@ test("the shown agent is read when it is shown and when a turn the window saw ru
   expect(readNow(unread.seen, a1(true), [inChat(null, "u1")]).read).toBeNull();
 });
 
-// Only opening the agent acknowledges a failed turn, also one whose unread mark Mark as read
-// cleared; a turn that ends while it shows only reads it.
-test("a failed turn is acknowledged when the member opens the agent, not when its turn ends in view", () => {
+// A failed turn is an unread message like any other, so opening the agent or seeing the
+// turn end in view reads it.
+test("a failed turn is read when the member opens the agent or sees its turn end in view", () => {
   expect(
-    readNow(start, { id: "a1", unread: false, failed: true }, [inChat()]).read,
+    readNow(start, { id: "a1", unread: 1, failed: true }, [inChat()]).read,
   ).toBe("open");
-  const shown = readNow(start, { id: "a2", unread: false, failed: false }, [
+  const shown = readNow(start, { id: "a2", unread: 0, failed: false }, [
     inChat("u1"),
   ]);
   expect(shown.read).toBeNull();
-  const failed = readNow(shown.seen, { id: "a2", unread: true, failed: true }, [
+  const failed = readNow(shown.seen, { id: "a2", unread: 1, failed: true }, [
     inChat(null, "u1"),
   ]);
   expect(failed.read).toBe("read");
+});
+
+// A routine's quote arrives in the chat already ended, so the window never saw it
+// run; it is read all the same when its end is heard live while the chat shows.
+test("a turn that arrives ended while the chat shows is read, as one seen running is", () => {
+  const a1 = (unread: number) => ({ id: "a1", unread, failed: false });
+  const shown = readNow(start, a1(0), [inChat()]);
+  expect(readNow(shown.seen, a1(1), [inChat(null, "q1")]).read).toBe("read");
+  // A quote that arrived while another conversation showed stays unread.
+  const away = readNow(shown.seen, a1(0), []);
+  expect(readNow(away.seen, a1(1), [inChat(null, "q1")]).read).toBeNull();
 });
 
 // Code review of the tabs (5 Dec 2026): a chat reply that ended while Threads was chosen read the
 // agent, and so did closing a thread pane whose turn still ran; a turn counts only when its own
 // conversation still shows as it ends.
 test("a turn that ends out of view, or whose conversation stops showing before it ends, reads nothing", () => {
-  const a1 = (unread: boolean) => ({ id: "a1", unread, failed: false });
+  const a1 = (unread: boolean) => ({
+    id: "a1",
+    unread: unread ? 1 : 0,
+    failed: false,
+  });
   const shown = readNow(start, a1(false), [inChat("u1")]);
   // The member chooses Threads while the reply runs, then it ends there.
   const left = readNow(shown.seen, a1(false), []);
@@ -252,7 +284,11 @@ test("a turn that ends out of view, or whose conversation stops showing before i
 // Code review of the tabs: after a quiet reconnect, a replay ended the chat's reply the member never
 // saw, beside a pane still running; only an end heard live counts.
 test("a turn whose end comes in a replay after a loss reads nothing, though its conversation shows", () => {
-  const a1 = (unread: boolean) => ({ id: "a1", unread, failed: false });
+  const a1 = (unread: boolean) => ({
+    id: "a1",
+    unread: unread ? 1 : 0,
+    failed: false,
+  });
   const shown = readNow(start, a1(false), [inChat("u1"), inPane("u2")]);
   // The replay brings the chat's next turn: u1 ended out of the window's hearing.
   const replayed = readNow(shown.seen, a1(true), [inChat("u5"), inPane("u2")]);
@@ -265,12 +301,42 @@ test("a turn whose end comes in a replay after a loss reads nothing, though its 
 // A silent wake left the window waiting for an unread mark it never brings, so a later Mark as
 // unread was read at once.
 test("a turn that ends silently reads nothing, and a later Mark as unread stays", () => {
-  const a1 = (unread: boolean) => ({ id: "a1", unread, failed: false });
+  const a1 = (unread: boolean) => ({
+    id: "a1",
+    unread: unread ? 1 : 0,
+    failed: false,
+  });
   const shown = readNow(start, a1(false), [inChat("u1")]);
   const silent = readNow(shown.seen, a1(false), [inChat(null, "u1")], true);
   expect(silent.read).toBeNull();
   expect(
     readNow(silent.seen, a1(true), [inChat(null, "u1")], true).read,
+  ).toBeNull();
+});
+
+// A reply the member stopped in the shown chat counts as no message, but the window waited for an
+// unread mark after it, so a Mark as unread that came next was read at once.
+test("a reply the member stopped reads nothing, and a later Mark as unread stays", () => {
+  const stopped: Turn = {
+    id: "u1",
+    submissionId: "s1",
+    modelId: "m",
+    items: [],
+    startedAt: 0,
+    status: "interrupted",
+    reason: "user_cancelled",
+    completedAt: 1,
+  };
+  expect(endedSilently([stopped])).toBe(true);
+  const a1 = (unread: boolean) => ({
+    id: "a1",
+    unread: unread ? 1 : 0,
+    failed: false,
+  });
+  const shown = readNow(start, a1(false), [inChat("u1")]);
+  const ended = readNow(shown.seen, a1(false), [inChat(null, "u1")], true);
+  expect(
+    readNow(ended.seen, a1(true), [inChat(null, "u1")], true).read,
   ).toBeNull();
 });
 
@@ -319,10 +385,10 @@ test("a list's time is the time today, Yesterday, the weekday this week, else th
   expect(timeOf(at(2025, 9, 1), now, "en-GB")).toBe("1 Oct 2025");
 });
 
-// One count of what waits on the member, from one source (`waitingIn`). With a question in the
-// chat and two threads waiting (one with two cards, one failed), the Messages tab says 1, the
-// Threads tab 2, the row 3 and the rail the rows added up; an archived agent's chat counts nothing.
-test("the row, the tabs and the rail count what waits on the member alike", () => {
+// One count of what waits on the member, from one source (`waitingIn`), only requests waiting. With a question in the chat, a thread with two cards and a
+// failed one, the Messages tab says 1, the Threads tab 1 and the row 2; a row's badge adds the
+// chat's unread messages, and the rail adds up the badges; an archived agent's chat counts nothing.
+test("the row, the tabs and the rail count what waits on the member alike, failures not, and the badge adds the unread messages", () => {
   const threads = [
     chat("a", { openCards: 1, openQuestions: 1, failedThreads: 1 }),
     chat("a", {
@@ -341,26 +407,29 @@ test("the row, the tabs and the rail count what waits on the member alike", () =
   ];
   const chatA = threads[0];
   if (chatA === undefined) throw new Error("no chat");
-  expect(waitingIn(chatA, threads)).toEqual({ messages: 1, threads: 2 });
-  expect(busyOf(threads, "chat-a").mark.waiting).toBe(2);
+  expect(waitingIn(chatA, threads)).toEqual({
+    messages: 1,
+    threads: 1,
+  });
+  expect(busyOf(threads, "chat-a").mark.waiting).toBe(1);
   const rows = arrange(
-    [agent("a"), agent("b", { unread: true }), agent("c", { archived: true })],
+    [agent("a"), agent("b", { unread: 3 }), agent("c", { archived: true })],
     threads,
   );
-  expect(rows.listed.map(({ status }) => status.waiting)).toEqual([3, 1]);
+  expect(rows.listed.map(({ status }) => status.waiting)).toEqual([2, 1]);
+  expect(rows.listed.map(({ status }) => badgeOf(status))).toEqual([2, 4]);
   expect(rows.archived[0]?.status.waiting).toBe(0);
-  expect(agentsMark(rows.listed)).toEqual({ waiting: 4, unread: true });
-  expect(agentsMark([])).toEqual({ waiting: 0, unread: false });
+  expect(agentsMark(rows.listed)).toEqual({ count: 6, unread: true });
+  expect(agentsMark([])).toEqual({ count: 0, unread: false });
 });
 
-// Codex review of the polish branch: the row's and the strip tile's accessible name (`describeRow`)
-// says the badge's count, also when only a failed thread on a message makes it.
-test("a row's words say what its badge counts, a failed thread with no card included", () => {
+// A failed thread on a message makes no badge; its row says only that it failed.
+test("a row's badge and words leave out a failed thread with no card", () => {
   const threads = [chat("a", { failedThreads: 1 })];
   const [row] = arrange([agent("a")], threads).listed;
   if (row === undefined) throw new Error("no row");
-  expect(row.status.waiting).toBe(1);
-  expect(describeRow(row.agent, row.chat, row.status)).toContain(
+  expect(badgeOf(row.status)).toBe(0);
+  expect(describeRow(row.agent, row.chat, row.status)).not.toContain(
     "1 waiting on you",
   );
 });

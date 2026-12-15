@@ -1915,7 +1915,7 @@ describe("host", () => {
       name: "Assistant",
       color: "amber",
       primary: true,
-      unread: false,
+      unread: 0,
       failed: false,
     });
 
@@ -1962,7 +1962,9 @@ describe("host", () => {
     ).rejects.toMatchObject({ code: errorCodes.invalid_params });
 
     await one.request("turn/start", nextMessage(agent.chatId, "Hello"));
-    (await nextCall()).finish();
+    const call = await nextCall();
+    call.text("Hi");
+    call.finish();
     await one.until(() => one.agents.find((seen) => seen.unread));
     await one.request("agent/delete", { agentId: agent.id });
     await other.until(() => other.deletedAgents.find((id) => id === agent.id));
@@ -2056,7 +2058,9 @@ describe("host", () => {
     });
     const message = nextMessage(agent.chatId, "A private matter");
     await client.request("turn/start", message);
-    (await nextCall()).finish();
+    const call = await nextCall();
+    call.text("Noted.");
+    call.finish();
     await client.until(() =>
       client.agents.find(({ id, unread }) => id === agent.id && unread),
     );
@@ -2067,25 +2071,122 @@ describe("host", () => {
     });
   });
 
-  test("an agent is unread once a turn of it ended, until opened, and can be marked unread again", async () => {
+  // An update that also asked Mark as unread on a chat with nothing to mark was refused after its
+  // other changes were saved, so the agent was archived though the request failed.
+  test("an update refused for a Mark as unread with nothing to mark changes nothing else", async () => {
+    const { model } = scriptedModel();
+    const runner = await startHost(model);
+    const client = await Client.connect(runner.socketPath);
+    const { agent } = await client.request("agent/create", {
+      name: "Research",
+    });
+    await expect(
+      client.request("agent/update", {
+        agentId: agent.id,
+        archived: true,
+        unread: true,
+      }),
+    ).rejects.toMatchObject({ code: errorCodes.invalid_params });
+    const { agents } = await client.request("agent/list", {});
+    expect(agents.find(({ id }) => id === agent.id)?.archived).toBe(false);
+  });
+
+  // The mark was written before the rest of the update was checked, so an archive of the primary
+  // agent, refused, still marked its chat unread.
+  test("an update whose other change is refused leaves its Mark as unread unwritten", async () => {
+    const { model, nextCall } = scriptedModel();
+    const runner = await startHost(model);
+    const client = await Client.connect(runner.socketPath);
+    const [primary] = (await client.request("agent/list", {})).agents;
+    const agentId = primary?.id ?? "";
+    const chatId = primary?.chatId ?? "";
+    await client.request("thread/subscribe", {
+      threadId: chatId,
+      afterSeq: null,
+    });
+    const hello = await client.request(
+      "turn/start",
+      nextMessage(chatId, "Hello"),
+    );
+    const call = await nextCall();
+    call.text("Hi");
+    call.finish();
+    await client.endedTurn(hello.turnId);
+    await client.request("agent/open", { agentId });
+    await expect(
+      client.request("agent/update", { agentId, archived: true, unread: true }),
+    ).rejects.toMatchObject({ code: errorCodes.primary_agent });
+    const { agents } = await client.request("agent/list", {});
+    expect(agents.find(({ id }) => id === agentId)).toMatchObject({
+      archived: false,
+      unread: 0,
+    });
+  });
+
+  // An agent's mark was set by any turn of it that ended, its threads' and a turn the member
+  // stopped included; now it counts its chat's messages after the member's read position.
+  test("an agent's unread count is its chat's messages after the read position: a thread's reply and a stopped turn add none, the member's message and opening read it, and Mark as unread counts the newest", async () => {
     const { model, nextCall } = scriptedModel();
     const runner = await startHost(model);
     const client = await Client.connect(runner.socketPath);
     const { agent } = await client.request("agent/create", {
       name: "Research",
     });
+    const unreadOf = async () =>
+      (await client.request("agent/list", {})).agents.find(
+        ({ id }) => id === agent.id,
+      )?.unread;
+    await expect(
+      client.request("agent/update", { agentId: agent.id, unread: true }),
+    ).rejects.toMatchObject({ code: errorCodes.invalid_params });
+    await client.request("thread/subscribe", {
+      threadId: agent.chatId,
+      afterSeq: null,
+    });
 
-    await client.request("turn/start", nextMessage(agent.chatId, "Hello"));
+    const hello = await client.request(
+      "turn/start",
+      nextMessage(agent.chatId, "Hello"),
+    );
     const call = await nextCall();
     await expect(
       client.request("agent/delete", { agentId: agent.id }),
     ).rejects.toMatchObject({ code: errorCodes.thread_busy });
     call.text("Hi");
     call.finish();
-    await client.until(() => client.agents.find(({ unread }) => unread));
-    expect(
-      (await client.request("agent/open", { agentId: agent.id })).agent,
-    ).toMatchObject({ unread: false });
+    const [, hi] = (await client.endedTurn(hello.turnId)).items;
+    expect(await unreadOf()).toBe(1);
+
+    // A reply in a thread is the thread's, not the chat's.
+    const thread = await client.request("thread/start", {
+      ...agentMessage(agent.id, "Look into it"),
+      parent: { threadId: agent.chatId, itemId: hi?.id ?? "" },
+    });
+    await client.request("thread/subscribe", {
+      threadId: thread.threadId,
+      afterSeq: null,
+    });
+    const inThread = await nextCall();
+    inThread.text("Done.");
+    inThread.finish();
+    await client.turnCompleted(thread.turnId);
+    expect(await unreadOf()).toBe(1);
+
+    // The member's own message reads the chat, and a turn they stopped says nothing to them.
+    const stopped = await client.request(
+      "turn/start",
+      nextMessage(agent.chatId, "Write a long one"),
+    );
+    (await nextCall()).text("Partial");
+    await client.delta();
+    expect(await unreadOf()).toBe(0);
+    await client.request("turn/interrupt", {
+      threadId: agent.chatId,
+      turnId: stopped.turnId,
+    });
+    await client.turnCompleted(stopped.turnId);
+    expect(await unreadOf()).toBe(0);
+
     expect(
       (
         await client.request("agent/update", {
@@ -2093,10 +2194,15 @@ describe("host", () => {
           unread: true,
         })
       ).agent,
-    ).toMatchObject({ unread: true });
+    ).toMatchObject({ unread: 1 });
+    expect(
+      (await client.request("agent/open", { agentId: agent.id })).agent,
+    ).toMatchObject({ unread: 0 });
   });
 
-  test("an agent whose chat's latest turn failed is failed until it is opened, its chat's next turn starts or its chat is reset, and reading it leaves the failure", async () => {
+  // A failure was once kept until the agent was opened, whatever the member saw; now the failed mark is
+  // the newest unread message being a failure, so any read clears it.
+  test("an agent is failed while its newest unread message is a failed turn: reading the chat or a later reply clears it, and a reset empties it", async () => {
     const { model, nextCall } = scriptedModel();
     const runner = await startHost(model);
     const client = await Client.connect(runner.socketPath);
@@ -2116,7 +2222,6 @@ describe("host", () => {
     await client.request("turn/start", nextMessage(agent.chatId, "Hello"));
     (await nextCall()).finish("content-filter");
     await failed(true);
-    // Reading it, as the app does when the turn ends in view, leaves the failure for an open.
     expect(
       (
         await client.request("agent/update", {
@@ -2124,10 +2229,7 @@ describe("host", () => {
           unread: false,
         })
       ).agent,
-    ).toMatchObject({ unread: false, failed: true });
-    expect(
-      (await client.request("agent/open", { agentId: agent.id })).agent,
-    ).toMatchObject({ unread: false, failed: false });
+    ).toMatchObject({ unread: 0, failed: false });
 
     await client.request("turn/start", nextMessage(agent.chatId, "Again"));
     (await nextCall()).finish("content-filter");
@@ -2145,7 +2247,7 @@ describe("host", () => {
       (await client.request("agent/list", {})).agents.find(
         ({ id }) => id === agent.id,
       ),
-    ).toMatchObject({ unread: true, failed: false });
+    ).toMatchObject({ unread: 1, failed: false });
 
     // Reset empties the chat, the failure with it.
     await client.request("turn/start", nextMessage(agent.chatId, "Fail again"));
@@ -2153,7 +2255,7 @@ describe("host", () => {
     await failed(true);
     expect(
       (await client.request("agent/resetChat", { agentId: agent.id })).agent,
-    ).toMatchObject({ failed: false });
+    ).toMatchObject({ unread: 0, failed: false });
   });
 
   // An archived agent's other threads stayed writable, and its chat could be restored without it;

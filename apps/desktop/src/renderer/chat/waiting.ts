@@ -1,10 +1,9 @@
 // What waits on the member in a chat's threads, which the Threads tab's Waiting for you chip
-// shows. A thread waits on the member while it has an open card (a question or a connection), or
-// while the host marks it failed (a failed turn or background work, until the member opens it);
-// an archived thread waits on no one until its agent is restored. The threads with a card are the
-// host's busy threads (`RunnerState.threads`), and the failed ones the chat counts
-// (`failedThreads`) and the Threads tab reads a page at a time, so the tab's count and the group's
-// count agree whatever page of either list the window holds, without every failed thread's header.
+// shows. Only a request waits on the member: a thread waits while it has an open card (a
+// question or a connection); a failed one keeps its error mark but waits on no one, and an archived
+// thread waits on no one until its agent is restored. The threads with a card are the host's busy
+// threads (`RunnerState.threads`), so the tab's count and the agent's agree whatever page of the
+// list the window holds.
 import type { Thread } from "@yourterms/protocol";
 
 /**
@@ -28,33 +27,28 @@ export type ThreadList = {
   failed: number;
 };
 
-/** The thread waits on the member: an open card, or failed until opened, while not archived. */
+/** The thread waits on the member: an open card, while not archived. */
 export function waitsOnYou(thread: Thread): boolean {
-  return !thread.archived && (thread.openCards > 0 || thread.failed);
+  return !thread.archived && thread.openCards > 0;
 }
 
 /**
- * What waits on the member in a chat, the one count every place shows, from the
- * thread list (`threads`, the host's busy threads with the chats): the chat's own open cards, its
- * Messages tab's badge, and its threads that wait on the member, its Threads tab's: each busy
- * thread that waits once, and the failed threads the chat counts that the list does not hold. The
- * host moves the chat's count after a thread's mark comes and before it goes, so a thread is never
- * counted twice or not at all on the way. The agent's row and strip tile show the two together
- * (`statusOf` in agents.ts), and the rail adds up the rows. An archived chat waits on no one.
+ * What waits on the member in a chat, the one count every place shows, from the thread list (`threads`, the host's busy threads with the chats): the chat's own open cards,
+ * its Messages tab's badge; and its threads that wait on the member, a routine's included,
+ * its Threads tab's. The agent's row and
+ * strip tile show them together (`statusOf` in agents.ts), and the rail adds up the rows. An
+ * archived chat waits on no one.
  */
 export function waitingIn(
   chat: Thread,
   threads: Thread[],
 ): { messages: number; threads: number } {
   if (chat.archived) return { messages: 0, threads: 0 };
-  const own = threads.filter(
-    (thread) => thread.parent?.threadId === chat.id && !thread.archived,
-  );
-  const held = own.filter((thread) => thread.failed).length;
   return {
     messages: chat.openCards,
-    threads:
-      own.filter(waitsOnYou).length + Math.max(chat.failedThreads - held, 0),
+    threads: threads.filter(
+      (thread) => thread.parent?.threadId === chat.id && waitsOnYou(thread),
+    ).length,
   };
 }
 
