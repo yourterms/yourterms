@@ -553,6 +553,22 @@ export function agentRow(window: Page, name: string): Locator {
 }
 
 /**
+ * Points at the message row `row` until its toolbar shows, and returns the toolbar. The app marks
+ * the row under the pointer only as the pointer moves, never as content slides under a pointer at
+ * rest, so a move made while the view still settles, as rows are measured after a reply, can land
+ * beside the row for good; a member then moves the pointer again, and so does this.
+ */
+export async function toolbarOf(row: Locator): Promise<Locator> {
+  const toolbar = row.locator("[data-toolbar]");
+  await expect(async () => {
+    await row.page().mouse.move(0, 0);
+    await row.hover();
+    await expect(toolbar).toHaveCSS("opacity", "1", { timeout: 1_000 });
+  }).toPass({ timeout: 10_000 });
+  return toolbar;
+}
+
+/**
  * Starts recording what the window shows that would tell the user the connection was lost: a
  * connection state other than Connected, the connection banner (which has the words of every such
  * state), a recovery notice, a chat loading again, or a send not going out or not confirmed. Resolves a function that lists every such text
