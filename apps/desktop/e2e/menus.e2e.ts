@@ -1,7 +1,7 @@
 // The menus the main process pops up: a message's own menu by right-click and by Shift+F10, the
 // window's Copy on selected text, and its Cut, Copy, Paste and Select all on a text field.
 import type { Page } from "@playwright/test";
-import { expect, parts, test } from "./app.ts";
+import { expect, parts, test, toolbarOf } from "./app.ts";
 
 /** The open menu's items, as their text. */
 function items(window: Page) {
@@ -77,8 +77,7 @@ test("a message of the member's opens its More actions on right-click and Shift+
   await expect(window.getByRole("menu")).toHaveCount(0);
 
   // The keys open the message's menu whatever is selected or was right-clicked before.
-  await message("Book the movers").hover();
-  await message("Book the movers")
+  await (await toolbarOf(message("Book the movers")))
     .getByRole("button", { name: "Copy text" })
     .focus();
   await window.keyboard.press("Shift+F10");
