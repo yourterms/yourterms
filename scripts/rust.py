@@ -3,6 +3,8 @@
 (docs/code-style.md#rust), so every tree that runs it gets the same lints and limits.
 
   python3 scripts/rust.py check   rustfmt --check, clippy with the lint levels below, cargo deny
+                                  on bans, licences and sources (why not advisories:
+                                  docs/code-style.md#rust)
   python3 scripts/rust.py test    cargo test
   python3 scripts/rust.py fmt     rustfmt
 
@@ -57,7 +59,7 @@ def main() -> int:
         "check": [
             ("cargo fmt --check", ["cargo", "fmt", "--all", "--check", *rustfmt]),
             ("cargo clippy", ["cargo", "clippy", *config, "--workspace", "--all-targets", "--locked", "--", *LINTS]),
-            ("cargo deny", ["cargo", "deny", "--config", str(HERE / "deny.toml"), "--locked", "check"]),
+            ("cargo deny", ["cargo", "deny", "--config", str(HERE / "deny.toml"), "--locked", "check", "bans", "licenses", "sources"]),
         ],
         "test": [("cargo test", ["cargo", "test", *config, "--workspace", "--locked"])],
         "fmt": [("cargo fmt", ["cargo", "fmt", "--all", *rustfmt])],

@@ -1,10 +1,12 @@
-# cargo-deny policy for the Cargo workspace; `just check` runs `cargo deny check` once a Cargo.toml exists.
+# cargo-deny policy for the Cargo workspace. Once a Cargo.toml exists, `just check` runs its bans,
+# licenses and sources checks, and the upgrade skill its advisories check (docs/code-style.md#rust).
 
 [graph]
 all-features = true
 
 [advisories]
-# Known vulnerabilities fail the check; an ignored advisory needs a reason next to its ID.
+# Known vulnerabilities fail the check. An ignored advisory needs the founder's OK and is written
+# as { id = "RUSTSEC-…", reason = "…" }, the reason naming the dependency path and when to remove it.
 ignore = []
 
 [licenses]

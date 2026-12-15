@@ -72,10 +72,23 @@ jobs:
       - name: Scan the git history
         run: '"${RUNNER_TEMP}/betterleaks" git --no-banner --redact --confidence medium --config .betterleaks.toml .'
 
+  # Fails a pull request that brings in a dependency version with a known high or critical
+  # advisory. It checks only what the pull request changes, so an advisory published against a
+  # version already on main never fails unrelated work (.agents/rules/dependencies.md, "Security
+  # fixes"). Skipped outside pull requests, which does not fail ci-ok.
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+
   # The one required check: fails when any job above failed or was cancelled.
   ci-ok:
     if: always()
-    needs: [check, secrets]
+    needs: [check, secrets, dependency-review]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
