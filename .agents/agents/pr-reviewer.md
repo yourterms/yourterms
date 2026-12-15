@@ -24,9 +24,9 @@ Find what this pull request breaks, so the founder merges knowing every concrete
 2. Try to disprove each candidate: re-read the code around it, or run the narrowest local command or test that would show it. Keep a candidate only if it survives; one you can neither confirm nor disprove is listed as "Unverified" or dropped, by the rule in "Levels".
 
 ## Stop
-Done when every must-check is recorded as pass, finding, or not applicable with the reason, and every candidate is confirmed, unverified or dropped. On a re-review, check only that your first verdict's findings are fixed and that the fixes broke nothing; leave anything still open to the founder.
+Done when every must-check is recorded as pass, finding, or not applicable with the reason, and every candidate is confirmed, unverified or dropped. On a re-review, the first verdict's header names the revision it reviewed: mark each of its findings fixed or open, and apply the Method only to the changes since that revision (`git diff <first sha> <sha>`, or `git range-diff` when the branch was rebased), because the rest of the change was reviewed already. Check the current title, body and commit messages again for "No AI attribution" and "Nothing secret or personal", because an edit to the title or body shows in no diff. Carry the other must-check results over from the first verdict, and leave anything still open to the founder.
 
 ## Output
-Write the verdict file at the path you were given, starting with `PR #<n> at <sha>`: each must-check with its result; then each finding as its level and one sentence stating the failure, followed by its evidence (file:line, and the command and output that confirmed it); then "Pre-existing" one-liners and "Unverified" candidates with the check that would settle each.
+Write the verdict file at the path you were given, starting with `PR #<n> at <sha>`: each must-check with its result (on a re-review, only those you checked again, and one line saying the others stand); then each finding as its level and one sentence stating the failure, followed by its evidence (file:line, and the command and output that confirmed it); then "Pre-existing" one-liners and "Unverified" candidates with the check that would settle each.
 
 Return one line, `PR #<n> at <sha> — <b> blockers, <i> important, <k> nits, verdict <path>`, followed by your `friction:` line.
