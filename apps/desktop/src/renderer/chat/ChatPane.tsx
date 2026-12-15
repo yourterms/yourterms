@@ -73,6 +73,7 @@ import {
 } from "./Notices.tsx";
 import { type ChosenCard, RequestBox, useBoxFold } from "./RequestBox.tsx";
 import type { RequestHandlers } from "./RequestCard.tsx";
+import { type DraftBox, earlierMessages } from "./recall.ts";
 import { Starters } from "./Starters.tsx";
 import { SystemLine } from "./SystemLine.tsx";
 import { THREAD_COMMAND } from "./slashPicker.ts";
@@ -87,6 +88,7 @@ import {
 import type { NewMessage } from "./ToField.tsx";
 import {
   type AgentTurns,
+  againOf,
   DeletedMessage,
   Divider,
   LiveStatus,
@@ -96,6 +98,7 @@ import {
   RunSummary,
   TurnGroup,
   turnAction,
+  type UseAgain,
   type UserItem,
   UserMessage,
   useMessageMenu,
@@ -266,9 +269,16 @@ export type ChatPaneProps = {
   models: Model[] | null;
   /** The editor's text for this chat; the app keeps one draft per chat. */
   draft: string;
+  /** The draft by identity, for the writes that wait on a read (`DraftBox`). */
+  draftBox: DraftBox;
   onDraftChange: (text: string) => void;
   /** Puts a recovered prompt in the draft, keeping the draft it replaces as a recovery copy. */
   onReplaceDraft: (text: string) => void;
+  /**
+   * Use again's text in place of the whole draft, its text and files, which becomes the newest
+   * recovery copy, files and all.
+   */
+  onUseAgainText: (text: string) => void;
   /** The newest draft a recovered prompt replaced, which Restore earlier draft brings back. */
   recoveryCopy: string | null;
   /** Brings back the newest recovery copy, keeping a draft it replaces as a copy. */
@@ -572,17 +582,8 @@ function MessagesPanel(
     editor.current?.focus();
   }
 
-  // A message that came back (not sent, or withdrawn by Stop) goes back whole: its text with its
-  // files, or nothing while its files do not fit beside the draft's, which the status row says.
-  const [putBackFailed, setPutBackFailed] = useState<MessageKey | null>(null);
-  const draftFiles = props.agent.attachments.length;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: said again only until the draft's files change
-  useEffect(() => setPutBackFailed(null), [draftFiles]);
-  function restoreSend(text: string, replace: boolean, files: SentFile[]) {
-    const failed = props.agent.onRestoreFiles(files);
-    setPutBackFailed(failed);
-    if (failed === null) restore(text, replace);
-  }
+  const putBack = usePutBack(props, restore, editor);
+  const { restoreSend, onUseAgain } = putBack;
 
   const onRetryPrompt = useStable((text: string, replace: boolean) => {
     restore(text, replace);
@@ -614,6 +615,7 @@ function MessagesPanel(
     ready: blockedReason === null,
     earlier: { ...earlier, transcript: scroller },
     onChoose: (text) => send(text, false),
+    onUseAgain,
   });
   const { turnRows, sending } = shownRows(unaddressed, laidOut, view, pending);
   const rows = useRows(
@@ -668,6 +670,7 @@ function MessagesPanel(
       unreadFrom: props.unreadFrom,
       earlier: Boolean(props.earlier),
       onRetryPrompt,
+      onUseAgain,
       onReadFile: props.onReadFile,
       agent: agentTurns,
       target: jump.target,
@@ -801,7 +804,7 @@ function MessagesPanel(
                 onDraft={props.agent.cardDrafts.onDraft}
               />
             )}
-            <SendError error={props.sendError ?? putBackFailed} />
+            <SendError error={props.sendError ?? putBack.failed} />
           </div>
           {!archived && (
             <Composer
@@ -848,12 +851,62 @@ function MessagesPanel(
               aside={<AlsoToChat pane={props.pane} />}
               startThread={threadStarter(props, leaving)}
               onResume={threadId === null ? undefined : resume}
+              recall={recallOf(props)}
+              box={props.draftBox}
             />
           )}
         </div>
       </div>
     </div>
   );
+}
+
+/**
+ * Putting a message back in the message box: one that came back (not sent, or withdrawn by Stop)
+ * goes back whole, its text with its files, or nothing while its files do not fit beside the
+ * draft's (`restoreSend`); Use again on the member's message puts its text there, a draft there
+ * kept as the recovery copy, as Edit and send again's Replace keeps it (`onUseAgain`). `failed`
+ * says why one did not go back, until the draft or its files change, for good.
+ */
+function usePutBack(
+  { agent, draftBox, onUseAgainText }: ChatPaneProps,
+  restore: (text: string, replace: boolean) => void,
+  editor: RefObject<HTMLTextAreaElement | null>,
+) {
+  const files = agent.attachments.length;
+  const [failed, setFailed] = useState<{
+    reason: MessageKey;
+    revision: number;
+    files: number;
+  } | null>(null);
+  if (
+    failed !== null &&
+    (failed.revision !== draftBox.revision || failed.files !== files)
+  )
+    setFailed(null);
+  function restoreSend(text: string, replace: boolean, sent: SentFile[]) {
+    const why = agent.onRestoreFiles(sent);
+    setFailed(why && { reason: why, revision: draftBox.now(), files });
+    if (why === null) restore(text, replace);
+  }
+  // The caret goes to the text's end with nothing selected, also when the words were there already.
+  const onUseAgain = useStable((item: UserItem) => {
+    onUseAgainText(item.text);
+    const end = item.text.length;
+    const place = () => {
+      editor.current?.focus();
+      editor.current?.setSelectionRange(end, end);
+    };
+    place();
+    // Again once the menu it was chosen in has given focus back to its button.
+    requestAnimationFrame(place);
+  });
+  return {
+    failed: failed?.revision === draftBox.revision ? failed.reason : null,
+    restoreSend,
+    // None in an archived chat, which has no message box.
+    onUseAgain: agent.agent.archived ? undefined : onUseAgain,
+  };
 }
 
 /** The last card answered from inside the box takes the box with it: focus goes to the message box. */
@@ -997,6 +1050,15 @@ function asTurn(pending: PendingSend): Turn {
       { type: "userMessage", id: pending.submissionId, text: pending.text },
     ],
   };
+}
+
+/**
+ * Up's earlier messages: this conversation's, read from the turns the window holds. None in New
+ * message, whose box starts a message rather than going on with the chat it shows.
+ */
+function recallOf({ newMessage, turns }: ChatPaneProps) {
+  if (newMessage) return undefined;
+  return () => earlierMessages(turns ?? []);
 }
 
 // Add files, except in New message before a recipient is chosen, since files go to an agent.
@@ -1554,7 +1616,7 @@ function placeholderOf({ pane, agent, newMessage }: ChatPaneProps): string {
 
 // The message a thread hangs on, at the top of its pane as the chat shows it, with how many
 // replies follow; nothing in a chat, or while the chat has not loaded that message. The member's
-// own can be copied and deleted from its toolbar, an agent's copied; a system line, as the chat
+// own can be copied, used again and deleted from its toolbar, an agent's copied; a system line, as the chat
 // draws it (`systemLineOf`), copied.
 function ParentMessage({
   pane,
@@ -1562,15 +1624,20 @@ function ParentMessage({
   sender,
   onReadFile,
   day,
+  onUseAgain,
 }: ChatPaneProps & {
   sender: Sender;
   /** The first reply's day, when another than the message's (`repliesDay`). */
   day: string | null;
+  onUseAgain: UseAgain | undefined;
 }) {
   const member = useMemberSender();
   const item = pane?.parent;
-  const menu = useMessageMenu(item?.id ?? "", async () =>
-    item && pane ? pane.onDeleteParent(item.id) : null,
+  const menu = useMessageMenu(
+    item?.id ?? "",
+    async () => (item && pane ? pane.onDeleteParent(item.id) : null),
+    undefined,
+    againOf(item, onUseAgain),
   );
   if (!item) return null;
   const divider = (
@@ -1732,6 +1799,7 @@ function headRows(
     ready,
     earlier,
     onChoose,
+    onUseAgain,
   }: {
     /** The chat has nothing in it yet. */
     empty: boolean;
@@ -1741,6 +1809,8 @@ function headRows(
     ready: boolean;
     earlier: ComponentProps<typeof LoadEarlier>;
     onChoose: (text: string) => void;
+    /** Use again on the member's message on top; none in an archived chat. */
+    onUseAgain: UseAgain | undefined;
   },
 ): ReactElement[] {
   const loading =
@@ -1769,7 +1839,15 @@ function headRows(
         ]
       : []),
     ...(props.pane?.parent
-      ? [<ParentMessage key="parent" {...props} sender={sender} day={day} />]
+      ? [
+          <ParentMessage
+            key="parent"
+            {...props}
+            sender={sender}
+            day={day}
+            onUseAgain={onUseAgain}
+          />,
+        ]
       : []),
     ...(loading
       ? [
@@ -1827,7 +1905,7 @@ function rowsOf({
   hasDraft: boolean;
   props: Pick<
     ComponentProps<typeof TurnRow>,
-    "onRetryPrompt" | "onReadFile" | "agent" | "target"
+    "onRetryPrompt" | "onUseAgain" | "onReadFile" | "agent" | "target"
   > & {
     unreadFrom: string | null | undefined;
     /** Load earlier messages shows above the first turn. */

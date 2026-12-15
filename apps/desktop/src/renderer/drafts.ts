@@ -2,7 +2,8 @@
 // they survive switching chats and restarting the app. Typing is saved at most 250 ms later, and
 // switching chats, sending and closing the window save at once. Next to each draft it keeps the
 // recovery copies: each draft a recovered prompt replaced, newest first, until the user brings it
-// back or dismisses it.
+// back or dismisses it. Each draft has a revision, which tells two moments of it apart by identity,
+// never by their words.
 
 const SAVE_DELAY_MS = 250;
 
@@ -24,6 +25,15 @@ export function createDrafts(
   const newest = new Map<string, string | null>();
   const listeners = new Set<() => void>();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  // Each draft's revision, from one counter, set anew by each change to it, so a revision is never
+  // seen twice, also across drafts.
+  const revisions = new Map<string, number>();
+  let counter = 0;
+
+  function changed(key: string): void {
+    counter += 1;
+    revisions.set(key, counter);
+  }
 
   function save(): void {
     clearTimeout(timer);
@@ -51,7 +61,10 @@ export function createDrafts(
   // Changes take effect at once and are written now.
   function saveNow(changes: [key: string, text: string][]): void {
     newest.clear();
-    for (const [key, text] of changes) unsaved.set(key, text);
+    for (const [key, text] of changes) {
+      unsaved.set(key, text);
+      changed(key);
+    }
     save();
     for (const listener of listeners) listener();
   }
@@ -60,17 +73,19 @@ export function createDrafts(
     get,
     set(key: string, text: string): void {
       unsaved.set(key, text);
+      changed(key);
       timer ??= setTimeout(save, SAVE_DELAY_MS);
       for (const listener of listeners) listener();
     },
     /**
-     * Puts `text` in the draft, keeping the draft it replaces as the newest recovery copy, also an
-     * empty one when it has files (`withFiles`), which go with it. Returns whether it kept one.
+     * Puts `text` in the draft, keeping the draft it replaces as the newest recovery copy, unless
+     * that is empty or the same words; one with files (`withFiles`), which go with it, is always
+     * kept. Returns whether it kept one.
      */
     replace(key: string, text: string, withFiles = false): boolean {
       const previous = get(key);
       const changes: [string, string][] = [[key, text]];
-      const kept = (previous.trim() !== "" || withFiles) && previous !== text;
+      const kept = withFiles || (previous.trim() !== "" && previous !== text);
       if (kept) changes.push(keepCopies(key, [previous, ...copies(key)]));
       saveNow(changes);
       return kept;
@@ -102,6 +117,10 @@ export function createDrafts(
         [key, ""],
         [recoveryKey(key), ""],
       ]);
+    },
+    /** The draft's revision now: a new one after each change, also to the same words. */
+    revision(key: string): number {
+      return revisions.get(key) ?? 0;
     },
     /** Writes every unsaved draft now. */
     save,

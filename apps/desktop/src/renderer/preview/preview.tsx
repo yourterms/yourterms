@@ -215,6 +215,12 @@ function Preview() {
     new URLSearchParams(location.search).get("thread") ?? "t-done",
   );
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  // A new revision with each write, as the app's drafts give one.
+  const revision = useRef(0);
+  const nextRevision = () => {
+    revision.current += 1;
+    return revision.current;
+  };
   // Each chat's message on its way, and whether Stop was pressed there, by chat.
   const [pending, setPending] = useState<
     Record<string, { text: string; sentAt: number }>
@@ -490,12 +496,22 @@ function Preview() {
           modelReady
           models={fixtures.models}
           draft={drafts[draftKey] ?? ""}
-          onDraftChange={(text) =>
-            setDrafts((all) => ({ ...all, [draftKey]: text }))
-          }
-          onReplaceDraft={(text) =>
-            setDrafts((all) => ({ ...all, [draftKey]: text }))
-          }
+          draftBox={{
+            revision: revision.current,
+            now: () => revision.current,
+          }}
+          onDraftChange={(text) => {
+            nextRevision();
+            setDrafts((all) => ({ ...all, [draftKey]: text }));
+          }}
+          onReplaceDraft={(text) => {
+            nextRevision();
+            setDrafts((all) => ({ ...all, [draftKey]: text }));
+          }}
+          onUseAgainText={(text) => {
+            nextRevision();
+            setDrafts((all) => ({ ...all, [draftKey]: text }));
+          }}
           recoveryCopy={null}
           onRestoreRecoveryCopy={() => {}}
           onDismissRecoveryCopy={() => {}}

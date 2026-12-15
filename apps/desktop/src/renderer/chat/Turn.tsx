@@ -69,6 +69,7 @@ import {
 import { MarkdownTokens } from "./Markdown.tsx";
 import { Reactions } from "./Reactions.tsx";
 import { type RequestHandlers, RequestLine } from "./RequestCard.tsx";
+import { hasText } from "./recall.ts";
 import { SystemLine } from "./SystemLine.tsx";
 import {
   blockTokens,
@@ -189,6 +190,7 @@ export const TurnGroup = memo(function TurnGroup({
   grouped,
   unreadFrom = false,
   onRetryPrompt,
+  onUseAgain,
   hasDraft,
   onReadFile,
   agent,
@@ -200,6 +202,8 @@ export const TurnGroup = memo(function TurnGroup({
   /** In a thread pane: its reply starts the replies the member had not read, under a New line. */
   unreadFrom?: boolean;
   onRetryPrompt: (text: string, replace: boolean) => void;
+  /** Use again on the member's message: its text into the message box; none without one. */
+  onUseAgain?: UseAgain;
   /** The message box holds a draft, which Edit and send again must not overwrite unasked. */
   hasDraft: boolean;
   /** Reads a sent or shared file, to preview or download it. */
@@ -294,6 +298,7 @@ export const TurnGroup = memo(function TurnGroup({
             grouped={grouped}
             reveal={reveal?.itemId === said.id}
             onReadFile={onReadFile}
+            onUseAgain={onUseAgain}
             agent={agent}
             reactions={turn.reactions}
           />
@@ -307,6 +312,7 @@ export const TurnGroup = memo(function TurnGroup({
                 turnId={turn.id}
                 reveal={reveal?.itemId === part.id}
                 onReadFile={onReadFile}
+                onUseAgain={onUseAgain}
                 agent={agent}
                 note={t("chat.sentDuringReply")}
                 reactions={turn.reactions}
@@ -850,7 +856,7 @@ function answeredElsewhere(item: Item): boolean {
 }
 
 // The member's message, the turn's or one sent during it, with its toolbar (Reply in thread, Copy
-// text, More actions with Delete message…) and, in a chat, the line of its thread under it and, for
+// text, More actions with Use again and Delete message…) and, in a chat, the line of its thread under it and, for
 // a reply sent here from a thread, the line naming that thread above it. Deleted, it leaves the
 // chat, unless a thread hangs on it.
 function MemberMessage({
@@ -860,6 +866,7 @@ function MemberMessage({
   grouped = false,
   reveal,
   onReadFile,
+  onUseAgain,
   agent,
   note,
   reactions,
@@ -872,6 +879,7 @@ function MemberMessage({
   /** A search shows it. */
   reveal: boolean;
   onReadFile: (fileId: string) => Promise<FileRead>;
+  onUseAgain?: UseAgain;
   agent: AgentTurns;
   note?: string;
   /** The reactions to the turn's messages, of which those to this one show under it. */
@@ -885,6 +893,7 @@ function MemberMessage({
     item.id,
     () => agent.onDeleteMessage(item.id),
     (opener) => agent.onForward(forwardOf(item, turnId, at, opener)),
+    againOf(item, onUseAgain),
   );
   if (item.deleted && !thread) return null;
   return (
@@ -959,6 +968,22 @@ function MemberMessage({
     </Message>
   );
 }
+
+/**
+ * Use again on the member's message `item`, given where it can go (`onUseAgain`): only one whose
+ * whole text the window holds (`hasText`), so not a message of files alone, a long one kept as a
+ * file, or anything not the member's.
+ */
+export function againOf(
+  item: Item | null | undefined,
+  onUseAgain: UseAgain | undefined,
+): (() => void) | undefined {
+  if (!hasText(item) || !onUseAgain) return;
+  return () => onUseAgain(item);
+}
+
+/** Use again on the member's message `item`. */
+export type UseAgain = (item: UserItem) => void;
 
 /**
  * The member's message as Forward message… takes it: its note, and for a forward the message it
@@ -1058,10 +1083,10 @@ function openerOf(fallback: HTMLElement | null): HTMLElement | null {
 }
 
 /**
- * The member's own message's menu, as Slack's ⋯: Forward message…, then Delete message…, which
- * asks first and says what may live on, from More actions in its
- * toolbar (`button`) and from right-click or Shift+F10 on the message (`items`, for `Message`'s
- * `menu`). Once deleted, focus goes to the line of the message's thread when one stays, else to the
+ * The member's own message's menu, as Slack's ⋯: Use again, Forward message…, then Delete
+ * message…, which asks first and says what may live on, from More actions in its toolbar
+ * (`button`) and from right-click or Shift+F10 on the message (`items`, for `Message`'s `menu`).
+ * Once deleted, focus goes to the line of the message's thread when one stays, else to the
  * transcript it was in; Cancel gives it back to More actions.
  */
 export function useMessageMenu(
@@ -1069,6 +1094,8 @@ export function useMessageMenu(
   onDelete: () => Promise<MessageKey | null>,
   /** Forward message…, where the message can be forwarded from, with where focus goes back. */
   onForward?: (opener: HTMLElement | null) => void,
+  /** Use again, on the member's message in the conversation. */
+  onUseAgain?: () => void,
 ) {
   const [asking, setAsking] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -1091,6 +1118,16 @@ export function useMessageMenu(
   };
   const items = (
     <>
+      {onUseAgain && (
+        <MenuItem onSelect={onUseAgain}>
+          <RestoreIcon />
+          {t("message.useAgain")}
+          {/* Its key in an empty message box, for the last message. */}
+          <span className="ms-auto ps-6 text-fg-3 text-small">
+            {t("message.useAgainKey")}
+          </span>
+        </MenuItem>
+      )}
       {forward && <ForwardItem onForward={forward} />}
       <MenuItem danger onSelect={() => setAsking(true)}>
         <TrashIcon />

@@ -294,6 +294,9 @@ export function Conversation({
   const ready = connection.state === "ready";
   const key = runnerId ? draftKey(runnerId, draftId) : "";
   const draft = useSyncExternalStore(drafts.subscribe, () => drafts.get(key));
+  const revision = useSyncExternalStore(drafts.subscribe, () =>
+    drafts.revision(key),
+  );
   const recoveryCopy = useSyncExternalStore(drafts.subscribe, () =>
     drafts.recoveryCopy(key),
   );
@@ -347,20 +350,28 @@ export function Conversation({
         : start(threadId, text, to, files),
     );
   }
+  // Once the send left, the draft is cleared, unless it changed while its files uploaded: told by
+  // its revision, so other text with the same words, such as Use again's, stays.
   function withFiles(
     go: (files: SentFile[]) => boolean,
   ): boolean | Promise<boolean> {
-    if (chips.length === 0) return go([]);
+    const revision = drafts.revision(key);
+    const sent = (files: SentFile[]) => {
+      const left = go(files);
+      if (left) clearDraft(key, revision);
+      return left;
+    };
+    if (chips.length === 0) return sent([]);
     const agentId = agent.id;
     return attachments.send(
       key,
       (file) => uploadFile(store, agentId, file),
-      go,
+      sent,
     );
   }
 
-  // The store saves the frozen send before it leaves; only then is the draft cleared (unless it
-  // was changed while the files uploaded), so a failed save keeps it and a restart finds one or
+  // The store saves the frozen send before it leaves; only then is the draft cleared (`withFiles`),
+  // so a failed save keeps it and a restart finds one or
   // the other. A save that fails (the window's storage is full) sends nothing, and the composer
   // says why. A send from New message closes it, on the chat the message went to.
   function start(
@@ -393,7 +404,6 @@ export function Conversation({
     if (pane && alsoToChat) landAtEnd(agent.chatId);
     setAlsoToChat(false);
     onSent();
-    clearDraft(key, text);
     return true;
   }
 
@@ -420,18 +430,13 @@ export function Conversation({
     setNotSaved(null);
     if (alsoToChat) landAtEnd(agent.chatId);
     setAlsoToChat(false);
-    clearDraft(key, text);
     return true;
   }
 
   // Start a thread: the message goes to the chat as the first message of a new thread, kept
   // and retried as any send, shown in the chat until the runner accepts it; the pane then opens on
-  // the thread (`RunnerState.started`, `usePane`). `typed` is the draft as written, `/thread` included.
-  function startInChat(
-    text: string,
-    typed: string,
-    files: SentFile[],
-  ): boolean {
+  // the thread (`RunnerState.started`, `usePane`).
+  function startInChat(text: string, files: SentFile[]): boolean {
     if (threadId === null || !threads) return false;
     try {
       store.startThread(
@@ -449,7 +454,6 @@ export function Conversation({
     }
     setNotSaved(null);
     onSent();
-    clearDraft(key, typed);
     return true;
   }
 
@@ -515,7 +519,12 @@ export function Conversation({
         }
         models={catalogue(state)}
         draft={draft}
+        draftBox={{
+          revision,
+          now: () => drafts.revision(key),
+        }}
         onDraftChange={(text) => drafts.set(key, text)}
+        onUseAgainText={(text) => replaceDraft(key, text)}
         onReplaceDraft={(text) => {
           // The recovered message comes with its own files; the newest copy holds none set aside.
           drafts.replace(key, text);
@@ -532,9 +541,7 @@ export function Conversation({
         }}
         onSend={send}
         onStartThread={
-          threads &&
-          ((text, typed) =>
-            withFiles((files) => startInChat(text, typed, files)))
+          threads && ((text) => withFiles((files) => startInChat(text, files)))
         }
         followUps={followUpActions(
           store,
@@ -637,9 +644,9 @@ function paneProps(
   };
 }
 
-// After a send left, the draft is cleared unless it was changed while its files uploaded.
-function clearDraft(key: string, text: string): void {
-  if (drafts.get(key) === text) drafts.set(key, "");
+// After a send left, the draft is cleared unless it changed since the send (`revision`).
+function clearDraft(key: string, revision: number): void {
+  if (drafts.revision(key) === revision) drafts.set(key, "");
   drafts.save();
 }
 
