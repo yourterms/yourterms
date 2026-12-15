@@ -5,6 +5,7 @@ import type {
   QuestionAnswer,
   RequestAnswer,
   RequestItem,
+  Thread,
 } from "@yourterms/protocol";
 import {
   type RefObject,
@@ -370,7 +371,7 @@ function lineLabel({ request }: RequestItem): string {
 }
 
 /** How a settled card ended, in a few words, and whether its connection still needs Connections. */
-export function settledWords(
+function settledWords(
   item: RequestItem,
   handlers: RequestHandlers,
 ): { words: string; openConnections: boolean } {
@@ -722,6 +723,29 @@ function Outcome({
       </span>
     </p>
   );
+}
+
+/**
+ * How the thread's newest card was settled, on its line once nothing else is to say: the answer as
+ * the member gave it and who gave it ("✓ Send it · Answered by Sarah"), or that it was skipped or
+ * declined and by whom ("Skipped by Sarah"); nothing while it is open, once the agent withdrew it
+ * or before the first card.
+ */
+export function cardOutcome(card: Thread["card"]): string | null {
+  if (card?.status === "answered")
+    return card.answer === null
+      ? settledBy(t("thread.answered"), card.by)
+      : `${t("thread.answeredWith", { answer: card.answer })}${
+          card.by === undefined
+            ? ""
+            : ` · ${settledBy(t("request.answered"), card.by)}`
+        }`;
+  if (card?.status === "closed")
+    return settledBy(
+      t(card.kind === "connect" ? "request.declined" : "request.skipped"),
+      card.by,
+    );
+  return null;
 }
 
 /** A card's outcome with who settled it, when the card keeps that: "Answered by Sarah". */

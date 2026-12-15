@@ -915,6 +915,41 @@ test("a thread's line keeps its newest card's outcome, a typed answer's first li
   });
 });
 
+// A carriage return or a Unicode line or paragraph separator let a typed answer's later lines
+// onto the thread's line.
+test.each([
+  { name: "a CR", lineBreak: "\r" },
+  { name: "a line separator", lineBreak: "\u2028" },
+  { name: "a paragraph separator", lineBreak: "\u2029" },
+  { name: "a NEL", lineBreak: "\u0085" },
+])(
+  "a typed answer's later lines stay off the thread's line after $name",
+  async ({ lineBreak }) => {
+    const { model, nextCall } = scriptedModel();
+    const { client, agentId } = await startHost(model);
+    const { threadId, turnId } = await send(client, agentId, "Plan the move");
+    const first = await nextCall();
+    first.toolCall("ask_user", {
+      questions: [
+        { header: "Question", question: "Which day?", options: ["Any"] },
+      ],
+    });
+    first.finish("tool-calls");
+    await reply(nextCall, "I'll wait.");
+    await client.turnCompleted(turnId);
+    const [day] = cardsOf(client, threadId).map(({ id }) => String(id));
+    await client.request("request/answer", {
+      threadId,
+      requestId: String(day),
+      answer: { type: "text", text: `Friday${lineBreak}After lunch` },
+    });
+    const answered = await client.otherTurn(threadId, [turnId]);
+    await reply(nextCall, "Friday, then.");
+    await client.turnCompleted(answered);
+    expect(latest(client, threadId).card).toMatchObject({ answer: "Friday" });
+  },
+);
+
 /** Three related questions on one card: one of them allows several answers. */
 const REMINDER = [
   {

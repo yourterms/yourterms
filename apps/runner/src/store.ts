@@ -634,9 +634,14 @@ function cardOf(card: RequestItem): NonNullable<Thread["card"]> {
   };
 }
 
-/** A typed answer's first line that holds text, as a card's mark shows it. */
+/**
+ * A typed answer's first line that holds text, as a card's mark shows it, split at every line break
+ * Unicode has (LF, CR, CRLF, the line and paragraph separators, and the others `\v`, `\f` and NEL).
+ */
 const firstLine = (text: string) =>
-  text.split("\n").find((line) => line.trim() !== "") ?? "";
+  text
+    .split(/\r\n|[\n\v\f\r\u0085\u2028\u2029]/)
+    .find((line) => line.trim() !== "") ?? "";
 
 /**
  * An Activity row's text on one line, cut to `MAX_LAST_MESSAGE_LENGTH`: between graphemes as a

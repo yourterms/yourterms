@@ -496,7 +496,7 @@ function heldItems(request: ChatRequest): {
 
 /**
  * A Compact turn: the pointer pass and then a summary, whatever the meter shows. A summary
- * that fails twice ends the turn failed, the pass's pointers stored.
+ * that fails (`summarise`) ends the turn failed, the pass's pointers stored.
  */
 async function compactTurn(run: TurnRun): Promise<TurnEnding> {
   try {

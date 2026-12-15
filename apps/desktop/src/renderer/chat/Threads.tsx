@@ -55,7 +55,7 @@ import { useStable } from "../useStable.ts";
 import { dayLabel } from "./grouping.ts";
 import { Markdown } from "./Markdown.tsx";
 import { createPager, type PagerState } from "./pager.ts";
-import { askedOf, countCards, settledBy } from "./RequestCard.tsx";
+import { askedOf, cardOutcome, countCards } from "./RequestCard.tsx";
 import type { JumpTarget, LoadTurns } from "./useJump.ts";
 import {
   replaced,
@@ -142,29 +142,6 @@ function Status({
         : t(statusLabel[status])}
     </span>
   );
-}
-
-/**
- * How the thread's newest card was settled, on its line once nothing else is to say: the answer as
- * the member gave it and who gave it ("✓ Send it · Answered by Sarah"), or that it was skipped or
- * declined and by whom ("Skipped by Sarah"); nothing while it is open, once the agent withdrew it
- * or before the first card.
- */
-export function cardOutcome(card: Thread["card"]): string | null {
-  if (card?.status === "answered")
-    return card.answer === null
-      ? settledBy(t("thread.answered"), card.by)
-      : `${t("thread.answeredWith", { answer: card.answer })}${
-          card.by === undefined
-            ? ""
-            : ` · ${settledBy(t("request.answered"), card.by)}`
-        }`;
-  if (card?.status === "closed")
-    return settledBy(
-      t(card.kind === "connect" ? "request.declined" : "request.skipped"),
-      card.by,
-    );
-  return null;
 }
 
 function Answered({ thread }: { thread: Thread }) {

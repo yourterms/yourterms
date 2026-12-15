@@ -182,16 +182,15 @@ export function pauseSummaries({
     if (pause === undefined) return false;
     const { thread, usage, model, turnId } = pause;
     const request = () => requestOf(thread, model.id);
-    const near = early.has(threadId);
+    // Past three quarters of the point a summary is due whatever the pointer pass removed.
     const passed = passAfterPause(store, threadId, {
       request,
       model,
       toolCharacters: usage.tools,
       baseline: usage.baseline ?? undefined,
+      due: early.has(threadId),
     });
-    // Past three quarters of the point a summary is due whatever the pointer pass removed.
-    const worth = near || passed.worth;
-    if (!worth) {
+    if (!passed.worth) {
       settlePause(threadId);
       if (passed.passed > 0) showContext(threadId);
       return false;

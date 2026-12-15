@@ -274,7 +274,10 @@ export type SummaryOutcome =
   | { outcome: "compacted" }
   /** Nothing lies before the kept part, so there is nothing to summarise. */
   | { outcome: "nothing" }
-  /** The summary failed twice, or Stop ended it; `error` is the last call's error, if any. */
+  /**
+   * The summary failed, twice or once for want of credit (`attempts`), or Stop ended it; `error` is
+   * the last call's error, if any.
+   */
   | { outcome: "failed"; error: unknown };
 
 /**
@@ -305,7 +308,8 @@ export function summarizerOf(
 
 /**
  * Summarises the chat before its kept part, with the chat line "Compacting context…" from the
- * summary call's start. A failed summary is asked for once more; an accepted one is stored
+ * summary call's start. A failed summary is asked for once more, unless the provider refused it for
+ * want of credit; an accepted one is stored
  * in one transaction with the line's end, and a failed one stores nothing. Stop leaves the line
  * open for the turn's end to close as failed.
  */
@@ -347,8 +351,9 @@ export async function summarise(run: SummaryRun): Promise<SummaryOutcome> {
 /**
  * The start of the summary after a pause, outside any turn, for a chat or a thread
  * alike: the pointer pass the next turn would run. Returns how many outputs it changed, and
- * whether the chat is then still worth a summary (`summarise` with `background`): at 60,000 tokens
- * or more, or half the limit for a window so small that half is less.
+ * whether the chat is then still worth a summary (`summarise` with `background`): always when it is
+ * `due` whatever the pass removed (an early summary's), else at 60,000 tokens or more, or half the
+ * limit for a window so small that half is less, measured only then.
  */
 export function passAfterPause(
   store: Store,
@@ -358,7 +363,10 @@ export function passAfterPause(
     model,
     toolCharacters,
     baseline,
+    due,
   }: {
+    /** Whether a summary follows whatever the pass removed. */
+    due: boolean;
     /** The chat's request as stored now, as the next turn on `model` would send it. */
     request: () => ChatRequest;
     model: ConfiguredModel;
@@ -370,16 +378,19 @@ export function passAfterPause(
   const passed = store.transaction(() =>
     pointerPass(store, threadId, request(), { newest: KEEP_NEWEST }),
   );
-  const tokens = estimate(request(), toolCharacters, model, baseline);
   return {
     passed,
-    worth: tokens >= Math.min(PAUSE_SUMMARY_FROM, contextLimit(model) / 2),
+    worth:
+      due ||
+      estimate(request(), toolCharacters, model, baseline) >=
+        Math.min(PAUSE_SUMMARY_FROM, contextLimit(model) / 2),
   };
 }
 
 /**
- * The two attempts at a summary the contract allows, each one request on the wire; an
- * accepted one is stored with `end`. Stop leaves the line for the turn's end to close.
+ * Up to two attempts at a summary, each one request on the wire, the second never after a refusal for
+ * want of credit; an accepted one is stored with `end`. Stop leaves the line for the turn's end to
+ * close.
  */
 async function attempts(
   run: SummaryRun,

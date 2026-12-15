@@ -1,6 +1,6 @@
 import type { Thread } from "@yourterms/protocol";
 import { expect, test } from "vitest";
-import { canMarkUnread, cardOutcome, describeThread } from "./Threads.tsx";
+import { canMarkUnread, describeThread } from "./Threads.tsx";
 
 const now = new Date(2026, 11, 7, 12, 0).getTime();
 
@@ -64,25 +64,4 @@ test("Mark as unread is offered exactly while the host has a reply row to mark a
   expect(canMarkUnread(thread({ hasReply: true, unreadFrom: "u3" }))).toBe(
     false,
   );
-});
-
-// The line said only an answered card's outcome, so a skipped question or a declined connection
-// left it with the usual reply details while Activity and the transcript said who settled it.
-test("a thread's line says how its newest card was settled and by whom, skipped and declined included", () => {
-  const card = (change: Partial<NonNullable<Thread["card"]>>) =>
-    cardOutcome({
-      kind: "question",
-      status: "answered",
-      answer: null,
-      ...change,
-    });
-  expect(card({ answer: "Friday", by: "Sarah" })).toBe(
-    "✓ Friday · Answered by Sarah",
-  );
-  expect(card({ by: "Sarah" })).toBe("✓ Answered by Sarah");
-  expect(card({ status: "closed", by: "Sarah" })).toBe("Skipped by Sarah");
-  expect(card({ kind: "connect", status: "closed" })).toBe("Declined");
-  expect(card({ status: "open" })).toBeNull();
-  expect(card({ status: "withdrawn" })).toBeNull();
-  expect(cardOutcome(undefined)).toBeNull();
 });

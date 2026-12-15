@@ -381,8 +381,8 @@ export type ThreadParentItem = Extract<
 
 /**
  * Who settled a card: the member's name as their app named them when they answered or closed it,
- * whole, as an agent's name is bounded (a profile's 64 graphemes fit); absent when it named none.
- * One member per host for now, so a name, not an ID.
+ * bounded as an agent's name is, which a client cuts between graphemes to fit; absent when it named
+ * none. One member per host for now, so a name, not an ID.
  */
 const settledBy = title;
 

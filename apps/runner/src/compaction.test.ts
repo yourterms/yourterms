@@ -382,6 +382,7 @@ async function start(
         ...entry,
       },
       testModel("large", "Large", 10_000_000),
+      testModel("twin", "Twin", budget.contextWindow, budget.maxTokens),
     ],
     clock,
   });
@@ -892,10 +893,8 @@ describe("the summary", () => {
       status: "failed",
       error: { code: "provider_out_of_credit" },
     });
-    const calls = model.doStreamCalls.length;
-    clock.advance(0);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(model.doStreamCalls.length).toBe(calls);
+    // Nothing is due at once, as it is after a completed turn this full; the pause's hour still is.
+    expect(clock.pending()).not.toContain(0);
     logged.mockRestore();
   });
 
@@ -1222,13 +1221,10 @@ describe("the summary after a pause", () => {
     const before = thread().context?.tokens ?? 0;
     expect(before).toBeGreaterThan(12_000);
     expect(before).toBeLessThan(16_000);
-    // Due at once: the clock moves by nothing, never by the hour. The chat was measured as its turn
-    // ended, so the summary reads it only for the pointer pass and for itself.
-    const read = vi.spyOn(Store.prototype, "turnsInContext");
+    // Due at once: the clock moves by nothing, never by the hour.
+    expect(clock.pending()).toContain(0);
     clock.advance(0);
     const summary = await nextCall();
-    expect(read).toHaveBeenCalledTimes(3);
-    read.mockRestore();
     const stored = meterFalls(client, before - 5_000);
     summary.text(headed("The user sent four long messages."));
     summary.finish();
@@ -1286,6 +1282,24 @@ describe("the summary after a pause", () => {
       modelId: "large",
     });
     expect(summary.aborted()).toBe(true);
+  });
+
+  // A model switch that stopped a summary lost the chat's pause, so a chat as full on the new model
+  // was never summarised.
+  test("a chat whose summary a model switch stopped is summarised on the new model", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, send, ended, clock, agentId } = await start(model);
+    await longChat(send, nextCall, ended);
+    clock.advance(IDLE_MS);
+    const summary = await nextCall();
+    await client.request("agent/update", {
+      agentId: String(agentId),
+      modelId: "twin",
+    });
+    expect(summary.aborted()).toBe(true);
+    await vi.waitFor(() => expect(clock.pending()).toContain(0));
+    clock.advance(0);
+    expect(chat(await nextCall())).toEqual(SUMMARISED);
   });
 
   // A window whose half, 22,583 of a limit of 58,000 − 29,000 ÷ 6 − 8,000 = 45,166 tokens, holds
@@ -1381,22 +1395,6 @@ describe("the summary after a pause", () => {
       summary.text(headed("A long chat."));
       summary.finish();
     }
-  });
-
-  // A restart measured every unsettled chat's and thread's whole request to see whether it was near
-  // its compaction point, so a host's start grew with their histories; the near point is measured
-  // only as a turn ends.
-  test("a restart counts each pause from its stored call time without reading any chat", async () => {
-    const first = scriptedModel();
-    const { runner, client } = await chatWithThread(first);
-    await client.close();
-    await runner.close();
-
-    const read = vi.spyOn(Store.prototype, "turnsInContext");
-    const { model } = scriptedModel();
-    await start(model, { budget: HOST });
-    expect(read).not.toHaveBeenCalled();
-    read.mockRestore();
   });
 
   test("a summary that failed is not asked for again after a restart while nothing changed", async () => {

@@ -3,6 +3,7 @@
 import {
   errorCodes,
   MAX_REQUEST_PAGE,
+  MAX_TITLE_LENGTH,
   type RequestAnswer,
 } from "@yourterms/protocol";
 import type { RunnerBridge, RunnerReply } from "../../preload/bridge.ts";
@@ -10,6 +11,8 @@ import { failure, type MessageKey } from "../messages.ts";
 import { savedProfile } from "../profile.ts";
 import type { AnswerState, CardDraft } from "./sends.ts";
 import type { RunnerState } from "./store.ts";
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 /**
  * The answers and changes, on the store's state: `get` reads it and `update` changes it; `storage`
@@ -54,10 +57,17 @@ export function createAnswers(
   }
 
   // Who settles a card, as the card keeps it: the member's name from their profile, none until
-  // they set one.
+  // they set one. A name of 64 graphemes can still pass the protocol's bound in code units, which
+  // would refuse the answer, so such a name goes cut between graphemes to fit.
   function settledBy(): { by?: string } {
     const { name } = savedProfile(storage);
-    return name === "" ? {} : { by: name };
+    if (name === "") return {};
+    let by = "";
+    for (const { segment } of graphemes.segment(name)) {
+      if (by.length + segment.length > MAX_TITLE_LENGTH) break;
+      by += segment;
+    }
+    return by === "" ? {} : { by };
   }
 
   // Only the first answer or close of a request counts, so a repeat after a lost reply cannot

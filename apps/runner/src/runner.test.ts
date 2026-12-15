@@ -1514,6 +1514,14 @@ describe("model calls", () => {
           '{"error":{"code":"credit_balance_exhausted","message":"No credit"}}',
         ),
     },
+    {
+      name: "a 429 for a quota spelled with an escape",
+      refusal: () =>
+        failure(
+          429,
+          '{"error":{"code":"insufficient\\u005fquota","message":"Quota"}}',
+        ),
+    },
   ])("$name fails the turn at once as out of credit", async ({ refusal }) => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const { client, nextCall, turnId } = await chat();
@@ -1528,6 +1536,26 @@ describe("model calls", () => {
     });
     logged.mockRestore();
   });
+
+  // A rate limit whose body names a quota code outside its own error, or only in words, is a rate
+  // limit: it is asked again and the turn goes on.
+  test.each([
+    '{"error":{"code":"rate_limit_exceeded","message":"Slow down"},"metadata":{"code":"insufficient_quota"}}',
+    '{"error":{"code":"rate_limit_exceeded","message":"insufficient_quota, slow down"}}',
+  ])(
+    "a 429 whose own error code is a rate limit is asked again: %s",
+    async (body) => {
+      const { client, nextCall, turnId, after } = await chat();
+      (await nextCall()).refuse(failure(429, body));
+      await after(500);
+      const second = await nextCall();
+      second.text("Hello.");
+      second.finish();
+      expect(await client.endedTurn(turnId)).toMatchObject({
+        status: "completed",
+      });
+    },
+  );
 
   test("a call that sends nothing for 5 minutes is asked again once; a second stall fails the turn with a clear error", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
