@@ -187,6 +187,8 @@ const en = {
   "message.from": "Message from {name}",
   "system.line": "Event in the chat",
   "message.more": "More actions",
+  "message.useAgain": "Use again",
+  "message.useAgainKey": "↑",
   "message.delete": "Delete message…",
   "message.deleteTitle": "Delete this message?",
   "message.deleteDescription":
@@ -312,6 +314,8 @@ const en = {
     : "Ctrl+Enter sends after this reply",
   "composer.busy":
     "You can send the next message once this one is answered or stopped.",
+  // Up in an empty box: which earlier message the box shows, 1 the newest.
+  "composer.earlierPlace": "Earlier message {at} of {count} · ↓ newer",
   "composer.unconfirmed":
     "You can send a new message once this one is confirmed.",
 

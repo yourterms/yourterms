@@ -37,9 +37,11 @@ test("a message of the member's opens its More actions on right-click and Shift+
   const book = message("Book the movers").getByText("Book the movers");
   const pay = message("Pay the deposit").getByText("Pay the deposit");
 
-  // Right-click on the message: its More actions, Forward message… and Delete message… in red.
+  // Right-click on the message: its More actions, Use again with its key, Forward message… and
+  // Delete message… in red.
   await message("Book the movers").click({ button: "right" });
   await expect(items(window)).toHaveText([
+    "Use again↑",
     "Forward message…",
     "Delete message…",
   ]);
@@ -57,6 +59,7 @@ test("a message of the member's opens its More actions on right-click and Shift+
   await book.selectText();
   await pay.click({ button: "right" });
   await expect(items(window)).toHaveText([
+    "Use again↑",
     "Forward message…",
     "Delete message…",
   ]);
@@ -83,6 +86,7 @@ test("a message of the member's opens its More actions on right-click and Shift+
     .focus();
   await window.keyboard.press("Shift+F10");
   await expect(items(window)).toHaveText([
+    "Use again↑",
     "Forward message…",
     "Delete message…",
   ]);

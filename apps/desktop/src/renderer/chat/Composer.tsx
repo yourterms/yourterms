@@ -30,6 +30,7 @@ import {
   THREAD_COMMAND,
   threadMessage,
 } from "./slashPicker.ts";
+import type { UserItem } from "./Turn.tsx";
 
 export type ComposerAction = "send" | "stop" | "stopping";
 
@@ -54,6 +55,8 @@ export type ComposerAction = "send" | "stop" | "stopping";
 // commands, then in an agent's chat its skills. The rest of the
 // word filters them, the arrow keys move through them, Enter or Tab runs a command or puts `/name`
 // in the word's place, and Escape closes it and keeps the text.
+// In a chat or thread, Up in the empty box brings back the member's last message there and Down a
+// newer one (`useRecall`).
 export function Composer({
   draft,
   onDraftChange,
@@ -74,6 +77,7 @@ export function Composer({
   aside,
   startThread,
   onResume,
+  recall,
 }: {
   draft: string;
   onDraftChange: (text: string) => void;
@@ -122,18 +126,33 @@ export function Composer({
    * without a message; resolves with why it did not, or null.
    */
   onResume?: () => Promise<MessageKey | null>;
+  /**
+   * In a chat or thread: the member's earlier messages there, newest first, listed when Up starts
+   * to bring them back, and each one's whole text, read as it shows.
+   */
+  recall?: Recall;
 }) {
   const editorId = useId();
   const drop = useFileDrop(attach);
+  // Why an empty Send did not start, or an earlier message could not be read.
+  const [failed, setFailed] = useState<MessageKey | null>(null);
+  const earlier = useRecall(
+    draft,
+    onDraftChange,
+    editorRef,
+    recall,
+    attach?.attachments.length,
+    setFailed,
+  );
   const picker = useSlashMenu(
     `${editorId}-slash`,
     draft,
     onDraftChange,
     editorRef,
     slash,
+    earlier.place !== null,
   );
   const [busyNotice, setBusyNotice] = useState(false);
-  const [resumeFailed, setResumeFailed] = useState<MessageKey | null>(null);
   // The draft last sent, so a second gesture cannot send the same draft twice before the action
   // turns to Stop. Once it has, a restored draft can be sent again; a send that did not leave
   // never counts.
@@ -163,7 +182,7 @@ export function Composer({
     }
     if (!canSend) return;
     if (resume) {
-      void resume().then(setResumeFailed);
+      void resume().then(setFailed);
       return;
     }
     if (sent.current === draft) return;
@@ -173,7 +192,7 @@ export function Composer({
   }
 
   function onEditorKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (picker.onKeyDown(event)) return;
+    if (picker.onKeyDown(event) || earlier.onKeyDown(event)) return;
     const chord = chordOf(event);
     if (chord === null) return;
     event.preventDefault();
@@ -183,13 +202,8 @@ export function Composer({
     else if (resume === undefined) send(followUp && chord === "queue");
   }
 
-  const notice = noticeOf(
-    action,
-    busyNotice,
-    blockedReason,
-    resumeFailed,
-    hint,
-  );
+  const notice = noticeOf(action, busyNotice, blockedReason, failed, hint);
+  const note = notice ? t(notice) : earlier.place;
   if (action === "send" && busyNotice) setBusyNotice(false);
 
   return (
@@ -212,14 +226,15 @@ export function Composer({
           value={draft}
           onChange={(event) => {
             sent.current = null;
-            setResumeFailed(null);
+            setFailed(null);
+            earlier.end();
             onDraftChange(event.target.value);
             picker.onCaret(event.target.selectionStart);
           }}
           onKeyDown={onEditorKeyDown}
           onPaste={drop.onPaste}
           placeholder={placeholder}
-          aria-describedby={notice ? `${editorId}-notice` : undefined}
+          aria-describedby={note ? `${editorId}-notice` : undefined}
           {...picker.editorProps}
           className="field-sizing-content block max-h-[min(calc(8lh+12px),30vh)] min-h-[calc(1lh+12px)] w-full resize-none bg-transparent px-4 pt-3 pb-1.5 text-body outline-none placeholder:text-fg-3"
         />
@@ -263,7 +278,7 @@ export function Composer({
               : "min-w-0 truncate"
           }
         >
-          {notice && t(notice)}
+          {note}
         </p>
         {followUp && draft.trim() !== "" && (
           <span className="ms-auto flex-none text-fg-3">
@@ -514,16 +529,132 @@ function chordOf(
 }
 
 // In the status row: while a reply runs, why Send waits once the user tried; otherwise why
-// Send is unavailable, why an empty Send did not start, or a note for the draft.
+// Send is unavailable, why an empty Send did not start or an earlier message could not be read, or
+// a note for the draft.
 function noticeOf(
   action: ComposerAction,
   busy: boolean,
   blockedReason: MessageKey | null,
-  resumeFailed: MessageKey | null,
+  failed: MessageKey | null,
   hint: MessageKey | null,
 ): MessageKey | null {
   if (action !== "send") return busy ? "composer.busy" : null;
-  return blockedReason ?? resumeFailed ?? hint;
+  return blockedReason ?? failed ?? hint;
+}
+
+/** The member's earlier messages in a chat or thread, for Up in its empty box. */
+type Recall = {
+  messages: () => UserItem[];
+  textOf: (item: UserItem) => Promise<{ text: string } | { error: MessageKey }>;
+};
+
+/**
+ * Up and Down for earlier messages, as Claude Desktop and ChatGPT desktop: Up in an empty box,
+ * without files, shows the member's last message here, each further Up an earlier one, and Down a
+ * newer one, Down past the newest emptying the box again. While the box holds the message shown,
+ * untouched, Up steps on from its first line and Down from its last, and elsewhere the arrows move
+ * the caret through its lines; Up leaves the caret at the start, Down at the end. An edit makes it
+ * an ordinary draft. `place` says in the status row which message shows.
+ */
+function useRecall(
+  draft: string,
+  onDraftChange: (text: string) => void,
+  editor: RefObject<HTMLTextAreaElement | null>,
+  recall: Recall | undefined,
+  /** How many files the draft holds. */
+  files: number | undefined,
+  onFailed: (reason: MessageKey) => void,
+) {
+  // The messages listed when Up started, the one shown, its text and where the caret goes.
+  const [browse, setBrowse] = useState<{
+    list: UserItem[];
+    at: number;
+    text: string;
+    up: boolean;
+  } | null>(null);
+  const current = browse !== null && draft === browse.text ? browse : null;
+  // From a step until the box shows its message, the arrows wait; then the caret is placed.
+  const stepping = useRef(false);
+  useLayoutEffect(() => {
+    if (current === null || !stepping.current) return;
+    stepping.current = false;
+    const place = current.up ? 0 : draft.length;
+    editor.current?.setSelectionRange(place, place);
+  });
+
+  function show(list: UserItem[], at: number, up: boolean) {
+    const item = list[at];
+    if (item === undefined) return;
+    stepping.current = true;
+    const put = (text: string) => {
+      setBrowse({ list, at, text, up });
+      onDraftChange(text);
+    };
+    if (item.file === undefined) return put(item.text);
+    // A long message is read from its file; what the member typed meanwhile stays.
+    const before = editor.current?.value;
+    void recall?.textOf(item).then((read) => {
+      const kept = editor.current?.value === before;
+      if (kept && "text" in read) return put(read.text);
+      stepping.current = false;
+      if ("error" in read) onFailed(read.error);
+    });
+  }
+
+  /** Handles the arrows that step through earlier messages; true when the key was one. */
+  function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): boolean {
+    if (!recall) return false;
+    const at = arrowStep(event, draft, current?.at ?? null, files);
+    if (at === null) return false;
+    if (stepping.current) {
+      event.preventDefault();
+      return true;
+    }
+    const list = current?.list ?? recall.messages();
+    if (list.length === 0) return false;
+    event.preventDefault();
+    if (at.to >= 0) show(list, at.to, at.up);
+    else {
+      setBrowse(null);
+      onDraftChange("");
+    }
+    return true;
+  }
+
+  return {
+    place: current
+      ? t("composer.earlierPlace", {
+          at: current.at + 1,
+          count: current.list.length,
+        })
+      : null,
+    onKeyDown,
+    end: () => setBrowse(null),
+  };
+}
+
+/**
+ * Where Up or Down takes the member among earlier messages: to the one at `to` (0 the newest, -1
+ * the empty box), from the one shown (`at`, null while none: Up then starts in an empty box without
+ * files). Null when the key is the caret's: with a modifier, while an input method composes, with
+ * text selected, or with the caret off the box's first line for Up or its last for Down.
+ */
+function arrowStep(
+  event: KeyboardEvent<HTMLTextAreaElement>,
+  draft: string,
+  at: number | null,
+  files: number | undefined,
+): { to: number; up: boolean } | null {
+  const up = event.key === "ArrowUp";
+  if (!up && event.key !== "ArrowDown") return null;
+  const { shiftKey, altKey, ctrlKey, metaKey, nativeEvent } = event;
+  if (shiftKey || altKey || ctrlKey || metaKey || nativeEvent.isComposing)
+    return null;
+  const { selectionStart: from, selectionEnd: to } = event.currentTarget;
+  const lines = up ? draft.slice(0, from) : draft.slice(to);
+  if (from !== to || lines.includes("\n")) return null;
+  if (at !== null) return { to: at + (up ? 1 : -1), up };
+  return up && draft === "" && !files ? { to: 0, up } : null;
 }
 
 /** A command of the `/` menu: its name without the `/`, and what it does. */
@@ -541,7 +672,8 @@ export type SlashMenu = {
 type Entry = SlashEntry & { kind: "command" | "skill" };
 
 // The `/` menu's state: open while the editor has focus and its caret is in the `/` word that
-// starts the message, unless the member closed it with Escape; each opening reads the agent's
+// starts the message, unless the member closed it with Escape or the text is an earlier message
+// Up brought back (`recalled`), which opens it only once changed; each opening reads the agent's
 // skills again.
 function useSlashMenu(
   id: string,
@@ -549,6 +681,7 @@ function useSlashMenu(
   onDraftChange: (text: string) => void,
   editor: RefObject<HTMLTextAreaElement | null>,
   menu: SlashMenu | undefined,
+  recalled: boolean,
 ) {
   const [caret, setCaret] = useState(0);
   const [closed, setClosed] = useState(false);
@@ -557,7 +690,7 @@ function useSlashMenu(
   const placeCaret = useRef<number | null>(null);
   const token = menu ? slashToken(draft, caret) : null;
   if (closed && token === null) setClosed(false);
-  const open = focused && token !== null && !closed;
+  const open = focused && token !== null && !closed && !recalled;
   const entries: Entry[] =
     open && menu
       ? [

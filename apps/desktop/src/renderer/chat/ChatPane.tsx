@@ -73,6 +73,7 @@ import {
 } from "./Notices.tsx";
 import { type ChosenCard, RequestBox, useBoxFold } from "./RequestBox.tsx";
 import type { RequestHandlers } from "./RequestCard.tsx";
+import { earlierMessages, wholeText } from "./recall.ts";
 import { Starters } from "./Starters.tsx";
 import { SystemLine } from "./SystemLine.tsx";
 import { THREAD_COMMAND } from "./slashPicker.ts";
@@ -572,17 +573,8 @@ function MessagesPanel(
     editor.current?.focus();
   }
 
-  // A message that came back (not sent, or withdrawn by Stop) goes back whole: its text with its
-  // files, or nothing while its files do not fit beside the draft's, which the status row says.
-  const [putBackFailed, setPutBackFailed] = useState<MessageKey | null>(null);
-  const draftFiles = props.agent.attachments.length;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: said again only until the draft's files change
-  useEffect(() => setPutBackFailed(null), [draftFiles]);
-  function restoreSend(text: string, replace: boolean, files: SentFile[]) {
-    const failed = props.agent.onRestoreFiles(files);
-    setPutBackFailed(failed);
-    if (failed === null) restore(text, replace);
-  }
+  const putBack = usePutBack(props, restore, draft.trim() !== "", editor);
+  const { restoreSend, onUseAgain } = putBack;
 
   const onRetryPrompt = useStable((text: string, replace: boolean) => {
     restore(text, replace);
@@ -668,6 +660,7 @@ function MessagesPanel(
       unreadFrom: props.unreadFrom,
       earlier: Boolean(props.earlier),
       onRetryPrompt,
+      onUseAgain,
       onReadFile: props.onReadFile,
       agent: agentTurns,
       target: jump.target,
@@ -801,7 +794,7 @@ function MessagesPanel(
                 onDraft={props.agent.cardDrafts.onDraft}
               />
             )}
-            <SendError error={props.sendError ?? putBackFailed} />
+            <SendError error={props.sendError ?? putBack.failed} />
           </div>
           {!archived && (
             <Composer
@@ -848,12 +841,46 @@ function MessagesPanel(
               aside={<AlsoToChat pane={props.pane} />}
               startThread={threadStarter(props, leaving)}
               onResume={threadId === null ? undefined : resume}
+              recall={recallOf(props)}
             />
           )}
         </div>
       </div>
     </div>
   );
+}
+
+/**
+ * Putting a message back in the message box, saying why it did not go back until the draft's files
+ * change (`failed`): one that came back (not sent, or withdrawn by Stop) goes back whole, its text
+ * with its files, or nothing while its files do not fit beside the draft's (`restoreSend`); Use
+ * again on the member's message puts its whole text there, a draft there kept as the recovery copy
+ * as Edit and send again's Replace keeps it (`onUseAgain`).
+ */
+function usePutBack(
+  { agent, onReadFile }: ChatPaneProps,
+  restore: (text: string, replace: boolean) => void,
+  hasDraft: boolean,
+  editor: RefObject<HTMLTextAreaElement | null>,
+) {
+  const [failed, setFailed] = useState<MessageKey | null>(null);
+  const draftFiles = agent.attachments.length;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: said again only until the draft's files change
+  useEffect(() => setFailed(null), [draftFiles]);
+  function restoreSend(text: string, replace: boolean, files: SentFile[]) {
+    const why = agent.onRestoreFiles(files);
+    setFailed(why);
+    if (why === null) restore(text, replace);
+  }
+  const onUseAgain = useStable(async (item: UserItem) => {
+    const read = await wholeText(item, onReadFile);
+    setFailed("error" in read ? read.error : null);
+    if ("error" in read) return;
+    restore(read.text, hasDraft);
+    // Again once the menu it was chosen in has given focus back to its button.
+    requestAnimationFrame(() => editor.current?.focus());
+  });
+  return { failed, restoreSend, onUseAgain };
 }
 
 /** The last card answered from inside the box takes the box with it: focus goes to the message box. */
@@ -996,6 +1023,18 @@ function asTurn(pending: PendingSend): Turn {
     items: [
       { type: "userMessage", id: pending.submissionId, text: pending.text },
     ],
+  };
+}
+
+/**
+ * Up's earlier messages: this conversation's, read from the turns the window holds; none in New
+ * message, which has no conversation yet.
+ */
+function recallOf({ newMessage, turns, onReadFile }: ChatPaneProps) {
+  if (newMessage) return undefined;
+  return {
+    messages: () => earlierMessages(turns ?? []),
+    textOf: (item: UserItem) => wholeText(item, onReadFile),
   };
 }
 
@@ -1827,7 +1866,7 @@ function rowsOf({
   hasDraft: boolean;
   props: Pick<
     ComponentProps<typeof TurnRow>,
-    "onRetryPrompt" | "onReadFile" | "agent" | "target"
+    "onRetryPrompt" | "onUseAgain" | "onReadFile" | "agent" | "target"
   > & {
     unreadFrom: string | null | undefined;
     /** Load earlier messages shows above the first turn. */
