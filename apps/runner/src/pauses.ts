@@ -1,7 +1,8 @@
-// The summary after a pause: each chat's and thread's pause is counted from its latest model call,
-// and once it has passed with no turn running, the chat is compacted in the background, one chat at
-// a time, so the next message starts lean instead of sending a nearly full context, without waiting
-// for a summary.
+// Background compaction: after each turn a chat or thread is compacted in the background, one at a
+// time, with no turn running, so the next message starts lean instead of sending a nearly full
+// context, without waiting for a summary: at once while the provider's cache is warm when it holds
+// three quarters of its compaction point, otherwise once an hour has passed since its latest model
+// call. A starting turn aborts it and uses the last compaction stored.
 
 import type { Language, Thread } from "@yourterms/protocol";
 import type { Work } from "./background-work.ts";
@@ -12,7 +13,7 @@ import {
   summarise,
   summarizerOf,
 } from "./compaction.ts";
-import type { ConfiguredModel } from "./counting.ts";
+import { type ConfiguredModel, fullness, measure } from "./counting.ts";
 import type { ChatRequest, Prompts } from "./prompt.ts";
 import type { Clock, Models } from "./runner.ts";
 import type { Store } from "./store.ts";
@@ -83,7 +84,10 @@ export function pauseSummaries({
   /** Chats whose pause has passed, taken one at a time, so a restart does not start them all at once. */
   const due = new Set<string>();
 
-  /** Counts the chat's pause from its latest model call; once it has passed, the chat is due. */
+  /**
+   * Counts the chat's pause from its latest model call; once it has passed, or at once when it is
+   * near its compaction point (`nearPoint`), the chat is due.
+   */
   function countPause(threadId: string): void {
     forgetPause(threadId);
     const calledAt = store.usage(threadId)?.calledAt;
@@ -94,9 +98,30 @@ export function pauseSummaries({
         due.add(threadId);
         summariseNext();
       },
-      Math.max(0, calledAt + IDLE_MS - clock.now()),
+      nearPoint(threadId) ? 0 : Math.max(0, calledAt + IDLE_MS - clock.now()),
     );
     pauses.set(threadId, cancel);
+  }
+
+  /**
+   * Whether the chat compacts now rather than after the hour: it holds three quarters of its
+   * compaction point (the agent's `compactAt` or the model's limit), which leaves the next turn room
+   * while the provider's cache is still warm.
+   */
+  function nearPoint(threadId: string): boolean {
+    const thread = store.thread(threadId);
+    const usage = store.usage(threadId);
+    const model = models.list.find(({ id }) => id === thread?.modelId);
+    if (thread === undefined || usage === undefined || model === undefined)
+      return false;
+    const compactAt = store.agent(thread.agentId)?.compactAt ?? null;
+    const measured = measure(
+      requestOf(thread, model.id),
+      usage.tools,
+      model,
+      usage.baseline ?? undefined,
+    );
+    return fullness(measured, model, compactAt) >= 3 / 4;
   }
 
   /**
@@ -128,9 +153,9 @@ export function pauseSummaries({
   }
 
   /**
-   * Compacts the chat in the background when its pause has passed with no turn running and its
-   * pause not yet settled: the pointer pass, then, when the chat is still worth it, the summary
-   * (`passAfterPause`). Returns whether a summary started. Only a summary keeps the runner awake;
+   * Compacts the chat in the background when its pause has passed, or it is due early, with no turn
+   * running and its pause not yet settled: the pointer pass, then, when the chat is still worth it
+   * or holds three quarters of its point, the summary (`passAfterPause`). Returns whether a summary started. Only a summary keeps the runner awake;
    * a turn's start, a model switch and a deletion abort it, and an aborted summary stores nothing
    * and leaves the pause unsettled, so a stop's is written by the next runner.
    */
@@ -139,15 +164,18 @@ export function pauseSummaries({
     if (pause === undefined) return false;
     const { thread, usage, model, turnId } = pause;
     const request = () => requestOf(thread, model.id);
-    const { passed, worth } = passAfterPause(store, threadId, {
+    const near = nearPoint(threadId);
+    const passed = passAfterPause(store, threadId, {
       request,
       model,
       toolCharacters: usage.tools,
       baseline: usage.baseline ?? undefined,
     });
+    // Past three quarters of the point a summary is due whatever the pointer pass removed.
+    const worth = near || passed.worth;
     if (!worth) {
       settlePause(threadId);
-      if (passed > 0) showContext(threadId);
+      if (passed.passed > 0) showContext(threadId);
       return false;
     }
     const ended = Promise.withResolvers<void>();
@@ -224,7 +252,7 @@ export function pauseSummaries({
       model === undefined ||
       usage?.calledAt == null ||
       usage.pauseSettled === true ||
-      clock.now() - usage.calledAt < IDLE_MS ||
+      (clock.now() - usage.calledAt < IDLE_MS && !nearPoint(threadId)) ||
       (compactedAt !== null && compactedAt > usage.calledAt)
     )
       return undefined;

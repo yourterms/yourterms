@@ -262,7 +262,10 @@ function SettledAnswer({
       <p className="select-text whitespace-pre-wrap text-fg [overflow-wrap:anywhere]">
         {whole.text === null
           ? words
-          : t("request.answeredWith", { answer: whole.text })}
+          : t("request.answeredWith", {
+              outcome: settledBy(t("request.answered"), item.by),
+              answer: whole.text,
+            })}
       </p>
       {whole.control}
     </>
@@ -376,8 +379,9 @@ function settledWords(
     return { words: t("request.withdrawn"), openConnections: false };
   if (item.status === "closed")
     return {
-      words: t(
-        request.kind === "connect" ? "request.declined" : "request.skipped",
+      words: settledBy(
+        t(request.kind === "connect" ? "request.declined" : "request.skipped"),
+        item.by,
       ),
       openConnections: false,
     };
@@ -394,8 +398,11 @@ function settledWords(
   return {
     words:
       answer === null
-        ? t("request.answered")
-        : t("request.answeredWith", { answer }),
+        ? settledBy(t("request.answered"), item.by)
+        : t("request.answeredWith", {
+            outcome: settledBy(t("request.answered"), item.by),
+            answer,
+          }),
     openConnections: false,
   };
 }
@@ -692,14 +699,16 @@ function Outcome({
   closed: "request.skipped" | "request.declined";
 }) {
   if (item.status === "closed")
-    return <p className="text-fg-2 text-ui">{t(closed)}</p>;
+    return <p className="text-fg-2 text-ui">{settledBy(t(closed), item.by)}</p>;
   if (item.status === "withdrawn")
     return <p className="text-fg-2 text-ui">{t("request.withdrawn")}</p>;
   return (
     <p className="flex items-start gap-1.5 text-ui [&>svg]:mt-0.5 [&>svg]:text-fg-2">
       <CheckIcon />
       <span>
-        <span className="font-medium">{t("request.answered")}</span>
+        <span className="font-medium">
+          {settledBy(t("request.answered"), item.by)}
+        </span>
         {answered !== null && (
           <span className="select-text whitespace-pre-wrap text-fg-2 [overflow-wrap:anywhere]">
             <span aria-hidden="true"> · </span>
@@ -709,6 +718,11 @@ function Outcome({
       </span>
     </p>
   );
+}
+
+/** A card's outcome with who settled it, when the card keeps that: "Answered by Sarah". */
+export function settledBy(outcome: string, by: string | undefined): string {
+  return by === undefined ? outcome : t("request.by", { outcome, name: by });
 }
 
 // The words of a question's answer: the option's label, or the text the member typed.

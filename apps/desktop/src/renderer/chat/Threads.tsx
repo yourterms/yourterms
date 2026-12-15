@@ -55,7 +55,7 @@ import { useStable } from "../useStable.ts";
 import { dayLabel } from "./grouping.ts";
 import { Markdown } from "./Markdown.tsx";
 import { createPager, type PagerState } from "./pager.ts";
-import { askedOf, countCards } from "./RequestCard.tsx";
+import { askedOf, countCards, settledBy } from "./RequestCard.tsx";
 import type { JumpTarget, LoadTurns } from "./useJump.ts";
 import {
   replaced,
@@ -100,8 +100,8 @@ function statusOf(
 }
 
 const statusLabel = {
-  question: "thread.question",
-  connection: "thread.connection",
+  question: "thread.waitingOnYou",
+  connection: "thread.waitingOnYou",
   failed: "thread.failed",
   working: "turn.working",
   background: "agent.background",
@@ -145,8 +145,25 @@ function Status({
 }
 
 /**
- * How many replies, or nothing before the first, so a thread never shows a count it has not got.
+ * Once the thread's newest card is answered, the answer as the member gave it and who gave it,
+ * worded by the app: "✓ Send it · Answered by Sarah".
  */
+function Answered({ thread }: { thread: Thread }) {
+  if (thread.card?.status !== "answered") return null;
+  const by =
+    thread.card.by === undefined
+      ? ""
+      : ` · ${settledBy(t("request.answered"), thread.card.by)}`;
+  return (
+    <span className="truncate">
+      {thread.card.answer === null
+        ? `${t("thread.answered")}${by}`
+        : `${t("thread.answeredWith", { answer: thread.card.answer })}${by}`}
+    </span>
+  );
+}
+
+/** How many replies, or nothing before the first, so a thread never shows a count it has not got. */
 const repliesOf = (thread: Thread) =>
   thread.replies === 0
     ? null
@@ -212,8 +229,10 @@ export function ThreadLine({
         <span className="flex-none font-bold">{repliesOf(thread)}</span>
       )}
       <span className="flex min-w-0 items-center gap-2 text-fg-3">
-        {status && (
+        {status ? (
           <Status status={status} agent={agent} replies={thread.replies} />
+        ) : (
+          <Answered thread={thread} />
         )}
         {/* Last reply and View thread share one cell, as wide as the wider, so the line keeps
             its width and its chevron its place when one replaces the other (design review). */}
@@ -225,7 +244,11 @@ export function ThreadLine({
               time: timeOf(thread.lastActivityAt, Date.now()),
             })}
           </span>
-          <span className="invisible truncate text-fg-2 group-focus-visible/line:visible group-hover/line:visible">
+          {/* A thread with nothing else to say, such as a routine's run stopped before its first
+              reply, says View thread at all times. */}
+          <span
+            className={`truncate text-fg-2 group-focus-visible/line:visible group-hover/line:visible ${status || thread.replies > 0 ? "invisible" : ""}`}
+          >
             {t("thread.view")}
           </span>
         </span>

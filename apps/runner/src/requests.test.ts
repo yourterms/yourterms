@@ -811,7 +811,9 @@ test("Stop after a delivery reached the model ends the turn and wakes no turn to
   expect(await turnIds(client, threadId)).toEqual([turnId]);
 });
 
-test("the member closes one card, then the rest with Close all, and each close reaches the agent as a skip", async () => {
+// A settled card keeps who settled it, as the member's app named them, for every place that
+// shows the outcome.
+test("the member closes one card, then the rest with Close all, and each close reaches the agent as a skip, keeping who closed it", async () => {
   const { model, nextCall } = scriptedModel();
   const { client, agentId } = await startHost(model);
   const { threadId, turnId } = await send(client, agentId, "File my taxes");
@@ -825,7 +827,11 @@ test("the member closes one card, then the rest with Close all, and each close r
   await client.turnCompleted(turnId);
   const [year, bank, form] = cardsOf(client, threadId).map(({ id }) => id);
 
-  await client.request("request/close", { threadId, requestId: String(year) });
+  await client.request("request/close", {
+    threadId,
+    requestId: String(year),
+    by: "Sarah",
+  });
   const skipped = await client.otherTurn(threadId, [turnId]);
   const call = await reply(nextCall, "Skipping the year.");
   expect(userTexts(call.prompt).at(-1)).toBe(
@@ -843,14 +849,18 @@ test("the member closes one card, then the rest with Close all, and each close r
     closedText(String(form), "Which form?"),
   ]);
   await client.turnCompleted(all);
-  expect(cardsOf(client, threadId).map(({ status }) => status)).toEqual([
-    "closed",
-    "closed",
-    "closed",
+  expect(
+    cardsOf(client, threadId).map(({ status, by }) => [status, by]),
+  ).toEqual([
+    ["closed", "Sarah"],
+    ["closed", undefined],
+    ["closed", undefined],
   ]);
+  // The thread's line says how its newest card was settled.
   expect(await listed(client, threadId)).toMatchObject({
     openCards: 0,
     openQuestions: 0,
+    card: { status: "closed", answer: null },
   });
   await expect(
     client.request("request/close", { threadId, requestId: String(bank) }),

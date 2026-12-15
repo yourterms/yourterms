@@ -601,6 +601,39 @@ function cardRow({ id, request }: RequestItem): ItemRow {
 }
 
 /**
+ * A card as its thread's line marks it: open, or how it was settled with the answer as the
+ * member gave it, the options picked by their labels or the text's first line; none for a
+ * Connect card's server.
+ */
+function cardOf(card: RequestItem): NonNullable<Thread["card"]> {
+  const { request, answer } = card;
+  const labels = (ids: string[], options: { id: string; label: string }[]) =>
+    options.flatMap(({ id, label }) => (ids.includes(id) ? [label] : []));
+  const given =
+    answer?.type === "option" && request.kind === "question"
+      ? labels([answer.optionId], request.options)
+      : answer?.type === "text"
+        ? [answer.text]
+        : answer?.type === "answers" && request.kind === "questions"
+          ? answer.answers.flatMap((each, index) =>
+              each.type === "options"
+                ? labels(
+                    each.optionIds,
+                    request.questions[index]?.options ?? [],
+                  )
+                : each.type === "text"
+                  ? [each.text]
+                  : [],
+            )
+          : [];
+  return {
+    status: card.status,
+    answer: given.length === 0 ? null : (preview(given.join(", ")) ?? null),
+    ...(card.by !== undefined && { by: card.by }),
+  };
+}
+
+/**
  * An Activity row's text on one line, cut to `MAX_LAST_MESSAGE_LENGTH`: between graphemes as a
  * thread's last message is, or between code points when even the first grapheme is longer.
  */
@@ -881,7 +914,7 @@ export class Store {
     this.#noteActivity(threadId, event, recount);
     if (event.type === "item/updated")
       this.#settleActivity(threadId, event.item);
-    if (recount) this.#recount(threadId);
+    if (recount) this.#recount(threadId, event.item);
   }
 
   /**
@@ -894,14 +927,17 @@ export class Store {
     const row = this.#db
       .prepare(
         `UPDATE activity INDEXED BY activity_by_item
-         SET activity = json_set(activity, '$.status', ?), read = 1
+         SET activity = json_patch(activity, ?), read = 1
          WHERE thread_id = ? AND activity ->> '$.itemId' = ?
            AND activity ->> '$.kind' IN ('question', 'connect')
          RETURNING n, activity`,
       )
-      .get(item.status, threadId, item.id) as
-      | { n: number; activity: string }
-      | undefined;
+      // A patch drops a key given null, so a card settled without a name keeps no `by`.
+      .get(
+        JSON.stringify({ status: item.status, by: item.by ?? null }),
+        threadId,
+        item.id,
+      ) as { n: number; activity: string } | undefined;
     const thread = this.thread(threadId);
     if (row === undefined || thread === undefined) return;
     this.#changedRow(row, thread, true);
@@ -934,7 +970,7 @@ export class Store {
     this.#record(threadId, started);
     this.#noteActivity(threadId, started, recount);
     this.#record(threadId, { type: "item/completed", turnId, item });
-    if (recount) this.#recount(threadId);
+    if (recount) this.#recount(threadId, item);
   }
 
   /** Whether `item`, as an event now carries it, opens or closes a card or a running task. */
@@ -960,7 +996,7 @@ export class Store {
   }
 
   /** Appends the thread with its open cards and running tasks counted from the item index. */
-  #recount(threadId: string): void {
+  #recount(threadId: string, item: Item): void {
     const thread = this.thread(threadId);
     if (thread === undefined) throw new Error(`no thread ${threadId}`);
     this.#record(threadId, {
@@ -970,6 +1006,7 @@ export class Store {
         openCards: this.openCards(threadId),
         openQuestions: this.openQuestions(threadId),
         runningTasks: this.runningTasks(threadId),
+        ...(item.type === "request" && { card: cardOf(item) }),
       },
     });
   }

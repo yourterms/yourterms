@@ -1439,12 +1439,13 @@ test("on OpenRouter alone, the host makes no first agent, and a new agent takes 
 
 // A model call has a time limit and retries, as Claude Code's.
 describe("model calls", () => {
-  const failure = (statusCode: number) =>
+  const failure = (statusCode: number, responseBody?: string) =>
     new APICallError({
       message: "Failed",
       url: "http://127.0.0.1:8317/v1/chat/completions",
       requestBodyValues: {},
       statusCode,
+      ...(responseBody !== undefined && { responseBody }),
     });
 
   /** A runner on a clock the test moves, with a chat whose first turn has started. */
@@ -1496,6 +1497,34 @@ describe("model calls", () => {
     expect(await client.endedTurn(turnId)).toMatchObject({
       status: "failed",
       error: { code: "provider_rate_limited" },
+    });
+    logged.mockRestore();
+  });
+
+  // An exhausted credit balance showed as "returned an error" (Anthropic's 402) or was asked
+  // again 10 times and shown as rate limiting (OpenAI's 429 credit_balance_exhausted); no wait cures
+  // it, so it fails at once and names its cause and fix.
+  test.each([
+    { name: "a 402", refusal: () => failure(402) },
+    {
+      name: "a 429 for an exhausted balance",
+      refusal: () =>
+        failure(
+          429,
+          '{"error":{"code":"credit_balance_exhausted","message":"No credit"}}',
+        ),
+    },
+  ])("$name fails the turn at once as out of credit", async ({ refusal }) => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { client, nextCall, turnId } = await chat();
+    (await nextCall()).refuse(refusal());
+    expect(await client.endedTurn(turnId)).toMatchObject({
+      status: "failed",
+      error: {
+        code: "provider_out_of_credit",
+        message:
+          "The model provider's account is out of credit. Add credit there, then try again.",
+      },
     });
     logged.mockRestore();
   });

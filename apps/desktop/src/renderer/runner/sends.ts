@@ -218,7 +218,7 @@ export function createSends(
     );
   }
 
-  const answers = createAnswers(bridge, get, update);
+  const answers = createAnswers(bridge, storage, get, update);
   const stops = createStops(bridge, get, update, {
     changeSubmission,
     accept,

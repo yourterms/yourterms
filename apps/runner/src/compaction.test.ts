@@ -1153,6 +1153,25 @@ describe("the summary after a pause", () => {
     ]);
   });
 
+  // A chat that holds three quarters of its compaction point is summarised right after its turn,
+  // while the provider's cache is warm, so the next turn has room and never waits.
+  test("a chat past three quarters of its compaction point is summarised in the background right after its turn, not an hour later", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, send, ended, thread, clock } = await start(model);
+    await longChat(send, nextCall, ended);
+    const before = thread().context?.tokens ?? 0;
+    expect(before).toBeGreaterThan(12_000);
+    expect(before).toBeLessThan(16_000);
+    // Due at once: the clock moves by nothing, never by the hour.
+    clock.advance(0);
+    const summary = await nextCall();
+    const stored = meterFalls(client, before - 5_000);
+    summary.text(headed("The user sent four long messages."));
+    summary.finish();
+    await stored;
+    expect(compactionLines(client)).toEqual([]);
+  });
+
   test("on a host, an hour after their latest calls the chat and an idle thread on its message are each summarised in the background, without a line", async () => {
     const scripted = scriptedModel();
     const { client, clock } = await chatWithThread(scripted);

@@ -7,12 +7,17 @@ import {
 } from "@yourterms/protocol";
 import type { RunnerBridge, RunnerReply } from "../../preload/bridge.ts";
 import { failure, type MessageKey } from "../messages.ts";
+import { savedProfile } from "../profile.ts";
 import type { AnswerState, CardDraft } from "./sends.ts";
 import type { RunnerState } from "./store.ts";
 
-/** The answers and changes, on the store's state: `get` reads it and `update` changes it. */
+/**
+ * The answers and changes, on the store's state: `get` reads it and `update` changes it; `storage`
+ * holds the member's profile, whose name a settled card keeps.
+ */
 export function createAnswers(
   bridge: RunnerBridge,
+  storage: Pick<Storage, "getItem">,
   get: () => RunnerState,
   update: (change: Partial<RunnerState>) => void,
 ) {
@@ -48,6 +53,13 @@ export function createAnswers(
     });
   }
 
+  // Who settles a card, as the card keeps it: the member's name from their profile, none until
+  // they set one.
+  function settledBy(): { by?: string } {
+    const { name } = savedProfile(storage);
+    return name === "" ? {} : { by: name.slice(0, 64) };
+  }
+
   // Only the first answer or close of a request counts, so a repeat after a lost reply cannot
   // answer twice, and the runner refuses it with `request_closed`. With `answer` null the member
   // closes the request unanswered.
@@ -58,13 +70,15 @@ export function createAnswers(
   ): Promise<void> {
     const sending: AnswerState = { state: "sending", answer };
     update({ answers: { ...get().answers, [requestId]: sending } });
+    const by = settledBy();
     const reply =
       answer === null
-        ? await bridge.request("request/close", { threadId, requestId })
+        ? await bridge.request("request/close", { threadId, requestId, ...by })
         : await bridge.request("request/answer", {
             threadId,
             requestId,
             answer,
+            ...by,
           });
     // Accepted: `item/updated` settles it in a thread the window follows; in one it does not, no
     // event comes, so it settles now. A reply after that changes nothing.
@@ -95,6 +109,7 @@ export function createAnswers(
     for (let at = 0; at < requests.length; at += MAX_REQUEST_PAGE) {
       const reply = await bridge.request("request/closeAll", {
         requests: requests.slice(at, at + MAX_REQUEST_PAGE),
+        ...settledBy(),
       });
       if (reply.outcome !== "result") return failure(reply);
     }

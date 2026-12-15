@@ -89,6 +89,7 @@ import {
 import {
   brokeOff,
   failureOf,
+  outOfCredit,
   patient,
   RETRIES,
   StaleRequest,
@@ -2570,6 +2571,13 @@ function mapError(cause: unknown): TurnError {
     };
   }
   const status = cause.statusCode;
+  if (outOfCredit(cause)) {
+    return {
+      code: "provider_out_of_credit",
+      message:
+        "The model provider's account is out of credit. Add credit there, then try again.",
+    };
+  }
   if (status === 401 || status === 403) {
     return {
       code: "provider_auth_failed",

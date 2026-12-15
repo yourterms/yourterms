@@ -3,7 +3,7 @@
 import * as z from "zod";
 
 /** Raised on every change that an older client or runner could not safely ignore. */
-export const PROTOCOL_VERSION = 49;
+export const PROTOCOL_VERSION = 50;
 
 /** The longest message a user can send, in UTF-16 code units (about 1 MB of text). */
 export const MAX_TEXT_LENGTH = 1_000_000;
@@ -380,6 +380,12 @@ export type ThreadParentItem = Extract<
 >;
 
 /**
+ * Who settled a card: the member's name as their app named them when they answered or
+ * closed it, absent when it named none. One member per host for now, so a name, not an ID.
+ */
+const settledBy = z.string().min(1).max(64);
+
+/**
  * Whether a thread can hang on the item of `turn`, the one rule thread creation, the chat's pages and
  * the app's toolbar share: any message, and the item of each system line, the line's own point of
  * the chat: a compaction as the line of a Compact the member started (`compact`) that ended
@@ -550,6 +556,19 @@ export const thread = z.object({
       manual: z.enum(["test", "runNow"]).optional(),
     })
     .optional(),
+  /**
+   * Its newest card, which its line's mark says: open, or how it was settled with the answer as the
+   * member gave it (the option picked, or the text's first line); absent before its first. The host
+   * keeps it as the card changes.
+   */
+  card: z
+    .object({
+      status: z.enum(["open", "answered", "closed", "withdrawn"]),
+      answer: z.string().max(MAX_LAST_MESSAGE_LENGTH).nullable(),
+      /** Who answered or closed it, as the card's `by`. */
+      by: settledBy.optional(),
+    })
+    .optional(),
 });
 
 const question = z.string().min(1).max(2000);
@@ -645,6 +664,8 @@ export const requestItem = z.object({
       serverAnswer,
     ])
     .nullable(),
+  /** Who answered or closed it; absent while open, once withdrawn, or with no name given. */
+  by: settledBy.optional(),
 });
 
 /**
@@ -971,6 +992,7 @@ export const turnError = z.object({
   code: z.enum([
     "provider_auth_failed",
     "provider_rate_limited",
+    "provider_out_of_credit",
     "provider_unreachable",
     "context_too_long",
     "provider_error",
@@ -1283,6 +1305,8 @@ export const activity = z.object({
   text: z.string().min(1).max(MAX_LAST_MESSAGE_LENGTH),
   /** A `question` row of a card of several questions: how many it asks; absent otherwise. */
   questions: z.int().min(2).max(4).optional(),
+  /** A settled card's: who answered or closed it, as the card's `by`. */
+  by: settledBy.optional(),
   /**
    * A task's end: `failed`, `stopped` (at a limit), `interrupted` (stopped, by a cause the runner
    * does not know) or `lost`; a card's once it is settled: `answered`, `closed` (skipped or declined)
@@ -1773,12 +1797,18 @@ export const clientRequests = {
    * running turn or in one it wakes for.
    */
   "request/answer": {
-    params: z.object({ threadId: id, requestId: id, answer: requestAnswer }),
+    params: z.object({
+      threadId: id,
+      requestId: id,
+      answer: requestAnswer,
+      /** The member's name as their app shows it, which the card keeps. */
+      by: settledBy.optional(),
+    }),
     result: empty,
   },
   /** The member closes one open request unanswered; the agent is told so as a message. */
   "request/close": {
-    params: z.object({ threadId: id, requestId: id }),
+    params: z.object({ threadId: id, requestId: id, by: settledBy.optional() }),
     result: empty,
   },
   /**
@@ -1791,6 +1821,7 @@ export const clientRequests = {
         .array(z.object({ threadId: id, requestId: id }))
         .min(1)
         .max(MAX_REQUEST_PAGE),
+      by: settledBy.optional(),
     }),
     result: empty,
   },
