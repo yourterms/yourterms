@@ -20,7 +20,7 @@ A third-party package or crate is code we did not write that runs on developers'
 - **Lockfiles:** a dependency change (adding, updating or removing an entry) runs `pnpm install` or `cargo update -p <crate>`, which rewrites the lockfile, and commits it with the change. Every other install, and CI, uses the lockfile unchanged (`pnpm install --frozen-lockfile`), so all machines resolve the same versions.
 - **The 7-day wait** (`minimumReleaseAge` in `pnpm-workspace.yaml`, `global-min-publish-age` in `.cargo/config.toml`) stays as it is, because it gives a compromised release time to be caught. If a fix needs a younger release, ask the founder.
 - **Install scripts stay blocked.** Allowing one under `allowBuilds` lets that package run code on every machine and in CI, so ask the founder first.
-- **Updates:** Dependabot groups minor and patch updates into one weekly pull request per ecosystem and opens each major update on its own; both get the normal review. A major update's description says what its changelog changes for us. A feature pull request updates no unrelated dependency, so a regression traces to one change.
+- **Updates:** Dependabot groups minor and patch updates into one weekly pull request per ecosystem and opens a separate pull request for each major update it proposes; both get the normal review. A major update's description says what its changelog changes for us. A feature pull request updates no unrelated dependency, so a regression traces to one change.
 - **Removing:** once nothing uses a dependency, remove its catalog entry or workspace line too.
 
 Tool versions (Node.js, pnpm, Rust, CI tools) are changed as [docs/install.md](../../docs/install.md#changing-a-version) says.
