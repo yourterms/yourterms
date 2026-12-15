@@ -504,23 +504,23 @@ export function routineRuns({
   Pick<ChatRequests, "languageOf"> &
   Pick<TurnStarts, "acceptTurn">) {
   /**
-   * The routine's thread on its own line in its agent's chat: the one it has there, its title
-   * following the routine's name; else, in the caller's transaction, a new one, on a new system line
+   * The routine's thread on its own line in its agent's chat: the one it has there, titled anew
+   * when the routine was `renamed`, so a title the member gave it stays until then; else, in the caller's transaction, a new one, on a new system line
    * for the routine, added to the chat as a turn no model call answers (`toChat`, as Start a thread
    * adds its message), which stores only the routine's ID and is worded at display. It starts clean,
    * without the chat: it has a parent and no fork.
    */
-  function routineThread(routine: Routine): Thread {
+  function routineThread(routine: Routine, renamed = false): Thread {
     const agent = requireAgent(routine.agentId);
     const now = clock.now();
     const title = titleOf(routine.name);
     const kept =
       routine.threadId === null ? undefined : store.thread(routine.threadId);
     if (kept?.parent?.threadId === agent.chatId) {
-      if (kept.title === title) return kept;
-      const renamed = { ...kept, title };
-      store.append(kept.id, { type: "thread/updated", thread: renamed });
-      return renamed;
+      if (!renamed || kept.title === title) return kept;
+      const titled = { ...kept, title };
+      store.append(kept.id, { type: "thread/updated", thread: titled });
+      return titled;
     }
     const line: Extract<Item, { type: "routine" }> = {
       type: "routine",
@@ -553,7 +553,7 @@ export function routineRuns({
    * the agent is archived, its chat is being reset or a turn still goes on in the thread, throws
    * why.
    */
-  const startRoutineRun: StartRun = (routine, begun, commit) => {
+  const startRoutineRun: StartRun = (routine, begun, commit, missed) => {
     const agent = requireAgent(routine.agentId);
     if (agent.archived)
       throw new RequestError(
@@ -591,7 +591,7 @@ export function routineRuns({
     };
     acceptTurn(thread, turn, {
       before: () => {
-        store.saveRunNotice(turn.id, runNotice(routine, begun));
+        store.saveRunNotice(turn.id, runNotice(routine, begun, missed));
         commit(run, turn.id);
       },
       model,
@@ -609,13 +609,20 @@ export function routineRuns({
   function runNotice(
     routine: Routine,
     begun: Pick<RoutineRun, "at" | "manual">,
+    missed?: Pick<RoutineRun, "at" | "until">,
   ): string {
     const when = (time: number) => timeOf(time, routine.timeZone);
+    const missedTimes =
+      missed === undefined
+        ? undefined
+        : missed.until === undefined
+          ? `its time ${when(missed.at)}, which did not run`
+          : `its times from ${when(missed.at)} to ${when(missed.until)}, which did not run`;
     const started =
       begun.manual === "test"
         ? "The user started it with Test."
-        : begun.manual === "runNow"
-          ? `The user started it with Run now, for its time ${when(begun.at)}, which did not run.`
+        : missedTimes !== undefined
+          ? `The user started it with Run now, for ${missedTimes}.`
           : `Its schedule started it, for ${when(begun.at)}.`;
     return [
       prompts.routineRun,
@@ -641,12 +648,12 @@ export function routineRuns({
         : "Its history holds no earlier run that ran.";
     const shown = store.lastShown(routine.id);
     return [
-      `${previousOutcome(previous, when)} Its result:\n${outsideContent("your routine's last result", runResult(previous))}`,
+      `${previousOutcome(previous, when)} Its result's first line, whose whole reply is in this thread:\n${outsideContent("your routine's last result", runResult(previous))}`,
       shown === undefined
         ? "No result of its runs has shown in the chat."
         : shown.at === previous.at
           ? undefined
-          : `The last result that showed in the chat, from its run of ${when(shown.at)}:\n${outsideContent("your routine's run summary", runResult(shown))}`,
+          : `The first line of the last result that showed in the chat, from its run of ${when(shown.at)}, whose whole reply is in this thread:\n${outsideContent("your routine's run summary", runResult(shown))}`,
     ]
       .filter((part) => part !== undefined)
       .join(" ");

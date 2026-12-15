@@ -233,9 +233,10 @@ export function readNow(
 }
 
 /**
- * Whether the turn that ended last among the shown conversations' latest turns (the chat's and the
- * thread beside it) ended silently, the one `readNow` hears end: an earlier silent turn in
- * one conversation never makes a reply that just ended in the other read as silent.
+ * Whether the turn that ended last among the shown conversations' latest turns ended saying
+ * nothing to the member, the one `readNow` hears end: silent, or stopped by the member, which the
+ * host counts as no message either, so the window waits for no unread mark after it and a later
+ * Mark as unread stays.
  */
 export function endedSilently(latest: (Turn | undefined)[]): boolean {
   const ended = latest.flatMap((turn) =>
@@ -248,7 +249,11 @@ export function endedSilently(latest: (Turn | undefined)[]): boolean {
         : newest,
     undefined,
   );
-  return last !== undefined && "silent" in last;
+  return (
+    last !== undefined &&
+    ("silent" in last ||
+      (last.status === "interrupted" && last.reason === "user_cancelled"))
+  );
 }
 
 /** The time of day, hours unpadded (3:03 PM or 15:03), in the member's locale. */

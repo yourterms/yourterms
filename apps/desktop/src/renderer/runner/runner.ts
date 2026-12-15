@@ -28,6 +28,13 @@ export const agentMenu = createAgentMenu(
   (agentId, serverId) => window.host.startMcpSignIn(agentId, serverId),
 );
 window.host.onEvent(agentMenu.onNotification);
+// Each Ready reads the routines held again, which a notification missed while away leaves stale.
+let readies = host.getState().readies;
+host.subscribe(() => {
+  if (host.getState().readies === readies) return;
+  readies = host.getState().readies;
+  agentMenu.onReady();
+});
 
 /** Reads part of the agent menu's state, as `useStore` does. */
 export function useAgentMenu<T>(select: (state: AgentMenuState) => T): T {

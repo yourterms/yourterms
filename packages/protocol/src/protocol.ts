@@ -405,7 +405,8 @@ const settledBy = title;
  * completed, having summarised or found nothing to, never one a turn ran on its own, which shows no
  * line; a wake once its turn ended still holding what woke it (`woke`), which a turn stopped before
  * its model saw them gives back; a background review's first change (`review`) in its turn, the one
- * anchor of the review's one line, never a change of a call, which its row shows inside the run.
+ * anchor of the review's one line, never a change of a call, which its row shows inside the run;
+ * and a routine's own line, whose thread the host makes.
  */
 export function isThreadParent(
   item: Item,
@@ -423,6 +424,8 @@ export function isThreadParent(
       );
     case "wake":
       return turn.status !== "inProgress" && turn.woke !== undefined;
+    case "routine":
+      return true;
     case "memoryChanged":
     case "skillChanged":
     case "skillNotCleared":
@@ -1267,10 +1270,7 @@ export const routineRun = z.object({
   rerun: id.optional(),
   /** A `failed` run the hourly caps refused, which started nothing. */
   capped: z.literal(true).optional(),
-  /**
-   * A line that stands for every time from `at` to this one: missed times the history could not
-   * hold a line each for, or scheduled failures in a row, which tell the member once.
-   */
+  /** A missed line that stands for every time from `at` to this one, which came in one go past 20. */
   until: timestamp.optional(),
   /**
    * Once it ended: the first line of the run's answer, its first reply, as plain text on one line,
@@ -1286,15 +1286,15 @@ export const routineRun = z.object({
   threadId: id.nullable(),
   turnId: id.nullable(),
   /**
-   * Its message in the agent's chat (`agentMessage.routine`); null while it has none: a run of a
-   * routine that reports only what needs the member, which nothing has needed them for yet.
+   * Its quote in the agent's chat (`agentMessage.routine`), kept when its thread is deleted; null
+   * for a run that sent none: one quiet, failed, without a reply, still running or never started.
    */
   message: messageRef.nullable(),
 });
 
 /**
- * A routine, as Grok Bot's: an instruction the agent runs on a schedule, in a thread of its
- * own on a summary message in the agent's chat, made and changed by the agent in chat.
+ * A routine, as Grok Bot's: an instruction the agent runs on a schedule, each run a turn of its
+ * thread on its own line in the agent's chat, made and changed by the agent in chat.
  */
 export const routine = z.object({
   id,
@@ -1315,10 +1315,10 @@ export const routine = z.object({
   /** The IANA time zone its schedule runs in, the host's when it was saved, such as "Europe/Brussels". */
   timeZone: z.string().min(1).max(64),
   /**
-   * Setting ②: `every` run posts its message to the chat as it starts, or only one
-   * that needs the member (`attention`), once it does: a result the agent did not mark as one that
-   * needs nobody, a card waiting, or a failure, the first of failures in a row. Every run is
-   * in its history either way.
+   * What the agent sends to the chat, which it decides each run by this setting: `every` run's
+   * result, changed or not, or only what is new or needs the member (`attention`). A run that
+   * completed with a reply and without the mark that it needs nobody is quoted; every run is in its
+   * history either way.
    */
   report: z.enum(["every", "attention"]),
   paused: z.boolean(),

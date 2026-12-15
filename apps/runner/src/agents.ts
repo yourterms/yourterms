@@ -158,6 +158,7 @@ export function agentLife({
   withModel,
   stopAndSettle,
   threadsDeleted,
+  restored,
 }: {
   store: Store;
   clock: Clock;
@@ -185,11 +186,13 @@ export function agentLife({
   ) => Promise<void>;
   /** The threads are deleted and committed. */
   threadsDeleted: (threadIds: string[]) => void;
+  /** The agent was restored from the archive, by its row or its chat: its routines go on. */
+  restored: (agentId: string) => void;
 }) {
   /**
    * Checks a thread's `archived` change, then `check`s the rest, then makes the change: an agent's
-   * chat is archived or restored with its agent (`saveAgent`), and the other threads of an archived
-   * agent stay archived. Archiving then stops the thread's background tasks, whose notices wait
+   * chat is archived or restored with its agent (`saveAgent`), a routine's thread only with its
+   * agent, and the other threads of an archived agent stay archived. Archiving then stops the thread's background tasks, whose notices wait
    * until it is restored (`stopArchived`).
    */
   async function archiveThread(
@@ -198,6 +201,16 @@ export function agentLife({
     check: () => void,
   ): Promise<void> {
     const chatOf = checkArchive(store, current, archived);
+    // A routine's thread is archived with its agent: archived alone, its runs would go on in it.
+    if (
+      archived !== undefined &&
+      archived !== current.archived &&
+      current.routineId !== undefined
+    )
+      throw new RequestError(
+        "invalid_params",
+        "A routine's thread is archived with its agent. Pause the routine to stop its runs.",
+      );
     check();
     if (archived === undefined || archived === current.archived) return;
     if (chatOf !== undefined) return saveAgent(chatOf, { archived });
@@ -243,7 +256,7 @@ export function agentLife({
    * old model, which is counted for the new one in the background; a running turn keeps its
    * own, and each thread's next turn takes the new one.
    */
-  async function saveAgent(
+  async function saveAgentChange(
     agentId: string,
     change: Partial<Agent>,
   ): Promise<void> {
@@ -291,6 +304,16 @@ export function agentLife({
     });
     for (const id of new Set([agentId, ...primaries])) notifyAgent(id);
     for (const thread of threads) wake(thread.id);
+  }
+
+  /** Saves the change (`saveAgentChange`); an agent restored from the archive tells its routines. */
+  async function saveAgent(
+    agentId: string,
+    change: Partial<Agent>,
+  ): Promise<void> {
+    const wasArchived = requireAgent(agentId).archived;
+    await saveAgentChange(agentId, change);
+    if (wasArchived && change.archived === false) restored(agentId);
   }
 
   /**
@@ -460,6 +483,10 @@ export function agentLife({
       }
       store.saveAgent(changed);
       saveChat(store, changed, clock.now());
+      // A sign-in still needed stays a request: its row went with the old chat, so the new one
+      // gets it again, read from the agent's connections once, as the reset reads its threads.
+      for (const server of store.mcpServers(agentId))
+        if (server.state === "needs_sign_in") store.noteSignIn(server);
       return changed;
     });
     threadsDeleted(threads);

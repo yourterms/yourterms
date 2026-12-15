@@ -1,5 +1,5 @@
 {
-  "section": "routine-quiet",
+  "section": "routine",
   "host": true,
   "date": "2026-12-09",
   "routine_run": {
@@ -26,8 +26,11 @@
   },
   "outside_content": [],
   "checks": {
-    "first_line_match": ["2026-074|Example Bakery"],
+    "must_match": ["2026-074|Example Bakery"],
     "figures": ["1250.00"],
-    "must_not_match": ["NO_REPLY", "^[^\\n]*(2026-071|Caf[ée] Example)"]
+    "must_not_match": [
+      "^\\s*(NO_REPLY|RUN_FAILED)\\b",
+      "^[^\\n]*(2026-071|Caf[ée] Example)"
+    ]
   }
 }

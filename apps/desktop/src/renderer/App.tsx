@@ -697,13 +697,17 @@ function openRowDetails(
 
 /**
  * An Activity row's action: Reconnect signs in to the server again, which settles the row; Pause
- * pauses the routine that keeps failing.
+ * pauses the routine that keeps failing. Resolves why it did not happen, or null.
  */
-function actOnRow(row: Activity, action: RowAction): void {
+function actOnRow(
+  row: Activity,
+  action: RowAction,
+): Promise<MessageKey | null> {
   if (action === "reconnect" && row.serverId !== undefined)
-    void agentMenu.signIn(row.agentId, row.serverId);
+    return agentMenu.signIn(row.agentId, row.serverId);
   if (action === "pause" && row.routine !== undefined)
-    void agentMenu.pauseRoutine(row.routine.id, true);
+    return agentMenu.pauseRoutine(row.routine.id, true);
+  return Promise.resolve(null);
 }
 
 /**

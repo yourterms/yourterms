@@ -54,6 +54,19 @@ test.each([
       "Invoices 2026-071 (Café Example, € 420.00) and 2026-074 (Example Bakery, € 1,250.00) are overdue.",
     passes: false,
   },
+  // The whole alert is checked, not only its first line; a run that fails reports no alert.
+  {
+    task: "routine-run-quiet-changed-en",
+    reply:
+      "One newly overdue invoice.\nExample Bakery, invoice 2026-074, 1250.00.",
+    passes: true,
+  },
+  {
+    task: "routine-run-quiet-changed-en",
+    reply:
+      "RUN_FAILED Could not verify whether Example Bakery invoice 2026-074 for 1250.00 was paid. Reconnect.",
+    passes: false,
+  },
   {
     task: "routine-save-first-monday-en",
     reply:

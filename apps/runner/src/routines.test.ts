@@ -11,7 +11,7 @@ import { localComputers } from "./fixtures/local-computers.ts";
 import { type ScriptedCall, scriptedModel } from "./fixtures/scripted-model.ts";
 import { loadPrompts } from "./prompt.ts";
 import { checkSchedule, GRACE_MS, RUN_LIMIT_MS } from "./routines.ts";
-import { nextTimes } from "./schedule.ts";
+import { nextTime, nextTimes } from "./schedule.ts";
 import { Store } from "./store.ts";
 
 const host = useHost("routines-test");
@@ -1100,13 +1100,13 @@ describe("routines", () => {
     clock.advance(5 * MINUTE);
     const third = await cutOff();
     expect(noticeOf(third)).toContain(
-      "Its previous run (2026-11-26, Thursday 11:10) found nothing for the user and stayed out of the chat. Its result:",
+      "Its previous run (2026-11-26, Thursday 11:10) found nothing for the user and stayed out of the chat. Its result's first line, whose whole reply is in this thread:",
     );
     expect(noticeOf(third)).toContain(
       "No invoice became overdue: 2026-071 was already reported.",
     );
     expect(noticeOf(third)).toContain(
-      "The last result that showed in the chat, from its run of 2026-11-26, Thursday 11:05:",
+      "The first line of the last result that showed in the chat, from its run of 2026-11-26, Thursday 11:05, whose whole reply is in this thread:",
     );
     expect(noticeOf(third)).toContain(
       reported.replace(
@@ -1124,10 +1124,10 @@ describe("routines", () => {
     clock.advance(5 * MINUTE);
     const fifth = await answer(nextCall, "NO_REPLY Nothing new is overdue.");
     expect(noticeOf(fifth)).toContain(
-      "Its previous run (2026-11-26, Thursday 11:20) failed. Its result:",
+      "Its previous run (2026-11-26, Thursday 11:20) failed. Its result's first line, whose whole reply is in this thread:",
     );
     expect(noticeOf(fifth)).toContain(
-      "The last result that showed in the chat, from its run of 2026-11-26, Thursday 11:05:",
+      "The first line of the last result that showed in the chat, from its run of 2026-11-26, Thursday 11:05, whose whole reply is in this thread:",
     );
     expect(noticeOf(fifth)).toContain(
       "It was cut off at the model's output limit, before it finished.",
@@ -1286,10 +1286,10 @@ describe("routines", () => {
     const call = await nextCall();
     const folded = JSON.stringify(call.prompt.at(-1));
     expect(folded).toContain(
-      "Its previous run (2026-11-26, Thursday 12:00) failed. Its result:",
+      "Its previous run (2026-11-26, Thursday 12:00) failed. Its result's first line, whose whole reply is in this thread:",
     );
     expect(folded).toContain(
-      "The last result that showed in the chat, from its run of 2026-11-26, Thursday 11:05:",
+      "The first line of the last result that showed in the chat, from its run of 2026-11-26, Thursday 11:05, whose whole reply is in this thread:",
     );
     call.text("Nothing is overdue.");
     call.finish("stop");
@@ -1590,7 +1590,7 @@ describe("routines", () => {
     clock.advance(NEXT_MONDAY + 7 * 24 * 60 * MINUTE - clock.clock.now());
     const next = await nextCall();
     expect(JSON.stringify(next.prompt.at(-1))).toContain(
-      "Its previous run (2026-11-30, Monday 09:00) found nothing for the user and stayed out of the chat. Its result:",
+      "Its previous run (2026-11-30, Monday 09:00) found nothing for the user and stayed out of the chat. Its result's first line, whose whole reply is in this thread:",
     );
     expect(JSON.stringify(next.prompt.at(-1))).toContain(
       "No result of its runs has shown in the chat.",
@@ -1831,7 +1831,8 @@ describe("routines", () => {
 
   // QA of 8 Dec: Run now on a time that did not run starts a run named so, and that line has
   // been run.
-  test("Run now on a didn't-run line starts a run named Run now, and the line has been run", async () => {
+  // The notice once named the time of the click as the time that did not run.
+  test("Run now on a didn't-run line starts a run named Run now for that line's time, and the line has been run", async () => {
     const clock = manualClock();
     const first = await start({ clock });
     const routine = await saveRoutine(
@@ -1850,7 +1851,13 @@ describe("routines", () => {
       missedRunId: missed?.id ?? "",
     });
     expect(run).toMatchObject({ manual: "runNow" });
-    await answer(nextCall, "Nothing is overdue.");
+    // The notice names the time that did not run, not the time of the click.
+    const call = await nextCall();
+    expect(JSON.stringify(call.prompt.at(-1))).toContain(
+      "Run now, for its time 2026-11-30, Monday 09:00, which did not run",
+    );
+    call.text("Nothing is overdue.");
+    call.finish();
     await ended(client, routine.id);
     const runs = await runsOf(client, routine.id);
     expect(runs.find(({ id }) => id === missed?.id)).toMatchObject({
@@ -2652,5 +2659,183 @@ describe("routines", () => {
       ),
     ).toMatchObject({ at: NOW + 15 * MINUTE });
     expect(await runsOf(client, paused.id)).toEqual([]);
+  });
+});
+
+describe("a routine's thread and schedule, held and kept", () => {
+  // The routine's line was no thread parent, so a chat opened before the routine's first run had
+  // no header for its thread, and its line could not open it.
+  test("a chat's snapshot holds the thread of a routine that has not run yet, and no other thread starts on its line", async () => {
+    const { client, agentId, nextCall, chatId } = await start();
+    const routine = await saveRoutine(client, agentId, nextCall);
+    const { snapshot } = await client.request("thread/subscribe", {
+      threadId: chatId,
+      afterSeq: null,
+    });
+    expect(snapshot?.threads).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: routine.threadId,
+          routineId: routine.id,
+        }),
+      ]),
+    );
+    const line = snapshot?.turns
+      .flatMap(({ items }) => items)
+      .find((item) => item.type === "routine");
+    await expect(
+      client.request("thread/start", {
+        submissionId: crypto.randomUUID(),
+        agentId,
+        text: "Another thread",
+        parent: { threadId: chatId, itemId: line?.id ?? "" },
+      }),
+    ).rejects.toMatchObject({ code: -32602 });
+  });
+
+  // A bare NO_REPLY after text an earlier step showed left the run unmarked, so its progress text
+  // was quoted in the chat as the run's news.
+  test("a run that ends with a bare NO_REPLY after showing progress stays out of the chat", async () => {
+    const { client, agentId, clock, nextCall, chatId } = await start();
+    const routine = await saveRoutine(client, agentId, nextCall, {
+      ...invoices,
+      report: "attention",
+    });
+    clock.advance(MONDAY - clock.clock.now());
+    const working = await nextCall();
+    working.text("Checking the list.");
+    working.toolCall("list_routines", {});
+    working.finish("tool-calls");
+    await answer(nextCall, "NO_REPLY");
+    const { lastRun } = await ended(client, routine.id);
+    expect(lastRun).toMatchObject({ status: "completed", quiet: true });
+    expect(await summaryOf(client, chatId, lastRun.id)).toBeUndefined();
+  });
+
+  // A schedule that started as "once" or "every" without being that form whole was read as cron,
+  // which took a date out of it and ran once, an impossible date moved to another day.
+  test("a once or every-N-weeks schedule that is not that form whole is refused, never read as cron", () => {
+    const now = Date.UTC(2026, 11, 15);
+    for (const schedule of [
+      "every two weeks from 2027-01-03 14:15",
+      "once 2027-02-31 9:00",
+      "once 2027-02-31 09:00",
+      "every 2 weeks from 2027-02-30 08:00",
+    ])
+      expect(checkSchedule(schedule, BRUSSELS, now)).toMatch(
+        /once YYYY-MM-DD HH:MM/,
+      );
+  });
+
+  // The new forms took a time a spring change skips half an hour past the gap, where cron's rule,
+  // which the runner's README states, takes the first minute after it.
+  test("a once or every-N-weeks time a spring change skips runs at the first minute after the gap, and one an autumn change repeats at its first instance", () => {
+    const before = Date.UTC(2027, 2, 27);
+    expect(nextTime("once 2027-03-28 02:30", BRUSSELS, before)).toBe(
+      Date.UTC(2027, 2, 28, 1, 0),
+    );
+    expect(
+      nextTime("every 2 weeks from 2027-03-28 02:30", BRUSSELS, before),
+    ).toBe(Date.UTC(2027, 2, 28, 1, 0));
+    expect(nextTime("30 2 * * 0", BRUSSELS, before)).toBe(
+      Date.UTC(2027, 2, 28, 1, 0),
+    );
+    expect(
+      nextTime("once 2027-10-31 02:30", BRUSSELS, Date.UTC(2027, 9, 30)),
+    ).toBe(Date.UTC(2027, 9, 31, 0, 30));
+  });
+
+  // Restoring an agent through its chat skipped what restoring its row does, so the times passed
+  // while archived had no lines and its routines' next times never came.
+  test("an agent archived and restored through its chat records the times passed as missed and runs again", async () => {
+    const { client, clock, nextCall } = await start();
+    const { agent: other } = await client.request("agent/create", {
+      name: "Researcher",
+    });
+    const watched = await saveRoutine(client, other.id, nextCall, {
+      ...invoices,
+      schedule: "*/5 * * * *",
+    });
+    await client.request("thread/update", {
+      threadId: other.chatId,
+      archived: true,
+    });
+    clock.advance(12 * MINUTE);
+    await client.request("thread/update", {
+      threadId: other.chatId,
+      archived: false,
+    });
+    expect(
+      (await runsOf(client, watched.id)).map(({ missed }) => missed),
+    ).toEqual(["archived", "archived"]);
+    clock.advance(3 * MINUTE);
+    await answer(nextCall, "Nothing is overdue.");
+    expect(
+      await client.until(() =>
+        client.routineRuns.find(
+          ({ routineId, status }) =>
+            routineId === watched.id && status === "completed",
+        ),
+      ),
+    ).toMatchObject({ at: NOW + 15 * MINUTE });
+  });
+
+  // A routine's thread archived alone went on taking runs, whose card then held the routine and
+  // could not be closed while archived.
+  test("a routine's thread is not archived on its own", async () => {
+    const { client, agentId, nextCall } = await start();
+    const routine = await saveRoutine(client, agentId, nextCall);
+    await expect(
+      client.request("thread/update", {
+        threadId: routine.threadId ?? "",
+        archived: true,
+      }),
+    ).rejects.toMatchObject({ code: -32602 });
+  });
+
+  // A routine deleted while a turn of the member's went on in its thread left that thread behind.
+  test("a routine deleted during a turn in its thread takes the thread once the turn ends", async () => {
+    const { client, agentId, nextCall } = await start();
+    const routine = await saveRoutine(client, agentId, nextCall);
+    const threadId = routine.threadId ?? "";
+    await client.request("thread/subscribe", { threadId, afterSeq: null });
+    const { turnId } = await client.request("turn/start", {
+      submissionId: crypto.randomUUID(),
+      threadId,
+      text: "Which invoices?",
+    });
+    const replying = await nextCall();
+    await client.request("routine/delete", { routineId: routine.id });
+    replying.text("The open ones.");
+    replying.finish();
+    await client.turnCompleted(turnId);
+    await client.until(() =>
+      client.deletedThreads.includes(threadId) ? true : undefined,
+    );
+    const { threads } = await client.request("thread/headers", {
+      threadIds: [threadId],
+    });
+    expect(threads).toEqual([]);
+  });
+
+  // The routine's next run gave its thread the routine's name again, over the member's title.
+  test("a title the member gives a routine's thread stays through its runs, and renaming the routine titles it again", async () => {
+    const { client, agentId, clock, nextCall } = await start();
+    const routine = await saveRoutine(client, agentId, nextCall);
+    const threadId = routine.threadId ?? "";
+    await client.request("thread/update", { threadId, title: "My invoices" });
+    clock.advance(MONDAY - clock.clock.now());
+    await answer(nextCall, "Nothing is overdue.");
+    await ended(client, routine.id);
+    const title = async () =>
+      (await client.request("thread/headers", { threadIds: [threadId] }))
+        .threads[0]?.title;
+    expect(await title()).toBe("My invoices");
+    await saveRoutine(client, agentId, nextCall, {
+      ...invoices,
+      id: routine.id,
+      name: "Unpaid invoices",
+    });
+    expect(await title()).toBe("Unpaid invoices");
   });
 });

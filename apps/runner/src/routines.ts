@@ -89,6 +89,8 @@ export type StartRun = (
   routine: Routine,
   run: Pick<RoutineRun, "id" | "routineId" | "at" | "manual">,
   commit: (run: RoutineRun, turnId: string) => void,
+  /** For Run now: the line of the time that did not run, which the run is for. */
+  missed?: RoutineRun,
 ) => RoutineRun;
 
 /**
@@ -223,10 +225,10 @@ export function routineLife({
   startRun: StartRun;
   postRun: PostRun;
   /**
-   * Gives the routine its thread on its own line in its agent's chat when it has none there; call
-   * inside a transaction.
+   * Gives the routine its thread on its own line in its agent's chat when it has none there, and
+   * titles it anew when the routine was `renamed`; call inside a transaction.
    */
-  routineThread: (routine: Routine) => Thread;
+  routineThread: (routine: Routine, renamed?: boolean) => Thread;
   /** Deletes a deleted routine's thread, once idle. */
   dropThreads: (threadIds: string[]) => void;
   /** Stops the turn `turnId` of a run past its hour, which ends `time_limit`. */
@@ -252,12 +254,13 @@ export function routineLife({
   const timedOut = new Set<string>();
 
   const view = routineView({ store, clock, caps, notifyAll });
-  const { capOf, routineOf, notify } = view;
+  const { capOf, routineOf, notify, missedUntil } = view;
   const { refused, turnEnded, reconcile } = runOutcomes({
     store,
     postRun,
     timedOut,
     view,
+    dropThreads,
     resumeHeld: (routineId) => {
       const routine = store.routine(routineId);
       if (routine !== undefined) resumeHeld(routine);
@@ -412,25 +415,6 @@ export function routineLife({
   }
 
   /**
-   * Records every time from the routine's next one up to `now` as missed, for why (`missed`), and
-   * moves it past `now`, in one transaction, in at most `room` lines: a line each for the newest,
-   * and when there were more, one line before them that stands for the older ones.
-   */
-  function missedUntil(
-    routine: Routine,
-    now: number,
-    room = MISSED_LINES,
-    missed: NonNullable<RoutineRun["missed"]> = "off",
-  ): void {
-    const lines = missedLines(routine, now, room, missed);
-    store.transaction(() => {
-      for (const line of lines) store.saveRun(line);
-      store.saveRoutine(movedPast(routine, now));
-    });
-    notify(routine.id, ...lines);
-  }
-
-  /**
    * Starts a run now, counted for the hourly caps in its own transaction, with `moved`, the routine
    * past this time; past the caps, or when a scheduled run cannot start, it is refused.
    */
@@ -458,6 +442,7 @@ export function routineLife({
           if (missed !== undefined)
             store.saveRun({ ...missed, rerun: begun.id });
         },
+        missed,
       );
       if (missed !== undefined)
         notify(routine.id, { ...missed, rerun: begun.id });
@@ -552,10 +537,7 @@ export function routineLife({
       due();
     },
     turnEnded,
-    /**
-     * The agent's connections need no sign-in any more: each of its routines runs the time it held
-     * for one (`resumeHeld`).
-     */
+    /** The agent's connection signed in again: its routines run the times held for it. */
     signedIn(agentId: string): void {
       for (const routine of list(agentId)) resumeHeld(routine);
     },
@@ -568,14 +550,17 @@ export function routineLife({
     /**
      * The agent `agentId` was restored from the archive: its routines' times that passed while it
      * was archived are missed, each routine moved past now, and the timer set; its routines the
-     * member paused stay paused. Archiving itself writes nothing: a routine of an archived agent is
-     * simply not due (`Store.dueRoutines`).
+     * member paused stay paused. A routine of an archived agent is not due (`Store.dueRoutines`),
+     * its next time kept, so the times passed while archived are known here.
      */
     restored(agentId: string): void {
       const now = clock.now();
+      // Else a time held for a sign-in before the archive, still the newest line, runs as on
+      // Reconnect.
       for (const routine of store.routines(agentId))
         if (routine.nextRunAt !== null && routine.nextRunAt <= now)
           missedUntil(routine, now, MISSED_LINES, "archived");
+        else resumeHeld(routine);
       arm();
     },
     /** Pause or Resume: a resumed routine waits for its next time, as a new one does. */
@@ -638,9 +623,10 @@ export function routineLife({
         clock.now(),
       );
       if (typeof routine === "string") return routine;
+      const before = store.routine(routine.id)?.name;
       store.transaction(() => {
         store.saveRoutine(routine);
-        routineThread(routine);
+        routineThread(routine, before !== routine.name);
       });
       arm();
       notify(routine.id);
@@ -666,7 +652,7 @@ export type Routines = ReturnType<typeof routineLife>;
 /**
  * How clients see a routine: marked while an hourly cap refuses its runs, while its runs fail in a
  * row, once a schedule that runs once has run, and while a card waits in its thread, and told each
- * time it changes.
+ * time it changes, its missed times' lines included (`missedUntil`).
  */
 function routineView({
   store,
@@ -721,7 +707,26 @@ function routineView({
       notifyAll({ method: "routine/updated", params: { routine, run } });
   }
 
-  return { capOf, routineOf, notify };
+  /**
+   * Records every time from the routine's next one up to `now` as missed, for why (`missed`), and
+   * moves it past `now`, in one transaction, in at most `room` lines: a line each for the newest,
+   * and when there were more, one line before them that stands for the older ones.
+   */
+  function missedUntil(
+    routine: Routine,
+    now: number,
+    room = MISSED_LINES,
+    missed: NonNullable<RoutineRun["missed"]> = "off",
+  ): void {
+    const lines = missedLines(routine, now, room, missed);
+    store.transaction(() => {
+      for (const line of lines) store.saveRun(line);
+      store.saveRoutine(movedPast(routine, now));
+    });
+    notify(routine.id, ...lines);
+  }
+
+  return { capOf, routineOf, notify, missedUntil };
 }
 
 /**
@@ -735,12 +740,14 @@ function runOutcomes({
   postRun,
   timedOut,
   view: { notify },
+  dropThreads,
   resumeHeld,
 }: {
   store: Store;
   postRun: PostRun;
   timedOut: Set<string>;
   view: ReturnType<typeof routineView>;
+  dropThreads: (threadIds: string[]) => void;
   resumeHeld: (routineId: string) => void;
 }) {
   /**
@@ -793,6 +800,11 @@ function runOutcomes({
     const turn = store.turnHeader(turnId)?.turn as EndedTurn | undefined;
     const run = store.runOfTurn(turnId);
     if (thread?.routineId === undefined || turn === undefined) return;
+    // Its routine was deleted while this turn went on: the thread goes now that it is idle.
+    if (store.routine(thread.routineId) === undefined) {
+      dropThreads([threadId]);
+      return;
+    }
     // Any other turn may have opened or settled a card, which holds the routine: clients hear it,
     // and a time held for a sign-in runs once nothing holds it.
     if (run?.status !== "running") {
@@ -901,18 +913,20 @@ const missedRun = (
  * What holds the routine's run now, which misses its time: its run before, or another turn of its
  * thread, still going (`busy`); a card waiting for the member's answer in its thread (`waiting`),
  * so a second run does not ask the same question again; or a connection of its agent that needs the
- * member to sign in again (`signIn`); null when nothing does.
+ * member to sign in again (`signIn`); its agent archived (`archived`); null when nothing does.
  */
 function holdOf(
   store: Store,
   routine: Routine,
-): "busy" | "waiting" | "signIn" | null {
+): "busy" | "waiting" | "signIn" | "archived" | null {
+  const agent = store.agent(routine.agentId);
+  if (agent?.archived) return "archived";
   const thread =
     routine.threadId === null ? undefined : store.thread(routine.threadId);
   if (store.routineRunning(routine.id) || thread?.activeTurnId != null)
     return "busy";
   if (store.routineWaiting(routine.id)) return "waiting";
-  return (store.agent(routine.agentId)?.signIns ?? 0) > 0 ? "signIn" : null;
+  return (agent?.signIns ?? 0) > 0 ? "signIn" : null;
 }
 
 /**

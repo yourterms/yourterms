@@ -276,6 +276,7 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
     notifyAll,
     wake: (threadId) => wakes.wake(threadId),
     withModel: meters.withModel,
+    restored: (agentId) => routines.restored(agentId),
   });
   const routines = routineLife({
     store,
@@ -283,11 +284,11 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
     caps: host.routineCaps,
     timeZone: host.timeZone,
     notifyAll,
-    startRun: (routine, run, commit) =>
-      runs.startRoutineRun(routine, run, commit),
+    startRun: (routine, run, commit, missed) =>
+      runs.startRoutineRun(routine, run, commit, missed),
     postRun: (routine, agentId, turnId) =>
       runs.postRun(routine, agentId, turnId),
-    routineThread: (routine) => runs.routineThread(routine),
+    routineThread: (routine, renamed) => runs.routineThread(routine, renamed),
     dropThreads: (threadIds) => void removal.dropThreads(threadIds),
     stopTurn: (turnId) =>
       running.get(workKey("turn", turnId))?.controller.abort(RUN_TIME_LIMIT),
@@ -612,7 +613,7 @@ function signInRequests(
       change === "needed"
         ? store.noteSignIn(server)
         : store.settleSignIn(
-            server.id,
+            server,
             change === "reconnected" ? "answered" : "closed",
           ),
     );

@@ -1031,9 +1031,14 @@ describe("store", () => {
     });
 
     store.transaction(() => store.deleteThread("t"));
-    // The run keeps its line in the history, without the thread.
+    // The run keeps its line in the history and its quote in the chat, without the thread or its
+    // turn there, which a later run's notice reads.
     expect(allRuns(store)).toEqual([
-      expect.objectContaining({ threadId: null, message: null }),
+      expect.objectContaining({
+        threadId: null,
+        turnId: null,
+        message: { threadId: "chat", itemId: "message" },
+      }),
     ]);
     store.close();
 
@@ -2233,6 +2238,59 @@ describe("store", () => {
     });
     after.close();
     expect(existsSync(`${path}.bak`)).toBe(false);
+  });
+
+  // A sign-in that failed on its way took the server through `failed`, which dropped the agent's
+  // count and its routines' hold, and its return to `needs_sign_in` added a second request.
+  test("a connection's sign-in is one request, counted until it is settled, whatever state the server passes through", () => {
+    const store = open();
+    const server = { id: "s1", agentId: "a", name: "oauth" };
+    store.transaction(() => {
+      store.saveAgent(agent("a"));
+      store.append("chat-a", {
+        type: "thread/updated",
+        thread: thread("chat-a", "a"),
+      });
+      store.noteSignIn(server);
+      store.noteSignIn(server);
+    });
+    expect(store.agent("a")?.signIns).toBe(1);
+    const rows = store.activities(null, 10);
+    expect(rows.filter(({ kind }) => kind === "signIn")).toHaveLength(1);
+    store.transaction(() => store.settleSignIn(server, "answered"));
+    expect(store.agent("a")?.signIns).toBe(0);
+    store.close();
+  });
+
+  // Reading an agent counted its sign-ins from every connection's record, and finding the next due
+  // routine checked each archived agent's routine before it; both read only what they count.
+  test("an agent's read and the next due routine read neither its connections nor archived agents' routines", () => {
+    const store = open();
+    store.transaction(() => {
+      store.saveAgent(agent("a"));
+      store.saveAgent({ ...agent("b"), primary: false, archived: true });
+      store.saveRoutine(
+        routine({ id: "archived", agentId: "b", nextRunAt: NOW }),
+      );
+      store.saveRoutine(routine({ nextRunAt: NOW + 1 }));
+    });
+    const reads = readsOf(() => {
+      store.agent("a");
+      expect(store.nextDue()).toBe(NOW + 1);
+      expect(store.dueRoutines(NOW + 1, 50, []).map(({ id }) => id)).toEqual([
+        "routine",
+      ]);
+    });
+    expect(
+      reads.plans.filter((line) => /mcp_servers|CORRELATED/.test(line)),
+    ).toEqual([]);
+    expect(reads.plans).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("USING INDEX activity_sign_ins"),
+        expect.stringContaining("USING INDEX routines_due"),
+      ]),
+    );
+    store.close();
   });
 
   // A routine's history keeps its newest lines, read a page at a time; the oldest goes as a new one

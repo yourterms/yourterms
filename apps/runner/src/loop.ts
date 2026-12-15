@@ -1355,6 +1355,9 @@ function replyText(
   const settleText = () => {
     const { parts, silent } = silence.settle();
     if (silent) state.silenced = true;
+    // In a run's turn, a reply that is `SILENT_REPLY` alone marks the run as needing nobody, also
+    // after text an earlier step showed.
+    if (silent && run.marksQuiet === true) state.quiet = true;
     writeParts(parts);
   };
   const append = (type: "agentMessage" | "reasoning", delta: string) => {

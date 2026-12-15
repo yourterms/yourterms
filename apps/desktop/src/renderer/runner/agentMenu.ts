@@ -203,38 +203,8 @@ export function createAgentMenu(
     return null;
   }
 
-  async function loadRuns(routineId: string): Promise<MessageKey | null> {
-    const reply = await request("routine/runs", { routineId });
-    if (reply.outcome !== "result") return failure(reply);
-    update({
-      runs: { [routineId]: reply.result.runs },
-      moreRuns: { [routineId]: reply.result.more },
-    });
-    return null;
-  }
-
-  /** Show more: the page of the routine's runs after those read. */
-  async function loadMoreRuns(routineId: string): Promise<MessageKey | null> {
-    const held = state.runs[routineId] ?? [];
-    const before = held.at(-1)?.id;
-    const reply = await request("routine/runs", {
-      routineId,
-      ...(before !== undefined && { before }),
-    });
-    if (reply.outcome !== "result") return failure(reply);
-    const known = new Set(held.map(({ id }) => id));
-    update({
-      runs: {
-        ...state.runs,
-        [routineId]: [
-          ...held,
-          ...reply.result.runs.filter(({ id }) => !known.has(id)),
-        ],
-      },
-      moreRuns: { ...state.moreRuns, [routineId]: reply.result.more },
-    });
-    return null;
-  }
+  const pages = runPages(request, () => state, update);
+  const { loadRuns, loadMoreRuns } = pages;
 
   /**
    * A routine as the host now has it (`routine/updated`), in the agent's list held; the run that
@@ -257,7 +227,7 @@ export function createAgentMenu(
               ? runs.map((other) => (other.id === run.id ? run : other))
               : [run, ...runs]
             )
-              .sort((a, b) => (b.until ?? b.at) - (a.until ?? a.at))
+              .sort(byEnd)
               .slice(0, MAX_ROUTINE_RUNS),
           },
         }),
@@ -268,6 +238,7 @@ export function createAgentMenu(
     const listed = state.routines[agentId];
     const { [routineId]: _, ...runs } = state.runs;
     const { [routineId]: __, ...moreRuns } = state.moreRuns;
+    pages.forget(routineId);
     update({
       runs,
       moreRuns,
@@ -390,6 +361,15 @@ export function createAgentMenu(
     deleteRoutine,
     /** Keeps the routines read current from the host's `routine/updated` and `routine/deleted`. */
     onNotification,
+    /**
+     * The host is back (a Ready): the routines held are read again, since another app may have
+     * paused, changed or deleted one while this window heard nothing, and the chat words its
+     * routines' lines from them.
+     */
+    onReady(): void {
+      for (const agentId of Object.keys(state.routines))
+        void loadRoutines(agentId);
+    },
   };
 }
 
@@ -405,3 +385,69 @@ function failure(
     ? invalid
     : hostFailure(reply);
 }
+
+/**
+ * A routine's run history read a page at a time into the state (`get`, `update`): the first page,
+ * and Show more after the last page read.
+ */
+function runPages(
+  request: RunnerBridge["request"],
+  get: () => AgentMenuState,
+  update: (change: Partial<AgentMenuState>) => void,
+) {
+  // Where each routine's next page starts: the last run of the last page read, never a line a
+  // notification added or moved, so a page follows the one before it whatever came meanwhile.
+  const cursors = new Map<string, string>();
+
+  async function loadRuns(routineId: string): Promise<MessageKey | null> {
+    const reply = await request("routine/runs", { routineId });
+    if (reply.outcome !== "result") return failure(reply);
+    const last = reply.result.runs.at(-1)?.id;
+    if (last === undefined) cursors.delete(routineId);
+    else cursors.set(routineId, last);
+    update({
+      runs: { [routineId]: reply.result.runs },
+      moreRuns: { [routineId]: reply.result.more },
+    });
+    return null;
+  }
+
+  /**
+   * Show more: the page of the routine's runs after the last page read, joined to the runs held
+   * when it arrives, so a run a notification brought meanwhile stays.
+   */
+  async function loadMoreRuns(routineId: string): Promise<MessageKey | null> {
+    const before = cursors.get(routineId);
+    const reply = await request("routine/runs", {
+      routineId,
+      ...(before !== undefined && { before }),
+    });
+    if (reply.outcome !== "result") return failure(reply);
+    const last = reply.result.runs.at(-1)?.id;
+    if (last !== undefined) cursors.set(routineId, last);
+    const held = get().runs[routineId] ?? [];
+    const known = new Set(held.map(({ id }) => id));
+    update({
+      runs: {
+        ...get().runs,
+        [routineId]: [
+          ...held,
+          ...reply.result.runs.filter(({ id }) => !known.has(id)),
+        ].sort(byEnd),
+      },
+      moreRuns: { ...get().moreRuns, [routineId]: reply.result.more },
+    });
+    return null;
+  }
+
+  return {
+    loadRuns,
+    loadMoreRuns,
+    /** Forgets the routine's cursor, as the routine goes. */
+    forget: (routineId: string) => cursors.delete(routineId),
+  };
+}
+
+/** The run that ended last first, by `until` for a line that stands for several times, else `at`. */
+const byEnd = (a: RoutineRun, b: RoutineRun) =>
+  (b.until ?? b.at) - (a.until ?? a.at);

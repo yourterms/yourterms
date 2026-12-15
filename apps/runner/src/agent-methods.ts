@@ -203,19 +203,19 @@ export function agentMethods({
         requireAnswersFit(agentId, change.modelId);
       }
       const update = async () => {
+        // Mark as unread comes first, as it is refused for a chat with no message to mark, so a
+        // refusal changes nothing else the request asked.
+        if (unread === true) agents.readChat(agentId, true);
         await agents.saveAgent(agentId, {
           ...change,
           ...(name !== undefined && { name: agentName(name) }),
         });
-        if (unread !== undefined) agents.readChat(agentId, unread);
+        if (unread === false) agents.readChat(agentId);
         return { agent: requireAgent(agentId) };
       };
-      if (change.archived === undefined) return update();
-      const updated = await agents.archivingInTurn(agentId, update);
-      // A restored agent's routines record the times passed while archived as missed.
-      if (agent.archived && change.archived === false)
-        routines.restored(agentId);
-      return updated;
+      return change.archived === undefined
+        ? update()
+        : agents.archivingInTurn(agentId, update);
     },
 
     "agent/open": ({ agentId }) => ({ agent: agents.readChat(agentId) }),

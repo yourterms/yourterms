@@ -372,10 +372,10 @@ CREATE INDEX activity_unread_replies ON activity (thread_id, n)
   WHERE read = 0 AND activity ->> '$.kind' = 'reply';
 CREATE INDEX activity_read_replies ON activity (thread_id, n)
   WHERE read = 1 AND activity ->> '$.kind' = 'reply';
--- A sign-in's open rows by their server, which signing in again settles; and each conversation's
--- unread rows that open in it, which opening it reads, so the rows that open the agent's details
--- are never scanned again.
-CREATE INDEX activity_sign_ins ON activity (activity ->> '$.serverId')
+-- A sign-in's open rows by their agent, which its count reads and signing in again settles, so
+-- neither reads the agent's connections; and each conversation's unread rows that open in it,
+-- which opening it reads, so the rows that open the agent's details are never scanned again.
+CREATE INDEX activity_sign_ins ON activity (activity ->> '$.agentId')
   WHERE activity ->> '$.kind' = 'signIn' AND activity ->> '$.status' IS NULL;
 CREATE INDEX activity_unread_in_place ON activity (thread_id, n)
   WHERE read = 0 AND activity ->> '$.turnId' IS NOT NULL;
@@ -417,9 +417,9 @@ CREATE TABLE reactions (
 ) STRICT;
 CREATE INDEX reactions_by_turn ON reactions (turn_id);
 
--- Routines: each with its agent and its next scheduled time, null while paused, so the scheduler
--- finds the next due one in the partial index routines_due, however many routines and runs there
--- are; each routine's runs, the newest MAX_ROUTINE_RUNS that ended kept beside a running one, each
+-- Routines: each with its agent, its next scheduled time, null while paused, and whether its agent
+-- is archived (archived, which the agent's save keeps), so the scheduler finds the next due one in
+-- the partial index routines_due, however many routines, runs and archived agents there are; each routine's runs, the newest MAX_ROUTINE_RUNS that ended kept beside a running one, each
 -- with the routine's thread and the run's turn there while they have them, so a deletion lets go of
 -- the thread and a turn's end finds its run (routine_runs_by_turn), and the running ones in a
 -- partial index of their own, which a restart settles; the notice each run's turn started with
@@ -431,10 +431,11 @@ CREATE TABLE routines (
   id TEXT PRIMARY KEY,
   agent_id TEXT NOT NULL,
   routine TEXT NOT NULL,
-  next_at INTEGER
+  next_at INTEGER,
+  archived INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE INDEX routines_by_agent ON routines (agent_id);
-CREATE INDEX routines_due ON routines (next_at) WHERE next_at IS NOT NULL;
+CREATE INDEX routines_due ON routines (next_at) WHERE next_at IS NOT NULL AND archived = 0;
 CREATE TABLE routine_runs (
   n INTEGER PRIMARY KEY AUTOINCREMENT,
   id TEXT NOT NULL UNIQUE,

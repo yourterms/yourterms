@@ -1254,13 +1254,13 @@ function routineText(routine: Routine, upcoming: number[] | string): string {
     ...(routine.paused ? ["Paused by the user"] : []),
     ...(routine.waiting
       ? [
-          "Waiting: a run of it waits for the user's answer to a card, so no run starts until the user answers or closes it",
+          "Waiting: a card in its thread waits for the user's answer, so no run starts until the user answers or closes it",
         ]
       : []),
     typeof upcoming === "string"
       ? `Next run: none; its schedule does not read (${upcoming}), so save it again with one that does`
       : routine.finished
-        ? "Finished: it ran its one time and runs no more"
+        ? "No further runs: its one time has passed"
         : routine.paused
           ? `Once resumed it would run (${check}): ${times}`
           : `Next runs (${check}): ${times}`,
@@ -1294,18 +1294,11 @@ const routineName = z
     "A short name the user would call it by, such as “Weekly open invoices”; it heads each run's message.",
   );
 
-/**
- * What a routine's runs read: only its own thread and its instruction, so the agent keeps in
- * the instruction what they need from where it was set up.
- */
-const SETUP_CONTEXT =
-  "Its runs read only the routine's own thread and its instruction, so anything they need from another conversation, such as names, files and figures, must be in the instruction.";
-
 const saveRoutine = hostTool({
   description:
     "Save a routine: work you do on your own on a schedule, such as checking the open invoices every Monday at 9:00. Use it only when the user explicitly asks you to set up or change work on a schedule, or agrees to your proposal of it, once you know what each run should do and when; work they ask you to do now is no such request, even work they do regularly. Saving starts no run. To change one of your routines, give its ID and every field as it should be after the change.",
   longDescription:
-    "Runs must be at least 5 minutes apart. Cron runs a schedule that gives both a day of the month and a weekday on either, so “0 9 1-7 * 1” is every day from the 1st to the 7th and every Monday, not the first Monday. Every run is a turn of the routine's own thread, which does not see this chat.",
+    "Runs must be at least 5 minutes apart. Cron runs a schedule that gives both a day of the month and a weekday on either, so “0 9 1-7 * 1” is every day from the 1st to the 7th and every Monday, not the first Monday.",
   inputSchema: z.object({
     id: z
       .string()
@@ -1321,7 +1314,7 @@ const saveRoutine = hostTool({
       .min(1)
       .max(MAX_ROUTINE_INSTRUCTION)
       .describe(
-        "What to do on each run, written as the user's standing request and complete on its own: what to read, what to produce, what to do when a source is missing, and which actions wait for the user's approval.",
+        "What to do on each run, written as the user's standing request and complete on its own: what to read, what to produce, what to do when a source is missing, and which actions wait for the user's approval. Runs read only the routine's own thread and this, so include what they need from other conversations.",
       ),
     when: z
       .string()
@@ -1358,7 +1351,7 @@ const saveRoutine = hostTool({
     return succeededWithNote(
       input.id === undefined ? "Routine saved" : "Routine changed",
       `${input.id === undefined ? "Saved" : "Changed"}; it runs in the time zone ${saved.timeZone}, ${waits}, and ${reports}.\n${routineText(saved, call.routines.upcoming(saved))}`,
-      `Tell the user in one sentence what you saved, when it runs, in which time zone and where its runs report, as this result states them, such as “Every Monday at 9:00 (that time zone) I'll post the open invoices here.” The user can also run it at once with Test in your details. ${SETUP_CONTEXT}`,
+      `Tell the user in one sentence what you saved, when it runs, in which time zone and where its runs report, as this result states them, such as “Every Monday at 9:00 (that time zone) I'll post the open invoices here.” The user can also run it at once with Test in your details.`,
     );
   },
 });

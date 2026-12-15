@@ -1352,6 +1352,72 @@ describe("MCP servers", () => {
     ).rejects.toMatchObject({ code: expect.any(Number) });
   });
 
+  // Signing in again while the agent was archived ran the held time, which the archive refused, so
+  // it became a failure and the time was lost once the agent was restored.
+  test("a time held for a sign-in waits through the agent's archive and runs once it is restored", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, advance } = await startHost(model);
+    const { agent } = await client.request("agent/create", {
+      name: "Researcher",
+    });
+    const remote = await fixture({ auth: { type: "oauth" } });
+    const { server } = await client.request("mcpServer/add", {
+      agentId: agent.id,
+      name: "oauth",
+      transport: httpServer(remote.url),
+    });
+    await signIn(client, server.id);
+    const { turnId } = await send(client, agent.id, "Every 5 minutes, check.");
+    const save = await nextCall();
+    save.toolCall("save_routine", {
+      name: "Check",
+      instruction: "Check the notes.",
+      when: "Every 5 minutes",
+      schedule: "*/5 * * * *",
+      report: "every",
+    });
+    save.finish("tool-calls");
+    const saved = await nextCall();
+    saved.text("Saved.");
+    saved.finish();
+    await client.endedTurn(turnId);
+    const [routine] = (
+      await client.request("routine/list", { agentId: agent.id })
+    ).routines;
+    if (routine === undefined) throw new Error("no routine saved");
+    remote.expireAccessTokens();
+    remote.revokeRefreshTokens();
+    await callTool(client, agent.id, nextCall, "oauth.echo", { text: "1" });
+    const lines = async () =>
+      (
+        await client.request("routine/runs", { routineId: routine.id })
+      ).runs.map(({ status, missed }) => [status, missed]);
+    advance(5 * 60_000);
+    await vi.waitFor(async () =>
+      expect(await lines()).toEqual([["missed", "signIn"]]),
+    );
+
+    await client.request("agent/update", { agentId: agent.id, archived: true });
+    await signIn(client, server.id);
+    expect(await lines()).toEqual([["missed", "signIn"]]);
+    const { activities } = await client.request("activity/list", { limit: 20 });
+    expect(activities.filter(({ kind }) => kind === "run")).toEqual([]);
+
+    await client.request("agent/update", {
+      agentId: agent.id,
+      archived: false,
+    });
+    const run = await nextCall();
+    run.text("All checked.");
+    run.finish();
+    await vi.waitFor(async () =>
+      expect(await lines()).toEqual([
+        ["completed", undefined],
+        ["missed", "signIn"],
+      ]),
+    );
+  });
+
   // A removed connection's row once kept offering Reconnect for a server that is gone.
   test("removing a connection that needs a sign-in settles its row and lets its agent's routines run", async () => {
     const { model, nextCall } = scriptedModel();

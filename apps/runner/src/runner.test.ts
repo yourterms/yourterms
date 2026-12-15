@@ -2071,6 +2071,26 @@ describe("host", () => {
     });
   });
 
+  // An update that also asked Mark as unread on a chat with nothing to mark was refused after its
+  // other changes were saved, so the agent was archived though the request failed.
+  test("an update refused for a Mark as unread with nothing to mark changes nothing else", async () => {
+    const { model } = scriptedModel();
+    const runner = await startHost(model);
+    const client = await Client.connect(runner.socketPath);
+    const { agent } = await client.request("agent/create", {
+      name: "Research",
+    });
+    await expect(
+      client.request("agent/update", {
+        agentId: agent.id,
+        archived: true,
+        unread: true,
+      }),
+    ).rejects.toMatchObject({ code: errorCodes.invalid_params });
+    const { agents } = await client.request("agent/list", {});
+    expect(agents.find(({ id }) => id === agent.id)?.archived).toBe(false);
+  });
+
   // An agent's mark was set by any turn of it that ended, its threads' and a turn the member
   // stopped included; now it counts its chat's messages after the member's read position.
   test("an agent's unread count is its chat's messages after the read position: a thread's reply and a stopped turn add none, the member's message and opening read it, and Mark as unread counts the newest", async () => {

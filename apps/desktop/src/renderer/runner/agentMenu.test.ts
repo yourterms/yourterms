@@ -445,25 +445,72 @@ test("Show more adds the page after the runs held, until none follow", async () 
   expect(host.menu.getState().moreRuns.r1).toBe(false);
 });
 
-// QA of 8 Dec: a failed Test between failures listed above the line they folded into, so the
-// history read as if the Test came last. The history holds the run that ended last first.
-test("a folded line that ends after a Test moves above it", async () => {
+// A missed line that stands for several times ends at its last (`until`), so it lists above a Test
+// that ran between its first time and its last, as the host orders the history.
+test("a missed line standing for times up to after a Test lists above it", async () => {
   const host = fakeHost();
   void host.menu.loadRuns("r1");
-  const failed = run("streak", { status: "failed", at: 100 });
-  const tested = run("test", { status: "failed", at: 200, manual: "test" });
+  const tested = run("test", { status: "completed", at: 200, manual: "test" });
   host.sent("routine/runs")[0]?.answer({
     outcome: "result",
-    result: { runs: [tested, failed], more: false },
+    result: { runs: [tested], more: false },
   });
   await settle();
-
-  const folded = { ...failed, until: 300 };
+  const missed = run("missed", {
+    status: "missed",
+    missed: "off",
+    result: null,
+    at: 100,
+    until: 300,
+  });
   host.menu.onNotification({
     method: "routine/updated",
-    params: { routine: routine("r1"), run: folded },
+    params: { routine: routine("r1"), run: missed },
   });
-  expect(host.menu.getState().runs.r1).toEqual([folded, tested]);
+  expect(host.menu.getState().runs.r1).toEqual([missed, tested]);
+});
+
+// Show more took its cursor from the last line shown, which a notification could have added or
+// moved, such as an old missed line Run now marked, so it skipped pages; and it joined its page to
+// the runs held before it asked, so a run that came meanwhile went.
+test("Show more reads after the last page read, and keeps a run that came while it loaded", async () => {
+  const host = fakeHost();
+  void host.menu.loadRuns("r1");
+  host.sent("routine/runs")[0]?.answer({
+    outcome: "result",
+    result: {
+      runs: [run("r50", { at: 500 }), run("r31", { at: 310 })],
+      more: true,
+    },
+  });
+  await settle();
+  // Another window's Run now on an old missed line: the line, marked run, and its new run.
+  host.menu.onNotification({
+    method: "routine/updated",
+    params: {
+      routine: routine("r1"),
+      run: run("r3", { status: "missed", result: null, at: 30, rerun: "r51" }),
+    },
+  });
+  void host.menu.loadMoreRuns("r1");
+  const more = host.sent("routine/runs")[1];
+  expect(more?.params).toEqual({ routineId: "r1", before: "r31" });
+  host.menu.onNotification({
+    method: "routine/updated",
+    params: { routine: routine("r1"), run: run("r51", { at: 600 }) },
+  });
+  more?.answer({
+    outcome: "result",
+    result: { runs: [run("r30", { at: 300 })], more: true },
+  });
+  await settle();
+  expect(host.menu.getState().runs.r1?.map(({ id }) => id)).toEqual([
+    "r51",
+    "r50",
+    "r31",
+    "r30",
+    "r3",
+  ]);
 });
 
 // QA of 8 Dec: Resume on a routine whose stored schedule no longer reads said only that something
@@ -480,4 +527,22 @@ test("resuming a routine whose schedule no longer reads says to ask the agent", 
     },
   });
   expect(await resumed).toBe("routines.scheduleUnreadable");
+});
+
+// The chat words its routines' lines from the list it read once, so a routine another app paused
+// or deleted while this window was away kept its old words after the host came back.
+test("a Ready reads the routines held again", async () => {
+  const host = fakeHost();
+  void host.menu.loadRoutines("a1");
+  host.sent("routine/list")[0]?.answer({
+    outcome: "result",
+    result: { routines: [routine("r1")] },
+  });
+  await settle();
+  host.menu.onReady();
+  const again = host.sent("routine/list")[1];
+  expect(again?.params).toEqual({ agentId: "a1" });
+  again?.answer({ outcome: "result", result: { routines: [] } });
+  await settle();
+  expect(host.menu.getState().routines.a1).toEqual([]);
 });

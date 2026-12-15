@@ -396,7 +396,7 @@ function Preview() {
             error: null,
           }}
           onOpenActivity={() => {}}
-          onActivityAction={() => {}}
+          onActivityAction={() => Promise.resolve(null)}
           onReadAllActivity={() => {}}
           onMoreActivity={() => {}}
           view="agents"

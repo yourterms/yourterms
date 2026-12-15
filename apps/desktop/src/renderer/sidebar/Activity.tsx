@@ -1,5 +1,5 @@
 import type { Activity, Agent } from "@yourterms/protocol";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { AgentLabel, Avatar } from "../Avatar.tsx";
 import { timeOf } from "../agents.ts";
 import { settledBy } from "../chat/RequestCard.tsx";
@@ -23,8 +23,11 @@ export type ActivityProps = {
    * or a run's, the agent's details.
    */
   onOpen: (row: Activity) => void;
-  /** The one action that settles the row's cause (`actionOf`): Reconnect, or Pause. */
-  onAction: (row: Activity, action: RowAction) => void;
+  /**
+   * The one action that settles the row's cause (`actionOf`): Reconnect, or Pause; resolves why it
+   * did not happen, which shows under the row, or null.
+   */
+  onAction: (row: Activity, action: RowAction) => Promise<MessageKey | null>;
   /** The next page, or the first again after it failed. */
   onMore: () => void;
 };
@@ -149,6 +152,11 @@ export function ActivityList({
   openedRow,
 }: ActivityProps & { openedRow: number | null }) {
   const { rows, loaded, error, next, loadingMore } = activity;
+  // Why the latest Reconnect or Pause did not happen, under its row until another is tried.
+  const [failed, setFailed] = useState<{
+    id: number;
+    error: MessageKey;
+  } | null>(null);
   // The rows show by their agents, so the list loads until both have come.
   if (!loaded || agents === null)
     return error ? (
@@ -256,7 +264,11 @@ export function ActivityList({
               {action !== null && (
                 <button
                   type="button"
-                  onClick={() => onAction(row, action)}
+                  onClick={async () => {
+                    setFailed(null);
+                    const why = await onAction(row, action);
+                    if (why !== null) setFailed({ id: row.id, error: why });
+                  }}
                   className="control mb-2 ms-12 rounded-md border border-line px-2 py-0.5 font-medium text-small hover:bg-hover"
                 >
                   {t(
@@ -265,6 +277,11 @@ export function ActivityList({
                       : "activity.pause",
                   )}
                 </button>
+              )}
+              {failed?.id === row.id && (
+                <p role="alert" className="mb-2 ms-12 text-fg-2 text-small">
+                  {t(failed.error)}
+                </p>
               )}
             </li>
           );

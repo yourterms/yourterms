@@ -1,4 +1,4 @@
-// A routine's schedule read with croner: its next time, and its next few for the agent to check
+// A routine's schedule read with croner, or by its own rule for a date and time: its next time, and its next few for the agent to check
 // (routines.ts). One field holds three forms: a cron expression of five fields, "once YYYY-MM-DD
 // HH:MM", and "every N weeks from YYYY-MM-DD HH:MM", each time in the routine's own time zone.
 import { Cron } from "croner";
@@ -12,25 +12,40 @@ export type Times = {
 const ONCE = /^once (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})$/;
 const WEEKS = /^every (\d{1,2}) weeks? from (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})$/;
 const DAY_MS = 86_400_000;
+const MINUTE_MS = 60_000;
 
 /** Whether the schedule runs once and then ends. */
 export const runsOnce = (schedule: string) => ONCE.test(schedule);
 
 /**
- * The schedule's times in `timeZone`, in any of its three forms; throws when it does not read. A
- * date and time a daylight-saving change skips runs after the gap, as croner reads a one-off.
+ * The schedule's times in `timeZone`, in any of its three forms; throws when it does not read,
+ * also a schedule that starts as "once" or "every" without being one of those forms whole, so
+ * cron never reads it.
  */
 export function scheduleOf(schedule: string, timeZone: string): Times {
   const once = ONCE.exec(schedule);
-  if (once !== null)
-    return localAt(...calendar(once[1] ?? "", once[2] ?? ""), timeZone);
+  if (once !== null) {
+    const at = localTime(...calendar(once[1] ?? "", once[2] ?? ""), timeZone);
+    return {
+      nextRuns: (count, after) =>
+        count > 0 && at > after.getTime() ? [new Date(at)] : [],
+      previousRuns: (count, before) =>
+        count > 0 && at < before.getTime() ? [new Date(at)] : [],
+    };
+  }
   const weeks = WEEKS.exec(schedule);
-  if (weeks === null) return cronOf(schedule, timeZone);
-  const every = Number(weeks[1]);
-  if (every < 1 || every > 52)
-    throw new Error("every N weeks takes N from 1 to 52");
-  const [from, time] = calendar(weeks[2] ?? "", weeks[3] ?? "");
-  return everyWeeks(every, from, time, timeZone);
+  if (weeks !== null) {
+    const every = Number(weeks[1]);
+    if (every < 1 || every > 52)
+      throw new Error("every N weeks takes N from 1 to 52");
+    const [from, time] = calendar(weeks[2] ?? "", weeks[3] ?? "");
+    return everyWeeks(every, from, time, timeZone);
+  }
+  if (/^(once|every)\b/.test(schedule))
+    throw new Error(
+      "write it as “once YYYY-MM-DD HH:MM” or “every N weeks from YYYY-MM-DD HH:MM”",
+    );
+  return cronOf(schedule, timeZone);
 }
 
 /**
@@ -51,9 +66,54 @@ function calendar(date: string, time: string): [string, string] {
   return [date, time];
 }
 
-/** The local date and time `date` `time` in `timeZone`, as a schedule of one time. */
-const localAt = (date: string, time: string, timeZone: string) =>
-  new Cron(`${date}T${time}:00`, { timezone: timeZone });
+/** The wall-clock time an instant shows in `timeZone`, as milliseconds of the same fields in UTC. */
+function wallOf(at: number, timeZone: string): number {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-GB", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    })
+      .formatToParts(at)
+      .map(({ type, value }) => [type, Number(value)]),
+  );
+  return Date.UTC(
+    parts.year ?? 0,
+    (parts.month ?? 1) - 1,
+    parts.day ?? 1,
+    parts.hour ?? 0,
+    parts.minute ?? 0,
+  );
+}
+
+/**
+ * The instant of the local date and time `date` `time` in `timeZone`, by croner's rule for a fixed
+ * time: one an autumn change repeats is its first instance, and one a spring change skips is the
+ * first minute after the gap (02:30 in Brussels on 28 March 2027 is 03:00).
+ */
+function localTime(date: string, time: string, timeZone: string): number {
+  const wall = Date.parse(`${date}T${time}:00Z`);
+  // The zone's offsets a day either side, so the change, if any, lies between them.
+  const offsets = [wall - DAY_MS, wall + DAY_MS].map(
+    (around) => wallOf(around, timeZone) - around,
+  );
+  const candidates = offsets.map((offset) => wall - offset);
+  const shown = candidates.filter((at) => wallOf(at, timeZone) === wall);
+  if (shown.length > 0) return Math.min(...shown);
+  // Skipped: the first minute after the gap, between the two candidates.
+  let low = Math.min(...candidates);
+  let high = Math.max(...candidates);
+  while (high - low > MINUTE_MS) {
+    const middle = low + Math.floor((high - low) / 2 / MINUTE_MS) * MINUTE_MS;
+    if (wallOf(middle, timeZone) >= wall) high = middle;
+    else low = middle;
+  }
+  return high;
+}
 
 /**
  * Every `every` weeks from the local date and time `from`, counted from that first date, so it
@@ -68,11 +128,9 @@ function everyWeeks(
   const [year = 0, month = 1, day = 1] = from.split("-").map(Number);
   const nth = (k: number): number => {
     const date = new Date(Date.UTC(year, month - 1, day + every * 7 * k));
-    const local = localAt(date.toISOString().slice(0, 10), time, timeZone);
-    return local.nextRun(new Date(0))?.getTime() ?? Number.NaN;
+    return localTime(date.toISOString().slice(0, 10), time, timeZone);
   };
   const first = nth(0);
-  if (Number.isNaN(first)) throw new Error("the start date does not read");
   const period = every * 7 * DAY_MS;
   // Within a day of the count, as a daylight-saving change moves a time by an hour.
   const near = (at: number) => Math.floor((at - first) / period);

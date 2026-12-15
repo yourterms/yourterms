@@ -955,12 +955,17 @@ export class Store {
   }
 
   /**
-   * The server `server` needs the member to sign in again: a request, whose Activity row in
-   * its agent's chat offers Reconnect. Call inside a transaction.
+   * The server `server` needs the member to sign in again: a request, whose Activity row in its
+   * agent's chat offers Reconnect, unless one is open for it already, as after a sign-in that failed
+   * on its way, so one connection is one request. Call inside a transaction.
    */
-  noteSignIn(server: McpServerRecord): void {
+  noteSignIn(server: Pick<McpServerRecord, "id" | "agentId" | "name">): void {
     const chatId = this.agent(server.agentId)?.chatId;
-    if (chatId === undefined) return;
+    if (
+      chatId === undefined ||
+      this.#openSignIns(server.agentId, server.id) > 0
+    )
+      return;
     this.#addActivity(chatId, {
       kind: "signIn",
       text: server.name,
@@ -972,20 +977,39 @@ export class Store {
   }
 
   /**
-   * The server `serverId` connected again (`answered`) or was removed (`closed`): its open sign-in
-   * rows are settled and read, as a card's are, which every app hears `changed`, read from
-   * the open ones alone (`activity_sign_ins`). Call inside a transaction.
+   * How many sign-in requests are open for the agent, or for its server `serverId`: read from the
+   * open ones alone (`activity_sign_ins`), so it costs the same however many connections it has.
    */
-  settleSignIn(serverId: string, status: "answered" | "closed"): void {
+  #openSignIns(agentId: string, serverId?: string): number {
+    const { count } = this.#db
+      .prepare(
+        `SELECT count(*) AS count FROM activity INDEXED BY activity_sign_ins
+         WHERE activity ->> '$.agentId' = ?1 AND activity ->> '$.kind' = 'signIn'
+           AND activity ->> '$.status' IS NULL
+           AND (?2 IS NULL OR activity ->> '$.serverId' = ?2)`,
+      )
+      .get(agentId, serverId ?? null) as { count: number };
+    return count;
+  }
+
+  /**
+   * The server `server` connected again (`answered`) or was removed (`closed`): its open sign-in
+   * request is settled and read, as a card's is, which every app hears `changed`. Call inside a
+   * transaction.
+   */
+  settleSignIn(
+    server: Pick<McpServerRecord, "id" | "agentId">,
+    status: "answered" | "closed",
+  ): void {
     const rows = this.#db
       .prepare(
         `UPDATE activity INDEXED BY activity_sign_ins
          SET activity = json_set(activity, '$.status', ?), read = 1
-         WHERE activity ->> '$.kind' = 'signIn' AND activity ->> '$.serverId' = ?
-           AND activity ->> '$.status' IS NULL
+         WHERE activity ->> '$.agentId' = ? AND activity ->> '$.kind' = 'signIn'
+           AND activity ->> '$.serverId' = ? AND activity ->> '$.status' IS NULL
          RETURNING n, thread_id, activity`,
       )
-      .all(status, serverId) as {
+      .all(status, server.agentId, server.id) as {
       n: number;
       thread_id: string;
       activity: string;
@@ -2765,13 +2789,19 @@ export class Store {
          ON CONFLICT (id) DO UPDATE SET agent = excluded.agent`,
       )
       .run(agent.id, JSON.stringify(kept));
+    // Its routines follow its archive flag, which leaves an archived agent's out of `routines_due`.
+    this.#db
+      .prepare(
+        "UPDATE routines SET archived = ?1 WHERE agent_id = ?2 AND archived != ?1",
+      )
+      .run(agent.archived ? 1 : 0, agent.id);
   }
 
   /**
    * The agent with its chat's marks: its unread messages, the chat's turns said after the
    * member's read position there (`reads`), from the index `said_turns_by_thread`, counted up to
-   * `MAX_UNREAD_MESSAGES`, and whether the newest of them failed; and its connections that need the
-   * member to sign in again, of the few servers an agent has.
+   * `MAX_UNREAD_MESSAGES`, and whether the newest of them failed; and its sign-in requests still
+   * open (`#openSignIns`).
    */
   #withMarks(stored: Omit<Agent, "unread" | "failed" | "signIns">): Agent {
     const read = this.#readSeq(stored.chatId);
@@ -2781,12 +2811,7 @@ export class Store {
          WHERE thread_id = ? AND seq > ? ORDER BY seq DESC LIMIT ?`,
       )
       .all(stored.chatId, read, MAX_UNREAD_MESSAGES) as { failed: number }[];
-    const { signIns } = this.#db
-      .prepare(
-        `SELECT count(*) AS signIns FROM mcp_servers INDEXED BY mcp_servers_by_agent
-         WHERE agent_id = ? AND server ->> '$.state' = 'needs_sign_in'`,
-      )
-      .get(stored.id) as { signIns: number };
+    const signIns = this.#openSignIns(stored.id);
     return {
       ...stored,
       unread: said.length,
@@ -2909,7 +2934,7 @@ export class Store {
       "DELETE FROM run_turns WHERE turn_id IN (SELECT id FROM turns WHERE thread_id = ?)",
       // A routine's run keeps its line in the history without the thread.
       `UPDATE routine_runs SET thread_id = NULL, turn_id = NULL,
-         run = json_set(run, '$.threadId', NULL, '$.message', NULL) WHERE thread_id = ?`,
+         run = json_set(run, '$.threadId', NULL, '$.turnId', NULL) WHERE thread_id = ?`,
       "DELETE FROM turns WHERE thread_id = ?",
       "DELETE FROM said_turns WHERE thread_id = ?",
       "DELETE FROM reads WHERE thread_id = ?",
@@ -4714,7 +4739,8 @@ export class Store {
     const kept = storedOf(routine);
     this.#db
       .prepare(
-        `INSERT INTO routines (id, agent_id, routine, next_at) VALUES (?, ?, ?, ?)
+        `INSERT INTO routines (id, agent_id, routine, next_at, archived)
+         VALUES (?1, ?2, ?3, ?4, coalesce((SELECT agent ->> '$.archived' FROM agents WHERE id = ?2), 0))
          ON CONFLICT (id) DO UPDATE SET routine = excluded.routine, next_at = excluded.next_at`,
       )
       .run(routine.id, routine.agentId, JSON.stringify(kept), nextRunAt);
@@ -4728,16 +4754,15 @@ export class Store {
   }
 
   /**
-   * The routines due by `now`, soonest first, at most `limit`, but those `held` and those of an
-   * archived agent, which are due again once it is restored (the index `routines_due`,
-   * passing over only those).
+   * The routines due by `now`, soonest first, at most `limit`, but those `held`; an archived agent's
+   * are not in the index `routines_due`, and are due again once it is restored.
    */
   dueRoutines(now: number, limit: number, held: string[]): Routine[] {
     const rows = this.#db
       .prepare(
         `SELECT routine, next_at FROM routines
          WHERE next_at IS NOT NULL AND next_at <= ?
-           AND id NOT IN (SELECT value FROM json_each(?)) AND ${NOT_ARCHIVED}
+           AND archived = 0 AND id NOT IN (SELECT value FROM json_each(?))
          ORDER BY next_at LIMIT ?`,
       )
       .all(now, JSON.stringify(held), limit) as RoutineRow[];
@@ -4752,14 +4777,14 @@ export class Store {
   }
 
   /**
-   * The soonest next time of any routine but those `held` and those of an archived agent, from
-   * `routines_due`.
+   * The soonest next time of any routine but those `held`, one step into `routines_due`, which
+   * leaves out an archived agent's.
    */
   nextDue(held: string[] = []): number | undefined {
     const row = this.#db
       .prepare(
-        `SELECT next_at FROM routines WHERE next_at IS NOT NULL
-           AND id NOT IN (SELECT value FROM json_each(?)) AND ${NOT_ARCHIVED}
+        `SELECT next_at FROM routines WHERE next_at IS NOT NULL AND archived = 0
+           AND id NOT IN (SELECT value FROM json_each(?))
          ORDER BY next_at LIMIT 1`,
       )
       .get(JSON.stringify(held)) as { next_at: number } | undefined;
@@ -5107,9 +5132,6 @@ export class Store {
  * it is read (`capped`, `waiting`) is dropped.
  */
 /** A routine's agent is not archived: what a due routine needs, beside its time. */
-const NOT_ARCHIVED = `NOT coalesce((SELECT agent ->> '$.archived' FROM agents
-  WHERE agents.id = routines.agent_id), 0)`;
-
 function storedOf(routine: StoredRoutine): StoredRoutine {
   const {
     id,

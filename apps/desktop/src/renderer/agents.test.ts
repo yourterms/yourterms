@@ -314,6 +314,32 @@ test("a turn that ends silently reads nothing, and a later Mark as unread stays"
   ).toBeNull();
 });
 
+// A reply the member stopped in the shown chat counts as no message, but the window waited for an
+// unread mark after it, so a Mark as unread that came next was read at once.
+test("a reply the member stopped reads nothing, and a later Mark as unread stays", () => {
+  const stopped: Turn = {
+    id: "u1",
+    submissionId: "s1",
+    modelId: "m",
+    items: [],
+    startedAt: 0,
+    status: "interrupted",
+    reason: "user_cancelled",
+    completedAt: 1,
+  };
+  expect(endedSilently([stopped])).toBe(true);
+  const a1 = (unread: boolean) => ({
+    id: "a1",
+    unread: unread ? 1 : 0,
+    failed: false,
+  });
+  const shown = readNow(start, a1(false), [inChat("u1")]);
+  const ended = readNow(shown.seen, a1(false), [inChat(null, "u1")], true);
+  expect(
+    readNow(ended.seen, a1(true), [inChat(null, "u1")], true).read,
+  ).toBeNull();
+});
+
 // Code review of 4 Dec 2026: a silent "thanks" in the chat made a reply that then ended in the
 // thread beside it read as silent, so the window left that reply unread.
 test("the turn that ended last decides whether the shown agent's turn ended silently", () => {
