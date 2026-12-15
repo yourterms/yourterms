@@ -148,6 +148,14 @@ python3 scripts/host-firewall.py status         # installed and loaded? (with su
 - **Check:** `just up` stops, naming this step, while `yourterms-agent-firewall.service` is not active, and the network tests of `just test-containers` fail until it is applied.
 - **Undo:** `sudo python3 scripts/host-firewall.py remove` stops the unit, which deletes the table, and deletes both files.
 
+### Disk encryption
+
+The host runs the same on an encrypted or a plain disk. Encrypting the volume that holds the host's data is the machine owner's choice, as with Home Assistant, and recommended, because the chats and files are stored there; use whatever fits the machine, such as LUKS on Linux or the cloud provider's volume encryption. What the app protects itself is separate: it is to keep credentials encrypted in its vault and its backups encrypted. Until the vault and backups are built, today's host keeps connector secrets unencrypted in its database and makes no backups, so the disk is all that protects them and a backup is the owner's to make.
+
+### Support access
+
+YourTerms has no way into a self-hosted machine of its own. An owner who wants our help grants access through their own infrastructure, such as an SSH key added for the session, an invitation to their tailnet or a role in their cloud account, and removes it when the work is done.
+
 ### Its address
 
 To reach the host from a laptop, set `YOURTERMS_HOST_INTERFACE` in this machine's shell profile to its address on a private network the laptop is on, such as its LAN address (`ip -4 addr`) or its tailnet address (`tailscale ip -4`), as `YOURTERMS_VNC_INTERFACE` is set for the VNC screen; which addresses the host accepts, and what it then listens on, is in [the agent host](../apps/runner/README.md#the-agent-host). Use only an address that your own devices reach, never a public or shared one, because the host asks for no sign-in ([transport](../packages/protocol/README.md#transport)). Each worktree's host has its own port ([the stack](../apps/runner/README.md#the-stack)).
