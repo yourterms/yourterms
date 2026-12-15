@@ -1,7 +1,7 @@
 // Forward message… and Share file…: Show more reaches agents past the picker's page, a name typed
 // but not chosen holds the forward, Forward again pressed twice sends once, and the Share dialog
 // cannot be closed while its upload is on its way.
-import { agentRow, deliver, expect, parts, test } from "./app.ts";
+import { agentRow, deliver, expect, parts, settled, test } from "./app.ts";
 
 test("Show more reaches every agent, a forward waits while another name is typed, Forward again sends once, and Share holds while its upload goes", async ({
   profile,
@@ -69,11 +69,17 @@ test("Show more reaches every agent, a forward waits while another name is typed
 
   // Bea's turn fails; Forward again, pressed twice, sends the forward once more.
   await expect(title).toHaveText("Bea");
-  await transcript.getByRole("button", { name: "Forward again" }).dblclick();
+  const again = transcript.getByRole("button", { name: "Forward again" });
+  // Pressed once the failed turn has placed the view (`settled`).
+  await expect(again).toBeVisible();
+  await settled(transcript);
+  await again.dblclick();
   await expect(transcript).toContainText("Got it all.");
 
   // While the file's upload is on its way, Close and Escape leave the Share dialog as it is.
   await agentRow(window, "Assistant").getByRole("button").first().click();
+  // Clicked once the opened chat has placed its view (`settled`).
+  await settled(transcript);
   await transcript.getByRole("button", { name: "Open trip.txt" }).click();
   const viewer = window.getByRole("dialog", { name: "trip.txt" });
   await viewer.getByRole("button", { name: "Share file…" }).click();

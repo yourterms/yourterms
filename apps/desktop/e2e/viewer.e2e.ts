@@ -7,7 +7,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator } from "@playwright/test";
 import type { FileOpener } from "../src/preload/bridge.ts";
-import { deliver, expect, parts, pick, test } from "./app.ts";
+import { deliver, expect, parts, pick, settled, test } from "./app.ts";
 
 const fixture = (name: string) =>
   readFileSync(
@@ -79,6 +79,8 @@ test("files added by button, paste and drop go without words, shown with the mes
   await expect(chips).toBeHidden();
   const sent = transcript.getByRole("list", { name: "Files sent" });
   await expect(sent.getByRole("button", { name: /^Open / })).toHaveCount(5);
+  // Clicked once the send's move of the view has ended (`settled`).
+  await settled(transcript);
   // Opened while on its way, the file's card is replaced by the turn's once it is accepted; Escape
   // gives focus to that card (found by review: focus was lost with the card that opened it).
   await sent.getByRole("button", { name: "Open annual-accounts.pdf" }).click();
@@ -139,6 +141,8 @@ test("a program is never opened in its app, whatever the window asks, and a huge
   await send.click();
   await expect(transcript).toContainText("Got them.");
 
+  // Clicked once the reply's move of the view has ended (`settled`).
+  await settled(transcript);
   await transcript.getByRole("button", { name: "Open huge.png" }).click();
   const image = window.getByRole("dialog", { name: "huge.png" });
   await expect(image).toContainText("This image is too large to preview.");
@@ -271,6 +275,8 @@ test("a new query in a PDF shows its match, from the match's own page and from f
   await pick(window, [pdf]);
   await send.click();
   await expect(transcript).toContainText("Got the accounts.");
+  // Clicked once the reply's move of the view has ended (`settled`).
+  await settled(transcript);
   await transcript
     .getByRole("button", { name: "Open annual-accounts.pdf" })
     .click();

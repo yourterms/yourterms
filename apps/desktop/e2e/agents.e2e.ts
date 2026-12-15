@@ -8,6 +8,7 @@ import {
   parts,
   pick,
   sendFrom,
+  settled,
   test,
   watchForFlashes,
 } from "./app.ts";
@@ -115,6 +116,8 @@ test("an agent works on an attached file, shares the result, and is deleted with
   // Open shows it in the file viewer, whose Open with your default app saves it in a temporary
   // folder and hands it to the system's app for its type.
   await profile.answerOpen();
+  // Clicked once the view holds and its rows take the pointer (`settled`).
+  await settled(transcript);
   await transcript.getByRole("button", { name: "Open summary.txt" }).click();
   const viewer = window.getByRole("dialog", { name: "summary.txt" });
   await expect(viewer).toContainText(notes.trim());

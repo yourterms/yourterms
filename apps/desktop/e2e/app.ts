@@ -638,3 +638,38 @@ export async function deliver(
     { type, files },
   );
 }
+
+/**
+ * The scroll position of `view`, a transcript, once it has held for a few frames and its rows take
+ * the pointer again: the virtualized list turns their pointer events off while the view scrolls,
+ * until 150 ms after the last scroll, so a hover or click there goes to the content beneath, and
+ * Playwright's retries scroll again. The rows mark the one pointed at only as the pointer moves, so
+ * a hover made while the view still moves is lost.
+ */
+export function settled(view: Locator): Promise<number> {
+  return view.evaluate(
+    (element) =>
+      new Promise<number>((resolve, reject) => {
+        let last = element.scrollTop;
+        let held = 0;
+        const start = performance.now();
+        const step = () => {
+          held = element.scrollTop === last ? held + 1 : 0;
+          last = element.scrollTop;
+          const pointer = getComputedStyle(
+            element.querySelector("[data-row]") ?? element,
+          ).pointerEvents;
+          if (held >= 5 && pointer !== "none") return resolve(last);
+          // Ten seconds, as an expectation waits, so a view that never holds fails saying so.
+          if (performance.now() - start > 10_000)
+            return reject(
+              new Error(
+                `the view did not settle: held ${held} frames at ${last}, rows' pointer events ${pointer}`,
+              ),
+            );
+          requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      }),
+  );
+}
