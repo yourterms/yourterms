@@ -19,6 +19,8 @@ InstallDir "$LOCALAPPDATA\Programs\${NAME}"
 SetCompressor /SOLID lzma
 ShowInstDetails nevershow
 ShowUninstDetails nevershow
+; The install page closes by itself when it ends, so the app opens at once (.onInstSuccess).
+AutoCloseWindow true
 
 !define MUI_ICON "icon\icon.ico"
 !define MUI_UNICON "icon\icon.ico"
@@ -35,19 +37,29 @@ VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "FileDescription" "${NAME} installer"
 VIAddVersionKey "LegalCopyright" "YourTerms"
 
+; The folder is always this one, never one given with /D or the folder a copied uninstaller runs
+; from, because installing and uninstalling delete the whole folder first.
 Function .onInit
-  ; The folder is always this one, never one given with /D, because installing and uninstalling
-  ; delete the whole folder first.
+  StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${NAME}"
+FunctionEnd
+
+Function un.onInit
   StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${NAME}"
 FunctionEnd
 
 Section
   ; Over an earlier version, so no file of it stays behind. The app's data is elsewhere
-  ; (%APPDATA%\YourTerms) and stays.
+  ; (%APPDATA%\YourTerms) and stays. A file that cannot go or be written, such as the .exe of the
+  ; running app, which is tried first, stops the install before the new version is registered,
+  ; even under /S, where NSIS would otherwise skip it.
+  ClearErrors
+  Delete "$INSTDIR\${EXE}"
+  IfErrors locked
   RMDir /r "$INSTDIR"
   SetOutPath "$INSTDIR"
   File /r "out\${NAME}-win32-x64\*"
   WriteUninstaller "$INSTDIR\${UNINSTALLER}"
+  IfErrors locked
   CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\${EXE}"
   CreateShortcut "$DESKTOP\${NAME}.lnk" "$INSTDIR\${EXE}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${NAME}"
@@ -59,6 +71,11 @@ Section
   WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\${UNINSTALLER}" /S'
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
+  Return
+locked:
+  MessageBox MB_ICONSTOP "${NAME} could not replace its files. Close ${NAME} and run this installer again." /SD IDOK
+  SetErrorLevel 2
+  Abort
 SectionEnd
 
 ; A one-click install opens the app when it ends, as Slack's and Signal's do; a silent one (/S),
@@ -68,9 +85,19 @@ Function .onInstSuccess
   Exec '"$INSTDIR\${EXE}"'
 FunctionEnd
 
+; As installing: the .exe first, and the shortcuts and the entry go only once every file has.
 Section "Uninstall"
+  ClearErrors
+  Delete "$INSTDIR\${EXE}"
+  IfErrors locked
+  RMDir /r "$INSTDIR"
+  IfErrors locked
   Delete "$SMPROGRAMS\${NAME}.lnk"
   Delete "$DESKTOP\${NAME}.lnk"
-  RMDir /r "$INSTDIR"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
+  Return
+locked:
+  MessageBox MB_ICONSTOP "${NAME} could not remove its files. Close ${NAME} and uninstall it again." /SD IDOK
+  SetErrorLevel 2
+  Abort
 SectionEnd

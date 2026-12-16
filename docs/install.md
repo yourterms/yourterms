@@ -115,10 +115,15 @@ Run `just` in Git Bash, which Git for Windows installs, never in PowerShell or t
 
 ### Installing on Windows
 
-A Windows PC that uses YourTerms, rather than working on it, installs the app with its installer, `YourTerms-Setup-<version>-x64.exe` ([what it does](releasing.md#the-windows-app)); until releases exist, take one from the artifacts of a run of the full tier ([tiers](testing.md#tiers-and-time-limits)). Run it as yourself; it asks for no administrator. It is unsigned, so Windows first shows Windows protected your PC: choose More info, then Run anyway. A PC with Smart App Control on blocks it. It opens the app when it ends; give the app the agent host's address ([its address](#its-address)).
+A Windows PC that uses YourTerms, rather than working on it, installs the desktop app with its installer ([what it is](releasing.md#the-windows-app)), taken from one of two places:
+
+- **A release:** `YourTerms-Setup-<version>-x64.exe` from the release on GitHub Releases ([where releases live](releasing.md#where-releases-live-and-the-channels)).
+- **A branch's build,** to try work that is not released: sign in to GitHub, which artifacts need, and open Actions, then the `full` workflow, then the run for the commit the agent host runs, then Artifacts. Take that run, because the app connects only to a host that speaks its protocol.
+
+Close YourTerms if it runs, then run the installer as yourself; it asks for no administrator. If the build is unsigned, Windows may first show Windows protected your PC: choose More info, then Run anyway, for this file only. If Windows blocks it with no way to go on, as Smart App Control or a managed PC's policy can, stop and ask the PC's administrator. The installer adds a Start menu and a desktop shortcut and opens the app; give the app the agent host's address ([its address](#its-address)).
 
 - **Check:** YourTerms is in the Start menu, and Settings > Apps lists it with its version.
-- **Undo:** Settings > Apps > YourTerms > Uninstall. The app's data stays in `%APPDATA%\YourTerms` until you delete it.
+- **Undo:** close YourTerms, then Settings > Apps > YourTerms > Uninstall, which removes the app, its shortcuts and its entry. The app's data stays in `%APPDATA%\YourTerms` until you delete it.
 
 ## Agent host
 
