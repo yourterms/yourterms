@@ -1,6 +1,6 @@
 # Install
 
-What a machine needs to work in this repository, how to set up a clone, and how to change a tool's version. Supported systems are macOS, Linux and Windows, where `just` runs in Git Bash ([Windows](#windows)). The agent host and its commands (`just up`, `just down`) need Linux; a laptop runs the desktop app against the host on the Linux machine ([a laptop on the agent host](#a-laptop-on-the-agent-host)).
+What a machine needs to work in this repository, how to set up a clone, how to install the agent host from a release, and how to change a tool's version. Supported systems are macOS, Linux and Windows, where `just` runs in Git Bash ([Windows](#windows)). The agent host and its commands (`just up`, `just down`) need Linux; a laptop runs the desktop app against the host on the Linux machine ([a laptop on the agent host](#a-laptop-on-the-agent-host)).
 
 ## Tools
 
@@ -16,6 +16,7 @@ Node.js, pnpm and Rust have one version each, pinned in their standard files, so
 | Rust, with rustfmt and clippy | pinned in `rust-toolchain.toml` | rustup from [rustup.rs](https://rustup.rs); the first `cargo` command in the repository installs the pinned toolchain |
 | cargo-deny | pinned in `tool:` of the install step in `.github/workflows/ci.yml` | `cargo install cargo-deny --locked --version <that version>`; needed only for the [Rust checks](code-style.md#rust) |
 | GitHub CLI (`gh`) | any recent | your system's package manager or [its releases](https://github.com/cli/cli/releases) |
+| GnuPG (`gpg`, `gpgv`) | any recent | Ubuntu ships it; elsewhere your system's package manager. Only building the [host release](releasing.md#the-host) (`just host-release`) needs it, and that build's tests are skipped without it |
 
 Node.js follows the Node.js line that the current stable Electron bundles, so the tools and the desktop app run on the same Node.js.
 
@@ -173,6 +174,28 @@ Each agent's computer has a Docker network of its own, so agents cannot reach ea
 - **Check:** `just up` no longer stops at this step, and `docker network create yt-pool-check && docker network inspect -f '{{json .IPAM.Config}}' yt-pool-check && docker network rm yt-pool-check` shows a `/24` from that range.
 - **Undo:** delete the keys this step added and restart Docker.
 
+## Installing the agent host
+
+A machine that runs YourTerms for real work, rather than a checkout, installs the agent host from its release ([what the release is](releasing.md#the-host)). It needs Linux on x64 with systemd and Python 3, and two of the [agent host](#agent-host)'s machine steps, each with `sudo`: [Docker and gVisor](#docker-and-gvisor), which also installs the nftables the firewall needs, and an [address pool](#address-pools). The installer applies the [host firewall](#host-firewall) itself. From the folder that holds the downloaded release:
+
+```sh
+tar xzf yourterms-host-<version>-linux-x64.tar.gz
+sudo ./yourterms-host-<version>-linux-x64/install.sh
+```
+
+It stops, naming the step, while Docker does not answer or lacks gVisor or an address pool, or nftables is missing. Otherwise it ends with `install: the YourTerms agent host <version> runs as yourterms-host.service`. It asks for no model key, and the host reads none from the secret store or a file.
+
+- **What it changes:** the host firewall, as [its step](#host-firewall) says; the system user `yourterms`; the agent image `yourterms-agent:yourterms`, which it builds; the release in `/opt/yourterms/<version>` and the link `/opt/yourterms/current` to it; and the unit `/etc/systemd/system/yourterms-host.service`, enabled and started, which keeps its data in `/var/lib/yourterms`. Run with this or another release again, it puts that version in place and restarts the host, whose data stays.
+- **Its address:** the host listens on loopback, on a port its first start picks and keeps; `journalctl -u yourterms-host` shows its line `host listening on <address>:<port>, …`. To reach it from another device, choose an address as [its address](#its-address) says and give it to the service: `sudo systemctl edit yourterms-host`, add the two lines below, then `sudo systemctl restart yourterms-host`.
+
+  ```ini
+  [Service]
+  Environment=YOURTERMS_HOST_INTERFACE=<address>
+  ```
+
+- **Check:** `systemctl is-active yourterms-host` prints `active`.
+- **Undo:** `sudo python3 /opt/yourterms/current/host-firewall.py remove` unless a development host on the machine still needs the firewall, then `sudo systemctl disable --now yourterms-host`, `sudo rm /etc/systemd/system/yourterms-host.service` and `sudo rm -rf /opt/yourterms`. The data, chats included, stays in `/var/lib/yourterms` until you delete it and the user (`sudo userdel yourterms`); the agents' computers are the Docker objects labelled `yourterms.stack=yourterms`.
+
 ## A laptop on the agent host
 
 A Windows or macOS laptop runs the desktop app from a checkout and connects to a stack on the Linux machine over a private network both are on, a LAN or a tailnet; it needs no Docker and no secrets, because the model key stays on the host. Once per laptop: install the [tools](#tools) (on Windows used from Git Bash, as [above](#windows); Rust and cargo-deny serve only the [Rust checks](code-style.md#rust), and `gh` is not needed for the app), join that network (for a tailnet, install Tailscale and sign it in yourself, because that is a sign-in to your account), and set up the clone with `just setup` and `pnpm install --frozen-lockfile` as in [each clone](#each-clone). To fetch branches that are not pushed, add the development machine's clone as a remote once, over SSH: `git remote add dev <machine>:<path of its clone>`. Then, for each branch to try:
@@ -195,7 +218,8 @@ Every version is exact. Packages and crates are changed as the [dependencies rul
 | What | Where | How |
 |---|---|---|
 | GitHub Actions | commit SHAs in `.github/workflows/` | the commit SHA of the release's tag, with `# v<version>` after it |
-| Node.js | `.nvmrc` | the newest patch of the Node.js line that the current stable Electron bundles ([releases.electronjs.org](https://releases.electronjs.org)); `.nvmrc` holds only the version. `@types/node` in `pnpm-workspace.yaml` stays on that line's major, because types for a newer Node.js would let code call APIs the pinned runtime lacks, so a new Node.js line moves it too |
+| Node.js | `.nvmrc` | the newest patch of the Node.js line that the current stable Electron bundles ([releases.electronjs.org](https://releases.electronjs.org)); `.nvmrc` holds only the version. `@types/node` in `pnpm-workspace.yaml` stays on that line's major, because types for a newer Node.js would let code call APIs the pinned runtime lacks, so a new Node.js line moves it too. The [host release](releasing.md#the-host) ships this version |
+| Node.js's release keys, for the host release | `NODE_KEYS_URL` and `NODE_KEYS_SHA256` in `apps/runner/release/build.py` | when `just host-release` finds no good signature because a new releaser signed the Node.js release: the newest commit of [nodejs/release-keys](https://github.com/nodejs/release-keys) that changed `gpg-only-active-keys/pubring.kbx`, in the URL, and that file's `sha256sum` |
 | pnpm | `packageManager` in `package.json` | the version and its sha512 in hex: `pnpm view pnpm@<version> dist.integrity \| cut -d- -f2- \| base64 -d \| od -An -v -tx1 \| tr -d ' \n'` |
 | Rust | `rust-toolchain.toml` | a newer stable release in `channel` |
 | just, cargo-deny | `tool:` of the install steps in `.github/workflows/` (cargo-deny only in `ci.yml`) | the action checks each download against its own checksum list |

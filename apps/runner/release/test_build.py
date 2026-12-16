@@ -1,0 +1,81 @@
+"""The host release ships only a Node.js whose SHA-256 is in a checksum list that a key of the
+given keyring signed, as build.py's check_signed_sum checks with gpgv."""
+
+import importlib.util
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+_spec = importlib.util.spec_from_file_location("build", HERE / "build.py")
+build = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(build)
+
+NAME = "node-v1.2.3-linux-x64.tar.xz"
+
+
+@unittest.skipUnless(shutil.which("gpg") and shutil.which("gpgv"), "the host release is built where GnuPG is")
+class CheckSignedSum(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = Path(tempfile.mkdtemp())
+        cls.homes = {}
+        for who in ("releaser", "stranger"):
+            home = cls.dir / who
+            home.mkdir(mode=0o700)
+            cls.homes[who] = home
+            cls.gpg(who, "--passphrase", "", "--quick-gen-key", f"{who} <{who}@example.invalid>", "ed25519", "sign", "never")
+        # The keyring holds the releaser's key only.
+        cls.keyring = cls.dir / "keyring.gpg"
+        cls.keyring.write_bytes(cls.gpg("releaser", "--export"))
+        cls.tarball = cls.dir / NAME
+        cls.tarball.write_bytes(b"the real node")
+
+    @classmethod
+    def tearDownClass(cls):
+        for home in cls.homes.values():
+            subprocess.run(["gpgconf", "--kill", "gpg-agent"], env={**os.environ, "GNUPGHOME": str(home)})
+        shutil.rmtree(cls.dir)
+
+    @classmethod
+    def gpg(cls, who: str, *args: str, input: bytes | None = None) -> bytes:
+        env = {**os.environ, "GNUPGHOME": str(cls.homes[who])}
+        return subprocess.run(["gpg", "--batch", "--quiet", *args], input=input, env=env, check=True, capture_output=True).stdout
+
+    def signed_list(self, who: str, text: str) -> Path:
+        path = self.dir / f"{self.id()}.asc"
+        path.write_bytes(self.gpg(who, "--clearsign", input=text.encode()))
+        return path
+
+    def sums(self, digest: str) -> str:
+        return f"{'0' * 64}  node-v1.2.3-darwin-arm64.tar.gz\n{digest}  {NAME}\n"
+
+    def test_accepts_the_sum_a_release_key_signed(self):
+        build.check_signed_sum(self.tarball, self.signed_list("releaser", self.sums(build.sha256(self.tarball))), self.keyring)
+
+    def test_refuses_a_file_whose_sum_differs(self):
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            build.check_signed_sum(self.tarball, self.signed_list("releaser", self.sums("1" * 64)), self.keyring)
+
+    def test_refuses_a_list_signed_by_a_key_outside_the_keyring(self):
+        with self.assertRaisesRegex(ValueError, "signature"):
+            build.check_signed_sum(self.tarball, self.signed_list("stranger", self.sums(build.sha256(self.tarball))), self.keyring)
+
+    def test_refuses_a_list_changed_after_signing(self):
+        path = self.signed_list("releaser", self.sums("1" * 64))
+        path.write_text(path.read_text().replace("1" * 64, build.sha256(self.tarball)))
+        with self.assertRaisesRegex(ValueError, "signature"):
+            build.check_signed_sum(self.tarball, path, self.keyring)
+
+    def test_ignores_a_sum_added_outside_the_signed_text(self):
+        path = self.signed_list("releaser", self.sums("1" * 64))
+        path.write_text(f"{path.read_text()}{build.sha256(self.tarball)}  {NAME}\n")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            build.check_signed_sum(self.tarball, path, self.keyring)
+
+
+if __name__ == "__main__":
+    unittest.main()
