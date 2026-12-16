@@ -20,7 +20,9 @@ runsc=$(docker info --format '{{json .Runtimes.runsc}}') || fail "Docker does no
 [ "$(docker info --format '{{json .DefaultAddressPools}}')" != null ] ||
     fail "Docker has its default address pools, which hold about 30 agents' networks; configure a pool first" address-pools
 
-python3 "$here/host-firewall.py" apply
+# Applied only when not loaded yet: reapplying restarts the unit, which drops the table before it
+# loads it again, and a development host on the machine may have agents running behind it.
+systemctl is-active --quiet yourterms-agent-firewall.service || python3 "$here/host-firewall.py" apply
 # The host's own user, without a login, whose home holds the host's data.
 id yourterms >/dev/null 2>&1 ||
     useradd --system --user-group --home-dir /var/lib/yourterms --no-create-home --shell /usr/sbin/nologin yourterms
@@ -36,4 +38,14 @@ cp "$dest/yourterms-host.service" /etc/systemd/system/yourterms-host.service
 systemctl daemon-reload
 systemctl enable yourterms-host.service
 systemctl restart yourterms-host.service
+# The service counts as started once Node runs; the host has started once its socket answers.
+started=no
+for _ in $(seq 30); do
+    if python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])' /var/lib/yourterms/runner/runner.sock 2>/dev/null; then
+        started=yes
+        break
+    fi
+    sleep 1
+done
+[ "$started" = yes ] || fail "the host did not start within 30 seconds; journalctl -u yourterms-host says why" installing-the-agent-host
 echo "install: the YourTerms agent host $version runs as yourterms-host.service; its address: journalctl -u yourterms-host"

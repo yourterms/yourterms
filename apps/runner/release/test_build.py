@@ -1,6 +1,7 @@
 """The host release ships only a Node.js whose SHA-256 is in a checksum list that a key of the
 given keyring signed, as build.py's check_signed_sum checks with gpgv."""
 
+import hashlib
 import importlib.util
 import os
 import shutil
@@ -15,6 +16,9 @@ build = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(build)
 
 NAME = "node-v1.2.3-linux-x64.tar.xz"
+BYTES = b"the real node"
+# Worked out apart from build.sha256, so a fault in it cannot pass for a match.
+DIGEST = hashlib.sha256(BYTES).hexdigest()
 
 
 @unittest.skipUnless(shutil.which("gpg") and shutil.which("gpgv"), "the host release is built where GnuPG is")
@@ -32,7 +36,7 @@ class CheckSignedSum(unittest.TestCase):
         cls.keyring = cls.dir / "keyring.gpg"
         cls.keyring.write_bytes(cls.gpg("releaser", "--export"))
         cls.tarball = cls.dir / NAME
-        cls.tarball.write_bytes(b"the real node")
+        cls.tarball.write_bytes(BYTES)
 
     @classmethod
     def tearDownClass(cls):
@@ -54,7 +58,7 @@ class CheckSignedSum(unittest.TestCase):
         return f"{'0' * 64}  node-v1.2.3-darwin-arm64.tar.gz\n{digest}  {NAME}\n"
 
     def test_accepts_the_sum_a_release_key_signed(self):
-        build.check_signed_sum(self.tarball, self.signed_list("releaser", self.sums(build.sha256(self.tarball))), self.keyring)
+        build.check_signed_sum(self.tarball, self.signed_list("releaser", self.sums(DIGEST)), self.keyring)
 
     def test_refuses_a_file_whose_sum_differs(self):
         with self.assertRaisesRegex(ValueError, "SHA-256"):
@@ -62,17 +66,17 @@ class CheckSignedSum(unittest.TestCase):
 
     def test_refuses_a_list_signed_by_a_key_outside_the_keyring(self):
         with self.assertRaisesRegex(ValueError, "signature"):
-            build.check_signed_sum(self.tarball, self.signed_list("stranger", self.sums(build.sha256(self.tarball))), self.keyring)
+            build.check_signed_sum(self.tarball, self.signed_list("stranger", self.sums(DIGEST)), self.keyring)
 
     def test_refuses_a_list_changed_after_signing(self):
         path = self.signed_list("releaser", self.sums("1" * 64))
-        path.write_text(path.read_text().replace("1" * 64, build.sha256(self.tarball)))
+        path.write_text(path.read_text().replace("1" * 64, DIGEST))
         with self.assertRaisesRegex(ValueError, "signature"):
             build.check_signed_sum(self.tarball, path, self.keyring)
 
     def test_ignores_a_sum_added_outside_the_signed_text(self):
         path = self.signed_list("releaser", self.sums("1" * 64))
-        path.write_text(f"{path.read_text()}{build.sha256(self.tarball)}  {NAME}\n")
+        path.write_text(f"{path.read_text()}{DIGEST}  {NAME}\n")
         with self.assertRaisesRegex(ValueError, "SHA-256"):
             build.check_signed_sum(self.tarball, path, self.keyring)
 

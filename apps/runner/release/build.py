@@ -99,15 +99,34 @@ def node(version: str, work: Path, into: Path) -> None:
 
 
 def app(into: Path) -> None:
-    """Copies what the runner needs and installs its production dependencies from the lockfile."""
-    for relative in APP_FILES:
-        source, target = ROOT / relative, into / relative
-        if source.is_dir():
-            shutil.copytree(source, target, ignore=shutil.ignore_patterns("*.test.ts", "fixtures"))
-        else:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
+    """Copies the tracked files the runner needs, without its tests, and installs its production
+    dependencies from the lockfile, without what pnpm writes for the machine that installs them."""
+    tracked = subprocess.run(["git", "ls-files", "-z", "--", *APP_FILES], cwd=ROOT, check=True, capture_output=True, text=True)
+    for relative in tracked.stdout.split("\0"):
+        if not relative or relative.endswith(".test.ts") or "/fixtures/" in relative:
+            continue
+        (into / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / relative, into / relative)
     subprocess.run(["pnpm", "install", "--prod", "--frozen-lockfile", "--filter", "@yourterms/runner..."], cwd=into, check=True)
+    # pnpm's state files and its `.bin` shims name the folder it installed in; the runner reads none of them.
+    for path in [*into.glob("node_modules/.modules.yaml"), *into.glob("node_modules/.pnpm-workspace-state*"), *into.glob("**/node_modules/.bin")]:
+        if path.is_dir():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+
+
+def check_no_builder_paths(bundle: Path) -> None:
+    """Fail if a file names the builder's home or checkout, which would publish where and as whom
+    the release was built. The paths themselves are not printed."""
+    paths = [str(Path.home()).encode(), str(ROOT).encode()]
+    found = [
+        str(file.relative_to(bundle))
+        for file in sorted(bundle.rglob("*"))
+        if file.is_file() and not file.is_symlink() and any(path in file.read_bytes() for path in paths)
+    ]
+    if found:
+        raise ValueError("files that name the builder's home or checkout: " + ", ".join(found))
 
 
 def as_root(info: tarfile.TarInfo) -> tarfile.TarInfo:
@@ -131,6 +150,7 @@ def main() -> int:
         for file in BUNDLE_FILES:
             shutil.copy2(file, bundle / file.name)
         (bundle / "VERSION").write_text(f"{version}\n")
+        check_no_builder_paths(bundle)
         target = out / f"{name}.tar.gz"
         with tarfile.open(target, "w:gz") as archive:
             archive.add(bundle, arcname=name, filter=as_root)

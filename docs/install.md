@@ -16,7 +16,7 @@ Node.js, pnpm and Rust have one version each, pinned in their standard files, so
 | Rust, with rustfmt and clippy | pinned in `rust-toolchain.toml` | rustup from [rustup.rs](https://rustup.rs); the first `cargo` command in the repository installs the pinned toolchain |
 | cargo-deny | pinned in `tool:` of the install step in `.github/workflows/ci.yml` | `cargo install cargo-deny --locked --version <that version>`; needed only for the [Rust checks](code-style.md#rust) |
 | GitHub CLI (`gh`) | any recent | your system's package manager or [its releases](https://github.com/cli/cli/releases) |
-| GnuPG (`gpg`, `gpgv`) | any recent | Ubuntu ships it; elsewhere your system's package manager. Only building the [host release](releasing.md#the-host) (`just host-release`) needs it, and that build's tests are skipped without it |
+| GnuPG (`gpg`, `gpgv`) | any recent | Ubuntu ships it; elsewhere your system's package manager. [Docker and gVisor](#docker-and-gvisor) installs `gpg` and uses it for gVisor's signing key; building the [host release](releasing.md#the-host) (`just host-release`) checks Node.js's signature with `gpgv`; that build's tests make their keys with `gpg` and are skipped unless both are there |
 
 Node.js follows the Node.js line that the current stable Electron bundles, so the tools and the desktop app run on the same Node.js.
 
@@ -176,25 +176,28 @@ Each agent's computer has a Docker network of its own, so agents cannot reach ea
 
 ## Installing the agent host
 
-A machine that runs YourTerms for real work, rather than a checkout, installs the agent host from its release ([what the release is](releasing.md#the-host)). It needs Linux on x64 with systemd and Python 3, and two of the [agent host](#agent-host)'s machine steps, each with `sudo`: [Docker and gVisor](#docker-and-gvisor), which also installs the nftables the firewall needs, and an [address pool](#address-pools). The installer applies the [host firewall](#host-firewall) itself. From the folder that holds the downloaded release:
+A machine that runs YourTerms for real work, rather than a checkout, installs the agent host from its release ([what the release is](releasing.md#the-host)). It needs Linux on x64 with systemd and Python 3, and two of the [agent host](#agent-host)'s machine steps, each with `sudo`: [Docker and gVisor](#docker-and-gvisor), which also installs the nftables the firewall needs, and an [address pool](#address-pools). The installer applies the [host firewall](#host-firewall) itself when it is not active yet. From the folder that holds the downloaded release:
 
 ```sh
 tar xzf yourterms-host-<version>-linux-x64.tar.gz
 sudo ./yourterms-host-<version>-linux-x64/install.sh
 ```
 
-It stops, naming the step, while Docker does not answer or lacks gVisor or an address pool, or nftables is missing. Otherwise it ends with `install: the YourTerms agent host <version> runs as yourterms-host.service`. It asks for no model key, and the host reads none from the secret store or a file.
+It stops, naming the step, while Docker does not answer or lacks gVisor or an address pool, or nftables is missing, and when the host does not answer on its socket within 30 seconds of starting. Otherwise it ends with `install: the YourTerms agent host <version> runs as yourterms-host.service`.
 
-- **What it changes:** the host firewall, as [its step](#host-firewall) says; the system user `yourterms`; the agent image `yourterms-agent:yourterms`, which it builds; the release in `/opt/yourterms/<version>` and the link `/opt/yourterms/current` to it; and the unit `/etc/systemd/system/yourterms-host.service`, enabled and started, which keeps its data in `/var/lib/yourterms`. Run with this or another release again, it puts that version in place and restarts the host, whose data stays.
-- **Its address:** the host listens on loopback, on a port its first start picks and keeps; `journalctl -u yourterms-host` shows its line `host listening on <address>:<port>, …`. To reach it from another device, choose an address as [its address](#its-address) says and give it to the service: `sudo systemctl edit yourterms-host`, add the two lines below, then `sudo systemctl restart yourterms-host`.
+**It cannot run an agent yet.** The host reads no model key from the secret store or a file: the owner is to enter providers and their keys in the app, which keeps them in the host's vault ([the host](releasing.md#the-host)), and the app cannot do that yet. So the installed host starts with no model, its log says `no model can run`, and it makes no agent ([configuration](../apps/runner/README.md#configuration)).
+
+- **What it changes:** the host firewall, as [its step](#host-firewall) says, unless its unit is already active; the system user `yourterms`, which has no login; the agent image `yourterms-agent:yourterms`, which it builds; the release in `/opt/yourterms/<version>`, owned by root, with the link `/opt/yourterms/current` to the version that runs; and the unit `/etc/systemd/system/yourterms-host.service` (`apps/runner/release/yourterms-host.service`), enabled and started. The unit runs `current` as `yourterms`, with its home and data in `/var/lib/yourterms` and its Docker objects under the stack name `yourterms`. It grants the service the `docker` group, to make the agents' computers, which amounts to root on the machine. It lets the service write only in `/var/lib/yourterms` and a `/tmp` of its own, hides `/home`, `/root` and `/run/user` from it, and puts no model key in its environment. It requires the firewall's unit: it starts only with it and stops when it stops. That unit stays active once it has loaded the rules, so a step that removes the rules without stopping it, such as the one [the firewall's step](#host-firewall) warns of, leaves the host running unprotected until the rules are applied again.
+- **Another release:** run its `install.sh` the same way; it puts that version in place and restarts the host. The data stays when the new version knows the database's schema. A new version with a newer schema moves the database aside to `runner.db.bak` and starts a new one, without the agents and chats ([storage](../apps/runner/README.md#storage)), and one with an older schema refuses to start.
+- **Its address:** the host listens on loopback, on a port its first start picks and keeps; `journalctl -u yourterms-host` shows its line `host listening on <address>:<port>, …`. To reach it from another device, choose an address as [its address](#its-address) says and give it to the service: `sudo systemctl edit yourterms-host`, add the two lines below, then `sudo systemctl restart yourterms-host`. That saves them in `/etc/systemd/system/yourterms-host.service.d/override.conf`.
 
   ```ini
   [Service]
   Environment=YOURTERMS_HOST_INTERFACE=<address>
   ```
 
-- **Check:** `systemctl is-active yourterms-host` prints `active`.
-- **Undo:** `sudo python3 /opt/yourterms/current/host-firewall.py remove` unless a development host on the machine still needs the firewall, then `sudo systemctl disable --now yourterms-host`, `sudo rm /etc/systemd/system/yourterms-host.service` and `sudo rm -rf /opt/yourterms`. The data, chats included, stays in `/var/lib/yourterms` until you delete it and the user (`sudo userdel yourterms`); the agents' computers are the Docker objects labelled `yourterms.stack=yourterms`.
+- **Check:** `systemctl is-active yourterms-host` prints `active`, and the journal shows `host listening on …`: the host runs and takes connections from the app. Its log's `no model can run` is expected, as above.
+- **Undo:** `sudo python3 /opt/yourterms/current/host-firewall.py remove` unless a development host on the machine still needs the firewall, then `sudo systemctl disable --now yourterms-host`, `sudo rm -r /etc/systemd/system/yourterms-host.service /etc/systemd/system/yourterms-host.service.d`, which also removes the address setting, `sudo systemctl daemon-reload` and `sudo rm -rf /opt/yourterms`. The data, chats included, stays in `/var/lib/yourterms` until you delete it and the user (`sudo userdel yourterms`); the agents' computers are the Docker objects labelled `yourterms.stack=yourterms`.
 
 ## A laptop on the agent host
 
