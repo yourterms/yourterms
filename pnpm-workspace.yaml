@@ -6,7 +6,7 @@ packages:
 # One version per shared dependency; members write "catalog:" instead of a version.
 catalog:
   "@ai-sdk/anthropic": 4.0.118
-  "@ai-sdk/openai-compatible": 3.0.100
+  "@ai-sdk/openai-compatible": 3.0.102
   "@biomejs/biome": 2.6.10
   "@electron-forge/cli": 8.0.1
   "@electron-forge/plugin-fuses": 8.0.1
