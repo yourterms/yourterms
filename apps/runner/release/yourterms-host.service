@@ -3,7 +3,7 @@
 [Unit]
 Description=YourTerms agent host
 # The agents' computers must never reach this machine or its networks, so the host runs only
-# while the host firewall is loaded, as `just up` does on a development machine.
+# while the host firewall's unit is active, as `just up` requires on a development machine.
 Requires=yourterms-agent-firewall.service
 After=yourterms-agent-firewall.service docker.service network-online.target
 Wants=docker.service network-online.target

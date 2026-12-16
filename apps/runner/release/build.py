@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -116,14 +117,15 @@ def app(into: Path) -> None:
             path.unlink()
 
 
-def check_no_builder_paths(bundle: Path) -> None:
-    """Fail if a file names the builder's home or checkout, which would publish where and as whom
-    the release was built. The paths themselves are not printed."""
-    paths = [str(Path.home()).encode(), str(ROOT).encode()]
+def check_no_builder_paths(bundle: Path, paths: list[Path]) -> None:
+    """Fail if a file names one of `paths`, the builder's home and checkout, which would publish
+    where and as whom the release was built. The paths themselves are not printed."""
+    # A whole path, so that a checkout at /work does not match the agents' /workspace.
+    pattern = re.compile(b"|".join(re.escape(str(path).encode()) for path in paths) + rb"(?![A-Za-z0-9._-])")
     found = [
         str(file.relative_to(bundle))
         for file in sorted(bundle.rglob("*"))
-        if file.is_file() and not file.is_symlink() and any(path in file.read_bytes() for path in paths)
+        if file.is_file() and not file.is_symlink() and pattern.search(file.read_bytes())
     ]
     if found:
         raise ValueError("files that name the builder's home or checkout: " + ", ".join(found))
@@ -150,7 +152,7 @@ def main() -> int:
         for file in BUNDLE_FILES:
             shutil.copy2(file, bundle / file.name)
         (bundle / "VERSION").write_text(f"{version}\n")
-        check_no_builder_paths(bundle)
+        check_no_builder_paths(bundle, [Path.home(), ROOT])
         target = out / f"{name}.tar.gz"
         with tarfile.open(target, "w:gz") as archive:
             archive.add(bundle, arcname=name, filter=as_root)

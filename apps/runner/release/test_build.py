@@ -81,5 +81,22 @@ class CheckSignedSum(unittest.TestCase):
             build.check_signed_sum(self.tarball, path, self.keyring)
 
 
+
+class CheckNoBuilderPaths(unittest.TestCase):
+    """A release never names the folders it was built in, which would publish who built it where."""
+
+    def check(self, text: str) -> None:
+        with tempfile.TemporaryDirectory() as bundle:
+            (Path(bundle) / "state.yaml").write_text(text)
+            build.check_no_builder_paths(Path(bundle), [Path("/build/work")])
+
+    def test_refuses_a_file_naming_the_checkout(self):
+        with self.assertRaisesRegex(ValueError, "state.yaml"):
+            self.check("virtualStoreDir: /build/work/node_modules/.pnpm\n")
+
+    def test_accepts_a_longer_name_that_starts_like_it(self):
+        self.check('const WORKSPACE = "/build/workspace";\n')
+
+
 if __name__ == "__main__":
     unittest.main()
