@@ -85,8 +85,8 @@ catalogs:
       specifier: 11.0.1
       version: 11.0.1
     electron:
-      specifier: 45.6.1
-      version: 45.6.1
+      specifier: 45.6.2
+      version: 45.6.2
     marked:
       specifier: 18.4.1
       version: 18.4.1
@@ -196,7 +196,7 @@ importers:
         version: link:../../packages/protocol
       electron:
         specifier: 'catalog:'
-        version: 45.6.1
+        version: 45.6.2
       marked:
         specifier: 'catalog:'
         version: 18.4.1
@@ -1463,8 +1463,8 @@ packages:
   detect-node-es@1.1.0:
     resolution: {integrity: sha512-ypdmJU/TbBby2Dxibuv7ZLW3Bs1QEmM7nHjEANfohJLvE0XVujisn1qPJcZxg+qDucsr+bP6fLD1rPS3AhJ7EQ==}
 
-  electron@45.6.1:
-    resolution: {integrity: sha512-HgOQLBBGC7adDbgrU/d75XczdR/MFledQootE+nLeXieizOCKaY32LmSb5yzz8MD7R4ILv8FF4ygkl8YmXk8Lw==}
+  electron@45.6.2:
+    resolution: {integrity: sha512-n6NrlspY+su2gB3NlYQF7Vk1Mn0Je88eH9ccUyIaAxp2j5JwmFkzQn0Pmw6rPwJOD0tFpTQJps8E5fZv2bbuhA==}
     engines: {node: '>= 22.12.0'}
     hasBin: true
 
@@ -3269,7 +3269,7 @@ snapshots:
 
   detect-node-es@1.1.0: {}
 
-  electron@45.6.1:
+  electron@45.6.2:
     dependencies:
       '@electron-internal/extract-zip': 1.0.8
       '@electron/get': 5.1.0

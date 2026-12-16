@@ -32,7 +32,7 @@ catalog:
   ajv: 8.20.0
   # held: 11.1 reads some valid saved expressions differently, so stored routines' next runs would change; revisit with a plan for stored schedules
   croner: 11.0.1
-  electron: 45.6.1
+  electron: 45.6.2
   marked: 18.4.1
   pdfjs-dist: 6.5.438
   react: 19.3.1
