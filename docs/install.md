@@ -190,12 +190,12 @@ What the trying setups above are to become, so the repository supports remote se
 
 ## Changing a version
 
-Every version is exact, and a new release must be at least 7 days old before it is used, so a compromised or broken release has time to be caught and pulled first. pnpm and Cargo enforce the wait for packages and crates themselves; for the tool pins below, check the release date by hand. Packages and crates are changed as the [dependencies rule](../.agents/rules/dependencies.md) says.
+Every version is exact. Packages and crates are changed as the [dependencies rule](../.agents/rules/dependencies.md) says, including its 7-day wait for a new release, which pnpm and Cargo enforce themselves, and who runs the upgrades. Each pin below is a release at least 7 days old, with its release date checked by hand, so a compromised or broken release has time to be caught and pulled first.
 
 | What | Where | How |
 |---|---|---|
-| GitHub Actions | commit SHAs in `.github/workflows/` | Dependabot weekly |
-| Node.js | `.nvmrc` | the newest patch of the Node.js line that the current stable Electron bundles ([releases.electronjs.org](https://releases.electronjs.org)); `.nvmrc` holds only the version. A new Node.js line also moves `@types/node` in `pnpm-workspace.yaml` to that line's major, by hand, since Dependabot skips its majors |
+| GitHub Actions | commit SHAs in `.github/workflows/` | the commit SHA of the release's tag, with `# v<version>` after it |
+| Node.js | `.nvmrc` | the newest patch of the Node.js line that the current stable Electron bundles ([releases.electronjs.org](https://releases.electronjs.org)); `.nvmrc` holds only the version. `@types/node` in `pnpm-workspace.yaml` stays on that line's major, because types for a newer Node.js would let code call APIs the pinned runtime lacks, so a new Node.js line moves it too |
 | pnpm | `packageManager` in `package.json` | the version and its sha512 in hex: `pnpm view pnpm@<version> dist.integrity \| cut -d- -f2- \| base64 -d \| od -An -v -tx1 \| tr -d ' \n'` |
 | Rust | `rust-toolchain.toml` | a newer stable release in `channel` |
 | just, cargo-deny | `tool:` of the install steps in `.github/workflows/` (cargo-deny only in `ci.yml`) | the action checks each download against its own checksum list |

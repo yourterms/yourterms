@@ -30,6 +30,7 @@ catalog:
   "@vitejs/plugin-react": 6.3.1
   ai: 7.1.1
   ajv: 8.20.0
+  # held: 11.1 reads some valid saved expressions differently, so stored routines' next runs would change; revisit with a plan for stored schedules
   croner: 11.0.1
   electron: 45.6.1
   marked: 18.4.0
@@ -55,6 +56,10 @@ hoistPattern:
 # A new release must be 7 days old before pnpm installs it, so a compromised or broken
 # version has time to be caught and pulled first.
 minimumReleaseAge: 10080
+# Only a security fix the founder approved skips the wait, as one exact version under
+# `minimumReleaseAgeExclude` with its advisory in a comment (.agents/rules/dependencies.md,
+# "Security fixes"); pnpm drops the entry once the lockfile no longer holds that version.
+minimumReleaseAgeExcludePrune: true
 
 # Dependency install scripts stay blocked (pnpm's default); allow one only with a reason, under
 # `allowBuilds`. Electron needs none: since version 42 it downloads its binary on first run.

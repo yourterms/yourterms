@@ -44,7 +44,7 @@ CLIPPY = [
     "-D", "warnings", "-W", "clippy::pedantic", "-F", "clippy::too_many_lines",
     "-D", "clippy::allow_attributes", "-D", "clippy::allow_attributes_without_reason",
 ]
-DENY = ["cargo", "deny", "--config", DENY_CONFIG, "--locked", "check"]
+DENY = ["cargo", "deny", "--config", DENY_CONFIG, "--locked", "check", "bans", "licenses", "sources"]
 TEST = ["cargo", "test", "--config", CARGO_CONFIG, "--workspace", "--locked"]
 FMT = ["cargo", "fmt", "--all", "--", "--config-path", RUSTFMT_CONFIG]
 

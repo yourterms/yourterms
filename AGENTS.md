@@ -91,7 +91,7 @@ Claude Code loads these on its own; Codex and opencode rely on this list.
 <!-- BEGIN GENERATED INDEX -->
 <!-- Written by `just sync` from the files listed; do not edit by hand. -->
 - Read `.agents/rules/agent-instructions.md` before changing files matching `AGENTS.md`, `CLAUDE.md`, `**/AGENTS.md`, `**/CLAUDE.md`, `.agents/**`, `.claude/**`, `.codex/**`, `.opencode/**`.
-- Read `.agents/rules/dependencies.md` before changing files matching `**/package.json`, `pnpm-workspace.yaml`, `pnpm-lock.yaml`, `**/Cargo.toml`, `Cargo.lock`, `.cargo/config.toml`.
+- Read `.agents/rules/dependencies.md` before changing files matching `.github/workflows/*.yml`, `deny.toml`, `**/package.json`, `pnpm-workspace.yaml`, `pnpm-lock.yaml`, `**/Cargo.toml`, `Cargo.lock`, `.cargo/config.toml`.
 - Read `.agents/rules/prompts.md` before changing files matching `AGENTS.md`, `**/AGENTS.md`, `.agents/**`, `**/BRIEF.md`, `**/*brief.md`, `apps/*/prompts/**`, `apps/*/evals/**`.
 - Read `.agents/rules/scripts.md` before changing files matching `scripts/**`, `tools/**`, `.githooks/**`, `justfile`.
 - Read `.agents/rules/tests.md` before changing files matching `apps/**`, `packages/**`, `scripts/**`, `tools/**`, `**/*.test.ts`, `**/*.test.tsx`, `**/tests/**`, `**/test_*.py`.
