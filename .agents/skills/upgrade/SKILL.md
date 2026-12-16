@@ -15,7 +15,7 @@ For a major update whose migration is more than mechanical, bring the founder a 
 
 ## Start
 
-Work in a new worktree from `origin/main`, with `just setup` and `pnpm install --frozen-lockfile`. Each pull request of a run has its own branch, named for the run's date in UTC: `upgrade/<date>` for the minor-and-patch one, `upgrade/<date>-<package>` for a major and `upgrade/<date>-security` for an advisory fix, however many advisories it closes.
+Work in a new worktree from `origin/main`, with `just setup` and `pnpm install --frozen-lockfile`. Each pull request of a run has its own branch, named for the run's date in UTC: `upgrade/<date>` for the minor-and-patch one, and `upgrade/<date>-<package>` for each other one (a major, or an advisory fix however many advisories it closes), after the package it moves.
 
 The cutoff is the moment the run starts, in UTC to the minute (`date -u +%Y-%m-%dT%H:%MZ`); a version is due only if it was published at least 7 days before it, because pnpm and Cargo count their wait from the moment they resolve, not from a date. The last run is `git log -1 --format=%B --grep='^Upgrade-Cutoff: ' origin/main`. The crate steps below (`cargo deny`, crate updates, `cargo update`) apply only once a root `Cargo.toml` exists; the Rust toolchain and cargo-deny are tool pins and move without one.
 
@@ -27,7 +27,7 @@ An advisory has a deadline and a routine update does not, so read these before a
 
 - Dependabot alerts: `gh api --paginate 'repos/{owner}/{repo}/dependabot/alerts?state=open'` (the token must be able to read the repository's alerts);
 - `pnpm audit --json`;
-- `cargo deny --config deny.toml --locked check advisories`, which also reports crates marked unsound, and those marked unmaintained only when we depend on them directly;
+- `cargo deny --config deny.toml --locked check advisories`, which also reports the crates we depend on directly that are marked unmaintained or unsound;
 - each action in `.github/workflows/`: `gh api --paginate '/advisories?ecosystem=actions&affects=<owner>/<repo>'`, against the version in the `# v<version>` comment after its SHA, because Dependabot raises no alert for an action pinned by SHA;
 - the security releases of Electron and Node.js, for the `electron` pin, `.nvmrc` and the agent image's Node.js.
 
