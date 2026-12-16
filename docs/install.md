@@ -39,8 +39,7 @@ mkdir -p "$h/config" "$h/secrets" && chmod 700 "$h" "$h/config" "$h/secrets"
 From the repository root, once per clone or worktree:
 
 ```sh
-just setup                        # git hooks, then the generated agent files
-pnpm install --frozen-lockfile    # TypeScript tools exactly as locked
+just setup                        # git hooks, the generated agent files, then the TypeScript tools as locked
 just check && just test           # the checks and tests CI runs on every pull request
 ```
 

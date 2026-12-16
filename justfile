@@ -19,10 +19,11 @@ model_keys := "CLIPROXY_API_KEY=cliproxy/api_key OPENROUTER_API_KEY=openrouter/a
 default:
     @just --list
 
-# Once per clone: turn on the git hooks in .githooks/ (worktrees share them), then generate the agent files.
+# Once per clone or worktree: turn on the git hooks in .githooks/ (worktrees share them), generate the agent files, then install the TypeScript tools exactly as locked, which some checks run.
 setup:
     git config core.hooksPath .githooks
     {{ python }} scripts/sync-agents.py
+    pnpm install --frozen-lockfile
 
 # Generate each harness's agent files from .agents/ and refresh the root AGENTS.md index (docs/harness-compatibility.md).
 sync:
