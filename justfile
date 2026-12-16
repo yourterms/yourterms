@@ -118,6 +118,11 @@ desktop-debug:
     if [ -s .local/stack/runner/port ]; then set -- "--host=127.0.0.1:$(cat .local/stack/runner/port)"; fi
     exec "$app" "$@"
 
+# Build the desktop app's Windows installer on Linux, apps/desktop/out/YourTerms-Setup-<version>-x64.exe, with the version in its package.json (docs/releasing.md#the-windows-app).
+desktop-installer:
+    pnpm --filter @yourterms/desktop exec electron-forge package --platform=win32 --arch=x64
+    makensis -V2 -WX -DVERSION="$(node -p 'require("./apps/desktop/package.json").version')" apps/desktop/installer.nsi
+
 # Start the desktop app on a VNC virtual screen, for a machine without a display (docs/install.md#trying-the-app-over-vnc).
 desktop-vnc:
     #!/usr/bin/env bash

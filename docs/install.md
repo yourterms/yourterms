@@ -15,6 +15,7 @@ Node.js, pnpm and Rust have one version each, pinned in their standard files, so
 | pnpm | pinned in `packageManager` in `package.json` | `npm install -g pnpm`; inside the repository pnpm switches itself to the pinned version |
 | Rust, with rustfmt and clippy | pinned in `rust-toolchain.toml` | rustup from [rustup.rs](https://rustup.rs); the first `cargo` command in the repository installs the pinned toolchain |
 | cargo-deny | pinned in `tool:` of the install step in `.github/workflows/ci.yml` | `cargo install cargo-deny --locked --version <that version>`; needed only for the [Rust checks](code-style.md#rust) |
+| NSIS (`makensis`) | Ubuntu's | `sudo apt install nsis`; only building the [Windows installer](releasing.md#the-windows-app) (`just desktop-installer`, on Linux) needs it |
 | GitHub CLI (`gh`) | any recent | your system's package manager or [its releases](https://github.com/cli/cli/releases) |
 
 Node.js follows the Node.js line that the current stable Electron bundles, so the tools and the desktop app run on the same Node.js.
@@ -111,6 +112,13 @@ Install the desktop portal once per machine (`sudo apt install -y xdg-desktop-po
 ### Windows
 
 Run `just` in Git Bash, which Git for Windows installs, never in PowerShell or the Command Prompt: the recipes are bash, and Windows looks for a program in `System32` before `PATH`, where WSL puts its own `bash.exe`. The `justfile` therefore runs its one-line recipes in Git's `sh` (`windows-shell`), calls Python as `python` (`python3` on Windows can be the Microsoft Store's stand-in), and sets `PYTHONUTF8=1` so the scripts read files as UTF-8. Install Node.js and pnpm so that `node` and `pnpm` are on Git Bash's `PATH`. The laptop recipes (`setup`, `desktop`, `desktop-debug`, `check`, `test`) are built to run there; the git hooks call `python3` and do nothing where it is missing, and the end-to-end flows have run on Linux only so far.
+
+### Installing on Windows
+
+A Windows PC that uses YourTerms, rather than working on it, installs the app with its installer, `YourTerms-Setup-<version>-x64.exe` ([what it does](releasing.md#the-windows-app)); until releases exist, take one from the artifacts of a run of the full tier ([tiers](testing.md#tiers-and-time-limits)). Run it as yourself; it asks for no administrator. It is unsigned, so Windows first shows Windows protected your PC: choose More info, then Run anyway. A PC with Smart App Control on blocks it. It opens the app when it ends; give the app the agent host's address ([its address](#its-address)).
+
+- **Check:** YourTerms is in the Start menu, and Settings > Apps lists it with its version.
+- **Undo:** Settings > Apps > YourTerms > Uninstall. The app's data stays in `%APPDATA%\YourTerms` until you delete it.
 
 ## Agent host
 
