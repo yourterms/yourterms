@@ -33,6 +33,7 @@ VIAddVersionKey "ProductName" "${NAME}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "FileDescription" "${NAME} installer"
+VIAddVersionKey "LegalCopyright" "YourTerms"
 
 Function .onInit
   ; The folder is always this one, never one given with /D, because installing and uninstalling
