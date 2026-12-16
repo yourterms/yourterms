@@ -4,6 +4,7 @@ import {
   type Agent,
   type Language,
   language as languageSchema,
+  MAX_API_KEY_LENGTH,
   type Model,
   type ModelProvider,
 } from "@yourterms/protocol";
@@ -918,9 +919,11 @@ const API_KEY = /^[\x21-\x7e]+$/;
 
 // A provider's API key: while none is set, the field and Save; once saved, that it is kept
 // encrypted on the host, with Replace, which opens the field in place with Cancel, and Remove,
-// which asks first, since every agent on the provider's models stops; a key the host's
-// environment sets, as a development checkout's `just up` does, says so, with Replace. The host
-// never sends a key back, so the field never shows one. A key the host refuses says why under it.
+// which asks first, saying that the provider's agents stop or, with a key in the host's
+// environment, use that one; a key the host's environment sets, as a development checkout's
+// `just up` does, says so, with Replace. The host never sends a key back, so the field never
+// shows one. The text is trimmed; a key too long or with characters keys never have, or one the
+// host refuses, says why under the field.
 function ProviderKey({
   provider,
   disabled,
@@ -941,6 +944,8 @@ function ProviderKey({
   async function save() {
     const key = text.trim();
     if (disabled || busy || key === "") return;
+    if (key.length > MAX_API_KEY_LENGTH)
+      return setError("appSettings.keyTooLong");
     if (!API_KEY.test(key)) return setError("appSettings.keyInvalid");
     setBusy(true);
     const failed = await onSave(provider.id, key);
@@ -1046,7 +1051,12 @@ function ProviderKey({
         open={removing}
         onOpenChange={setRemoving}
         title={t("appSettings.keyRemoveTitle", { provider: name })}
-        description={t("appSettings.keyRemoveDescription", { provider: name })}
+        description={t(
+          provider.environmentKey
+            ? "appSettings.keyRemoveFallback"
+            : "appSettings.keyRemoveDescription",
+          { provider: name },
+        )}
         confirm="appSettings.keyRemoveConfirm"
         danger
         onConfirm={() => onSave(provider.id, null)}

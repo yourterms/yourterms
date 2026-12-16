@@ -600,11 +600,9 @@ async function prepareHost(
   agents: Parts["agents"],
   newAgentModel: () => string | undefined,
 ) {
+  if (store.hasActiveAgent()) return;
   const modelId = newAgentModel();
-  if (
-    modelId !== undefined &&
-    store.agents().every((agent) => agent.archived)
-  ) {
+  if (modelId !== undefined) {
     await agents
       .createAgent({ name: FIRST_AGENT_NAME, modelId })
       .catch((error: unknown) => {

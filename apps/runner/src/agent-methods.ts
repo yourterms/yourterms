@@ -73,7 +73,9 @@ export function agentMethods({
     }),
 
     // The models follow the keys at once (`configuredModels`); a host that had no model for an
-    // agent gets its first agent now, as it would at its next start.
+    // agent gets its first agent now, as it would at its next start. The key is saved whether or
+    // not that agent's computer can be made: a failure is logged as a start's is, and the app
+    // shows the host without an agent, as after such a start.
     "provider/setKey": async ({ providerId, key }) => {
       const endpoint = appKeyEndpoints.find((each) => each === providerId);
       if (endpoint === undefined)
@@ -91,7 +93,10 @@ export function agentMethods({
           modelReady: models.ready,
         },
       });
-      if (key !== null) await firstAgentQueue("first", firstAgent);
+      if (key !== null)
+        await firstAgentQueue("first", firstAgent).catch((error: unknown) =>
+          console.error(error),
+        );
       return {};
     },
 

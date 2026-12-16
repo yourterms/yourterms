@@ -1,6 +1,9 @@
 // The configured models as the runner reaches them: which the composer offers for the keys that
 // are set, and what each request carries, checked at the local stand-in server. What they send
 // back of a provider's continuation data is continuation.test.ts's.
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { streamText, type ToolSet, tool } from "ai";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { z } from "zod";
@@ -122,6 +125,36 @@ test.each([
       prompt: "Hello",
     }).consumeStream();
     expect(server.keys).toEqual(["saved-key", "saved-key"]);
+  },
+);
+
+// A provider's address that redirects elsewhere must not take the key with it: the SDK's fetch
+// would carry Anthropic's `x-api-key` to the second origin.
+test.each([
+  { route: "Anthropic's", endpoint: "anthropic", model: "claude-haiku-5-5" },
+  { route: "OpenAI's", endpoint: "openai", model: "gpt-6-luna@openai" },
+])(
+  "a call on $route route follows no redirect to another origin with the key",
+  async ({ endpoint, model }) => {
+    const elsewhere = new URL(server.url).origin;
+    const redirect = createServer((request, response) =>
+      response.writeHead(307, { location: `${elsewhere}${request.url}` }).end(),
+    );
+    redirect.listen(0, "127.0.0.1");
+    await once(redirect, "listening");
+    const { port } = redirect.address() as AddressInfo;
+    const models = configuredModels(
+      { YOURTERMS_MODEL_BASE_URL: `http://127.0.0.1:${port}/v1` },
+      (asked) => (asked === endpoint ? new Secret("saved-key") : undefined),
+    );
+    await streamText({
+      model: models.languageModel(model, "chat-1"),
+      prompt: "Hello",
+      maxRetries: 0,
+      onError: () => {},
+    }).consumeStream();
+    redirect.close();
+    expect(server.keys).toEqual([]);
   },
 );
 

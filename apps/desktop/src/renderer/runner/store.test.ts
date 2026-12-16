@@ -1264,7 +1264,12 @@ test("a key saved or removed replaces the models, default and providers, and whe
     forAgents: true,
   };
   const providers = [
-    { id: "anthropic", name: "Anthropic", key: "saved" as const },
+    {
+      id: "anthropic",
+      name: "Anthropic",
+      key: "saved" as const,
+      environmentKey: false,
+    },
   ];
   runner.notify({
     method: "model/listChanged",

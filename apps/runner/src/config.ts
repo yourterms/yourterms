@@ -24,7 +24,7 @@ import { Secret } from "./vault.ts";
 export const config = {
   /**
    * The endpoints a model's entry names, each with the environment variable a development
-   * checkout's `just up` passes its key in; a key is never read from a file. The proxy is
+   * checkout's `just up` passes its key in; a saved key comes from the vault instead. The proxy is
    * CLIProxyAPI on the development machine, which speaks OpenAI's formats, as OpenRouter, OpenAI,
    * Google's Gemini API and Mistral do; Anthropic's is its own Messages API.
    */
@@ -124,6 +124,10 @@ function keyOf(
     : { key: new Secret(apiKey), source: "environment" };
 }
 
+/** `fetch` that refuses a redirect, which would carry the key's header to another address. */
+const noRedirect: typeof fetch = (input, init) =>
+  fetch(input, { ...init, redirect: "error" });
+
 /**
  * The catalogue's models whose endpoint has a key (`keyOf`), each reached with that key, so any
  * one key is enough and none means no model can run. The keys are looked up on each read, so a
@@ -138,10 +142,12 @@ export function configuredModels(
   /** The keys saved in the app, which a host has and a script that measures models has not. */
   saved: SavedKey = () => undefined,
 ): Models {
-  // The one place a key is revealed: to the provider's SDK as the model is made for a call.
+  // The one place a key is revealed: to the provider's SDK as the model is made for a call, whose
+  // requests follow no redirect, so the key goes to the provider's address alone.
   const reach = (endpoint: Endpoint) => ({
     baseURL: endpointOf(endpoint, env).baseURL,
     apiKey: keyOf(endpoint, saved, env)?.key.reveal(),
+    fetch: noRedirect,
   });
   const list = () => {
     const keyed = new Set(
@@ -168,6 +174,7 @@ export function configuredModels(
       return appKeyEndpoints.map((endpoint) => ({
         ...providerOf(endpoint),
         key: keyOf(endpoint, saved, env)?.source ?? null,
+        environmentKey: endpointOf(endpoint, env).apiKey !== undefined,
       }));
     },
     languageModel: (id, chatId) => {

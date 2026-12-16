@@ -176,21 +176,26 @@ export const model = z.object({
 const MAX_SHOWN_MODELS = 1000;
 
 /**
- * A model provider whose API key the owner sets in the app (`provider/setKey`), and where the
- * host has its key from: `saved`, set in the app and kept in the host's vault; `environment`, the
- * host's environment, as a development checkout's `just up` passes it; null, none, so its models
- * are not offered.
+ * A model provider whose API key the owner sets in the app (`provider/setKey`). `key` is the
+ * source of the key its calls use: `saved`, set in the app and kept in the host's vault;
+ * `environment`, the host's environment, as a development checkout's `just up` passes it; null,
+ * none, so its models are not offered. `environmentKey` says whether the environment has a key
+ * for it, which its calls use once no key is saved.
  */
 export const modelProvider = z.object({
   id: z.string().min(1).max(64),
   name: z.string().min(1).max(200),
   key: z.enum(["saved", "environment"]).nullable(),
+  environmentKey: z.boolean(),
 });
+
+/** The longest API key `provider/setKey` takes, in characters. */
+export const MAX_API_KEY_LENGTH = 4096;
 
 /** An API key as the app sends it: printable ASCII without spaces, as every provider's keys are. */
 const apiKey = z
   .string()
-  .max(4096)
+  .max(MAX_API_KEY_LENGTH)
   .regex(/^[\x21-\x7e]+$/);
 
 // ---- Agents and files ----

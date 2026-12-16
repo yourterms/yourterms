@@ -4743,12 +4743,16 @@
                     "type": "null"
                   }
                 ]
+              },
+              "environmentKey": {
+                "type": "boolean"
               }
             },
             "required": [
               "id",
               "name",
-              "key"
+              "key",
+              "environmentKey"
             ],
             "additionalProperties": false
           }
@@ -8418,12 +8422,16 @@
                     "type": "null"
                   }
                 ]
+              },
+              "environmentKey": {
+                "type": "boolean"
               }
             },
             "required": [
               "id",
               "name",
-              "key"
+              "key",
+              "environmentKey"
             ],
             "additionalProperties": false
           }

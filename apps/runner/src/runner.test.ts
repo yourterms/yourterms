@@ -1409,13 +1409,11 @@ test("a key saved in the app offers its route's models to every connection, make
   const first = await launch();
   const owner = await Client.connect(first.socketPath);
   const other = await Client.connect(first.socketPath);
-  expect((await owner.request("model/list", {})).providers).toEqual([
-    { id: "openrouter", name: "OpenRouter", key: null },
-    { id: "anthropic", name: "Anthropic", key: null },
-    { id: "openai", name: "OpenAI", key: null },
-    { id: "google", name: "Google", key: null },
-    { id: "mistral", name: "Mistral", key: null },
-  ]);
+  expect((await owner.request("model/list", {})).providers).toEqual(
+    ["openrouter", "anthropic", "openai", "google", "mistral"].map((id) =>
+      expect.objectContaining({ id, key: null, environmentKey: false }),
+    ),
+  );
   await expect(
     owner.request("provider/setKey", { providerId: "proxy", key }),
   ).rejects.toMatchObject({ code: errorCodes.invalid_params });
@@ -1426,7 +1424,7 @@ test("a key saved in the app offers its route's models to every connection, make
       modelReady: true,
       defaultModelId: "gpt-6-luna@openai",
       providers: expect.arrayContaining([
-        { id: "openai", name: "OpenAI", key: "saved" },
+        { id: "openai", name: "OpenAI", key: "saved", environmentKey: false },
       ]),
     },
   ]);
@@ -1434,8 +1432,15 @@ test("a key saved in the app offers its route's models to every connection, make
   expect((await owner.request("agent/list", {})).agents).toMatchObject([
     { name: "Assistant", modelId: "gpt-6-luna@openai", primary: true },
   ]);
-  for (const file of readdirSync(home).filter((name) => name.includes(".db")))
-    expect(readFileSync(join(home, file), "latin1")).not.toContain(key);
+  // Nothing the host keeps in plain text or sent either client holds the key.
+  const kept = readdirSync(home)
+    .filter((name) => name.includes(".db"))
+    .map((name) => readFileSync(join(home, name), "latin1"));
+  expect(
+    [...kept, ...owner.received, ...other.received].filter((text) =>
+      text.includes(key),
+    ),
+  ).toEqual([]);
   await owner.close();
   await other.close();
   await first.close();
@@ -1449,6 +1454,31 @@ test("a key saved in the app offers its route's models to every connection, make
     models: [],
     defaultModelId: null,
   });
+});
+
+// A save that went through stays one: when the first agent's computer cannot be made, the key is
+// kept and its models offered, and the failure is logged as a start's is.
+test("a key saved while the first agent's computer cannot be made is still saved, and the failure is logged", async () => {
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  const runner = await runners.launch(
+    (savedKey) => configuredModels({}, savedKey),
+    {
+      computers: {
+        ...localComputers(join(home, "computers")),
+        forAgent: () => Promise.reject(new Error("no computer")),
+      },
+    },
+  );
+  const client = await Client.connect(runner.socketPath);
+  await client.request("provider/setKey", { providerId: "openai", key: "k" });
+  expect((await client.request("model/list", {})).providers).toContainEqual(
+    expect.objectContaining({ id: "openai", key: "saved" }),
+  );
+  expect((await client.request("agent/list", {})).agents).toEqual([]);
+  expect(String(logged.mock.calls.at(-1)?.[0])).toContain(
+    "could not create the first agent's computer",
+  );
+  logged.mockRestore();
 });
 
 // The default can be a route's model that starts switched off, as OpenRouter's do: an agent made

@@ -2676,6 +2676,17 @@ export class Store {
   // ---- Agents and their files ----
 
   /** Every agent, oldest first. */
+  /** Whether the host has an agent that is not archived, read up to the first one found. */
+  hasActiveAgent(): boolean {
+    return (
+      this.#db
+        .prepare(
+          "SELECT 1 FROM agents WHERE NOT (agent ->> '$.archived') LIMIT 1",
+        )
+        .get() !== undefined
+    );
+  }
+
   agents(): Agent[] {
     const rows = this.#db
       .prepare("SELECT agent FROM agents ORDER BY agent ->> '$.createdAt', id")
