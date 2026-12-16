@@ -1335,9 +1335,9 @@ describe("MCP servers", () => {
     expect(new URL(authorizationUrl).username).toBe("");
   });
 
-  // OAuth sends the server's resource through the browser, and a server may give its whole address
-  // as that resource; the SDK's errors name the address too.
-  test("a key in an OAuth server's address reaches neither the app through a sign-in nor the log", async () => {
+  // The sign-in link carries the resource the server advertises, and the SDK's errors name the
+  // whole address: neither a user name and password nor the log's copy of the address may leave.
+  test("a sign-in link whose resource carries a user name or password is refused, and a failed sign-in is logged by the server's origin alone", async () => {
     const logged: string[] = [];
     vi.spyOn(console, "error").mockImplementation((...args) => {
       logged.push(format(...args));
@@ -1345,7 +1345,14 @@ describe("MCP servers", () => {
     const { model } = scriptedModel();
     const { client, agentId } = await startHost(model);
     const path = "/s/k3y0123456789abcdef/mcp";
-    const advertised = await fixture({ auth: { type: "oauth" }, path });
+    // A server that advertises the address it was given, user name and password included.
+    const auth: { type: "oauth"; resourceMetadata?: Record<string, unknown> } =
+      { type: "oauth" };
+    const advertised = await fixture({ auth });
+    const keyed = new URL(advertised.url);
+    keyed.username = "member";
+    keyed.password = "leak-pass";
+    auth.resourceMetadata = { resource: keyed.href };
     const mismatched = await fixture({
       auth: {
         type: "oauth",
@@ -1353,26 +1360,32 @@ describe("MCP servers", () => {
       },
       path,
     });
-    for (const [name, remote] of [
-      ["advertised", advertised],
-      ["mismatched", mismatched],
-    ] as const) {
+    const sign = async (name: string, url: string) => {
       const { server } = await client.request("mcpServer/add", {
         agentId,
         name,
-        transport: httpServer(`${remote.url}?team=q0123456789abcdef`),
+        transport: httpServer(url),
       });
-      await expect(
-        client.request("mcpServer/signIn", {
-          serverId: server.id,
-          redirectUri: REDIRECT,
-        }),
-      ).rejects.toMatchObject({ code: errorCodes.sign_in_failed });
-    }
-    const seen = [...client.received, ...logged].join("\n");
-    expect(logged.join("\n")).toContain(mismatched.origin);
-    expect(seen).not.toContain("k3y0123456789abcdef");
-    expect(seen).not.toContain("q0123456789abcdef");
+      return client.request("mcpServer/signIn", {
+        serverId: server.id,
+        redirectUri: REDIRECT,
+      });
+    };
+    await expect(sign("userinfo", keyed.href)).rejects.toMatchObject({
+      code: errorCodes.sign_in_failed,
+    });
+    await expect(
+      sign("mismatched", `${mismatched.url}?team=q0123456789abcdef`),
+    ).rejects.toMatchObject({ code: errorCodes.sign_in_failed });
+    const log = logged.join("\n");
+    expect(log).toContain(mismatched.origin);
+    for (const part of [
+      "leak-pass",
+      "k3y0123456789abcdef",
+      "q0123456789abcdef",
+    ])
+      expect(log).not.toContain(part);
+    expect(client.received.join("\n")).not.toContain("leak-pass");
   });
 
   // After the vault was moved aside the record keeps only the origin, which is not the server's
@@ -1391,7 +1404,7 @@ describe("MCP servers", () => {
     vault.delete([server.id]);
     vault.close();
 
-    const { client } = await startHost(model);
+    const { client, agentId } = await startHost(model);
     await expect(
       client.request("mcpServer/signIn", {
         serverId: server.id,
@@ -1404,6 +1417,12 @@ describe("MCP servers", () => {
       ),
     });
     expect(remote.seen.registrations).toBe(0);
+    // The member's list says so on the server's row, where Sign in was.
+    const { servers } = await client.request("mcpServer/list", { agentId });
+    expect(servers.find(({ id }) => id === server.id)).toMatchObject({
+      state: "failed",
+      error: expect.stringContaining("remove the connection and add it again"),
+    });
   });
 
   describe("internal addresses that come from a server are refused", () => {

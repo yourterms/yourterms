@@ -105,6 +105,16 @@ const callSignal = new AsyncLocalStorage<AbortSignal>();
 /** The server wants a browser sign-in, which only the member can start. */
 class NeedsSignIn extends Error {}
 
+/** What the member reads when a server's address and credentials are gone from the vault. */
+const LOST =
+  "The host no longer has this connection's address and credentials: remove the connection and add it again.";
+
+/**
+ * The server's row is missing from the vault, as after the vault was moved aside: its record keeps
+ * only the origin, which is not its address, so it neither connects nor signs in.
+ */
+class LostSecrets extends Error {}
+
 /** A browser sign-in in progress, held in memory: a restart ends it. */
 type Attempt = {
   state: string;
@@ -359,7 +369,9 @@ export function mcpServers({
         },
         lost: null,
       };
-    console.error(`MCP call to ${record.id} failed: ${describe(error)}`);
+    console.error(
+      `MCP call to ${record.id} failed: ${describe(error, record)}`,
+    );
     const status = statusOf(error);
     // The server no longer knows the session, which every call on that connection needs; on a
     // server without sessions a 404 is the request's own. Closing it ends it as the live one, if
@@ -557,7 +569,7 @@ function signIns({
       },
     );
     if (captured === undefined) throw new Error("no authorization URL");
-    checkBrowserUrl(captured, url);
+    checkBrowserUrl(captured);
     // An internal address that comes from a server is refused, also the one the member's browser
     // opens.
     if (
@@ -568,6 +580,20 @@ function signIns({
         `${captured.host} is an internal address.`,
       );
     return captured;
+  }
+
+  /**
+   * The server's address for a sign-in. Without it the server is connected again, which fails and
+   * so marks it failed with the reason, for the member's list to show, and the sign-in is refused.
+   */
+  async function endpointForSignIn(serverId: string): Promise<string> {
+    try {
+      return endpointOf(store, serverId);
+    } catch (error) {
+      if (!(error instanceof LostSecrets)) throw error;
+      await connect(serverId);
+      throw new RequestError("sign_in_failed", LOST);
+    }
   }
 
   return {
@@ -592,7 +618,7 @@ function signIns({
         );
       attempts.delete(serverId);
       const attempt: Attempt = { state: randomUUID(), redirectUri, oauth: {} };
-      const url = endpointOf(store, serverId);
+      const url = await endpointForSignIn(serverId);
       let authorizationUrl: URL;
       try {
         authorizationUrl = await startSignIn(
@@ -622,7 +648,7 @@ function signIns({
           "That is not the server's sign-in in progress.",
         );
       attempts.delete(serverId); // used once, whatever the outcome
-      const url = endpointOf(store, serverId);
+      const url = await endpointForSignIn(serverId);
       // The SDK checks `iss` only against the authorization server's metadata, so a server
       // without metadata would let any `iss` through: it must name the server the sign-in found.
       const found = attempt.oauth.discovery;
@@ -680,18 +706,10 @@ function signsIn(record: McpServerRecord): boolean {
   );
 }
 
-/**
- * A remote server's address as the member gave it, credentials in it included, for the calls that
- * reach it. Without it in the vault, as after the vault was moved aside, the stored origin is not
- * the server's address, so nothing goes on.
- */
+/** A remote server's address as the member gave it, credentials in it included, for the calls that reach it. */
 function endpointOf(store: Store, serverId: string): string {
   const url = store.mcpSecrets(serverId)?.url.reveal();
-  if (url === undefined || url === null)
-    throw new RequestError(
-      "sign_in_failed",
-      "The host no longer has this connection's address and credentials: remove the connection and add it again.",
-    );
+  if (url === undefined || url === null) throw new LostSecrets();
   return url;
 }
 
@@ -845,7 +863,7 @@ async function open(
   record: McpServerRecord,
 ): Promise<Client> {
   const secrets = store.mcpSecrets(record.id);
-  if (secrets === undefined) throw new Error(`no secrets for ${record.id}`);
+  if (secrets === undefined) throw new LostSecrets();
   const { transport } = record;
   if (transport.type === "stdio")
     return await connectWithin(
@@ -919,7 +937,9 @@ function failure(
 ): Pick<McpServerRecord, "state" | "error"> {
   if (needsSignIn(error) && signsIn(record))
     return { state: "needs_sign_in", error: null };
-  console.error(`MCP server ${record.id} did not connect: ${describe(error)}`);
+  console.error(
+    `MCP server ${record.id} did not connect: ${describe(error, record)}`,
+  );
   return { state: "failed", error: reasonOf(error, record) };
 }
 
@@ -1055,31 +1075,22 @@ function addServer(
 }
 
 /**
- * Throws for an authorization URL the member's browser must not open. OAuth sends the server's
- * resource, which a server may give as its whole address, through the browser, so an `endpoint`
- * whose path or query carries a key would reach the app there: such a sign-in is refused.
+ * Throws for an authorization URL the member's browser must not open. It carries the resource the
+ * server advertises, which OAuth needs and the member typed; neither may carry a user name or
+ * password.
  */
-function checkBrowserUrl(url: URL, endpoint: string): void {
+function checkBrowserUrl(url: URL): void {
   if (url.protocol !== "https:" && url.protocol !== "http:")
     throw new Error("the authorization URL is not http or https");
-  // No user name or password of an address may ride along to the browser.
-  if (url.username !== "" || url.password !== "")
-    throw new Error("the authorization URL carries a user name or password");
-  if (keyLike(endpoint).some((part) => url.href.includes(part)))
-    throw new Error("the authorization URL carries a key from the address");
+  const resource = URL.parse(url.searchParams.get("resource") ?? "");
+  for (const address of [url, resource])
+    if (
+      address !== null &&
+      (address.username !== "" || address.password !== "")
+    )
+      throw new Error("the authorization URL carries a user name or password");
   if (url.href.length > 8192)
     throw new Error("the authorization URL is too long");
-}
-
-/**
- * The parts of an address's path and query that look like a key: 16 or more letters, digits, `-`
- * or `_`, a digit among them, as tokens and IDs are written; a word such as `mcp` is not one.
- */
-function keyLike(address: string): string[] {
-  const { pathname, searchParams } = new URL(address);
-  return [...pathname.split("/"), ...searchParams.values()].filter(
-    (part) => /^[\w-]{16,}$/.test(part) && /\d/.test(part),
-  );
 }
 
 /** Header and environment names and values, checked where the member's input enters. */
@@ -1566,6 +1577,7 @@ function needsSignIn(error: unknown): boolean {
 /** Why a connection failed, in words safe to show: never the server's own text. */
 function reasonOf(error: unknown, record: McpServerRecord): string {
   const errors = chain(error);
+  if (errors.some((e) => e instanceof LostSecrets)) return LOST;
   if (errors.some((e) => e instanceof InternalAddressError))
     return "The server sent the host to an internal address, which the host refuses.";
   const status = statusOf(error);
@@ -1578,7 +1590,9 @@ function reasonOf(error: unknown, record: McpServerRecord): string {
 }
 
 function signInFailed(record: McpServerRecord, error: unknown): RequestError {
-  console.error(`MCP sign-in for ${record.id} failed: ${describe(error)}`);
+  console.error(
+    `MCP sign-in for ${record.id} failed: ${describe(error, record)}`,
+  );
   return new RequestError(
     "sign_in_failed",
     chain(error).some((e) => e instanceof InternalAddressError)
@@ -1588,16 +1602,14 @@ function signInFailed(record: McpServerRecord, error: unknown): RequestError {
 }
 
 /**
- * An error and its causes for the host's log, by class and message, each address in them cut to
- * its origin: the SDK's messages may name a server's whole address, whose path and query may carry
- * a key.
+ * An error for the host's log: its class, its HTTP status if any and the server's origin, never its
+ * message or causes, which may hold the server's whole address or its words.
  */
-function describe(error: unknown): string {
-  return chain(error)
-    .map((e) => (e instanceof Error ? `${e.name}: ${e.message}` : String(e)))
-    .join(" <- ")
-    .replace(/[a-z][\w+.-]*:\/\/[^\s"'<>`]+/gi, (address) => {
-      const origin = URL.parse(address)?.origin;
-      return origin === undefined || origin === "null" ? "[address]" : origin;
-    });
+function describe(error: unknown, record: McpServerRecord): string {
+  const status = statusOf(error);
+  return [
+    error instanceof Error ? error.name : typeof error,
+    ...(status === undefined ? [] : [`HTTP ${status}`]),
+    ...(record.transport.type === "http" ? [record.transport.url] : []),
+  ].join(", ");
 }
