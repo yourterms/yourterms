@@ -1,10 +1,22 @@
 // The agents' MCP servers driven through the protocol, as the desktop drives a host: fixture
 // servers on loopback (fixtures/mcp-server.ts) stand in for remote ones, a scripted model asks for
 // their tools, and local programs run in the tests' plain-process computers.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createConnection } from "node:net";
 import { join } from "node:path";
-import { errorCodes, type McpServer, type TaskItem } from "@yourterms/protocol";
+import { format } from "node:util";
+import {
+  type ClientParams,
+  errorCodes,
+  type McpServer,
+  type TaskItem,
+} from "@yourterms/protocol";
 import type { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, test, vi } from "vitest";
 import type { Computers } from "./computer-types.ts";
@@ -371,6 +383,30 @@ describe("MCP servers", () => {
     // Fetched with none of the member's credentials.
     expect(remote.seen.files).toEqual([
       { path: "/icon.png", authorization: undefined },
+    ]);
+  });
+
+  // The record keeps only the endpoint's origin, so a relative icon read against it was missed.
+  test("a server at a nested path gets its relative icon, read against its endpoint without its query", async () => {
+    const { model } = scriptedModel();
+    const { client, agentId } = await startHost(model);
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    const remote = await fixture({
+      path: "/v1/acme/mcp",
+      serverInfo: { icons: [{ src: "icon.png", mimeType: "image/png" }] },
+      files: { "/v1/acme/icon.png": { type: "image/png", body: png } },
+    });
+    const { server } = await client.request("mcpServer/add", {
+      agentId,
+      name: "acme",
+      transport: httpServer(`${remote.url}?team=7`),
+    });
+    expect(server.icon).toBe(`data:image/png;base64,${png.toString("base64")}`);
+    expect(remote.seen.files).toEqual([
+      { path: "/v1/acme/icon.png", authorization: undefined },
     ]);
   });
 
@@ -1266,6 +1302,36 @@ describe("MCP servers", () => {
     expect(signedIn.state).toBe("connected");
   });
 
+  // Without metadata naming an authorization server the SDK finds /authorize on the address it is
+  // given, and the browser opens the URL it builds, so an address's user name and password must
+  // not be in it.
+  test("an address's user name and password never reach the authorization URL", async () => {
+    const { model } = scriptedModel();
+    const { client, agentId } = await startHost(model);
+    const remote = await fixture({
+      auth: {
+        type: "oauth",
+        withoutServerMetadata: true,
+        resourceMetadata: { authorization_servers: undefined },
+      },
+    });
+    const keyed = new URL(remote.url);
+    keyed.username = "member";
+    keyed.password = "leak-pass";
+    const { server } = await client.request("mcpServer/add", {
+      agentId,
+      name: "userinfo",
+      transport: httpServer(keyed.href),
+    });
+    const { server: signedIn, authorizationUrl } = await signIn(
+      client,
+      server.id,
+    );
+    expect(signedIn.state).toBe("connected");
+    expect(authorizationUrl).not.toContain("leak-pass");
+    expect(new URL(authorizationUrl).username).toBe("");
+  });
+
   describe("internal addresses that come from a server are refused", () => {
     test.each([
       {
@@ -1332,6 +1398,108 @@ describe("MCP servers", () => {
           "The server sent the host to an internal address, which the host refuses.",
       });
     });
+  });
+
+  // Whatever path a change opens, a secret never reaches the app, a log line or a file of the
+  // host's in plaintext. Every kind is used here, on success and on failure, while all three are
+  // watched.
+  test("no secret appears in any line sent to the app, any log line or any file of the host's", async () => {
+    const logged: string[] = [];
+    for (const method of ["log", "info", "warn", "error", "debug"] as const)
+      vi.spyOn(console, method).mockImplementation((...args) => {
+        logged.push(format(...args));
+      });
+    const { model, nextCall } = scriptedModel();
+    const { client, agentId, stop } = await startHost(model);
+    const keyed = await fixture({
+      auth: { type: "header", name: "Authorization", value: "Bearer leak-1" },
+      path: "/leak-6/mcp",
+      requiredQuery: { name: "key", value: "leak-5" },
+    });
+    const oauth = await fixture({
+      auth: {
+        type: "oauth",
+        clients: [
+          { id: "own-client", secret: "leak-2", redirectUri: REDIRECT },
+        ],
+      },
+    });
+    const workspace = join(home, "computers", agentId, "workspace");
+    writeFileSync(
+      join(workspace, "server.cjs"),
+      readFileSync(
+        join(import.meta.dirname, "fixtures", "mcp-stdio-server.cjs"),
+      ),
+    );
+    const add = (
+      name: string,
+      transport: ClientParams<"mcpServer/add">["transport"],
+    ) => client.request("mcpServer/add", { agentId, name, transport });
+    // The address's own credentials, in its path and query, reach the server, and only its origin
+    // is shown.
+    const { server: keyedServer } = await add(
+      "keyed",
+      httpServer(`${keyed.url}?key=leak-5`, {
+        headers: { Authorization: "Bearer leak-1" },
+      }),
+    );
+    expect(keyedServer).toMatchObject({
+      state: "connected",
+      transport: { url: keyed.origin },
+    });
+    const { server: wrong } = await add(
+      "wrong",
+      httpServer(`${keyed.url}?key=leak-5`, {
+        headers: { Authorization: "Bearer leak-3" },
+      }),
+    );
+    const { server: own } = await add(
+      "own",
+      httpServer(oauth.url, {
+        oauthClient: { id: "own-client", secret: "leak-2" },
+      }),
+    );
+    const { server: local } = await add("local", {
+      type: "stdio",
+      command: "node",
+      args: ["server.cjs"],
+      env: { FIXTURE_TOKEN: "leak-4" },
+    });
+    expect(wrong.state).toBe("failed");
+    expect(local.state).toBe("connected");
+    expect((await signIn(client, own.id)).server.state).toBe("connected");
+    for (const tool of ["keyed.echo", "own.echo"]) {
+      const used = await callTool(client, agentId, nextCall, tool, {
+        text: "ok",
+      });
+      expect(used.item).toMatchObject({ status: "completed" });
+    }
+    await client.request("mcpServer/list", { agentId });
+    await client.request("mcpServer/remove", { serverId: own.id });
+    await stop();
+
+    // The agent's computer is left out: a local program's values are the agent's to read.
+    const files = readdirSync(home, { recursive: true, encoding: "utf8" })
+      .filter((path) => !path.startsWith("computers"))
+      .map((path) => join(home, path))
+      .filter((path) => statSync(path).isFile());
+    expect(files).toContain(join(home, "vault.db"));
+    const seen = [
+      ...client.received,
+      ...logged,
+      ...files.map((path) => readFileSync(path, "latin1")),
+    ].join("\n");
+    const secrets = [
+      "leak-5",
+      "leak-6",
+      "leak-1",
+      "leak-2",
+      "leak-3",
+      "leak-4",
+      ...oauth.seen.issued,
+    ];
+    expect(oauth.seen.issued).not.toEqual([]);
+    for (const secret of secrets) expect(seen).not.toContain(secret);
   });
 
   test("a local program runs in the agent's computer with its values, which the agent may read, and stops when removed", async () => {

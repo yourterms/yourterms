@@ -75,6 +75,8 @@ export type Streamed =
 
 /** A protocol client: requests with their results, and every notification it receives. */
 export class Client {
+  /** Every line the runner sent, as it came. */
+  readonly received: string[] = [];
   readonly events: ThreadEventParams[] = [];
   readonly deltas: ThreadDeltaParams[] = [];
   /** Every `thread/event` and `thread/delta`, in the order they arrived. */
@@ -131,6 +133,7 @@ export class Client {
   }
 
   #receive(line: string): void {
+    this.received.push(line);
     const decoded = decodeMessage(line);
     if (!decoded.ok) throw new Error(`runner sent a bad line: ${line}`);
     const message = decoded.message;

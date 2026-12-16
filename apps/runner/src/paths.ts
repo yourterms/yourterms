@@ -55,6 +55,18 @@ export function runnerSocketPath(home: string): string {
   return join(home, "runner.sock");
 }
 
+/**
+ * The vault's key file the owner set in YOURTERMS_VAULT_KEY_FILE, an absolute path, such as one
+ * their key tool provides; undefined keeps the generated key in the home (vault.ts).
+ */
+export function vaultKeyFile(env: NodeJS.ProcessEnv): string | undefined {
+  const path = env.YOURTERMS_VAULT_KEY_FILE;
+  if (!path) return undefined;
+  if (!isAbsolute(path))
+    throw new Error("YOURTERMS_VAULT_KEY_FILE must be an absolute path.");
+  return path;
+}
+
 /** Where the agent host listens for apps over TCP: loopback, and the machine's private address if set. */
 export type HostListen = { port: number; addresses: string[] };
 

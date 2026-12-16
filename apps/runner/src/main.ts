@@ -8,7 +8,7 @@
 import { writeFileSync } from "node:fs";
 import { dockerComputers } from "./computer.ts";
 import { config, configuredModels } from "./config.ts";
-import { hostListen, hostPortPath, runnerHome } from "./paths.ts";
+import { hostListen, hostPortPath, runnerHome, vaultKeyFile } from "./paths.ts";
 import { type HostOptions, startRunner } from "./runner.ts";
 
 const background = process.argv.includes("--background");
@@ -32,6 +32,7 @@ try {
     promptSlots: config.promptSlots,
     idleTimeoutMs: background ? 60_000 : null,
     host,
+    vaultKey: vaultKeyFile(process.env),
   });
   let stoppedBy = "idle";
   for (const signal of ["SIGTERM", "SIGINT"] as const)
