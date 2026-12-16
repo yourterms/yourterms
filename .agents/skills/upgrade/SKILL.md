@@ -15,7 +15,7 @@ For a major update whose migration is more than mechanical, bring the founder a 
 
 ## Start
 
-Work in a new worktree from `origin/main`, with `just setup` and `pnpm install --frozen-lockfile`. Each pull request of a run has its own branch, named for the run's date in UTC: `upgrade/<date>` for the minor-and-patch one, `upgrade/<date>-<package>` for a major and `upgrade/<date>-security-<package>` for an advisory fix, however many advisories it closes, each after the package it moves.
+Work in a new worktree from `origin/main`, with `just setup` and `pnpm install --frozen-lockfile`. Each pull request of a run has its own branch, named for the run's date in UTC: `upgrade/<date>` for the minor-and-patch one, `upgrade/<date>-<package>` for a major and `upgrade/<date>-security-<package>-<version>` for an advisory fix, named for the version it moves to, however many advisories it closes, each after the package it moves.
 
 The cutoff is the moment the run starts, in UTC to the minute (`date -u +%Y-%m-%dT%H:%MZ`); a version is due only if it was published at least 7 days before it, because pnpm and Cargo count their wait from the moment they resolve, not from a date. The last run is `git log -1 --format=%B --grep='^Upgrade-Cutoff: ' origin/main`. The crate steps below (`cargo deny`, crate updates, `cargo update`) apply only once a root `Cargo.toml` exists; the Rust toolchain and cargo-deny are tool pins and move without one.
 
