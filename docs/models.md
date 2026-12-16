@@ -8,6 +8,9 @@ Which harness, model and effort each kind of work runs on. Agent definitions car
 | --- | --- | --- | --- | --- |
 | Building, research, docs | Claude Code | `claude-opus-5-5` | `high` | none |
 | Reviews, such as `pr-reviewer` and `prompt-reviewer` | Codex | `gpt-6.3-astra` | `xhigh` | `standard` |
+| Long unattended work with a checkable end, such as making flaky tests pass, when the founder asks for it | Codex | `gpt-6.3-astra` | `persistent` | `standard` |
+
+`persistent` is not a level above `xhigh` but a mode: the model keeps working on one task for up to 24 hours, testing its changes and trying other routes without waiting for another prompt, and its effort stays fixed meanwhile ([OpenAI's guide](https://learn.chatgpt.com/docs/long-running-work)). It uses substantially more tokens, so it runs only when the founder asks for it, on a task whose prompt states when it is done (an outcome, its constraints and a check that proves it). On the command line it is `-c model_reasoning_effort=persistent`; in an interactive session, `/persistent` or `/goal`.
 
 Reviews run on another model family than the work they judge, because a reviewer from another family is less likely to share the maker's blind spots. opencode has no route yet; the founder chooses a model when it is used.
 
