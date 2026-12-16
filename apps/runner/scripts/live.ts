@@ -582,7 +582,7 @@ async function open(w: World) {
   const time = movableClock();
   const runner = await startRunner({
     home,
-    models,
+    models: () => models,
     promptSlots: config.promptSlots,
     idleTimeoutMs: null,
     locale: "en-GB",

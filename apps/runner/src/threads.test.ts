@@ -55,6 +55,7 @@ async function start(
       ],
       defaultModelId: "scripted",
       ready: true,
+      providers: [],
       languageModel: (id, key) => {
         keys.push(key);
         return others[id] ?? model;

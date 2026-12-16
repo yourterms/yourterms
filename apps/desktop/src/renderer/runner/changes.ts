@@ -198,6 +198,20 @@ export function createChanges(
       const reply = await bridge.request("model/setShown", { modelIds, shown });
       return reply.outcome === "result" ? null : failure(reply);
     },
+    /**
+     * Saves a provider's API key on the host, or removes it with null (`provider/setKey`); resolves
+     * as `setModelsShown`, the change arriving as `model/listChanged` before the reply.
+     */
+    async setModelKey(
+      providerId: string,
+      key: string | null,
+    ): Promise<MessageKey | null> {
+      const reply = await bridge.request("provider/setKey", {
+        providerId,
+        key,
+      });
+      return reply.outcome === "result" ? null : failure(reply);
+    },
     /** Creates an agent with its chat; resolves the agent, or the catalogue key of why not. */
     createAgent: (params: ClientParams<"agent/create">) =>
       changeAgent("agent/create", params),

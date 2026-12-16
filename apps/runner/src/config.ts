@@ -6,20 +6,27 @@ import {
   createOpenAICompatible,
   type MetadataExtractor,
 } from "@ai-sdk/openai-compatible";
+import type { ModelProvider } from "@yourterms/protocol";
 import {
   type JSONValue,
   type LanguageModelMiddleware,
   wrapLanguageModel,
 } from "ai";
-import { type CatalogueEntry, catalogue, routeModelId } from "./catalogue.ts";
+import {
+  type CatalogueEntry,
+  catalogue,
+  providerOf,
+  routeModelId,
+} from "./catalogue.ts";
 import type { Models } from "./runner.ts";
+import { Secret } from "./vault.ts";
 
 export const config = {
   /**
-   * The endpoints a model's entry names, each with the environment variable that holds its key; a
-   * key is never read from a file. The proxy is CLIProxyAPI on the development machine, which
-   * speaks OpenAI's formats, as OpenRouter, OpenAI, Google's Gemini API and Mistral do;
-   * Anthropic's is its own Messages API.
+   * The endpoints a model's entry names, each with the environment variable a development
+   * checkout's `just up` passes its key in; a key is never read from a file. The proxy is
+   * CLIProxyAPI on the development machine, which speaks OpenAI's formats, as OpenRouter, OpenAI,
+   * Google's Gemini API and Mistral do; Anthropic's is its own Messages API.
    */
   endpoints: {
     proxy: {
@@ -74,9 +81,11 @@ export const config = {
   promptSlots: {},
 };
 
+type Endpoint = CatalogueEntry["endpoint"];
+
 /** The URL and key of an endpoint in `env`; the key is undefined when it is not set. */
 export function endpointOf(
-  endpoint: CatalogueEntry["endpoint"],
+  endpoint: Endpoint,
   env: NodeJS.ProcessEnv,
 ): { baseURL: string; apiKey: string | undefined } {
   const { baseURL, apiKeyVariable } = config.endpoints[endpoint];
@@ -87,37 +96,92 @@ export function endpointOf(
 }
 
 /**
- * The catalogue's models whose endpoint has its key in `env`, each reached with that key, so any
- * one key is enough and none means no model can run. The default is `config.defaultModelId` when
- * its route has a key, else the first model offered, the catalogue listing each route's main model
- * first. A request carries the chat's ID as `prompt_cache_key` where the entry says so,
+ * The endpoints whose key the owner sets in the app (`provider/setKey`): every one but the proxy,
+ * which runs on a development machine only.
+ */
+export const appKeyEndpoints = (
+  Object.keys(config.endpoints) as Endpoint[]
+).filter((endpoint) => endpoint !== "proxy");
+
+/** The key saved in the app for an endpoint, from the host's vault (`Store.modelKey`). */
+export type SavedKey = (endpoint: Endpoint) => Secret<string> | undefined;
+
+/**
+ * The endpoint's key and where it is from: the one saved in the app before the environment's, so
+ * a key the owner enters takes effect also on a development checkout, whose `just up` passes its
+ * keys in the environment. An installed host is started with none there.
+ */
+function keyOf(
+  endpoint: Endpoint,
+  saved: SavedKey,
+  env: NodeJS.ProcessEnv,
+): { key: Secret<string>; source: "saved" | "environment" } | undefined {
+  const own = saved(endpoint);
+  if (own !== undefined) return { key: own, source: "saved" };
+  const { apiKey } = endpointOf(endpoint, env);
+  return apiKey === undefined
+    ? undefined
+    : { key: new Secret(apiKey), source: "environment" };
+}
+
+/**
+ * The catalogue's models whose endpoint has a key (`keyOf`), each reached with that key, so any
+ * one key is enough and none means no model can run. The keys are looked up on each read, so a
+ * key saved or removed in the app takes effect at once. The default is `config.defaultModelId`
+ * when its route has a key, else the first model offered, the catalogue listing each route's main
+ * model first. A request carries the chat's ID as `prompt_cache_key` where the entry says so,
  * and cache breakpoints where it says the provider caches only with them. On Google's endpoint and
  * OpenRouter the replies' continuation fields the adapter drops are kept (`messageFields`).
  */
-export function configuredModels(env: NodeJS.ProcessEnv): Models {
-  const list = catalogue.filter(
-    (model) => endpointOf(model.endpoint, env).apiKey !== undefined,
-  );
+export function configuredModels(
+  env: NodeJS.ProcessEnv,
+  /** The keys saved in the app, which a host has and a script that measures models has not. */
+  saved: SavedKey = () => undefined,
+): Models {
+  // The one place a key is revealed: to the provider's SDK as the model is made for a call.
+  const reach = (endpoint: Endpoint) => ({
+    baseURL: endpointOf(endpoint, env).baseURL,
+    apiKey: keyOf(endpoint, saved, env)?.key.reveal(),
+  });
+  const list = () => {
+    const keyed = new Set(
+      (Object.keys(config.endpoints) as Endpoint[]).filter(
+        (endpoint) => keyOf(endpoint, saved, env) !== undefined,
+      ),
+    );
+    return catalogue.filter(({ endpoint }) => keyed.has(endpoint));
+  };
   return {
-    list,
-    defaultModelId: list.some(({ id }) => id === config.defaultModelId)
-      ? config.defaultModelId
-      : (list[0]?.id ?? null),
-    ready: list.length > 0,
+    get list() {
+      return list();
+    },
+    get defaultModelId() {
+      const offered = list();
+      return offered.some(({ id }) => id === config.defaultModelId)
+        ? config.defaultModelId
+        : (offered[0]?.id ?? null);
+    },
+    get ready() {
+      return list().length > 0;
+    },
+    get providers(): ModelProvider[] {
+      return appKeyEndpoints.map((endpoint) => ({
+        ...providerOf(endpoint),
+        key: keyOf(endpoint, saved, env)?.source ?? null,
+      }));
+    },
     languageModel: (id, chatId) => {
-      const model = list.find((entry) => entry.id === id);
+      const model = list().find((entry) => entry.id === id);
       if (model === undefined) throw new Error(`no model ${id}`);
       if (model.endpoint === "anthropic")
         return wrapLanguageModel({
-          model: createAnthropic(endpointOf("anthropic", env)).languageModel(
-            id,
-          ),
+          model: createAnthropic(reach("anthropic")).languageModel(id),
           middleware: forAnthropic,
         });
       const extractor = messageFields[model.endpoint];
       return createOpenAICompatible({
         name: model.endpoint,
-        ...endpointOf(model.endpoint, env),
+        ...reach(model.endpoint),
         // Each reply's usage, which counting starts from (counting.ts).
         includeUsage: true,
         transformRequestBody: (body: Record<string, unknown>) =>

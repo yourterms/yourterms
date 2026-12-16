@@ -8,6 +8,7 @@ import { catalogue } from "./catalogue.ts";
 import { configuredModels } from "./config.ts";
 import { type ModelServer, startModelServer } from "./fixtures/model-server.ts";
 import { hostTools, sdkTools } from "./tools.ts";
+import { Secret } from "./vault.ts";
 
 let server: ModelServer;
 beforeEach(async () => {
@@ -87,6 +88,42 @@ test("a request carries the chat's ID as its cache key, the output cap and a req
     },
   ]);
 });
+
+// The key the owner entered in the app is the one a call carries, also on a development checkout
+// whose environment has another, in the header each kind of route takes it in; a key saved or
+// removed takes effect without a restart.
+test.each([
+  { route: "Anthropic's", endpoint: "anthropic", model: "claude-haiku-5-5" },
+  { route: "OpenAI's", endpoint: "openai", model: "gpt-6-luna@openai" },
+])(
+  "a call on $route route carries the key saved in the app before the environment's",
+  async ({ endpoint, model }) => {
+    let saved: Secret<string> | undefined;
+    const models = configuredModels(
+      { YOURTERMS_MODEL_BASE_URL: server.url },
+      (asked) => (asked === endpoint ? saved : undefined),
+    );
+    expect(models.ready).toBe(false);
+    saved = new Secret("saved-key");
+    await streamText({
+      model: models.languageModel(model, "chat-1"),
+      prompt: "Hello",
+    }).consumeStream();
+    const withEnvironment = configuredModels(
+      {
+        YOURTERMS_MODEL_BASE_URL: server.url,
+        ANTHROPIC_API_KEY: "environment-key",
+        OPENAI_API_KEY: "environment-key",
+      },
+      (asked) => (asked === endpoint ? saved : undefined),
+    );
+    await streamText({
+      model: withEnvironment.languageModel(model, "chat-1"),
+      prompt: "Hello",
+    }).consumeStream();
+    expect(server.keys).toEqual(["saved-key", "saved-key"]);
+  },
+);
 
 test("a request to OpenAI's own API names the model by OpenAI's ID, carries the output cap as max_completion_tokens, and turns reasoning off only with tools, which OpenAI's models need", async () => {
   const models = configuredModels({

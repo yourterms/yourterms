@@ -5,6 +5,7 @@ import {
   type Language,
   language as languageSchema,
   type Model,
+  type ModelProvider,
 } from "@yourterms/protocol";
 import {
   type KeyboardEvent,
@@ -88,6 +89,13 @@ export type SettingsProps = {
     modelIds: string[],
     shown: boolean,
   ) => Promise<MessageKey | null>;
+  /** The providers whose key is set here, with where each key is from. */
+  providers: ModelProvider[];
+  /** Saves a provider's key on the host, or removes it with null; resolves as `onSetModelsShown`. */
+  onSetModelKey: (
+    providerId: string,
+    key: string | null,
+  ) => Promise<MessageKey | null>;
   connection: Connection;
   address: string | null;
   /** Resolves false, changing nothing, when the text is not an address. */
@@ -99,8 +107,8 @@ export type SettingsProps = {
 
 // Settings, the modal with its sections at its side that Slack's Preferences, Claude's and
 // ChatGPT's Settings share, 760 by 560 px with a 200 px column of sections: Profile, General with
-// the assistant's language, Agents with every agent's model, Models with the models switched on per provider, and Agent host with its address
-// and connection. It opens on the section a caller names or the one shown last (on Models with
+// the assistant's language, Agents with every agent's model, Models with each provider's key and
+// the models switched on per provider, and Agent host with its address and connection. It opens on the section a caller names or the one shown last (on Models with
 // focus on its heading, as Manage models… opens it); the arrow keys move between the sections.
 // Memoized, so a streamed reply's renders of the window pass it by.
 export const Settings = memo(function Settings(props: SettingsProps) {
@@ -820,16 +828,20 @@ const PROVIDER_SEARCH_FROM = 10;
 // Turn all N off for the whole provider, whatever the search or Reads images show. A long list, such
 // as OpenRouter's, has a search of its own and shows only the models turned on until Show all,
 // which Show fewer folds again; any list shows 50 rows at a time (Show 50 more) up to 200, past
-// which a line says to search. The providers are the ones configured on the host, which a line
-// says, since setting them up here comes later. The host starts an aggregator's
-// models off and every other provider's on, and keeps the switches for every member of the host
-// (per host until firms and their settings exist). Reads images filters every provider's rows: the
-// one capability the host reports. A switch the host refuses says why under its provider.
+// which a line says to search. Each provider the host takes a key for has its key under its name
+// (`ProviderKey`), and its models once one is set; a provider whose key only the host's
+// environment sets, a development checkout's proxy, comes first, with its models alone. The host
+// starts an aggregator's models off and every other provider's on, and keeps the switches for
+// every member of the host (per host until firms and their settings exist). Reads images filters
+// every provider's rows: the one capability the host reports. A switch the host refuses says why
+// under its provider.
 function ModelsSection({
   models,
   modelsVerified,
+  providers,
   connection,
   onSetModelsShown,
+  onSetModelKey,
   heading,
 }: SettingsProps & { heading: RefObject<HTMLHeadingElement | null> }) {
   const [readsImages, setReadsImages] = useState(false);
@@ -860,7 +872,7 @@ function ModelsSection({
         />
         {t("appSettings.readsImages")}
       </label>
-      {providerSections(models).map(({ provider, models: own }) => (
+      {sectionsOf(models, providers).map(({ provider, models: own, keyed }) => (
         <ProviderModels
           key={provider.id}
           name={provider.name}
@@ -868,9 +880,179 @@ function ModelsSection({
           readsImages={readsImages}
           disabled={waiting !== null}
           onSetShown={onSetModelsShown}
-        />
+        >
+          {keyed && (
+            <ProviderKey
+              provider={keyed}
+              disabled={!ready}
+              onSave={onSetModelKey}
+            />
+          )}
+        </ProviderModels>
       ))}
     </>
+  );
+}
+
+/** The page's providers: those with models whose key the page does not set first, then every one it does. */
+function sectionsOf(
+  models: Model[],
+  providers: ModelProvider[],
+): { provider: Model["provider"]; models: Model[]; keyed?: ModelProvider }[] {
+  const sections = providerSections(models);
+  const keyed = new Set(providers.map(({ id }) => id));
+  return [
+    ...sections.filter(({ provider }) => !keyed.has(provider.id)),
+    ...providers.map((provider) => ({
+      provider,
+      models:
+        sections.find((section) => section.provider.id === provider.id)
+          ?.models ?? [],
+      keyed: provider,
+    })),
+  ];
+}
+
+/** An API key as providers make them: printable ASCII without spaces (the protocol's `apiKey`). */
+const API_KEY = /^[\x21-\x7e]+$/;
+
+// A provider's API key: while none is set, the field and Save; once saved, that it is kept
+// encrypted on the host, with Replace, which opens the field in place with Cancel, and Remove,
+// which asks first, since every agent on the provider's models stops; a key the host's
+// environment sets, as a development checkout's `just up` does, says so, with Replace. The host
+// never sends a key back, so the field never shows one. A key the host refuses says why under it.
+function ProviderKey({
+  provider,
+  disabled,
+  onSave,
+}: {
+  provider: ModelProvider;
+  disabled: boolean;
+  onSave: SettingsProps["onSetModelKey"];
+}) {
+  const [replacing, setReplacing] = useState(false);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<MessageKey | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const removeButton = useRef<HTMLButtonElement>(null);
+  const errorId = useId();
+  const name = provider.name;
+  async function save() {
+    const key = text.trim();
+    if (disabled || busy || key === "") return;
+    if (!API_KEY.test(key)) return setError("appSettings.keyInvalid");
+    setBusy(true);
+    const failed = await onSave(provider.id, key);
+    setBusy(false);
+    setError(failed);
+    if (failed === null) {
+      setText("");
+      setReplacing(false);
+    }
+  }
+  if (provider.key === null || replacing)
+    return (
+      <form
+        className="mt-3 grid max-w-md gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save();
+        }}
+      >
+        <div className="flex items-center gap-2">
+          <input
+            type="password"
+            // biome-ignore lint/a11y/noAutofocus: Replace opens the field on purpose
+            autoFocus={replacing}
+            autoComplete="off"
+            spellCheck={false}
+            aria-label={t("appSettings.keyField", { provider: name })}
+            aria-invalid={error !== null}
+            aria-describedby={error ? errorId : undefined}
+            placeholder={t("appSettings.keyField", { provider: name })}
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+            className="h-8 min-w-0 flex-1 rounded-md border border-line-contrast bg-window px-2 text-ui aria-invalid:border-error-edge"
+          />
+          {replacing && (
+            <button
+              type="button"
+              onClick={() => {
+                setReplacing(false);
+                setText("");
+                setError(null);
+              }}
+              className={secondaryButton}
+            >
+              {t("dialog.cancel")}
+            </button>
+          )}
+          <button
+            type="submit"
+            aria-disabled={disabled || busy || text.trim() === ""}
+            className={primaryButton}
+          >
+            {busy && <Spinner />}
+            {t("appSettings.keySave")}
+          </button>
+        </div>
+        {error && (
+          <p
+            id={errorId}
+            role="alert"
+            className="flex items-start gap-2 text-small"
+          >
+            <ErrorIcon />
+            {t(error)}
+          </p>
+        )}
+      </form>
+    );
+  return (
+    <div className="mt-3 grid gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="me-1 flex items-center gap-2 text-fg-2">
+          <CheckIcon />
+          {t(
+            provider.key === "saved"
+              ? "appSettings.keySaved"
+              : "appSettings.keyEnvironment",
+          )}
+        </span>
+        <button
+          type="button"
+          aria-disabled={disabled}
+          aria-label={t("appSettings.keyReplaceOf", { provider: name })}
+          onClick={() => !disabled && setReplacing(true)}
+          className={secondaryButton}
+        >
+          {t("appSettings.keyReplace")}
+        </button>
+        {provider.key === "saved" && (
+          <button
+            ref={removeButton}
+            type="button"
+            aria-disabled={disabled}
+            aria-label={t("appSettings.keyRemoveOf", { provider: name })}
+            onClick={() => !disabled && setRemoving(true)}
+            className={secondaryButton}
+          >
+            {t("appSettings.keyRemove")}
+          </button>
+        )}
+      </div>
+      <ConfirmDialog
+        open={removing}
+        onOpenChange={setRemoving}
+        title={t("appSettings.keyRemoveTitle", { provider: name })}
+        description={t("appSettings.keyRemoveDescription", { provider: name })}
+        confirm="appSettings.keyRemoveConfirm"
+        danger
+        onConfirm={() => onSave(provider.id, null)}
+        returnFocus={removeButton}
+      />
+    </div>
   );
 }
 
@@ -880,14 +1062,17 @@ function ProviderModels({
   readsImages,
   disabled,
   onSetShown,
+  children,
 }: {
   name: string;
-  /** Every model of the provider, which Turn all and the count act on. */
+  /** Every model of the provider, which Turn all and the count act on; none until its key is set. */
   models: Model[];
   /** Whether the rows show only the models that read images. */
   readsImages: boolean;
   disabled: boolean;
   onSetShown: SettingsProps["onSetModelsShown"];
+  /** The provider's key (`ProviderKey`), under its name. */
+  children?: ReactNode;
 }) {
   const [query, setQuery] = useState("");
   const [showAll, setShowAll] = useState(false);
@@ -927,37 +1112,46 @@ function ProviderModels({
           {name}
         </h3>
         <span className="min-w-0 flex-1 text-fg-2 text-small">
-          {t("appSettings.modelsOn", { on: String(on), total })}
+          {models.length > 0 &&
+            t("appSettings.modelsOn", { on: String(on), total })}
         </span>
-        <button
-          type="button"
-          aria-disabled={disabled || busy || on === models.length}
-          onClick={() =>
-            !disabled && !busy && on < models.length && void setShown(ids, true)
-          }
-          aria-label={t("appSettings.allOnOf", {
-            count: total,
-            provider: name,
-          })}
-          className={action}
-        >
-          {t("appSettings.allOn", { count: total })}
-        </button>
-        <button
-          type="button"
-          aria-disabled={disabled || busy || on === 0}
-          onClick={() =>
-            !disabled && !busy && on > 0 && void setShown(ids, false)
-          }
-          aria-label={t("appSettings.allOffOf", {
-            count: total,
-            provider: name,
-          })}
-          className={action}
-        >
-          {t("appSettings.allOff", { count: total })}
-        </button>
+        {models.length > 0 && (
+          <>
+            <button
+              type="button"
+              aria-disabled={disabled || busy || on === models.length}
+              onClick={() =>
+                !disabled &&
+                !busy &&
+                on < models.length &&
+                void setShown(ids, true)
+              }
+              aria-label={t("appSettings.allOnOf", {
+                count: total,
+                provider: name,
+              })}
+              className={action}
+            >
+              {t("appSettings.allOn", { count: total })}
+            </button>
+            <button
+              type="button"
+              aria-disabled={disabled || busy || on === 0}
+              onClick={() =>
+                !disabled && !busy && on > 0 && void setShown(ids, false)
+              }
+              aria-label={t("appSettings.allOffOf", {
+                count: total,
+                provider: name,
+              })}
+              className={action}
+            >
+              {t("appSettings.allOff", { count: total })}
+            </button>
+          </>
+        )}
       </div>
+      {children}
       {long && (
         <div className="relative mt-2">
           <span className="pointer-events-none absolute inset-y-0 start-2.5 grid place-items-center text-fg-2">

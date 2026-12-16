@@ -44,7 +44,7 @@ const PROVIDER_NAMES: Record<CatalogueEntry["endpoint"], string> = {
 };
 
 /** The provider `model/list` names for an endpoint: its ID is the endpoint's. */
-const providerOf = (endpoint: CatalogueEntry["endpoint"]) => ({
+export const providerOf = (endpoint: CatalogueEntry["endpoint"]) => ({
   id: endpoint,
   name: PROVIDER_NAMES[endpoint],
 });

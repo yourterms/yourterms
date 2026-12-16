@@ -12,7 +12,6 @@ import { hostListen, hostPortPath, runnerHome, vaultKeyFile } from "./paths.ts";
 import { type HostOptions, startRunner } from "./runner.ts";
 
 const background = process.argv.includes("--background");
-const models = configuredModels(process.env);
 
 try {
   const home = runnerHome();
@@ -28,7 +27,7 @@ try {
   };
   const runner = await startRunner({
     home,
-    models,
+    models: (savedKey) => configuredModels(process.env, savedKey),
     promptSlots: config.promptSlots,
     idleTimeoutMs: background ? 60_000 : null,
     host,
@@ -45,14 +44,6 @@ try {
   console.log(
     `host listening on ${host.listen.addresses.map((address) => `${address}:${runner.port}`).join(", ")}`,
   );
-  if (!models.ready)
-    console.log(
-      `no model can run: set at least one model key, ${Object.values(
-        config.endpoints,
-      )
-        .map(({ apiKeyVariable }) => apiKeyVariable)
-        .join(", ")}`,
-    );
   await runner.closed;
   console.log(`runner ${process.pid} stopped: ${stoppedBy}`);
 } catch (error) {

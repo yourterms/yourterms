@@ -768,6 +768,9 @@ function lock(path: string): DatabaseSync {
   return db;
 }
 
+/** A model provider's key's ID in the vault, which no MCP server's (a UUID) or the check row can take. */
+const modelKeyId = (provider: string) => `model-key:${provider}`;
+
 export class Store {
   readonly #db: DatabaseSync;
   /** The credentials vault beside the database (vault.ts), which holds the MCP servers' secrets. */
@@ -2862,6 +2865,19 @@ export class Store {
   deleteMcpServer(id: string): void {
     this.#db.prepare("DELETE FROM mcp_servers WHERE id = ?").run(id);
     this.#vaultDeletes.push(id);
+  }
+
+  /** The API key saved in the app for the model provider `provider` (`provider/setKey`). */
+  modelKey(provider: string): Secret<string> | undefined {
+    return this.#vault.get(modelKeyId(provider))?.key as
+      | Secret<string>
+      | undefined;
+  }
+
+  /** Keeps the provider's API key in the vault in place of the one before, or removes it with null. */
+  saveModelKey(provider: string, key: Secret<string> | null): void {
+    if (key === null) this.#vault.delete([modelKeyId(provider)]);
+    else this.#vault.put(modelKeyId(provider), { key });
   }
 
   /** Keeps a file of the agent's, of the chat `threadId` or, for an upload not yet sent, of none. */

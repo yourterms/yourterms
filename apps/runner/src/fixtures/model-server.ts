@@ -19,7 +19,7 @@
 // (apps/runner/scripts/continuation-live.ts).
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { TITLE_PROMPT } from "./scripted-model.ts";
 
@@ -63,6 +63,8 @@ export type ModelServer = {
   requests: unknown[];
   /** The same bodies as text, before anything parsed them. */
   bodies: string[];
+  /** The API key each of those calls carried, as `Authorization: Bearer` or Anthropic's `x-api-key`. */
+  keys: (string | undefined)[];
   /** Every signature the replies carried, in the order given. */
   signatures: string[];
   /** Each thinking block Anthropic's check dropped, as `input_transformations` reported it. */
@@ -77,6 +79,14 @@ export type ModelServer = {
 };
 
 type Body = Record<string, unknown> & { model: string; messages: Message[] };
+
+/** The API key a call carries: Anthropic's in `x-api-key`, the others' as a bearer token. */
+function keyOf(request: IncomingMessage): string | undefined {
+  const key = request.headers["x-api-key"];
+  return typeof key === "string"
+    ? key
+    : request.headers.authorization?.replace(/^Bearer /, "");
+}
 type Message = { role: string; content: unknown; [field: string]: unknown };
 type Block = Record<string, unknown> & { type: string };
 
@@ -431,6 +441,7 @@ export async function startModelServer(): Promise<ModelServer> {
     if (!title) {
       model.bodies.push(text);
       model.requests.push(body);
+      model.keys.push(keyOf(request));
     }
     const answer = answerOf(
       body,
@@ -493,6 +504,7 @@ export async function startModelServer(): Promise<ModelServer> {
     paused: false,
     replies: [],
     requests: [],
+    keys: [],
     bodies: [],
     signatures: [],
     dropped: [],

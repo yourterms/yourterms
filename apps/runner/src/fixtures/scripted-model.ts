@@ -42,6 +42,7 @@ export function scriptedModels(
     list,
     defaultModelId: list[0]?.id ?? "scripted",
     ready: true,
+    providers: [],
     languageModel: () => model,
   };
 }

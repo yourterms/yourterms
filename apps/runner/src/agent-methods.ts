@@ -9,14 +9,17 @@ import {
 import packageJson from "../package.json" with { type: "json" };
 import { agentName } from "./agents.ts";
 import type { Broadcasting, Handlers } from "./clients.ts";
+import { appKeyEndpoints } from "./config.ts";
 import { oneAtATime } from "./home.ts";
 import { readMemory, writeMemory } from "./memory.ts";
 import type { ModelRules } from "./model-rules.ts";
+import { keyedQueue } from "./queue.ts";
 import { RequestError } from "./request-error.ts";
 import type { Core, Lookups, Parts } from "./runner.ts";
 import { attachmentFile } from "./sends.ts";
 import { addSkill, InvalidSkill, listSkills, removeSkill } from "./skills.ts";
 import { mediaTypeOf } from "./tools.ts";
+import { Secret } from "./vault.ts";
 
 export function agentMethods({
   store,
@@ -33,6 +36,7 @@ export function agentMethods({
   newAgentModel,
   processId,
   runnerId,
+  firstAgent,
 }: Pick<Core, "store" | "models"> &
   Pick<Parts, "agents" | "mcp" | "routines"> &
   Pick<Lookups, "requireAgent" | "computerOf"> &
@@ -40,7 +44,14 @@ export function agentMethods({
   Pick<
     ModelRules,
     "requireAnswersFit" | "listedModels" | "requireAssignable" | "newAgentModel"
-  > & { processId: string; runnerId: string }) {
+  > & {
+    processId: string;
+    runnerId: string;
+    /** Makes the host's first agent when it has none and a model for one (`prepareHost`). */
+    firstAgent: () => Promise<void>;
+  }) {
+  // One at a time, so two keys saved at once make one first agent.
+  const firstAgentQueue = keyedQueue();
   return {
     "runner/status": () => ({
       protocolVersion: PROTOCOL_VERSION,
@@ -58,7 +69,31 @@ export function agentMethods({
     "model/list": () => ({
       models: listedModels(models.list),
       defaultModelId: models.defaultModelId,
+      providers: models.providers,
     }),
+
+    // The models follow the keys at once (`configuredModels`); a host that had no model for an
+    // agent gets its first agent now, as it would at its next start.
+    "provider/setKey": async ({ providerId, key }) => {
+      const endpoint = appKeyEndpoints.find((each) => each === providerId);
+      if (endpoint === undefined)
+        throw new RequestError(
+          "invalid_params",
+          "That provider's key cannot be set in the app.",
+        );
+      store.saveModelKey(endpoint, key === null ? null : new Secret(key));
+      notifyAll({
+        method: "model/listChanged",
+        params: {
+          models: listedModels(models.list),
+          defaultModelId: models.defaultModelId,
+          providers: models.providers,
+          modelReady: models.ready,
+        },
+      });
+      if (key !== null) await firstAgentQueue("first", firstAgent);
+      return {};
+    },
 
     "model/setShown": ({ modelIds, shown }) => {
       const named = new Set(modelIds);

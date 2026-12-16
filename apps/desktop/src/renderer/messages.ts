@@ -30,7 +30,7 @@ const en = {
   "runner.tryAgain": "Try again",
   "runner.noAddress": "No host address is set.",
   "runner.modelNotReady":
-    "No AI model is set up for you yet. Contact support to have one added.",
+    "No AI model is set up yet. Add a provider’s API key in Settings › Models.",
 
   "nav.expand": "Expand the agents list",
   "nav.collapse": "Collapse the agents list",
@@ -673,7 +673,7 @@ const en = {
   "appSettings.modelsHint":
     "Choose which models your agents can use. An agent keeps a model you turn off until you change it.",
   "appSettings.modelsUnavailable":
-    "You can turn models on and off once the agent host is connected again.",
+    "You can change keys and models once the agent host is connected again.",
   "appSettings.readsImages": "Reads images",
   "appSettings.modelsOn": "{on} of {total} on",
   "appSettings.allOn": "Turn all {count} on",
@@ -685,7 +685,21 @@ const en = {
   "appSettings.searchNarrows":
     "Showing {shown} of {total}. Search to find the rest.",
   "appSettings.modelsOrigin":
-    "These are the providers set up on the agent host. Setting up providers here comes later.",
+    "Add a provider’s API key to use its models. The agent host keeps it encrypted and never shows it again.",
+  "appSettings.keyField": "{provider} API key",
+  "appSettings.keySave": "Save key",
+  "appSettings.keySaved": "Key saved on the agent host",
+  "appSettings.keyEnvironment": "Key set in the agent host’s environment",
+  "appSettings.keyReplace": "Replace",
+  "appSettings.keyReplaceOf": "Replace the {provider} key",
+  "appSettings.keyRemove": "Remove",
+  "appSettings.keyRemoveOf": "Remove the {provider} key",
+  "appSettings.keyInvalid":
+    "That isn’t an API key: keys have no spaces or accented letters. Copy the key again from your provider.",
+  "appSettings.keyRemoveTitle": "Remove the {provider} key?",
+  "appSettings.keyRemoveDescription":
+    "Agents on {provider} models can’t reply until a key is added again. Their chats stay.",
+  "appSettings.keyRemoveConfirm": "Remove key",
   "appSettings.pickerNote":
     "{count} agents selected. Choosing a model saves it for these agents.",
   "appSettings.pickerNoteOne":

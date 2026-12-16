@@ -2,7 +2,7 @@
 // scripted model. Every message the runner sends is checked against the protocol's schemas.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, readdirSync, statSync } from "node:fs";
+import { chmodSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import {
@@ -1395,6 +1395,59 @@ test("a host with no model key listens without an agent, makes its first at a st
   ).rejects.toMatchObject({
     code: errorCodes.model_unavailable,
     message: expect.stringContaining("No AI model is available"),
+  });
+});
+
+// An installed host starts with no key and gets its first from the owner in the app: every
+// window then offers the route's models at once, the host makes its first agent as a start with a
+// key would, the key stays in the vault alone and across a restart, and removing it takes the
+// models away.
+test("a key saved in the app offers its route's models to every connection, makes the first agent, is kept only in the vault, and its removal takes the models away", async () => {
+  const key = "sk-saved-in-the-app";
+  const launch = () =>
+    runners.launch((savedKey) => configuredModels({}, savedKey));
+  const first = await launch();
+  const owner = await Client.connect(first.socketPath);
+  const other = await Client.connect(first.socketPath);
+  expect((await owner.request("model/list", {})).providers).toEqual([
+    { id: "openrouter", name: "OpenRouter", key: null },
+    { id: "anthropic", name: "Anthropic", key: null },
+    { id: "openai", name: "OpenAI", key: null },
+    { id: "google", name: "Google", key: null },
+    { id: "mistral", name: "Mistral", key: null },
+  ]);
+  await expect(
+    owner.request("provider/setKey", { providerId: "proxy", key }),
+  ).rejects.toMatchObject({ code: errorCodes.invalid_params });
+
+  await owner.request("provider/setKey", { providerId: "openai", key });
+  expect(other.modelLists).toMatchObject([
+    {
+      modelReady: true,
+      defaultModelId: "gpt-6-luna@openai",
+      providers: expect.arrayContaining([
+        { id: "openai", name: "OpenAI", key: "saved" },
+      ]),
+    },
+  ]);
+  expect(other.modelLists[0]?.models.length).toBeGreaterThan(0);
+  expect((await owner.request("agent/list", {})).agents).toMatchObject([
+    { name: "Assistant", modelId: "gpt-6-luna@openai", primary: true },
+  ]);
+  for (const file of readdirSync(home).filter((name) => name.includes(".db")))
+    expect(readFileSync(join(home, file), "latin1")).not.toContain(key);
+  await owner.close();
+  await other.close();
+  await first.close();
+
+  const again = await launch();
+  const client = await Client.connect(again.socketPath);
+  expect((await client.request("runner/status", {})).modelReady).toBe(true);
+  await client.request("provider/setKey", { providerId: "openai", key: null });
+  expect((await client.request("runner/status", {})).modelReady).toBe(false);
+  expect(await client.request("model/list", {})).toMatchObject({
+    models: [],
+    defaultModelId: null,
   });
 });
 

@@ -1247,6 +1247,45 @@ test("models switched on or off replace their entries in the list from model/upd
   ]);
 });
 
+// A key saved here or in another window brings the whole list anew, since a provider's models come
+// and go with its key, and whether a model can run, which the composer and New agent wait on.
+test("a key saved or removed replaces the models, default and providers, and whether a model can run, from model/listChanged", () => {
+  const runner = fakeRunner();
+  runner.ready("r1", false);
+  const model = {
+    id: "claude",
+    displayName: "Claude",
+    contextWindow: 200_000,
+    contextLimit: 150_000,
+    provider: { id: "anthropic", name: "Anthropic" },
+    readsImages: true,
+    retiresOn: null,
+    shown: true,
+    forAgents: true,
+  };
+  const providers = [
+    { id: "anthropic", name: "Anthropic", key: "saved" as const },
+  ];
+  runner.notify({
+    method: "model/listChanged",
+    params: {
+      models: [model],
+      defaultModelId: "claude",
+      providers,
+      modelReady: true,
+    },
+  });
+  const state = runner.store.getState();
+  expect(state).toMatchObject({
+    models: [model],
+    defaultModelId: "claude",
+    providers,
+  });
+  expect(
+    state.connection.state === "ready" && state.connection.runner.modelReady,
+  ).toBe(true);
+});
+
 // A reload whose replies never came showed a host with no agents: an empty list and "Create an
 // agent to start a chat", though the host had every agent.
 test("the agents are unknown, not none, until the host lists them: an agent announced meanwhile waits for the list, and one that failed waits for the next Ready", async () => {

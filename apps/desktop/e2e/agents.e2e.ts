@@ -157,6 +157,47 @@ test("an agent works on an attached file, shares the result, and is deleted with
   await expect(title).toHaveText("Assistant");
 });
 
+// An installed host starts with no model key and the owner adds one in the app: the host then makes
+// its first agent, whose replies are made with that key, and once the key is removed no model can
+// run.
+test("a key added in Settings › Models makes the first agent, whose calls carry that key, and removing it leaves no model", async ({
+  profile,
+}) => {
+  const host = await profile.startHost({ modelKey: false });
+  profile.model.replies.push({ text: "Hello from Claude." });
+  const window = await profile.launch({ host });
+  const { chat, editor, transcript } = parts(window);
+  const noModel = "No AI model is set up yet.";
+  await expect(chat).toContainText(noModel);
+
+  await window.keyboard.press("Control+,");
+  const settings = window.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("tab", { name: "Models" }).click();
+  const anthropic = settings.getByRole("region", { name: "Anthropic" });
+  await anthropic.getByLabel("Anthropic API key").fill("sk-ant-e2e");
+  await anthropic.getByRole("button", { name: "Save key" }).click();
+  await expect(anthropic).toContainText("Key saved on the agent host");
+  await expect(anthropic.getByRole("table")).toBeVisible();
+  await window.keyboard.press("Escape");
+
+  await expect(agentRow(window, "Assistant")).toBeVisible();
+  await agentRow(window, "Assistant").click();
+  await editor.fill("Hello");
+  await editor.press("Enter");
+  await expect(transcript).toContainText("Hello from Claude.");
+  expect(profile.model.keys).toEqual(["sk-ant-e2e"]);
+
+  await window.keyboard.press("Control+,");
+  await anthropic
+    .getByRole("button", { name: "Remove the Anthropic key" })
+    .click();
+  await window.getByRole("button", { name: "Remove key" }).click();
+  await expect(anthropic.getByLabel("Anthropic API key")).toBeVisible();
+  await expect(anthropic.getByRole("table")).toHaveCount(0);
+  await window.keyboard.press("Escape");
+  await expect(chat).toContainText(noModel);
+});
+
 // A host restart under `just up` once flashed Reconnecting… in the chat. A short loss stays out of
 // sight, and a message sent while the host is down goes out once when it is back, through the same
 // submission.

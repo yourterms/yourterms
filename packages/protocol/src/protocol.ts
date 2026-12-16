@@ -3,7 +3,7 @@
 import * as z from "zod";
 
 /** Raised on every change that an older client or runner could not safely ignore. */
-export const PROTOCOL_VERSION = 50;
+export const PROTOCOL_VERSION = 51;
 
 /** The longest message a user can send, in UTF-16 code units (about 1 MB of text). */
 export const MAX_TEXT_LENGTH = 1_000_000;
@@ -174,6 +174,24 @@ export const model = z.object({
 
 /** The most models one `model/setShown` switches. */
 const MAX_SHOWN_MODELS = 1000;
+
+/**
+ * A model provider whose API key the owner sets in the app (`provider/setKey`), and where the
+ * host has its key from: `saved`, set in the app and kept in the host's vault; `environment`, the
+ * host's environment, as a development checkout's `just up` passes it; null, none, so its models
+ * are not offered.
+ */
+export const modelProvider = z.object({
+  id: z.string().min(1).max(64),
+  name: z.string().min(1).max(200),
+  key: z.enum(["saved", "environment"]).nullable(),
+});
+
+/** An API key as the app sends it: printable ASCII without spaces, as every provider's keys are. */
+const apiKey = z
+  .string()
+  .max(4096)
+  .regex(/^[\x21-\x7e]+$/);
 
 // ---- Agents and files ----
 
@@ -1426,7 +1444,23 @@ export const clientRequests = {
   },
   "model/list": {
     params: empty,
-    result: z.object({ models: z.array(model), defaultModelId: id.nullable() }),
+    result: z.object({
+      models: z.array(model),
+      defaultModelId: id.nullable(),
+      providers: z.array(modelProvider),
+    }),
+  },
+  /**
+   * Saves the provider's API key in the host's vault in place of the one before, or removes it
+   * with null. Every connection hears the models, default, providers and `modelReady` as they are
+   * now as `model/listChanged`, before the answer.
+   */
+  "provider/setKey": {
+    params: z.object({
+      providerId: z.string().min(1).max(64),
+      key: apiKey.nullable(),
+    }),
+    result: empty,
   },
   /**
    * Switches the models on or off for the host's model pickers; answers with them as they are now.
@@ -2035,6 +2069,16 @@ export const runnerNotifications = {
   "agent/updated": z.object({ agent }),
   /** Models were switched on or off (`model/setShown`), each as it is now; sent to every connection. */
   "model/updated": z.object({ models: z.array(model) }),
+  /**
+   * A provider's key was saved or removed (`provider/setKey`): what `model/list` answers now, and
+   * whether a model can take a turn; sent to every connection.
+   */
+  "model/listChanged": z.object({
+    models: z.array(model),
+    defaultModelId: id.nullable(),
+    providers: z.array(modelProvider),
+    modelReady: z.boolean(),
+  }),
   /** An agent was deleted with its threads; sent to every connection. */
   "agent/deleted": z.object({ agentId: id }),
   /**
@@ -2152,6 +2196,7 @@ function forwardPayload({
 export type RunnerStatus = z.infer<typeof runnerStatus>;
 export type Language = z.infer<typeof language>;
 export type Model = z.infer<typeof model>;
+export type ModelProvider = z.infer<typeof modelProvider>;
 export type Agent = z.infer<typeof agent>;
 export type AgentColor = z.infer<typeof agentColor>;
 export type AgentFile = z.infer<typeof file>;
