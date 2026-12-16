@@ -37,11 +37,14 @@ import {
   scriptedModel,
   testModel,
 } from "./fixtures/scripted-model.ts";
+import { Vault } from "./vault.ts";
 
 /** The fixture MCP servers the test started, which its teardown closes. */
 const cleanups: (() => Promise<void>)[] = [];
 const runners = useHost("mcp-test", async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  // The console spies of the test of secrets, so later tests' diagnostics show.
+  vi.restoreAllMocks();
 });
 
 /** The redirect the app's one-shot listener would give. */
@@ -1330,6 +1333,77 @@ describe("MCP servers", () => {
     expect(signedIn.state).toBe("connected");
     expect(authorizationUrl).not.toContain("leak-pass");
     expect(new URL(authorizationUrl).username).toBe("");
+  });
+
+  // OAuth sends the server's resource through the browser, and a server may give its whole address
+  // as that resource; the SDK's errors name the address too.
+  test("a key in an OAuth server's address reaches neither the app through a sign-in nor the log", async () => {
+    const logged: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((...args) => {
+      logged.push(format(...args));
+    });
+    const { model } = scriptedModel();
+    const { client, agentId } = await startHost(model);
+    const path = "/s/k3y0123456789abcdef/mcp";
+    const advertised = await fixture({ auth: { type: "oauth" }, path });
+    const mismatched = await fixture({
+      auth: {
+        type: "oauth",
+        resourceMetadata: { resource: "https://example.invalid/other" },
+      },
+      path,
+    });
+    for (const [name, remote] of [
+      ["advertised", advertised],
+      ["mismatched", mismatched],
+    ] as const) {
+      const { server } = await client.request("mcpServer/add", {
+        agentId,
+        name,
+        transport: httpServer(`${remote.url}?team=q0123456789abcdef`),
+      });
+      await expect(
+        client.request("mcpServer/signIn", {
+          serverId: server.id,
+          redirectUri: REDIRECT,
+        }),
+      ).rejects.toMatchObject({ code: errorCodes.sign_in_failed });
+    }
+    const seen = [...client.received, ...logged].join("\n");
+    expect(logged.join("\n")).toContain(mismatched.origin);
+    expect(seen).not.toContain("k3y0123456789abcdef");
+    expect(seen).not.toContain("q0123456789abcdef");
+  });
+
+  // After the vault was moved aside the record keeps only the origin, which is not the server's
+  // address: a sign-in there would register a client and keep nothing.
+  test("a server whose secrets are gone from the vault is not signed in, and the member is told to add it again", async () => {
+    const { model } = scriptedModel();
+    const first = await startHost(model);
+    const remote = await fixture({ auth: { type: "oauth" } });
+    const { server } = await first.client.request("mcpServer/add", {
+      agentId: first.agentId,
+      name: "lost",
+      transport: httpServer(remote.url),
+    });
+    await first.stop();
+    const vault = new Vault(home);
+    vault.delete([server.id]);
+    vault.close();
+
+    const { client } = await startHost(model);
+    await expect(
+      client.request("mcpServer/signIn", {
+        serverId: server.id,
+        redirectUri: REDIRECT,
+      }),
+    ).rejects.toMatchObject({
+      code: errorCodes.sign_in_failed,
+      message: expect.stringContaining(
+        "remove the connection and add it again",
+      ),
+    });
+    expect(remote.seen.registrations).toBe(0);
   });
 
   describe("internal addresses that come from a server are refused", () => {

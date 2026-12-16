@@ -156,10 +156,19 @@ The host runs the same on an encrypted or a plain disk. Encrypting it is the mac
 
 The host keeps connectors' credentials in its own encrypted file, `vault.db`, and reads the key that opens it from a file ([how the vault works](../apps/runner/README.md#the-vault)). By default the first start generates that key as `vault.key` in the host's home, readable by your user only: for `just up` that is `runner/vault.key` in the data folder it prints (`up: stack …, data in …`).
 
-To keep the key somewhere else, set `YOURTERMS_VAULT_KEY_FILE` to the key file's absolute path in the environment the host starts in. Then whatever key tool you prefer can supply the file: systemd-creds (`%d/<name>` in the unit), a Docker or Kubernetes secret (`/run/secrets/<name>`), a secrets manager's agent or a TPM tool. The file holds 32 random bytes in base64, as `openssl rand -base64 32` prints; to move a generated key there, copy `vault.key` to the new place, set the variable, and delete the old file. The host never writes a key to a path you set: if that file is missing, or the key does not open the vault, it refuses to start, names the path and leaves the vault as it is.
+To keep the key somewhere else, set `YOURTERMS_VAULT_KEY_FILE` to the key file's absolute path in the environment the host starts in; only leaving the variable out gives the generated key, and an empty value is refused. Then whatever key tool you prefer can supply the file: systemd-creds (`%d/<name>` in the unit), a Docker or Kubernetes secret (`/run/secrets/<name>`), a secrets manager's agent or a TPM tool. The file holds 32 random bytes in base64, as `openssl rand -base64 32` prints; to move a generated key there, copy `vault.key` to the new place, set the variable, and delete the old file. The host never writes a key to a path you set.
 
-- **Back it up apart from the data.** Without the key nobody can read `vault.db`, you included: a lost key means removing and adding every connector again, and the host refuses to start until you put the key back or move `vault.db` aside. A backup that holds the key next to the data gives away every connected account to whoever gets it, so keep the key's copy in another place, such as your password manager.
+- **Back it up apart from the data.** Without the key nobody can read `vault.db`, you included. A backup that holds the key next to the data gives away every connected account to whoever gets it, so keep the key's copy in another place, such as your password manager.
+- **Older databases hold credentials in plain text.** A host from before the vault kept connector credentials inside `runner.db`; its first start with the vault moves that file aside as `runner.db.bak` ([storage](../apps/runner/README.md#storage)) with the credentials still in it, unencrypted. Delete it once you need nothing in it, or keep it out of backups that leave the machine.
 - **Check:** after a start, `vault.key` (or your file) exists, and `stat -c %a` on the generated one prints `600`.
+
+#### When the host refuses the vault
+
+If the key file is missing, unreadable or not a key, or the key does not open `vault.db`, the host refuses to start, names the path and leaves the vault as it is. Then, in order of preference:
+
+1. **Put back the original key** at the path it names, from your copy, and start again.
+2. **Restore `vault.db` together with its own key** from the same backup, when the vault itself is damaged or only partly restored (the host then says the vault holds credentials but not the row that checks its key, which no key fixes).
+3. **Start over without the old credentials**, only if you accept removing and adding every connector again: stop the host, move `vault.db` aside, and either move `vault.key` aside so a new one is generated or point `YOURTERMS_VAULT_KEY_FILE` at a new valid key; then start it, and add each connection again, since the old ones can neither connect nor sign in.
 
 ### Support access
 

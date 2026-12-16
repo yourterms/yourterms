@@ -530,8 +530,8 @@ function signIns({
   async function startSignIn(
     record: McpServerRecord & { transport: { type: "http" } },
     attempt: Attempt,
+    url: string,
   ): Promise<URL> {
-    const url = endpointOf(store, record.id, record.transport.url);
     const fetch = serverFetch(url, headersOf(store, record.id));
     Object.assign(attempt, await challengeOf(url, fetch));
     const scopes = new Set(
@@ -557,7 +557,7 @@ function signIns({
       },
     );
     if (captured === undefined) throw new Error("no authorization URL");
-    checkBrowserUrl(captured);
+    checkBrowserUrl(captured, url);
     // An internal address that comes from a server is refused, also the one the member's browser
     // opens.
     if (
@@ -592,11 +592,13 @@ function signIns({
         );
       attempts.delete(serverId);
       const attempt: Attempt = { state: randomUUID(), redirectUri, oauth: {} };
+      const url = endpointOf(store, serverId);
       let authorizationUrl: URL;
       try {
         authorizationUrl = await startSignIn(
           { ...record, transport: record.transport },
           attempt,
+          url,
         );
       } catch (error) {
         throw signInFailed(record, error);
@@ -620,7 +622,7 @@ function signIns({
           "That is not the server's sign-in in progress.",
         );
       attempts.delete(serverId); // used once, whatever the outcome
-      const url = endpointOf(store, serverId, record.transport.url);
+      const url = endpointOf(store, serverId);
       // The SDK checks `iss` only against the authorization server's metadata, so a server
       // without metadata would let any `iss` through: it must name the server the sign-in found.
       const found = attempt.oauth.discovery;
@@ -680,10 +682,17 @@ function signsIn(record: McpServerRecord): boolean {
 
 /**
  * A remote server's address as the member gave it, credentials in it included, for the calls that
- * reach it; `shown` is the address without them, as stored.
+ * reach it. Without it in the vault, as after the vault was moved aside, the stored origin is not
+ * the server's address, so nothing goes on.
  */
-function endpointOf(store: Store, serverId: string, shown: string): string {
-  return store.mcpSecrets(serverId)?.url.reveal() ?? shown;
+function endpointOf(store: Store, serverId: string): string {
+  const url = store.mcpSecrets(serverId)?.url.reveal();
+  if (url === undefined || url === null)
+    throw new RequestError(
+      "sign_in_failed",
+      "The host no longer has this connection's address and credentials: remove the connection and add it again.",
+    );
+  return url;
 }
 
 /** The server's header values, sealed, for its fetch. */
@@ -827,12 +836,7 @@ async function refreshIfDue(
     expiresAt - REFRESH_MARGIN_MS > now()
   )
     return;
-  await refresh(
-    store,
-    now,
-    record,
-    endpointOf(store, record.id, record.transport.url),
-  );
+  await refresh(store, now, record, endpointOf(store, record.id));
 }
 
 async function open(
@@ -857,7 +861,7 @@ async function open(
       }),
     );
   await refreshIfDue(store, clock.now, record);
-  const endpoint = secrets.url.reveal() ?? transport.url;
+  const endpoint = endpointOf(store, record.id);
   const url = new URL(endpoint);
   const options = {
     fetch: mcpFetch(record, endpoint, secrets.headers),
@@ -1050,15 +1054,32 @@ function addServer(
   return record;
 }
 
-/** Throws for an authorization URL the member's browser must not open. */
-function checkBrowserUrl(url: URL): void {
+/**
+ * Throws for an authorization URL the member's browser must not open. OAuth sends the server's
+ * resource, which a server may give as its whole address, through the browser, so an `endpoint`
+ * whose path or query carries a key would reach the app there: such a sign-in is refused.
+ */
+function checkBrowserUrl(url: URL, endpoint: string): void {
   if (url.protocol !== "https:" && url.protocol !== "http:")
     throw new Error("the authorization URL is not http or https");
   // No user name or password of an address may ride along to the browser.
   if (url.username !== "" || url.password !== "")
     throw new Error("the authorization URL carries a user name or password");
+  if (keyLike(endpoint).some((part) => url.href.includes(part)))
+    throw new Error("the authorization URL carries a key from the address");
   if (url.href.length > 8192)
     throw new Error("the authorization URL is too long");
+}
+
+/**
+ * The parts of an address's path and query that look like a key: 16 or more letters, digits, `-`
+ * or `_`, a digit among them, as tokens and IDs are written; a word such as `mcp` is not one.
+ */
+function keyLike(address: string): string[] {
+  const { pathname, searchParams } = new URL(address);
+  return [...pathname.split("/"), ...searchParams.values()].filter(
+    (part) => /^[\w-]{16,}$/.test(part) && /\d/.test(part),
+  );
 }
 
 /** Header and environment names and values, checked where the member's input enters. */
@@ -1566,9 +1587,17 @@ function signInFailed(record: McpServerRecord, error: unknown): RequestError {
   );
 }
 
-/** An error and its causes for the host's log, by class and message. */
+/**
+ * An error and its causes for the host's log, by class and message, each address in them cut to
+ * its origin: the SDK's messages may name a server's whole address, whose path and query may carry
+ * a key.
+ */
 function describe(error: unknown): string {
   return chain(error)
     .map((e) => (e instanceof Error ? `${e.name}: ${e.message}` : String(e)))
-    .join(" <- ");
+    .join(" <- ")
+    .replace(/[a-z][\w+.-]*:\/\/[^\s"'<>`]+/gi, (address) => {
+      const origin = URL.parse(address)?.origin;
+      return origin === undefined || origin === "null" ? "[address]" : origin;
+    });
 }

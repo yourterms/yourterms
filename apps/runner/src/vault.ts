@@ -86,11 +86,12 @@ export class Vault {
     this.#db = new DatabaseSync(path);
     try {
       // One transaction: a new vault has its check row from its first commit. secure_delete
-      // overwrites a removed or replaced secret in the file. FULL: a write is on disk before the
-      // runner's database relies on it; writes are rare.
+      // overwrites a removed or replaced secret in the file. EXTRA: a write is on disk, the
+      // journal's removal that commits it included, before the runner's database relies on it;
+      // writes are rare.
       this.#db.exec(`
         PRAGMA secure_delete = ON;
-        PRAGMA synchronous = FULL;
+        PRAGMA synchronous = EXTRA;
         BEGIN IMMEDIATE;
         CREATE TABLE IF NOT EXISTS credentials (id TEXT PRIMARY KEY, sealed BLOB NOT NULL) STRICT;
       `);
@@ -169,7 +170,12 @@ function writeKey(path: string): void {
   const temporary = `${path}.${randomBytes(6).toString("hex")}.tmp`;
   const fd = openSync(temporary, "wx", 0o600);
   try {
-    writeSync(fd, `${randomBytes(KEY_BYTES).toString("base64")}\n`);
+    const text = `${randomBytes(KEY_BYTES).toString("base64")}\n`;
+    // A short write, as on a full disk, must not put part of a key in place.
+    if (writeSync(fd, text) !== Buffer.byteLength(text))
+      throw new Error(
+        `The vault key could not be written in full to ${temporary}.`,
+      );
     fsyncSync(fd);
   } finally {
     closeSync(fd);

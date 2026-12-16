@@ -99,7 +99,7 @@ The agents, their files, cards, background tasks, memory, skills and MCP servers
 | `skill/remove` | `agentId`, `name` | `{}` | Deletes the skill; see [Skills](#skills). |
 | `mcpServer/list` | `agentId` | `servers` | The agent's MCP servers, oldest first; see [MCP servers](#mcp-servers). |
 | `mcpServer/add` | `agentId`, `name`, `transport` | `server` | Saves a server, tries to connect and answers with the outcome. |
-| `mcpServer/remove` | `serverId` | `{}` | Disconnects the server and deletes it with its secrets and tokens. |
+| `mcpServer/remove` | `serverId` | `{}` | Disconnects the server and deletes it; its secrets and tokens are never used again ([below](#mcp-servers)). |
 | `mcpServer/setTool` | `serverId`, `tool`, `enabled` | `server` | Turns one of the server's tools on or off. |
 | `mcpServer/signIn` | `serverId`, `redirectUri` | `authorizationUrl` | Starts a browser sign-in; see [Sign-in](#sign-in). |
 | `mcpServer/signInCallback` | `serverId`, `code`, `state`, `iss` | `server` | Finishes it with what the browser's redirect brought. |
@@ -395,7 +395,7 @@ The member connects MCP servers to an agent: a remote server, which the host con
   The host saves the server whatever happens, tries to connect, and answers with the `server`. The member removes a server that is wrong and adds it again; nothing of a server can be edited but its tool switches.
 - **`mcpServer/list { agentId }`** returns the agent's servers: `id`, `agentId`, `name`, `transport` without secret values (`url` as its origin alone, since the user name, password, path and query may carry credentials, `headerNames`, `oauthClientId`, or `command`, `args`, `envNames`), `icon`, `state`, `error`, `tools` and `createdAt`. `icon` is the server's own from its metadata (MCP's `icons`, the first not marked for dark backgrounds), kept by the host from the first connection that gives one as a base64 `data:` URL of a PNG, JPEG, WebP, GIF or SVG image of at most 32 KiB decoded (`MAX_ICON_BYTES`, which the schema checks), whose bytes the host checked are of that type, so a client loads nothing from elsewhere; null when there is none. The list is as of the call; no notification follows a change, so the app lists again when it shows the servers.
 - **`mcpServer/setTool { serverId, tool, enabled }`** turns a tool on or off. `tools` is the list from the server's last connection, empty before the first; a new tool starts on, and a tool that is off is not offered to the agent. The switches are kept by tool name across reconnects and restarts; a name not in `tools` fails with `not_found`.
-- **`mcpServer/remove { serverId }`** disconnects the server, stops its program, and deletes it with its secrets and tokens.
+- **`mcpServer/remove { serverId }`** disconnects the server, stops its program, and deletes it: once it answers, its secrets and tokens are never used again, and the host removes them from its vault ([how](../../apps/runner/README.md#the-vault)).
 
 | `state` | When |
 |---|---|
@@ -405,7 +405,7 @@ The member connects MCP servers to an agent: a remote server, which the host con
 
 `state` is the outcome of the host's last attempt, kept across restarts until the next attempt ends.
 
-**Secrets are write-only.** Header values, environment values, the OAuth client secret, every token and the URL beyond its origin go to the host and never come back in any result or event, to any app. The names and the client ID do.
+**Secrets are write-only.** Header values, environment values, the OAuth client secret, every token and the URL beyond its origin go to the host and never come back in any result or event, to any app; the names and the client ID do. One exception: the authorization URL of a [sign-in](#sign-in) carries the server's resource, which the server may give as its whole address, path included, because the browser takes it to the authorization server; the host refuses a sign-in that would carry a part of the address that looks like a key ([the runner's](../../apps/runner/README.md#the-vault)).
 
 ### Sign-in
 

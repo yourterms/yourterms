@@ -48,15 +48,22 @@ describe("vault", () => {
     expect(readFileSync(path).includes(Buffer.from(sealed))).toBe(false);
   });
 
-  test("a missing key at its generated place is made, readable by the host's user only", () => {
+  test("a missing key at its generated place is made of 32 bytes", () => {
     new Vault(dir).close();
     const keyPath = join(dir, "vault.key");
     expect(Buffer.from(readFileSync(keyPath, "utf8"), "base64")).toHaveLength(
       32,
     );
-    if (process.platform !== "win32")
-      expect(statSync(keyPath).mode & 0o777).toBe(0o600);
   });
+
+  // Windows has no Unix file modes.
+  test.skipIf(process.platform === "win32")(
+    "a generated key is readable by the host's user only",
+    () => {
+      new Vault(dir).close();
+      expect(statSync(join(dir, "vault.key")).mode & 0o777).toBe(0o600);
+    },
+  );
 
   test("a key file at a path the owner set that is missing is refused, naming the path, and nothing is made", () => {
     const keyPath = join(dir, "credentials", "vault-key");

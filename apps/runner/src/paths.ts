@@ -61,7 +61,8 @@ export function runnerSocketPath(home: string): string {
  */
 export function vaultKeyFile(env: NodeJS.ProcessEnv): string | undefined {
   const path = env.YOURTERMS_VAULT_KEY_FILE;
-  if (!path) return undefined;
+  // Only an absent variable keeps the generated key: an empty one is a setting gone wrong.
+  if (path === undefined) return undefined;
   if (!isAbsolute(path))
     throw new Error("YOURTERMS_VAULT_KEY_FILE must be an absolute path.");
   return path;
