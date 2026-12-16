@@ -1,6 +1,6 @@
 # The agent's computer (apps/runner/README.md, "The agent's computer"). Built by `just agent-image`.
 # The base is a dated Debian release at least 7 days old, pinned by digest (docs/install.md, "Changing a version").
-FROM debian:trixie-20261104-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
+FROM debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 ENV DEBIAN_FRONTEND=noninteractive
 # `pip install` as box goes to ~/.local, in the home volume; without this Debian refuses it (PEP 668).
