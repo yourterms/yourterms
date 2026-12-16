@@ -534,7 +534,7 @@ The client checks the runner's version, finds the agent's chat, opens it, sends 
 
 ```text
 → {"jsonrpc":"2.0","id":1,"method":"runner/status"}
-← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":49,"runnerVersion":"2027.1.3","runnerId":"r1","processId":"p1","modelReady":true}}
+← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":…,"runnerVersion":"2027.1.3","runnerId":"r1","processId":"p1","modelReady":true}}
 → {"jsonrpc":"2.0","id":2,"method":"agent/list"}
 ← {"jsonrpc":"2.0","id":2,"result":{"agents":[{"id":"a1","chatId":"c1",…}]}}
 → {"jsonrpc":"2.0","id":3,"method":"thread/subscribe","params":{"threadId":"c1","afterSeq":null}}

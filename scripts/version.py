@@ -45,7 +45,7 @@ def main(argv: list[str]) -> int:
     if argv[1:2] == ["next"] and len(argv) == 2:
         tags = subprocess.run(
             ["git", "tag", "--list", "v*"], cwd=ROOT, check=True, capture_output=True, text=True
-        ).stdout.split()
+        ).stdout.splitlines()
         print(next_version(tags, datetime.datetime.now(datetime.timezone.utc).date()))
         return 0
     if argv[1:2] == ["stamp"] and len(argv) == 3:
