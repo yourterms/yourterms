@@ -117,7 +117,7 @@ Run `just` in Git Bash, which Git for Windows installs, never in PowerShell or t
 
 A Windows PC that uses YourTerms, rather than working on it, installs the desktop app with its installer ([what it is](releasing.md#the-windows-app)), taken from one of two places:
 
-- **A release:** `YourTerms-Setup-<version>-x64.exe` from the release on GitHub Releases ([where releases live](releasing.md#where-releases-live-and-the-channels)).
+- **A release:** its installer from the release on GitHub Releases ([where releases live](releasing.md#where-releases-live-and-the-channels)).
 - **A branch's build,** to try work that is not released: sign in to GitHub, which artifacts need, and open Actions, then the `full` workflow, then the run for the commit the agent host runs, then Artifacts. Take that run, because the app connects only to a host that speaks its protocol.
 
 Close YourTerms if it runs, then run the installer as yourself; it asks for no administrator. If the build is unsigned, Windows may first show Windows protected your PC: choose More info, then Run anyway, for this file only. If Windows blocks it with no way to go on, as Smart App Control or a managed PC's policy can, stop and ask the PC's administrator. The installer adds a Start menu and a desktop shortcut and opens the app; give the app the agent host's address ([its address](#its-address)).
