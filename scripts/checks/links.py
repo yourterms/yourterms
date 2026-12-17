@@ -7,8 +7,9 @@ came from. A target must be a non-ignored repository file or a folder holding on
 clone has nothing else. A `#fragment` on a link to a Markdown file must match one of its headings
 as GitHub slugs them; a pass says nothing about whether it is the right section, and fragments on
 other targets are not checked. A link into a path the manifest lists fails as a broken link,
-because boundary.py keeps those paths out of the tree. The README rule leaves out the dated
-folders: dated material is not kept as an index.
+because boundary.py keeps those paths out of the tree. A member page, in help/, links only within
+help/, because a release carries that folder on its own (docs/releasing.md#member-docs). The README
+rule leaves out the dated folders: dated material is not kept as an index.
 """
 
 import importlib.util
@@ -89,7 +90,9 @@ for path in docs:
             except ValueError:
                 problems.append(f"{path}:{number}: link leaves the repository: {target}")
                 continue
-            if rel.as_posix() not in inventory:
+            if path.startswith("help/") and rel.parts[:1] != ("help",):
+                problems.append(f"{path}:{number}: a member page links outside help/, which a release carries alone: {target}")
+            elif rel.as_posix() not in inventory:
                 problems.append(f"{path}:{number}: broken link (missing or ignored target): {target}")
             elif fragment and rel.suffix == ".md" and fragment not in slugs(rel.as_posix()):
                 problems.append(f"{path}:{number}: no heading for #{fragment} in {target}")

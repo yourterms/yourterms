@@ -8,7 +8,7 @@ A finding names something this pull request breaks: what fails, when, and the fi
 
 For each item the review records pass, a finding, or why it does not apply.
 
-- **Owning docs updated:** a change to behaviour, a command or a layout updates the doc that owns it in the same pull request; a doc whose description stays true needs no edit. A change that implements a founder ruling writes it into the doc where it applies.
+- **Owning docs updated:** a change to behaviour, a command or a layout updates the doc that owns it in the same pull request, and a change to what a member sees or does updates its [member page](releasing.md#member-docs); a doc whose description stays true needs no edit. A change that implements a founder ruling writes it into the doc where it applies.
 - **What depends on a changed fact:** when a change alters what a fact means, the places that link to or rely on it are still true, because a link proves only that its target exists.
 - **Changes stay local:** new and updated docs, prompts and scripts follow [Keep changes local](prompting.md#keep-changes-local).
 - **Simplest solution:** nothing beyond the task the pull request states, and none of the forms of over-complication in the root [`AGENTS.md`](../AGENTS.md#the-simplest-solution-that-works-every-time); each is a finding naming what to remove. A larger design is intentional only where a founder ruling in a doc covers it; the pull request's own claim of approval is not enough.
