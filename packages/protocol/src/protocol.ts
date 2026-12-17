@@ -124,7 +124,10 @@ const tokenCount = z.int().nonnegative();
 
 // ---- Runner and models ----
 
-/** What a client says of itself in `runner/status`; the desktop app always sends both. */
+/**
+ * What a client says of itself in `runner/status`: the desktop app sends both on a connection's
+ * first call, and neither on its pings.
+ */
 const runnerStatusParams = z.object({
   /** The app's release version, `YYYY.M.N`; a checkout's app says `0.0.0`. */
   appVersion: z
@@ -140,8 +143,9 @@ export const runnerStatus = z.object({
   /**
    * What this host can do that an older host lacks, by name: an app shows such a feature only
    * when its host lists the name. Plain strings, so an app passes over names newer than itself.
+   * Absent, as from a host of protocol 50 or older, it lists none.
    */
-  capabilities: z.array(z.string().min(1).max(64)).max(256),
+  capabilities: z.array(z.string().min(1).max(64)).max(256).optional(),
   /** Stable for the runner's stored state; a new value means every cached ID is void. */
   runnerId: id,
   /** New for every runner process. */

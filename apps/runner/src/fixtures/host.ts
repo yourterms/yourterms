@@ -38,6 +38,8 @@ type HostOptions = {
   routineCaps?: RoutineCaps;
   /** The time zone a routine saved now runs in; the system's when absent. */
   timeZone?: string;
+  /** The oldest app release the host serves; the configured one when absent. */
+  minAppVersion?: string;
 };
 
 /**
@@ -74,6 +76,7 @@ export function useHost(prefix: string, cleanup?: () => Promise<void>) {
       searchUrl = "http://127.0.0.1:9/unused",
       routineCaps,
       timeZone,
+      minAppVersion,
     }: HostOptions = {},
   ) {
     const runner = await startRunner({
@@ -89,6 +92,7 @@ export function useHost(prefix: string, cleanup?: () => Promise<void>) {
         searchUrl,
         ...(routineCaps !== undefined && { routineCaps }),
         ...(timeZone !== undefined && { timeZone }),
+        ...(minAppVersion !== undefined && { minAppVersion }),
       },
     });
     opened.push(() => runner.close());

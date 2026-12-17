@@ -10,6 +10,7 @@ import {
 import packageJson from "../package.json" with { type: "json" };
 import { agentName } from "./agents.ts";
 import type { Broadcasting, Handlers } from "./clients.ts";
+import { config } from "./config.ts";
 import { oneAtATime } from "./home.ts";
 import { readMemory, writeMemory } from "./memory.ts";
 import type { ModelRules } from "./model-rules.ts";
@@ -19,13 +20,6 @@ import { attachmentFile } from "./sends.ts";
 import { addSkill, InvalidSkill, listSkills, removeSkill } from "./skills.ts";
 import { mediaTypeOf } from "./tools.ts";
 
-/**
- * The oldest app release this host serves: a release raises it after a security fix in the app,
- * so an older app must update before it connects (docs/releasing.md, Versions). `0.0.0`, below
- * every release, sets no minimum.
- */
-const MIN_APP_VERSION = "0.0.0";
-
 /** What this host can do that an older host lacks (the protocol's Versions); none yet. */
 const CAPABILITIES: string[] = [];
 
@@ -33,7 +27,7 @@ const CAPABILITIES: string[] = [];
  * Whether the app release `version` is older than `minimum`, both `YYYY.M.N`. A checkout's app
  * says `0.0.0`, which is no release, so no minimum applies to it.
  */
-export function olderThanMinimum(version: string, minimum: string): boolean {
+function olderThanMinimum(version: string, minimum: string): boolean {
   if (version === "0.0.0") return false;
   const parts = version.split(".").map(Number);
   const floor = minimum.split(".").map(Number);
@@ -44,6 +38,7 @@ export function olderThanMinimum(version: string, minimum: string): boolean {
 export function agentMethods({
   store,
   models,
+  host,
   agents,
   mcp,
   routines,
@@ -56,7 +51,7 @@ export function agentMethods({
   newAgentModel,
   processId,
   runnerId,
-}: Pick<Core, "store" | "models"> &
+}: Pick<Core, "store" | "models" | "host"> &
   Pick<Parts, "agents" | "mcp" | "routines"> &
   Pick<Lookups, "requireAgent" | "computerOf"> &
   Pick<Broadcasting, "notifyAll"> &
@@ -70,7 +65,10 @@ export function agentMethods({
         (protocolVersion !== undefined &&
           protocolVersion < MIN_PROTOCOL_VERSION) ||
         (appVersion !== undefined &&
-          olderThanMinimum(appVersion, MIN_APP_VERSION))
+          olderThanMinimum(
+            appVersion,
+            host.minAppVersion ?? config.minAppVersion,
+          ))
       )
         throw new RequestError(
           "app_outdated",

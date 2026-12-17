@@ -628,7 +628,6 @@
       "required": [
         "protocolVersion",
         "runnerVersion",
-        "capabilities",
         "runnerId",
         "processId",
         "modelReady"
