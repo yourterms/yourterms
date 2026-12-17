@@ -919,8 +919,11 @@ function useNewMessage({
     "primary" | "chosen" | "none" | null
   >(null);
   const [choosing, setChoosing] = useState(false);
-  // New message starts on the primary agent and focuses the message box: at once, and from the
-  // drawer once it has closed.
+  // Focus the message box as New message opens, before the member can move on to the To: field.
+  useLayoutEffect(() => {
+    if (composing === "primary") editor.current?.focus();
+  }, [composing, editor]);
+
   const newMessage = useStable((nav?: Nav) => {
     const first = primaryAgent(agents, rows);
     if (first) show(first.id);
@@ -928,7 +931,8 @@ function useNewMessage({
     setChoosing(false);
     const focus = () => editor.current?.focus();
     nav?.dismiss(focus);
-    requestAnimationFrame(focus);
+    // Opening it again on the primary agent leaves the same box mounted.
+    if (composing === "primary") focus();
   });
 
   // The chat's draft, or New message's own while it has no recipient.

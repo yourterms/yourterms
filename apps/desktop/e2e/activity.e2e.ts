@@ -3,7 +3,7 @@
 // thread in its pane beside the chat; what the member is looking at as it happens is never counted;
 // and the read state holds across a host restart.
 import type { Page } from "@playwright/test";
-import { agentRow, connected, expect, parts, test } from "./app.ts";
+import { agentRow, connected, expect, parts, settled, test } from "./app.ts";
 
 /** The window's parts, with the rail's Agents and Activity and the Activity list. */
 function withActivity(window: Page) {
@@ -30,7 +30,6 @@ test("a thread's reply that arrives while the member is elsewhere shows in Activ
   profile.model.replies.push(
     { text: "Here is the moving plan." },
     { text: "Shorter now." },
-    { text: `The movers confirmed Friday.\n\n${longReply}` },
   );
   const window = await profile.launch({ host: address });
   const p = withActivity(window);
@@ -48,12 +47,15 @@ test("a thread's reply that arrives while the member is elsewhere shows in Activ
   await expect(p.activityTab).toHaveAccessibleName("Activity");
 
   // The next reply streams while the member opens another agent: it ends there, unseen.
-  profile.model.msPerWord = 40;
+  const reply = profile.model.stream();
   await p.paneEditor.fill("Ask the movers");
   await p.paneEditor.press("Enter");
+  await reply.write("The movers confirmed");
   await expect(p.paneTranscript).toContainText("The movers confirmed");
   await agentRow(window, "Researcher").click();
   await expect(p.pane).toBeHidden();
+  await reply.write(` Friday.\n\n${longReply}`);
+  await reply.close();
   await expect(p.activityTab).toHaveAccessibleName("Activity 1 unread", {
     timeout: 15_000,
   });
@@ -102,6 +104,7 @@ test("a thread's reply that arrives while the member is elsewhere shows in Activ
   // the member left it, at the long reply's start; scrolled to its end, the older reply is out
   // of view.
   const older = p.paneTranscript.getByText("Shorter now.");
+  await settled(p.paneTranscript);
   await p.paneTranscript.hover();
   await window.mouse.wheel(0, 100_000);
   await expect(older).not.toBeInViewport();
