@@ -330,7 +330,7 @@ Not counted: a task that finished, a silent turn and the agent's reaction (as Co
 
 **Model keys.** An installed host has no model until its owner adds a key here. Settings › Models has, under each provider of `model/list`'s `providers` ([protocol](../../packages/protocol/README.md#client-requests)), its API key (`ProviderKey`), by the key's source:
 
-- **None:** a password field named `<provider> API key` and Save key. The text is trimmed first; a key longer than `MAX_API_KEY_LENGTH` or with a character outside printable ASCII, a space inside included, says so under the field and is not sent.
+- **None:** a password field named `<provider> API key` and Save key. The text is trimmed first; a key longer than `MAX_API_KEY_LENGTH` or with a character outside printable ASCII, a space inside included, says so under the field and is not sent. The host saves a key only once the provider accepted it ([`provider/setKey`](../../packages/protocol/README.md#client-requests)); otherwise the field stays, saying `<provider> didn’t accept this key` or that the key couldn't be checked with the provider. Replace checks the same way.
 - **Saved:** Key saved on the agent host, with Replace, which opens the field in place with Cancel, and Remove, which asks first: that the provider's agents stop replying, or, when the host's environment has a key for it (`environmentKey`), that they use that one.
 - **Environment:** Key set in the agent host's environment, as a development checkout's `just up` passes it, with Replace.
 

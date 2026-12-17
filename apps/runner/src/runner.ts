@@ -70,6 +70,11 @@ export type Models = {
   ready: boolean;
   /** The providers whose key the owner sets in the app, each with where its key is from now. */
   providers: ModelProvider[];
+  /** Whether the provider accepts `key`, asked before it is saved (`checkKey` in config.ts). */
+  checkKey: (
+    provider: string,
+    key: Secret<string>,
+  ) => Promise<"accepted" | "refused" | "unchecked">;
   /** The model `id`, its requests carrying the chat `chatId`'s cache key where it takes one. */
   languageModel: (id: string, chatId: string) => Exclude<LanguageModel, string>;
 };

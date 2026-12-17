@@ -129,6 +129,37 @@ const noRedirect: typeof fetch = (input, init) =>
   fetch(input, { ...init, redirect: "error" });
 
 /**
+ * Asks the endpoint for its model list with `key`, which costs nothing and sends no prompt:
+ * `accepted`, `refused` when it answers 401 or 403, or `unchecked` when it cannot be reached in 10
+ * seconds or answers anything else. OpenRouter's own list needs no key, so its user's list, which
+ * does, is asked instead.
+ */
+export async function checkKey(
+  endpoint: Endpoint,
+  key: Secret<string>,
+  env: NodeJS.ProcessEnv,
+): Promise<"accepted" | "refused" | "unchecked"> {
+  const path = endpoint === "openrouter" ? "/models/user" : "/models";
+  const headers: Record<string, string> =
+    endpoint === "anthropic"
+      ? { "x-api-key": key.reveal(), "anthropic-version": "2023-06-01" }
+      : { authorization: `Bearer ${key.reveal()}` };
+  try {
+    const response = await noRedirect(
+      `${endpointOf(endpoint, env).baseURL}${path}`,
+      { headers, signal: AbortSignal.timeout(10_000) },
+    );
+    await response.body?.cancel();
+    if (response.ok) return "accepted";
+    return response.status === 401 || response.status === 403
+      ? "refused"
+      : "unchecked";
+  } catch {
+    return "unchecked";
+  }
+}
+
+/**
  * The catalogue's models whose endpoint has a key (`keyOf`), each reached with that key, so any
  * one key is enough and none means no model can run. The keys are looked up on each read, so a
  * key saved or removed in the app takes effect at once. The default is `config.defaultModelId`
@@ -177,6 +208,7 @@ export function configuredModels(
         environmentKey: endpointOf(endpoint, env).apiKey !== undefined,
       }));
     },
+    checkKey: (provider, key) => checkKey(provider as Endpoint, key, env),
     languageModel: (id, chatId) => {
       const model = list().find((entry) => entry.id === id);
       if (model === undefined) throw new Error(`no model ${id}`);

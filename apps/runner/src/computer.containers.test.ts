@@ -650,6 +650,7 @@ async function startHost(
       defaultModelId: "scripted",
       ready: true,
       providers: [],
+      checkKey: async () => "accepted",
       languageModel: () => model,
     }),
     promptSlots: config.promptSlots,

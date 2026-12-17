@@ -21,6 +21,7 @@ import { config, configuredModels } from "./config.ts";
 import { Client, manualClock, NOW } from "./fixtures/client.ts";
 import { home, useHost } from "./fixtures/host.ts";
 import { localComputers } from "./fixtures/local-computers.ts";
+import { startModelServer } from "./fixtures/model-server.ts";
 import { scriptedModel, testModel } from "./fixtures/scripted-model.ts";
 import { runnerSocketPath } from "./paths.ts";
 import { loadPrompts, NO_TOOL_RESULT } from "./prompt.ts";
@@ -1404,8 +1405,11 @@ test("a host with no model key listens without an agent, makes its first at a st
 // models away.
 test("a key saved in the app offers its route's models to every connection, makes the first agent, is kept only in the vault, and its removal takes the models away", async () => {
   const key = "sk-saved-in-the-app";
+  const provider = await startModelServer();
   const launch = () =>
-    runners.launch((savedKey) => configuredModels({}, savedKey));
+    runners.launch((savedKey) =>
+      configuredModels({ YOURTERMS_MODEL_BASE_URL: provider.url }, savedKey),
+    );
   const first = await launch();
   const owner = await Client.connect(first.socketPath);
   const other = await Client.connect(first.socketPath);
@@ -1454,14 +1458,41 @@ test("a key saved in the app offers its route's models to every connection, make
     models: [],
     defaultModelId: null,
   });
+  await provider.close();
+});
+
+// A key is saved only once its provider accepted it: one it refuses, or one it could not be asked
+// about, leaves the provider without a key and tells why.
+test.each([
+  { outcome: "refused", refuse: true, code: errorCodes.key_refused },
+  { outcome: "not checked", refuse: false, code: errorCodes.key_unchecked },
+])("a key its provider $outcome is not saved", async ({ refuse, code }) => {
+  const provider = await startModelServer();
+  provider.refuseKeys = refuse;
+  // Not refusing, the provider is out of reach instead: a port nothing listens on.
+  const url = refuse ? provider.url : "http://127.0.0.1:9/v1";
+  const runner = await runners.launch((savedKey) =>
+    configuredModels({ YOURTERMS_MODEL_BASE_URL: url }, savedKey),
+  );
+  const client = await Client.connect(runner.socketPath);
+  await expect(
+    client.request("provider/setKey", { providerId: "openai", key: "k" }),
+  ).rejects.toMatchObject({ code });
+  expect((await client.request("model/list", {})).providers).toContainEqual(
+    expect.objectContaining({ id: "openai", key: null }),
+  );
+  expect(client.modelLists).toEqual([]);
+  await provider.close();
 });
 
 // A save that went through stays one: when the first agent's computer cannot be made, the key is
 // kept and its models offered, and the failure is logged as a start's is.
 test("a key saved while the first agent's computer cannot be made is still saved, and the failure is logged", async () => {
   const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  const provider = await startModelServer();
   const runner = await runners.launch(
-    (savedKey) => configuredModels({}, savedKey),
+    (savedKey) =>
+      configuredModels({ YOURTERMS_MODEL_BASE_URL: provider.url }, savedKey),
     {
       computers: {
         ...localComputers(join(home, "computers")),
@@ -1479,6 +1510,7 @@ test("a key saved while the first agent's computer cannot be made is still saved
     "could not create the first agent's computer",
   );
   logged.mockRestore();
+  await provider.close();
 });
 
 // The default can be a route's model that starts switched off, as OpenRouter's do: an agent made

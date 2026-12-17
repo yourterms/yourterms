@@ -83,7 +83,17 @@ export function agentMethods({
           "invalid_params",
           "That provider's key cannot be set in the app.",
         );
-      store.saveModelKey(endpoint, key === null ? null : new Secret(key));
+      const sealed = key === null ? null : new Secret(key);
+      // A key is saved only once its provider accepted it.
+      const checked = sealed && (await models.checkKey(endpoint, sealed));
+      if (checked === "refused")
+        throw new RequestError("key_refused", "The provider refused this key.");
+      if (checked === "unchecked")
+        throw new RequestError(
+          "key_unchecked",
+          "The provider could not be asked whether it accepts this key.",
+        );
+      store.saveModelKey(endpoint, sealed);
       notifyAll({
         method: "model/listChanged",
         params: {

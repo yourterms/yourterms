@@ -698,6 +698,10 @@ const en = {
     "That isn’t an API key: keys have no spaces or accented letters. Copy the key again from your provider.",
   "appSettings.keyTooLong":
     "That’s longer than any API key: keys have at most 4,096 characters. Copy the key again from your provider.",
+  "appSettings.keyRefused":
+    "{provider} didn’t accept this key. Copy the key again from your {provider} account.",
+  "appSettings.keyUnchecked":
+    "This key couldn’t be checked with {provider}, so it wasn’t saved. Try again in a moment.",
   "appSettings.keyRemoveTitle": "Remove the {provider} key?",
   "appSettings.keyRemoveDescription":
     "Agents on {provider} models can’t reply until a key is added again. Their chats stay.",

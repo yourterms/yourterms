@@ -199,8 +199,9 @@ export function createChanges(
       return reply.outcome === "result" ? null : failure(reply);
     },
     /**
-     * Saves a provider's API key on the host, or removes it with null (`provider/setKey`); resolves
-     * as `setModelsShown`, the change arriving as `model/listChanged` before the reply.
+     * Saves a provider's API key on the host once the provider accepted it, or removes it with null
+     * (`provider/setKey`); resolves as `setModelsShown`, the change arriving as `model/listChanged`
+     * before the reply.
      */
     async setModelKey(
       providerId: string,
@@ -210,7 +211,19 @@ export function createChanges(
         providerId,
         key,
       });
-      return reply.outcome === "result" ? null : failure(reply);
+      if (reply.outcome === "result") return null;
+      // The host asks the provider first, and saves only a key it accepted.
+      if (
+        reply.outcome === "error" &&
+        reply.error.code === errorCodes.key_refused
+      )
+        return "appSettings.keyRefused";
+      if (
+        reply.outcome === "error" &&
+        reply.error.code === errorCodes.key_unchecked
+      )
+        return "appSettings.keyUnchecked";
+      return failure(reply);
     },
     /** Creates an agent with its chat; resolves the agent, or the catalogue key of why not. */
     createAgent: (params: ClientParams<"agent/create">) =>

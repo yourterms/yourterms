@@ -2142,6 +2142,8 @@ export const errorCodes = {
   not_waiting: -32010,
   follow_ups_full: -32011,
   primary_agent: -32012,
+  key_refused: -32013,
+  key_unchecked: -32014,
 } as const;
 
 /**

@@ -923,7 +923,8 @@ const API_KEY = /^[\x21-\x7e]+$/;
 // environment, use that one; a key the host's environment sets, as a development checkout's
 // `just up` does, says so, with Replace. The host never sends a key back, so the field never
 // shows one. The text is trimmed; a key too long or with characters keys never have, or one the
-// host refuses, says why under the field.
+// host refuses, says why under the field, as does one the provider refused or that could not be
+// checked with it, since the host saves a key only once its provider accepted it.
 function ProviderKey({
   provider,
   disabled,
@@ -1009,7 +1010,7 @@ function ProviderKey({
             className="flex items-start gap-2 text-small"
           >
             <ErrorIcon />
-            {t(error)}
+            {t(error, { provider: name })}
           </p>
         )}
       </form>
