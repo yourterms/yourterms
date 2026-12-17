@@ -11,7 +11,7 @@ Each agent has a computer of its own on the agent host: a sealed-off Linux machi
 
 ## What it can reach
 
-- **The internet:** yes. The agent searches the web and opens pages from its computer.
+- **The internet:** yes. The agent opens public web pages from its computer. Its web searches go another way: the agent host sends them to an outside search service.
 - **Your network and the agent host machine:** no. The computer cannot reach other devices at home or in the office, such as a printer or a file share, nor the machine the agent host runs on.
 - **Other agents:** no. Agents cannot reach each other's computers.
 

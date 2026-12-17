@@ -1,14 +1,16 @@
 # Adding a model key
 
-Your agents think with an AI model from a provider such as Anthropic or OpenAI. YourTerms uses your own account with the provider: you add its API key once, in the app, and the provider bills that account for what your agents use. Until a key is added, the app says "No AI model is set up yet. Add a provider's API key in Settings › Models."
+Your agents think with an AI model from a provider such as Anthropic or OpenAI. YourTerms uses an account with the provider: the owner of the agent host, or an administrator, adds its API key once, and the provider bills that account for what every agent uses. Other members don't add keys. Until a key is added, the app says "No AI model is set up yet. Add a provider's API key in Settings › Models."
 
 ## Add a key
 
-1. Get an API key on the website of one of the providers YourTerms works with: OpenRouter, Anthropic, OpenAI, Google or Mistral. Copy it.
-2. In the YourTerms app, open Settings: click your picture in the bottom-left corner and choose **Settings…**, or press Ctrl+,.
-3. Choose **Models**. Under the provider, paste the key into its **API key** field and choose **Save key**.
+1. In the YourTerms app, open Settings: click your picture in the bottom-left corner and choose **Settings…**, or press Ctrl+,. Choose **Models**: it lists the providers YourTerms works with.
+2. Get an API key on the website of one of them, and copy it.
+3. Under that provider, paste the key into its **API key** field and choose **Save key**.
 
-The provider then says "Key saved on the agent host", and its models appear under it. If the agent host had no agent yet, your first agent, Assistant, appears in the app.
+The provider then says "Key saved on the agent host", and its models appear under it. With most providers, your first agent, Assistant, appears in the app.
+
+OpenRouter is different: its models all start switched off, so no agent appears yet. Choose **Show all … models** under it, or search its models, and switch on the one your agents should use. Then make your first agent with **New agent**.
 
 The key goes to the agent host, which keeps it encrypted and never shows it again, not even to you. It is not stored on your PC, so every app connected to the same agent host uses it.
 

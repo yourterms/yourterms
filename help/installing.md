@@ -2,11 +2,41 @@
 
 YourTerms has two parts. The **agent host** runs your agents on a Linux machine that stays on, at home or in the office; one person, the owner, installs it once. The **app** is what everyone uses to talk to the agents; each person installs it on their own Windows PC and connects it to the agent host.
 
-Both come from the same release, on the [YourTerms releases page](https://github.com/yourterms/yourterms/releases). Take the agent host and the app from the same release, because an app and an agent host of different versions may not connect ([Updating YourTerms](updating.md)).
+Both come from the same release, on the [YourTerms releases page](https://github.com/yourterms/yourterms/releases). Take the agent host and the app from the same release, because an app and an agent host of different versions may not connect.
+
+The commands below write `<version>` where the release's version goes. Put the version from the file name you downloaded in its place, without the angle brackets: for `yourterms-host-2027.1.3-linux-x64.tar.gz` that is `2027.1.3`.
 
 ## The agent host
 
-The agent host needs a Linux machine on x64 with systemd and Python 3, and two one-time steps on that machine, each run as an administrator with `sudo`: [Docker and gVisor](https://github.com/yourterms/yourterms/blob/main/docs/install.md#docker-and-gvisor), which keep each agent's computer sealed off from the machine, and an [address pool](https://github.com/yourterms/yourterms/blob/main/docs/install.md#address-pools), which gives each agent's computer a network of its own.
+### What the machine needs first
+
+The agent host needs Linux on x64 with systemd and Python 3, and three things that keep each agent's computer sealed off from the machine and from each other. Each step runs once per machine, as an administrator.
+
+- **Docker with gVisor.** Docker runs the agents' computers, and gVisor wraps each one in a kernel of its own. Install Docker, nftables and gVisor, and register gVisor in Docker; on Ubuntu:
+
+  ```sh
+  sudo apt-get update && sudo apt-get install -y docker.io nftables curl gpg
+  curl -fsSL https://gvisor.dev/archive.key | sudo gpg --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
+  echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" | sudo tee /etc/apt/sources.list.d/gvisor.list
+  sudo apt-get update && sudo apt-get install -y runsc
+  sudo runsc install --runtime=runsc -- --allow-suid
+  sudo systemctl reload docker
+  ```
+
+  Check: `sudo docker info --format '{{json .Runtimes.runsc}}'` shows `--allow-suid`. Other containers on the machine keep running as before.
+
+- **An address pool.** Each agent's computer gets a network of its own, and Docker's default pools run out after about 30. If `sudo docker info --format '{{json .DefaultAddressPools}}'` prints `null`, add these two keys to `/etc/docker/daemon.json`, beside the `runtimes` key, then run `sudo systemctl restart docker`:
+
+  ```json
+  "bip": "172.17.0.1/16",
+  "default-address-pools": [{ "base": "10.200.0.0/14", "size": 24 }]
+  ```
+
+  `bip` keeps Docker's own bridge where it is: use the gateway and prefix that `sudo docker network inspect bridge --format '{{json .IPAM.Config}}'` shows. Pick another base if your network or VPN already uses `10.200.0.0` to `10.203.255.255`. If the command prints a pool already, leave it. Check: the command no longer prints `null`. The restart stops running containers; those set to restart start again.
+
+- **The firewall.** It keeps the agents' computers off the machine itself and off your network. The installer sets it up, so there is nothing to do here.
+
+### Install it
 
 1. Download `yourterms-host-<version>-linux-x64.tar.gz` from the release.
 2. In the folder you downloaded it to, unpack it and run its installer:
@@ -16,16 +46,16 @@ The agent host needs a Linux machine on x64 with systemd and Python 3, and two o
    sudo ./yourterms-host-<version>-linux-x64/install.sh
    ```
 
-   If a step is missing, the installer stops and names it. When it is done it says `install: the YourTerms agent host <version> runs as yourterms-host.service`. From then on the agent host starts by itself whenever the machine starts.
+   If something above is missing, the installer stops and names it. When it is done it says `install: the YourTerms agent host <version> runs as yourterms-host.service`. From then on the agent host starts by itself whenever the machine starts. Check the firewall: `systemctl is-active yourterms-agent-firewall` prints `active`.
 
-3. Let your devices reach it. The agent host first listens only on its own machine. Pick the machine's address on a private network that your devices are on and nobody else is, such as your home network or a Tailscale network, because the agent host asks for no sign-in: anyone who can reach that address can use your agents. Then run `sudo systemctl edit yourterms-host`, add these two lines with that address, save, and run `sudo systemctl restart yourterms-host`:
+3. Let your devices reach it. The agent host first listens only on its own machine. Pick the machine's address on a private network that your devices are on and nobody else is, such as your home network (`ip -4 addr` shows it) or a Tailscale network (`tailscale ip -4`), because the agent host asks for no sign-in: anyone who can reach that address can use your agents. Then run `sudo systemctl edit yourterms-host`, add these two lines with that address, save, and run `sudo systemctl restart yourterms-host`:
 
    ```ini
    [Service]
    Environment=YOURTERMS_HOST_INTERFACE=<address>
    ```
 
-4. Find the address to give the app: `journalctl -u yourterms-host` shows a line `host listening on <address>:<port>`. The part after `listening on`, such as `192.168.1.20:4711`, is what each app asks for.
+4. Find the address to give the app. `sudo journalctl -u yourterms-host -g 'host listening on' -n 1 --no-pager` shows the latest start's line, such as `host listening on 127.0.0.1:4711, 192.168.1.20:4711`. Take only the entry with the address you set in step 3, with its port: here `192.168.1.20:4711`.
 
 ## The app on Windows
 
@@ -34,6 +64,6 @@ The agent host needs a Linux machine on x64 with systemd and Python 3, and two o
 3. The installer adds YourTerms to the Start menu and the desktop, and opens it.
 4. The app asks for the address of your agent host. Enter the address from step 4 above and choose **Connect**. The app remembers it; to change it later, open Settings and choose **Agent host**, then **Change address**.
 
-Your agents need an AI model before they can answer: [add a model key](model-keys.md) next.
+If you are the owner and just installed the agent host, [add a model key](model-keys.md) next, once, so your agents can answer. Everyone else can start chatting once the owner has done that.
 
 To remove the app, open Windows Settings › Apps, find YourTerms and choose Uninstall. Your app data stays in `%APPDATA%\YourTerms` until you delete it; your agents and chats live on the agent host and are not touched.
