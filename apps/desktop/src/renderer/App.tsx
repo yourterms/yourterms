@@ -919,20 +919,21 @@ function useNewMessage({
     "primary" | "chosen" | "none" | null
   >(null);
   const [choosing, setChoosing] = useState(false);
-  // Focus the message box as New message opens, before the member can move on to the To: field.
+  // Each opening of New message focuses the message box once React has drawn it, with a thread
+  // pane over the chat closed: before the member can move on to the To: field, also when it was
+  // already open on the primary agent.
+  const [opened, setOpened] = useState(0);
   useLayoutEffect(() => {
-    if (composing === "primary") editor.current?.focus();
-  }, [composing, editor]);
+    if (opened > 0) editor.current?.focus();
+  }, [opened, editor]);
 
   const newMessage = useStable((nav?: Nav) => {
     const first = primaryAgent(agents, rows);
     if (first) show(first.id);
     setComposing("primary");
     setChoosing(false);
-    const focus = () => editor.current?.focus();
-    nav?.dismiss(focus);
-    // Opening it again on the primary agent leaves the same box mounted.
-    if (composing === "primary") focus();
+    setOpened((count) => count + 1);
+    nav?.dismiss(() => editor.current?.focus());
   });
 
   // The chat's draft, or New message's own while it has no recipient.

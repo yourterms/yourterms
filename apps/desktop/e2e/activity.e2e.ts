@@ -177,3 +177,29 @@ test("in a narrow window the chat behind a thread is not seen: its card is count
   await expect(p.activityTab).toHaveAccessibleName("Activity");
   await other.close();
 });
+
+test("in a narrow window, New message again over a thread closes the thread and focuses the message box", async ({
+  profile,
+}) => {
+  const address = await profile.startHost();
+  profile.model.replies.push({ text: "Here is the plan." });
+  const window = await profile.launch({ host: address });
+  // Below 1,100 px the thread pane takes the chat's place.
+  await window.setViewportSize({ width: 1000, height: 800 });
+  const p = withActivity(window);
+  await p.editor.fill("Plan the move");
+  await p.editor.press("Enter");
+  await expect(p.chat).toContainText("Here is the plan.");
+
+  await window.keyboard.press("Control+n");
+  await expect(p.editor).toBeFocused();
+  await p.chat
+    .getByRole("button", { name: "Reply in thread", exact: true })
+    .press("Enter");
+  await expect(p.chat).toBeHidden();
+
+  // New message is already open on the primary agent, behind the thread.
+  await window.keyboard.press("Control+n");
+  await expect(p.pane).toBeHidden();
+  await expect(p.editor).toBeFocused();
+});
