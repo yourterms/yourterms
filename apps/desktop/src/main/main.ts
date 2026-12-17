@@ -357,6 +357,7 @@ function linkHost(): void {
     }
   };
   const link = createRunnerLink({
+    appVersion: app.getVersion(),
     endpoint: () => hostAddress,
     onConnection: (connection) => broadcast({ type: "connection", connection }),
     onEvent: (event) => broadcast({ type: "event", event }),

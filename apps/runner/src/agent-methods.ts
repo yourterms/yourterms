@@ -4,6 +4,7 @@
 import {
   MAX_FILE_BYTES,
   MAX_TEXT_LENGTH,
+  MIN_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
 } from "@yourterms/protocol";
 import packageJson from "../package.json" with { type: "json" };
@@ -17,6 +18,28 @@ import type { Core, Lookups, Parts } from "./runner.ts";
 import { attachmentFile } from "./sends.ts";
 import { addSkill, InvalidSkill, listSkills, removeSkill } from "./skills.ts";
 import { mediaTypeOf } from "./tools.ts";
+
+/**
+ * The oldest app release this host serves: a release raises it after a security fix in the app,
+ * so an older app must update before it connects (docs/releasing.md, Versions). `0.0.0`, below
+ * every release, sets no minimum.
+ */
+const MIN_APP_VERSION = "0.0.0";
+
+/** What this host can do that an older host lacks (the protocol's Versions); none yet. */
+const CAPABILITIES: string[] = [];
+
+/**
+ * Whether the app release `version` is older than `minimum`, both `YYYY.M.N`. A checkout's app
+ * says `0.0.0`, which is no release, so no minimum applies to it.
+ */
+export function olderThanMinimum(version: string, minimum: string): boolean {
+  if (version === "0.0.0") return false;
+  const parts = version.split(".").map(Number);
+  const floor = minimum.split(".").map(Number);
+  const differs = parts.findIndex((part, index) => part !== floor[index]);
+  return differs !== -1 && (parts[differs] ?? 0) < (floor[differs] ?? 0);
+}
 
 export function agentMethods({
   store,
@@ -42,13 +65,26 @@ export function agentMethods({
     "requireAnswersFit" | "listedModels" | "requireAssignable" | "newAgentModel"
   > & { processId: string; runnerId: string }) {
   return {
-    "runner/status": () => ({
-      protocolVersion: PROTOCOL_VERSION,
-      runnerVersion: packageJson.version,
-      runnerId,
-      processId,
-      modelReady: models.ready,
-    }),
+    "runner/status": ({ appVersion, protocolVersion }) => {
+      if (
+        (protocolVersion !== undefined &&
+          protocolVersion < MIN_PROTOCOL_VERSION) ||
+        (appVersion !== undefined &&
+          olderThanMinimum(appVersion, MIN_APP_VERSION))
+      )
+        throw new RequestError(
+          "app_outdated",
+          "This app is older than the agent host accepts. Update the app.",
+        );
+      return {
+        protocolVersion: PROTOCOL_VERSION,
+        runnerVersion: packageJson.version,
+        capabilities: CAPABILITIES,
+        runnerId,
+        processId,
+        modelReady: models.ready,
+      };
+    },
 
     "runner/setLanguage": (params, connection) => {
       connection.language = params.language;

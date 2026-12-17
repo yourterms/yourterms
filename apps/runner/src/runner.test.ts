@@ -11,6 +11,8 @@ import {
   LineSplitter,
   MAX_LINE_BYTES,
   MAX_TEXT_LENGTH,
+  MIN_PROTOCOL_VERSION,
+  PROTOCOL_VERSION,
   type ThreadEventParams,
 } from "@yourterms/protocol";
 import { APICallError } from "ai";
@@ -1225,6 +1227,26 @@ describe("runner", () => {
 
 // Each model names its provider, and the member switches models on and off for the app's pickers,
 // kept in the runner's store.
+// From the first release an app and its host update apart: the host serves an app down to the
+// oldest protocol version it still speaks, newer ones included, and refuses an older one with the
+// code the app turns into "update the app".
+test("runner/status refuses an app older than the host's protocol window and answers a newer one", async () => {
+  const runner = await runners.launch(configuredModels({}));
+  const client = await Client.connect(runner.socketPath);
+  await expect(
+    client.request("runner/status", {
+      appVersion: "0.0.0",
+      protocolVersion: MIN_PROTOCOL_VERSION - 1,
+    }),
+  ).rejects.toMatchObject({ code: errorCodes.app_outdated });
+  expect(
+    await client.request("runner/status", {
+      appVersion: "0.0.0",
+      protocolVersion: PROTOCOL_VERSION + 1,
+    }),
+  ).toMatchObject({ protocolVersion: PROTOCOL_VERSION });
+});
+
 test("model/list names each model's provider and published window, and model/setShown switches models on and off for every connection and across a restart", async () => {
   const models = [
     testModel("own", "Own", 400_000),

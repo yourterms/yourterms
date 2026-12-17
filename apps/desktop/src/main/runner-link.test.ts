@@ -3,6 +3,7 @@ import {
   type ClientMethod,
   errorCodes,
   MAX_TEXT_LENGTH,
+  MIN_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
 } from "@yourterms/protocol";
 import { afterEach, expect, test, vi } from "vitest";
@@ -13,6 +14,7 @@ import { createRunnerLink } from "./runner-link.ts";
 // and the composer stayed at Sending… for good.
 test("a request that fails the protocol's schema is answered with invalid_params", () => {
   const link = createRunnerLink({
+    appVersion: "0.0.0",
     endpoint: () => null,
     onConnection: () => {},
     onEvent: () => {},
@@ -58,7 +60,8 @@ type Received = { socket: number; method: string; id: number; params: unknown };
 
 /**
  * Stands in for the runner's end of each connection the link opens. A connection opened while
- * `mode` is `up` opens and has `runner/status` answered, unless the test made its socket silent;
+ * `mode` is `up` opens and has `runner/status` answered with `status`, unless the test made its
+ * socket silent;
  * one opened while it is `refuse` is refused at once, and while `hang` never opens. `received`
  * lists every request the link wrote, by socket.
  */
@@ -68,6 +71,10 @@ function fakeRunner() {
     sockets: [] as net.Socket[],
     received: [] as Received[],
     silent: new Set<net.Socket>(),
+    /** The answer to `runner/status`: its result, or an error. */
+    status: { result: status } as
+      | { result: unknown }
+      | { error: { code: number; message: string } },
     /** Answers the request with `id` on the latest socket. */
     answer(id: number, result: unknown): void {
       const socket = runner.sockets.at(-1);
@@ -95,7 +102,7 @@ function fakeRunner() {
           socket.emit(
             "data",
             Buffer.from(
-              `${JSON.stringify({ jsonrpc: "2.0", id: message.id, result: status })}\n`,
+              `${JSON.stringify({ jsonrpc: "2.0", id: message.id, ...runner.status })}\n`,
             ),
           ),
         );
@@ -113,6 +120,7 @@ function fakeRunner() {
 const status = {
   protocolVersion: PROTOCOL_VERSION,
   runnerVersion: "0.0.0",
+  capabilities: [],
   runnerId: "r1",
   processId: "p1",
   modelReady: true,
@@ -122,6 +130,7 @@ function startLink() {
   const states: Connection[] = [];
   const replies: RunnerReply<ClientMethod>[] = [];
   const link = createRunnerLink({
+    appVersion: "0.0.0",
     endpoint: () => ({ host: "devbox", port: 4711 }),
     onConnection: (connection) => states.push(connection),
     onEvent: () => {},
@@ -141,6 +150,50 @@ const message = {
   threadId: "t1",
   text: "Hello",
 };
+
+// From the first release app and host update apart, so a newer host must not be refused, and the
+// side outside the other's window is named, because only updating that side helps.
+test.each([
+  {
+    host: "newer, with a capability this app does not know",
+    status: {
+      result: {
+        ...status,
+        protocolVersion: PROTOCOL_VERSION + 1,
+        capabilities: ["later"],
+      },
+    },
+    connection: { state: "ready", runner: { capabilities: ["later"] } },
+  },
+  {
+    host: "older than this app's protocol window",
+    status: {
+      result: { ...status, protocolVersion: MIN_PROTOCOL_VERSION - 1 },
+    },
+    connection: { state: "unavailable", reason: "hostOutdated", retryAt: null },
+  },
+  {
+    host: "refusing this app as too old",
+    status: {
+      error: { code: errorCodes.app_outdated, message: "Update the app." },
+    },
+    connection: { state: "unavailable", reason: "appOutdated", retryAt: null },
+  },
+])(
+  "a host $host: the link tells the window, and retries only a host it accepted",
+  async ({ status, connection }) => {
+    fakeClock();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const runner = fakeRunner();
+    runner.status = status;
+    const { states } = startLink();
+    await settle();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+
+    expect(states.at(-1)).toMatchObject(connection);
+    expect(runner.sockets.length).toBe(1);
+  },
+);
 
 // A host address that drops connections silently used to wait out the operating system's
 // connect timeout on every attempt (minutes) before the agents view offered Change address.
@@ -186,7 +239,10 @@ test("a runner that restarts stays out of the window's sight: a request made mea
     "ready",
   ]);
   expect(runner.latest()).toEqual([
-    ["runner/status", {}],
+    [
+      "runner/status",
+      { appVersion: "0.0.0", protocolVersion: PROTOCOL_VERSION },
+    ],
     ["turn/start", message],
     ["thread/list", { archived: false }],
   ]);
@@ -227,7 +283,10 @@ test("the requests of a page that has gone are forgotten, apart from a send, whi
   await vi.advanceTimersByTimeAsync(1000);
   await settle();
   expect(runner.latest()).toEqual([
-    ["runner/status", {}],
+    [
+      "runner/status",
+      { appVersion: "0.0.0", protocolVersion: PROTOCOL_VERSION },
+    ],
     ["turn/start", message],
   ]);
 });
