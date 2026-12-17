@@ -118,16 +118,10 @@ The agent host is the runner started by `just up` in a worktree on the Linux dev
 
 ### Docker and gVisor
 
-The host needs Docker Engine (Ubuntu's `docker.io`) used without `sudo`, nftables for the [host firewall](#host-firewall), curl and gpg for gVisor's signing key, and gVisor registered in Docker as the runtime `runsc` with `--allow-suid`, from [gVisor's apt repository](https://gvisor.dev/docs/user_guide/install/):
+The host needs Docker Engine (Ubuntu's `docker.io`), nftables for the [host firewall](#host-firewall), and gVisor registered in Docker as the runtime `runsc` with `--allow-suid`. The commands are those of an installed release, under "Docker with gVisor" in [the member page](../help/installing.md#what-the-machine-needs-first). A development host also uses Docker without `sudo`, so add your user to its group:
 
 ```sh
-sudo apt-get update && sudo apt-get install -y docker.io nftables curl gpg
 sudo usermod -aG docker "$USER"    # then log out and back in
-curl -fsSL https://gvisor.dev/archive.key | sudo gpg --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
-echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" | sudo tee /etc/apt/sources.list.d/gvisor.list
-sudo apt-get update && sudo apt-get install -y runsc
-sudo runsc install --runtime=runsc -- --allow-suid
-sudo systemctl reload docker
 ```
 
 - **What it changes:** the `docker.io`, `nftables`, `curl` and `gpg` packages (where they are missing), your user in the `docker` group (which, through Docker, amounts to root on this machine), an apt source and its key, the `runsc` package in `/usr/bin`, and a `runsc` entry with `"runtimeArgs": ["--allow-suid"]` in `/etc/docker/daemon.json`. Docker's default runtime stays `runc`, so every other container runs as before. `--allow-suid` lets setuid programs such as `sudo` raise their rights inside gVisor's own kernel only; without it `sudo` in an agent's computer fails with "effective uid is not 0".
@@ -162,12 +156,7 @@ To reach the host from a laptop, set `YOURTERMS_HOST_INTERFACE` in this machine'
 
 ### Address pools
 
-Each agent's computer has a Docker network of its own, so agents cannot reach each other. Docker's default address pools give each new network a `/16` or a `/20`, which holds about 30 networks for the whole machine, across every stack and every other project on it; past that, creating an agent's computer fails with "all predefined address pools have been fully subnetted". So `just up` stops, naming this step, while Docker has no pool of its own: `docker info --format '{{json .DefaultAddressPools}}'` prints `null`. A pool set before, with room for the agents' networks, stays as it is. Otherwise, once per such machine, read the default bridge's gateway and subnet with `docker network inspect bridge --format '{{json .IPAM.Config}}'`, add these two keys to `/etc/docker/daemon.json`, next to `runtimes`, with that gateway and the subnet's prefix as `bip` (shown here with Docker's usual ones), and `sudo systemctl restart docker`:
-
-```json
-"bip": "172.17.0.1/16",
-"default-address-pools": [{ "base": "10.200.0.0/14", "size": 24 }]
-```
+Each agent's computer has a Docker network of its own, so agents cannot reach each other. Docker's default address pools give each new network a `/16` or a `/20`, which holds about 30 networks for the whole machine, across every stack and every other project on it; past that, creating an agent's computer fails with "all predefined address pools have been fully subnetted". So `just up` stops, naming this step, while Docker has no pool of its own: `docker info --format '{{json .DefaultAddressPools}}'` prints `null`. A pool set before, with room for the agents' networks, stays as it is. Otherwise, once per such machine, add one as "An address pool" in [the member page](../help/installing.md#what-the-machine-needs-first) says.
 
 - **What it changes:** new networks get a `/24` each from `10.200.0.0` to `10.203.255.255`, room for 1024 (a Docker daemon with this pool made 1023 agent networks, against 29 with the default ones). The range lies apart from Docker's default pools (`172.17.0.0` to `172.31.255.255` and `192.168.0.0/16`), so networks made before keep their subnets and block none of the new ones; pick another base if the local network or a VPN already uses this one. `bip` keeps Docker's default bridge at the address it has now. Isolation stays as it was: every agent keeps a network and a bridge of its own, and the [host firewall](#host-firewall) drops what an agent sends to `10.0.0.0/8`, which holds the other agents' networks. The restart stops every running container; those with a restart policy start again, the others must be started by hand.
 - **Check:** `just up` no longer stops at this step, and `docker network create yt-pool-check && docker network inspect -f '{{json .IPAM.Config}}' yt-pool-check && docker network rm yt-pool-check` shows a `/24` from that range.

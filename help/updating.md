@@ -6,11 +6,17 @@ Update the agent host and every app to the same release. An app and an agent hos
 
 ## The agent host
 
-Install the newer release exactly as the first time: download it, unpack it and run its installer, as [installing the agent host](installing.md#install-it) shows. Your address setting and model keys stay.
+Before you install, check three things:
 
-The installer restarts the agent host, so update it while no agent is working. A reply cut off by the restart keeps what it wrote so far, and you can ask the agent to go on. A command an agent left running in the background may keep running through the restart, and the agent gets its result when it ends.
+1. **The release notes.** If they say the agent host stores its data differently, your agents and chats do not carry over to the new version (below).
+2. **What you want to keep.** In that case the agent host keeps a copy of only its old database, which the app cannot open. Download any file you want to keep from the chats first; for a file an agent has not shared, ask it to share it.
+3. **That no agent is working.** The installer restarts the agent host, which stops whatever the agents are doing at that moment.
 
-Your agents, their chats and their computers stay, unless the new release changes how the agent host stores its data. Then the agent host sets its old database aside and starts a new one: your agents and chats are gone from the app, and you start again with a new, empty Assistant (with OpenRouter, once you switch a model on and make an agent, as in [adding a model key](model-keys.md#add-a-key)). The old database is kept in `/var/lib/yourterms/runner/runner.db.bak`. It holds only the database: the old agents' computers and their files stay in Docker, apart from it.
+Then install the newer release exactly as the first time: download it, unpack it and run its installer, as [installing the agent host](installing.md#install-it) shows. Your address setting and model keys stay.
+
+**When the data carries over,** your agents, their chats and their computers stay. A reply cut off by the restart keeps what it wrote so far, and you can ask the agent to go on. A command an agent left running in the background may keep running through the restart; the agent host picks it up again and the agent gets its result when it ends.
+
+**When it does not,** the agent host sets its old database aside, in `/var/lib/yourterms/runner/runner.db.bak`, and starts a new one: your agents and chats are gone from the app. A new, empty Assistant appears if a model is switched on; otherwise make an agent as in [adding a model key](model-keys.md#add-a-key). The old agents' computers and their files stay in Docker, apart from that copy, and a command left running there may go on, but no agent hears of it.
 
 ## The app on Windows
 
