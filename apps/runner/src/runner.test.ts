@@ -3,7 +3,7 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { connect } from "node:net";
+import { type AddressInfo, connect, createServer } from "node:net";
 import { join } from "node:path";
 import {
   encodeMessage,
@@ -1423,6 +1423,8 @@ test("a key saved in the app offers its route's models to every connection, make
   ).rejects.toMatchObject({ code: errorCodes.invalid_params });
 
   await owner.request("provider/setKey", { providerId: "openai", key });
+  // The provider was asked about exactly the key sent, before it was saved.
+  expect(provider.listKeys).toEqual([key]);
   expect(other.modelLists).toMatchObject([
     {
       modelReady: true,
@@ -1463,14 +1465,7 @@ test("a key saved in the app offers its route's models to every connection, make
 
 // A key is saved only once its provider accepted it: one it refuses, or one it could not be asked
 // about, leaves the provider without a key and tells why.
-test.each([
-  { outcome: "refused", refuse: true, code: errorCodes.key_refused },
-  { outcome: "not checked", refuse: false, code: errorCodes.key_unchecked },
-])("a key its provider $outcome is not saved", async ({ refuse, code }) => {
-  const provider = await startModelServer();
-  provider.refuseKeys = refuse;
-  // Not refusing, the provider is out of reach instead: a port nothing listens on.
-  const url = refuse ? provider.url : "http://127.0.0.1:9/v1";
+async function refusedSave(url: string, code: number) {
   const runner = await runners.launch((savedKey) =>
     configuredModels({ YOURTERMS_MODEL_BASE_URL: url }, savedKey),
   );
@@ -1482,6 +1477,41 @@ test.each([
     expect.objectContaining({ id: "openai", key: null }),
   );
   expect(client.modelLists).toEqual([]);
+}
+
+test("a key its provider refuses is not saved", async () => {
+  const provider = await startModelServer();
+  provider.refuseKeys = true;
+  await refusedSave(provider.url, errorCodes.key_refused);
+  expect(provider.listKeys).toEqual(["k"]);
+  await provider.close();
+});
+
+test("a key its provider cannot be asked about is not saved", async () => {
+  // A loopback port that was just listened on and closed, so the connection is refused.
+  const closed = createServer();
+  closed.listen(0, "127.0.0.1");
+  await once(closed, "listening");
+  const { port } = closed.address() as AddressInfo;
+  closed.close();
+  await once(closed, "close");
+  await refusedSave(`http://127.0.0.1:${port}/v1`, errorCodes.key_unchecked);
+});
+
+// A replacement waits on its provider's check; a removal sent after it must not be undone by it.
+test("key changes apply in the order they were sent, the provider's check included", async () => {
+  const provider = await startModelServer();
+  const runner = await runners.launch((savedKey) =>
+    configuredModels({ YOURTERMS_MODEL_BASE_URL: provider.url }, savedKey),
+  );
+  const client = await Client.connect(runner.socketPath);
+  await Promise.all([
+    client.request("provider/setKey", { providerId: "openai", key: "k" }),
+    client.request("provider/setKey", { providerId: "openai", key: null }),
+  ]);
+  expect((await client.request("model/list", {})).providers).toContainEqual(
+    expect.objectContaining({ id: "openai", key: null }),
+  );
   await provider.close();
 });
 

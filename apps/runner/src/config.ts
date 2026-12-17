@@ -173,8 +173,8 @@ export function configuredModels(
   /** The keys saved in the app, which a host has and a script that measures models has not. */
   saved: SavedKey = () => undefined,
 ): Models {
-  // The one place a key is revealed: to the provider's SDK as the model is made for a call, whose
-  // requests follow no redirect, so the key goes to the provider's address alone.
+  // Where a key is revealed besides `checkKey`: to the provider's SDK as the model is made for a
+  // call, whose requests follow no redirect, so the key goes to the provider's address alone.
   const reach = (endpoint: Endpoint) => ({
     baseURL: endpointOf(endpoint, env).baseURL,
     apiKey: keyOf(endpoint, saved, env)?.key.reveal(),

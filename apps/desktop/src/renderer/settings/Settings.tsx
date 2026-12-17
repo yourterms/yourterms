@@ -924,7 +924,8 @@ const API_KEY = /^[\x21-\x7e]+$/;
 // `just up` does, says so, with Replace. The host never sends a key back, so the field never
 // shows one. The text is trimmed; a key too long or with characters keys never have, or one the
 // host refuses, says why under the field, as does one the provider refused or that could not be
-// checked with it, since the host saves a key only once its provider accepted it.
+// checked with it, since the host saves a key only once its provider accepted it. While the host
+// checks it, the field and Cancel are locked, so the answer is about the key sent.
 function ProviderKey({
   provider,
   disabled,
@@ -977,6 +978,9 @@ function ProviderKey({
             aria-invalid={error !== null}
             aria-describedby={error ? errorId : undefined}
             placeholder={t("appSettings.keyField", { provider: name })}
+            // Locked while the provider checks it, so the answer is about the key sent.
+            readOnly={busy}
+            aria-busy={busy}
             value={text}
             onChange={(event) => setText(event.target.value)}
             className="h-8 min-w-0 flex-1 rounded-md border border-line-contrast bg-window px-2 text-ui aria-invalid:border-error-edge"
@@ -984,7 +988,9 @@ function ProviderKey({
           {replacing && (
             <button
               type="button"
+              aria-disabled={busy}
               onClick={() => {
+                if (busy) return;
                 setReplacing(false);
                 setText("");
                 setError(null);

@@ -72,6 +72,8 @@ export type ModelServer = {
    * runner asks before it saves a key, refuses every key with 401; it accepts any key when false.
    */
   refuseKeys: boolean;
+  /** The API key each of those model-list requests carried, oldest first. */
+  listKeys: (string | undefined)[];
   /** The API key each of those calls carried, as `Authorization: Bearer` or Anthropic's `x-api-key`. */
   keys: (string | undefined)[];
   /** Every signature the replies carried, in the order given. */
@@ -91,18 +93,22 @@ type Body = Record<string, unknown> & { model: string; messages: Message[] };
 
 /**
  * Answers a request that is no model call: the model list, as the runner asks with a key before it
- * saves one, with an empty list or 401 when `refuse`, and anything else with 404. False for a
- * model call, a POST to Chat Completions or Anthropic's Messages.
+ * saves one, keeping its key in `listKeys`, with an empty list or 401 under `refuseKeys`, and
+ * anything else with 404. False for a model call, a POST to Chat Completions or Anthropic's
+ * Messages.
  */
 function answeredOtherThanCall(
   request: IncomingMessage,
   response: ServerResponse,
-  refuse: boolean,
+  model: Pick<ModelServer, "refuseKeys" | "listKeys">,
 ): boolean {
   const { method, url } = request;
   if (method === "GET" && url?.startsWith("/v1/models")) {
+    model.listKeys.push(keyOf(request));
     response
-      .writeHead(refuse ? 401 : 200, { "content-type": "application/json" })
+      .writeHead(model.refuseKeys ? 401 : 200, {
+        "content-type": "application/json",
+      })
       .end(JSON.stringify({ object: "list", data: [] }));
     return true;
   }
@@ -458,7 +464,7 @@ export async function startModelServer(): Promise<ModelServer> {
   };
 
   const server = createServer(async (request, response) => {
-    if (answeredOtherThanCall(request, response, model.refuseKeys)) return;
+    if (answeredOtherThanCall(request, response, model)) return;
     const anthropic = request.url === "/v1/messages";
     const chunks: Buffer[] = [];
     request.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -534,6 +540,7 @@ export async function startModelServer(): Promise<ModelServer> {
     replies: [],
     requests: [],
     refuseKeys: false,
+    listKeys: [],
     keys: [],
     bodies: [],
     signatures: [],

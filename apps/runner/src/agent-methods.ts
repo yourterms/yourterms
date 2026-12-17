@@ -50,8 +50,9 @@ export function agentMethods({
     /** Makes the host's first agent when it has none and a model for one (`prepareHost`). */
     firstAgent: () => Promise<void>;
   }) {
-  // One at a time, so two keys saved at once make one first agent.
-  const firstAgentQueue = keyedQueue();
+  // Key changes one at a time, each with its provider's check and any first agent, so they apply
+  // in the order they were sent and two keys saved at once make one first agent.
+  const keyChanges = keyedQueue();
   return {
     "runner/status": () => ({
       protocolVersion: PROTOCOL_VERSION,
@@ -76,39 +77,32 @@ export function agentMethods({
     // agent gets its first agent now, as it would at its next start. The key is saved whether or
     // not that agent's computer can be made: a failure is logged as a start's is, and the app
     // shows the host without an agent, as after such a start.
-    "provider/setKey": async ({ providerId, key }) => {
-      const endpoint = appKeyEndpoints.find((each) => each === providerId);
-      if (endpoint === undefined)
-        throw new RequestError(
-          "invalid_params",
-          "That provider's key cannot be set in the app.",
-        );
-      const sealed = key === null ? null : new Secret(key);
-      // A key is saved only once its provider accepted it.
-      const checked = sealed && (await models.checkKey(endpoint, sealed));
-      if (checked === "refused")
-        throw new RequestError("key_refused", "The provider refused this key.");
-      if (checked === "unchecked")
-        throw new RequestError(
-          "key_unchecked",
-          "The provider could not be asked whether it accepts this key.",
-        );
-      store.saveModelKey(endpoint, sealed);
-      notifyAll({
-        method: "model/listChanged",
-        params: {
-          models: listedModels(models.list),
-          defaultModelId: models.defaultModelId,
-          providers: models.providers,
-          modelReady: models.ready,
-        },
-      });
-      if (key !== null)
-        await firstAgentQueue("first", firstAgent).catch((error: unknown) =>
-          console.error(error),
-        );
-      return {};
-    },
+    "provider/setKey": ({ providerId, key }) =>
+      keyChanges("keys", async () => {
+        const endpoint = appKeyEndpoints.find((each) => each === providerId);
+        if (endpoint === undefined)
+          throw new RequestError(
+            "invalid_params",
+            "That provider's key cannot be set in the app.",
+          );
+        const sealed = key === null ? null : new Secret(key);
+        // A key is saved only once its provider accepted it.
+        if (sealed !== null)
+          requireAccepted(await models.checkKey(endpoint, sealed));
+        store.saveModelKey(endpoint, sealed);
+        notifyAll({
+          method: "model/listChanged",
+          params: {
+            models: listedModels(models.list),
+            defaultModelId: models.defaultModelId,
+            providers: models.providers,
+            modelReady: models.ready,
+          },
+        });
+        if (key !== null)
+          await firstAgent().catch((error: unknown) => console.error(error));
+        return {};
+      }),
 
     "model/setShown": ({ modelIds, shown }) => {
       const named = new Set(modelIds);
@@ -318,4 +312,15 @@ export function agentMethods({
       };
     },
   } satisfies Partial<Handlers>;
+}
+
+/** Refuses a key its provider refused, or could not be asked about (`checkKey`). */
+function requireAccepted(checked: "accepted" | "refused" | "unchecked"): void {
+  if (checked === "refused")
+    throw new RequestError("key_refused", "The provider refused this key.");
+  if (checked === "unchecked")
+    throw new RequestError(
+      "key_unchecked",
+      "The provider could not be asked whether it accepts this key.",
+    );
 }
