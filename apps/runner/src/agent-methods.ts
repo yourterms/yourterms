@@ -38,7 +38,6 @@ function olderThanMinimum(version: string, minimum: string): boolean {
 export function agentMethods({
   store,
   models,
-  host,
   agents,
   mcp,
   routines,
@@ -51,7 +50,7 @@ export function agentMethods({
   newAgentModel,
   processId,
   runnerId,
-}: Pick<Core, "store" | "models" | "host"> &
+}: Pick<Core, "store" | "models"> &
   Pick<Parts, "agents" | "mcp" | "routines"> &
   Pick<Lookups, "requireAgent" | "computerOf"> &
   Pick<Broadcasting, "notifyAll"> &
@@ -65,10 +64,7 @@ export function agentMethods({
         (protocolVersion !== undefined &&
           protocolVersion < MIN_PROTOCOL_VERSION) ||
         (appVersion !== undefined &&
-          olderThanMinimum(
-            appVersion,
-            host.minAppVersion ?? config.minAppVersion,
-          ))
+          olderThanMinimum(appVersion, config.minAppVersion))
       )
         throw new RequestError(
           "app_outdated",

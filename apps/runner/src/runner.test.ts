@@ -17,7 +17,7 @@ import {
 } from "@yourterms/protocol";
 import { APICallError } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import type { Computers } from "./computer-types.ts";
 import { config, configuredModels } from "./config.ts";
 import { Client, manualClock, NOW } from "./fixtures/client.ts";
@@ -1232,9 +1232,12 @@ describe("runner", () => {
 // release, which a release raises after a security fix; it refuses an older app with the code
 // the app turns into "update the app".
 test("runner/status refuses an app below the host's protocol window or minimum app release, and answers the rest", async () => {
-  const runner = await runners.launch(configuredModels({}), {
-    minAppVersion: "2027.2.1",
+  const configured = config.minAppVersion;
+  config.minAppVersion = "2027.2.1"; // as a release raises it
+  onTestFinished(() => {
+    config.minAppVersion = configured;
   });
+  const runner = await runners.launch(configuredModels({}));
   const client = await Client.connect(runner.socketPath);
   const status = (appVersion: string, protocolVersion = PROTOCOL_VERSION) =>
     client.request("runner/status", { appVersion, protocolVersion }).then(

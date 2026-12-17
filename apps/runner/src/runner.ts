@@ -92,8 +92,6 @@ export type HostOptions = {
   routineCaps?: RoutineCaps;
   /** The time zone a routine saved now runs in; the system's when absent. */
   timeZone?: string;
-  /** The oldest app release the host serves; `config.minAppVersion` when absent. */
-  minAppVersion?: string;
 };
 
 /** The name of the agent a host creates when it starts with none. */
