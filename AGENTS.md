@@ -87,7 +87,7 @@ When you notice something outside your task, note it in your summary and carry o
 
 ## Instruction index
 
-Claude Code loads these on its own; Codex and opencode rely on this list.
+Before changing a file, read what this list names for it; before acting on a request a skill fits, use that skill. The list is the same for every harness.
 
 <!-- BEGIN GENERATED INDEX -->
 <!-- Written by `just sync` from the files listed; do not edit by hand. -->
@@ -96,4 +96,7 @@ Claude Code loads these on its own; Codex and opencode rely on this list.
 - Read `.agents/rules/prompts.md` before changing files matching `AGENTS.md`, `**/AGENTS.md`, `.agents/**`, `**/BRIEF.md`, `**/*brief.md`, `apps/*/prompts/**`, `apps/*/evals/**`.
 - Read `.agents/rules/scripts.md` before changing files matching `scripts/**`, `tools/**`, `.githooks/**`, `justfile`.
 - Read `.agents/rules/tests.md` before changing files matching `apps/**`, `packages/**`, `scripts/**`, `tools/**`, `**/*.test.ts`, `**/*.test.tsx`, `**/tests/**`, `**/test_*.py`.
+- Use the `create-skill` skill (`.agents/skills/create-skill/SKILL.md`) for a request it fits: Writes a new skill or changes an existing one in .agents/skills/, after checking that the guidance belongs in a skill rather than an agent, an AGENTS.md line, a rule or a doc. Use when asked to write, add or change a skill. Not for editing AGENTS.md files, rules or agent definitions on their own.
+- Use the `refactor` skill (`.agents/skills/refactor/SKILL.md`) for a request it fits: Runs a cleanup pass after a batch of features: simplifies code and tests, removes duplication and questions whether recently added things are still needed, on a named area or on everything since the last pass. Use when asked to refactor, clean up or simplify code, or for a cleanup pass. Not for a quick question about one function, and not for bug hunting.
+- Use the `upgrade` skill (`.agents/skills/upgrade/SKILL.md`) for a request it fits: Upgrades npm packages, Rust crates, GitHub Actions and tool pins to their newest releases at least 7 days old: checks open security advisories first, reads each changelog against our code, and opens pull requests with one commit per package; given an advisory ID, triages and fixes that advisory. Use when asked to upgrade or update dependencies, or to fix a security advisory or a Dependabot alert. Not for adding a new dependency.
 <!-- END GENERATED INDEX -->

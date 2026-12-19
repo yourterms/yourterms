@@ -1,6 +1,6 @@
 ---
 name: refactor
-description: "Runs a cleanup pass after a batch of features: simplifies code and tests, removes duplication and questions whether recently added things are still needed, on a named area or on everything since the last pass. Use only when explicitly invoked: `/refactor` in Claude Code, `$refactor` in Codex; in opencode, when the founder asks for a refactor or cleanup pass by name. Not for a quick question about one function, and not for bug hunting."
+description: "Runs a cleanup pass after a batch of features: simplifies code and tests, removes duplication and questions whether recently added things are still needed, on a named area or on everything since the last pass. Use when asked to refactor, clean up or simplify code, or for a cleanup pass. Not for a quick question about one function, and not for bug hunting."
 ---
 
 # Refactor

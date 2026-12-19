@@ -1,6 +1,6 @@
 ---
 name: create-skill
-description: "Writes a new skill or changes an existing one in .agents/skills/, after checking that the guidance belongs in a skill rather than an agent, an AGENTS.md line, a rule or a doc. Use only when explicitly invoked by name. Not for editing AGENTS.md files, rules or agent definitions on their own."
+description: "Writes a new skill or changes an existing one in .agents/skills/, after checking that the guidance belongs in a skill rather than an agent, an AGENTS.md line, a rule or a doc. Use when asked to write, add or change a skill. Not for editing AGENTS.md files, rules or agent definitions on their own."
 ---
 
 # Create a skill

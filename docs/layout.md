@@ -37,7 +37,7 @@ packages/<name>/         shared libraries
 
 ```text
 ~/.yourterms/
-  config/        personal settings; AGENTS.local.md holds this machine's notes for agents (docs/harness-compatibility.md#personal-notes); personal-terms.txt lists identifiers `just check` rejects (never printed)
+  config/        personal settings; AGENTS.local.md holds this machine's notes for agents (docs/harness-compatibility.md#personal-notes); personal-terms.txt lists identifiers `just check` rejects (never printed); private-tree, where a repository that keeps private material lives beside this one, holds its path, so `just check` also rejects that repository's private names (scripts/checks/boundary.py)
   secrets/       secret values, one file per secret
 ```
 
