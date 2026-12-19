@@ -20,6 +20,7 @@ package.json             root pnpm workspace and its scripts (lint, format, type
 scripts/                 repository scripts and checks/ (Python 3, standard library only, unittest tests)
 tools/secret/            the secret helper behind `just secret`
 docs/                    how this repository works
+help/                    member docs: how to install and use YourTerms, carried by each release (docs/releasing.md#member-docs)
 apps/<name>/             applications, each with its design in its README.md
 packages/<name>/         shared libraries
 ```

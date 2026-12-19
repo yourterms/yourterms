@@ -115,12 +115,7 @@ Run `just` in Git Bash, which Git for Windows installs, never in PowerShell or t
 
 ### Installing on Windows
 
-A Windows PC that uses YourTerms, rather than working on it, installs the desktop app with its installer ([what it is](releasing.md#the-windows-app)), taken from one of two places:
-
-- **A release:** its installer from the release on GitHub Releases ([where releases live](releasing.md#where-releases-live-and-the-channels)).
-- **A branch's build,** to try work that is not released: sign in to GitHub, which artifacts need, and open Actions, then the `full` workflow, then the run for the commit the agent host runs, then Artifacts. Take that run, because the app connects only to a host that speaks its protocol.
-
-Close YourTerms if it runs, then run the installer as yourself; it asks for no administrator. If the build is unsigned, Windows may first show Windows protected your PC: choose More info, then Run anyway, for this file only. If Windows blocks it with no way to go on, as Smart App Control or a managed PC's policy can, stop and ask the PC's administrator. The installer adds a Start menu and a desktop shortcut and opens the app; give the app the agent host's address ([its address](#its-address)).
+A Windows PC that uses YourTerms, rather than working on it, installs the desktop app with its installer ([what it is](releasing.md#the-windows-app)). A release's installer, from GitHub Releases ([where releases live](releasing.md#where-releases-live-and-the-channels)), installs as [the member page](../help/installing.md#the-app-on-windows) says, Windows' warnings included. A branch's build, to try work that is not released, installs the same way: sign in to GitHub, which artifacts need, and open Actions, then the `full` workflow, then the run for the commit the agent host runs, then Artifacts. Take that run, because the app connects only to a host that speaks its protocol, and give the app that host's address ([its address](#its-address)).
 
 - **Check:** YourTerms is in the Start menu, and Settings > Apps lists it with its version.
 - **Undo:** close YourTerms, then Settings > Apps > YourTerms > Uninstall, which removes the app, its shortcuts and its entry. The app's data stays in `%APPDATA%\YourTerms` until you delete it.
@@ -131,16 +126,10 @@ The agent host is the runner started by `just up` in a worktree on the Linux dev
 
 ### Docker and gVisor
 
-The host needs Docker Engine (Ubuntu's `docker.io`) used without `sudo`, nftables for the [host firewall](#host-firewall), curl and gpg for gVisor's signing key, and gVisor registered in Docker as the runtime `runsc` with `--allow-suid`, from [gVisor's apt repository](https://gvisor.dev/docs/user_guide/install/):
+The host needs Docker Engine (Ubuntu's `docker.io`), nftables for the [host firewall](#host-firewall), and gVisor registered in Docker as the runtime `runsc` with `--allow-suid`. The commands are those of an installed release, under "Docker with gVisor" in [the member page](../help/installing.md#what-the-machine-needs-first). A development host also uses Docker without `sudo`, so add your user to its group:
 
 ```sh
-sudo apt-get update && sudo apt-get install -y docker.io nftables curl gpg
 sudo usermod -aG docker "$USER"    # then log out and back in
-curl -fsSL https://gvisor.dev/archive.key | sudo gpg --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
-echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" | sudo tee /etc/apt/sources.list.d/gvisor.list
-sudo apt-get update && sudo apt-get install -y runsc
-sudo runsc install --runtime=runsc -- --allow-suid
-sudo systemctl reload docker
 ```
 
 - **What it changes:** the `docker.io`, `nftables`, `curl` and `gpg` packages (where they are missing), your user in the `docker` group (which, through Docker, amounts to root on this machine), an apt source and its key, the `runsc` package in `/usr/bin`, and a `runsc` entry with `"runtimeArgs": ["--allow-suid"]` in `/etc/docker/daemon.json`. Docker's default runtime stays `runc`, so every other container runs as before. `--allow-suid` lets setuid programs such as `sudo` raise their rights inside gVisor's own kernel only; without it `sudo` in an agent's computer fails with "effective uid is not 0".
@@ -195,40 +184,22 @@ To reach the host from a laptop, set `YOURTERMS_HOST_INTERFACE` in this machine'
 
 ### Address pools
 
-Each agent's computer has a Docker network of its own, so agents cannot reach each other. Docker's default address pools give each new network a `/16` or a `/20`, which holds about 30 networks for the whole machine, across every stack and every other project on it; past that, creating an agent's computer fails with "all predefined address pools have been fully subnetted". So `just up` stops, naming this step, while Docker has no pool of its own: `docker info --format '{{json .DefaultAddressPools}}'` prints `null`. A pool set before, with room for the agents' networks, stays as it is. Otherwise, once per such machine, read the default bridge's gateway and subnet with `docker network inspect bridge --format '{{json .IPAM.Config}}'`, add these two keys to `/etc/docker/daemon.json`, next to `runtimes`, with that gateway and the subnet's prefix as `bip` (shown here with Docker's usual ones), and `sudo systemctl restart docker`:
+Each agent's computer has a Docker network of its own, so agents cannot reach each other. Docker's default address pools give each new network a `/16` or a `/20`, which holds about 30 networks for the whole machine, across every stack and every other project on it; past that, creating an agent's computer fails with "all predefined address pools have been fully subnetted". So `just up` stops, naming this step, while Docker has no pool of its own: `docker info --format '{{json .DefaultAddressPools}}'` prints `null`. A pool set before, with room for the agents' networks, stays as it is. Otherwise, once per such machine, add one as "An address pool" in [the member page](../help/installing.md#what-the-machine-needs-first) says.
 
-```json
-"bip": "172.17.0.1/16",
-"default-address-pools": [{ "base": "10.200.0.0/14", "size": 24 }]
-```
-
-- **What it changes:** new networks get a `/24` each from `10.200.0.0` to `10.203.255.255`, room for 1024 (a Docker daemon with this pool made 1023 agent networks, against 29 with the default ones). The range lies apart from Docker's default pools (`172.17.0.0` to `172.31.255.255` and `192.168.0.0/16`), so networks made before keep their subnets and block none of the new ones; pick another base if the local network or a VPN already uses this one. `bip` keeps Docker's default bridge at the address it has now. Isolation stays as it was: every agent keeps a network and a bridge of its own, and the [host firewall](#host-firewall) drops what an agent sends to `10.0.0.0/8`, which holds the other agents' networks. The restart stops every running container; those with a restart policy start again, the others must be started by hand.
+- **What it changes:** new networks get a `/24` each from `10.200.0.0` to `10.203.255.255`, room for 1024 (a Docker daemon with this pool made 1023 agent networks, against 29 with the default ones). The range lies apart from Docker's default pools (`172.17.0.0` to `172.31.255.255` and `192.168.0.0/16`), so networks made before keep their subnets and block none of the new ones; pick another base if the local network or a VPN already uses this one. `bip` keeps Docker's default bridge at the address it has now. Isolation stays as it was: every agent keeps a network and a bridge of its own, and the [host firewall](#host-firewall) drops what an agent sends to `10.0.0.0/8`, which holds the other agents' networks. The restart stops every running container; only those with the restart policy `always` or `unless-stopped` start again ([Docker's restart policies](https://docs.docker.com/engine/containers/start-containers-automatically/)), so check `docker ps -a` and start the others you need by hand.
 - **Check:** `just up` no longer stops at this step, and `docker network create yt-pool-check && docker network inspect -f '{{json .IPAM.Config}}' yt-pool-check && docker network rm yt-pool-check` shows a `/24` from that range.
 - **Undo:** delete the keys this step added and restart Docker.
 
 ## Installing the agent host
 
-A machine that runs YourTerms for real work, rather than a checkout, installs the agent host from its release ([what the release is](releasing.md#the-host)). It needs Linux on x64 with systemd and Python 3, and two of the [agent host](#agent-host)'s machine steps, each with `sudo`: [Docker and gVisor](#docker-and-gvisor), which also installs the nftables the firewall needs, and an [address pool](#address-pools). The installer applies the [host firewall](#host-firewall) itself when its rules are not loaded. From the folder that holds the downloaded release:
+A machine that runs YourTerms for real work, rather than a checkout, installs the agent host from its release ([what the release is](releasing.md#the-host)) as [the member page](../help/installing.md#the-agent-host) says: the machine's steps, the installer, the firewall check and the address the app connects to, over Tailscale only. The owner then adds a model key in the app ([adding a model key](../help/model-keys.md)); until then the host has no model, its log says `no model can run`, and it makes no agent ([configuration](../apps/runner/README.md#configuration)). This section is what the install does on the machine, and how to undo it. The machine steps are this guide's [Docker and gVisor](#docker-and-gvisor) and [address pool](#address-pools); the installer applies the [host firewall](#host-firewall) itself when its rules are not loaded.
 
-```sh
-tar xzf yourterms-host-<version>-linux-x64.tar.gz
-sudo ./yourterms-host-<version>-linux-x64/install.sh
-```
-
-It stops, naming the step, while Docker does not answer or lacks gVisor or an address pool, or nftables is missing, when `/var/lib/yourterms` holds a vault but `/etc/yourterms/vault.key` is missing, since a new key would not open it ([when the host refuses the vault](#when-the-host-refuses-the-vault)), and when the host does not answer on its socket within 30 seconds of starting. Otherwise it ends with `install: the YourTerms agent host <version> runs as yourterms-host.service`.
-
-**It cannot run an agent yet.** The host reads no model key from the secret store or a file: the owner is to enter providers and their keys in the app, which keeps them in the host's vault ([the host](releasing.md#the-host)), and the app cannot do that yet. So the installed host starts with no model, its log says `no model can run`, and it makes no agent ([configuration](../apps/runner/README.md#configuration)).
+Besides the stops the member page names, the installer stops when `/var/lib/yourterms` holds a vault but `/etc/yourterms/vault.key` is missing, since a new key would not open it ([when the host refuses the vault](#when-the-host-refuses-the-vault)), and when the host does not answer on its socket within 30 seconds of starting.
 
 - **What it changes:** the host firewall, as [its step](#host-firewall) says, unless its rules are already loaded; the system user `yourterms`, which has no login; the agent image `yourterms-agent:yourterms`, which it builds; [the vault's key](#the-vaults-key) `/etc/yourterms/vault.key`, root's and readable by the `yourterms` group, which it makes when it is missing, never replaces, and gives that owner and mode again on every run; the release in `/opt/yourterms/<version>`, owned by root and readable by all whatever umask it was unpacked or installed under, with the link `/opt/yourterms/current` to the version that runs; and the unit `/etc/systemd/system/yourterms-host.service` (`apps/runner/release/yourterms-host.service`), enabled and started. The unit runs `current` as `yourterms`, with its home and data in `/var/lib/yourterms` and its Docker objects under the stack name `yourterms`. It grants the service the `docker` group, to make the agents' computers, which amounts to root on the machine. It lets the service write only in `/var/lib/yourterms` and a `/tmp` and `/var/tmp` of its own, so the host can read its key but neither change nor delete it, hides `/home`, `/root` and `/run/user` from it, and puts no model key in its environment. It requires the firewall's unit: it starts only with it and stops when it stops. That unit stays active once it has loaded the rules, so a step that removes the rules without stopping it, such as the one [the firewall's step](#host-firewall) warns of, leaves the host running unprotected until the rules are applied again.
 - **Another release:** run its `install.sh` the same way; it puts that version in place and restarts the host, and keeps the vault's key as it is. One install runs at a time: a second waits for the first to finish. The data stays when the new version knows the database's schema. A new version with a newer schema moves the database aside to `runner.db.bak` and starts a new one, without the agents and chats ([storage](../apps/runner/README.md#storage)), and one with an older schema refuses to start.
-- **Its address:** the host listens on loopback, on a port its first start picks and keeps; `journalctl -u yourterms-host` shows its line `host listening on <address>:<port>, …`. To reach it from another device, choose an address as [its address](#its-address) says and give it to the service: `sudo systemctl edit yourterms-host`, add the two lines below, then `sudo systemctl restart yourterms-host`. That saves them in `/etc/systemd/system/yourterms-host.service.d/override.conf`.
-
-  ```ini
-  [Service]
-  Environment=YOURTERMS_HOST_INTERFACE=<address>
-  ```
-
-- **Check:** `systemctl is-active yourterms-host` prints `active`, and the journal shows `host listening on …`: the host runs and takes connections from the app. Its log's `no model can run` is expected, as above.
+- **Its address:** the host listens on loopback, on a port its first start picks and keeps. The member page's address step saves `YOURTERMS_HOST_INTERFACE` in `/etc/systemd/system/yourterms-host.service.d/override.conf`; which addresses the host accepts is in [the agent host](../apps/runner/README.md#the-agent-host).
+- **Check:** `systemctl is-active yourterms-host` prints `active`, and the journal shows `host listening on …`: the host runs and takes connections from the app. Its log's `no model can run` is expected until a model key is added, as above.
 - **Undo:** `sudo python3 /opt/yourterms/current/host-firewall.py remove` unless a development host on the machine still needs the firewall, then `sudo systemctl disable --now yourterms-host`, `sudo rm -rf /etc/systemd/system/yourterms-host.service /etc/systemd/system/yourterms-host.service.d`, which also removes the address setting and any other drop-in of the service being removed, `sudo systemctl daemon-reload` and `sudo rm -rf /opt/yourterms`. The data, chats included, stays in `/var/lib/yourterms` until you delete it and the user (`sudo userdel yourterms`), and the vault's key in `/etc/yourterms/vault.key`: delete it with the data, never before, because a reinstall over that data needs it and refuses to start without it; the agents' computers are the Docker objects labelled `yourterms.stack=yourterms`.
 
 ## A laptop on the agent host
