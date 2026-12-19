@@ -193,21 +193,26 @@ up: pinned-node
 host-release: pinned-node
     {{ python }} apps/runner/release/build.py
 
-# The founder's signing command: sign the list of sums release.yml built for <tag> with the release key, then start publish.yml (docs/releasing.md#making-a-release).
+# The founder's signing command: sign the list of sums release.yml built for <tag> with the release key in the per-machine folder, then start publish.yml (docs/releasing.md#making-a-release).
 release-sign tag:
     #!/usr/bin/env bash
     set -euo pipefail
     tag={{ quote(tag) }}
-    run=$(gh run list --workflow release.yml --branch "$tag" --event push --status success --limit 1 --json databaseId --jq '.[].databaseId')
-    [ -n "$run" ] || { echo "release-sign: release.yml has no passed run for $tag" >&2; exit 1; }
+    key="${YOURTERMS_HOME:-$HOME/.yourterms}/secrets/release-key"
+    # Each lookup is assigned on its own line, so a failed one stops the recipe.
+    commit=$(gh api "repos/{owner}/{repo}/commits/$tag" --jq .sha)
+    run=$(gh run list --workflow release.yml --branch "$tag" --commit "$commit" --event push --status success --limit 1 --json databaseId --jq '.[].databaseId')
+    [ -n "$run" ] || { echo "release-sign: release.yml has no passed run for $tag at $commit" >&2; exit 1; }
+    url=$(gh run view "$run" --json url --jq .url)
     dir=$(mktemp -d)
     trap 'rm -rf "$dir"' EXIT
     gh run download "$run" --name sums --dir "$dir"
-    echo "release-sign: $tag, built by $(gh run view "$run" --json url --jq .url):"
+    echo "release-sign: $tag, built by $url:"
     cat "$dir/SHA256SUMS"
-    ssh-keygen -Y sign -f ~/.yourterms/release-key -n yourterms-release "$dir/SHA256SUMS"
-    gh workflow run publish.yml -f tag="$tag" -f run="$run" -f signature="$(base64 < "$dir/SHA256SUMS.sig" | tr -d '\n')"
-    echo "release-sign: signed; publish.yml publishes $tag once its checks pass: gh run list --workflow publish.yml"
+    ssh-keygen -Y sign -f "$key" -n yourterms-release "$dir/SHA256SUMS"
+    signature=$(base64 < "$dir/SHA256SUMS.sig" | tr -d '\n')
+    gh workflow run publish.yml -f tag="$tag" -f run="$run" -f signature="$signature"
+    echo "release-sign: signed; the run \"publish $tag\" publishes it once its checks pass: gh run list --workflow publish.yml"
 
 # The destructive reset: remove this worktree's stopped agent host's Docker objects (label yourterms.stack=<stack>) and delete .local/stack/, its chats included. Linux only.
 down:
