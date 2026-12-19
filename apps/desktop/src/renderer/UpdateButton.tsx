@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { AppUpdates, Updates } from "../preload/bridge.ts";
+import type { ListedAgent } from "./agents.ts";
 import { DownloadIcon, ErrorIcon, Spinner } from "./icons.tsx";
 import { type MessageKey, t } from "./messages.ts";
 
@@ -15,6 +16,19 @@ export function useUpdates(): Updates | null {
   const [updates, setUpdates] = useState<Updates | null>(null);
   useEffect(() => window.updates.onChange(setUpdates), []);
   return updates;
+}
+
+/**
+ * Holds the app's update while one of `agents` is working, a turn or background work, because the
+ * app never restarts then; worked out once per change of the list, not per streamed frame.
+ */
+export function useHoldUpdate(agents: ListedAgent[]): void {
+  const working = useMemo(
+    () =>
+      agents.some(({ status }) => status.working || status.runningTasks > 0),
+    [agents],
+  );
+  useEffect(() => window.updates.setBusy(working), [working]);
 }
 
 // The top bar's update button, as VS Code's title bar Update and the badge Slack's top bar

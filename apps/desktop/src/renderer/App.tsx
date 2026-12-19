@@ -87,7 +87,7 @@ import { openedNow } from "./sidebar/Activity.tsx";
 import { AgentDialog, type AgentLooks } from "./sidebar/AgentDialog.tsx";
 import { AgentsSidebar } from "./sidebar/AgentsSidebar.tsx";
 import { TopBar, useMenuCommands } from "./TopBar.tsx";
-import { UpdateButton } from "./UpdateButton.tsx";
+import { UpdateButton, useHoldUpdate } from "./UpdateButton.tsx";
 import { paneDraftId, usePane } from "./usePane.ts";
 import { useStable } from "./useStable.ts";
 import { FileViewerHost } from "./viewer/FileViewer.tsx";
@@ -266,11 +266,7 @@ function AgentsView({
     () => agentsMark(recipientList),
     [recipientList],
   );
-  // The app's update holds its restart while an agent is working, a turn or background work.
-  const agentsWorking = recipientList.some(
-    ({ status }) => status.working || status.runningTasks > 0,
-  );
-  useEffect(() => window.updates.setBusy(agentsWorking), [agentsWorking]);
+  useHoldUpdate(recipientList);
 
   const agent =
     agents.find((other) => other.id === chosenId) ?? primaryAgent(agents, rows);
