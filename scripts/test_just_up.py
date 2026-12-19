@@ -1,8 +1,7 @@
-"""`just up` before the host runs: it refuses a Docker without an address pool for the agents'
-networks, reports a Docker that does not answer as that, and installs a dependency the lockfile
-added before the watched host loads, without the variable watch mode gives the host. Each test runs
-the real recipe and preload in a temporary copy, with stand-ins for systemctl, docker and pnpm on
-PATH and a host that imports a package only the install provides."""
+"""`just up` before the host runs: it stops without `ip` with JSON output, and installs a dependency the lockfile added before the watched
+host loads, without the variable watch mode gives the host. Each test runs the real recipe and
+preload in a temporary copy, with stand-ins for systemctl, docker and pnpm on PATH and a host that
+imports a package only the install provides."""
 
 import os
 import select
@@ -17,19 +16,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TIMEOUT = 30
-POOL = '[{"Base":"10.200.0.0/14","Size":24}]'
 
 STANDINS = {
     # The host firewall is active.
     "systemctl": "#!/bin/sh\nexit 0\n",
-    # As Docker does: an unreachable daemon prints its error, `null` on stdout, and fails.
-    "docker": """#!/bin/sh
-case "$1" in
-info)
-    if [ -n "$DOCKER_DOWN" ]; then echo "failed to connect to the docker API" >&2; echo null; exit 1; fi
-    echo "$DOCKER_POOLS" ;;
-esac
-""",
+    # Builds the agent image.
+    "docker": "#!/bin/sh\nexit 0\n",
+    # The machine's routes, as iproute2's `ip -j` prints them, or none on a machine without it.
+    "ip": "#!/bin/sh\n[ -n \"$NO_IP\" ] && exit 127\necho '[]'\n",
     # Records its arguments and whether watch mode's variable reached it, then installs `dep`.
     "pnpm": """#!/bin/sh
 echo "$* ${WATCH_REPORT_DEPENDENCIES-unset}" >> pnpm.log
@@ -66,7 +60,6 @@ class Up(unittest.TestCase):
             **os.environ,
             "PATH": f"{bin}{os.pathsep}{os.environ['PATH']}",
             "HOME": str(self.dir),
-            "DOCKER_POOLS": POOL,
         }
 
     def up(self, **env):
@@ -109,17 +102,11 @@ class Up(unittest.TestCase):
         log = self.dir / "pnpm.log"
         return log.read_text().splitlines() if log.exists() else []
 
-    def test_refuses_a_docker_without_an_address_pool(self):
-        code, output = self.up(DOCKER_POOLS="null")
+    def test_stops_without_ip_and_names_its_package(self):
+        code, output = self.up(NO_IP="1")
         self.assertEqual(code, 1, output)
-        self.assertIn("docs/install.md#address-pools", output)
+        self.assertIn("install iproute2", output)
         self.assertNotIn("host up", output)
-
-    def test_reports_a_docker_that_does_not_answer_as_that(self):
-        code, output = self.up(DOCKER_DOWN="1")
-        self.assertNotEqual(code, 0, output)
-        self.assertIn("failed to connect to the docker API", output)
-        self.assertNotIn("address pool", output)
 
     def test_installs_a_new_dependency_before_the_host_loads(self):
         code, output = self.up()
