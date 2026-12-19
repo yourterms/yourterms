@@ -27,7 +27,7 @@ import {
   type Submission,
   unsentSends,
 } from "./sends.ts";
-import { createRunnerStore, holdsUpdate, languageKey } from "./store.ts";
+import { createRunnerStore, languageKey } from "./store.ts";
 
 type Sent = {
   method: ClientMethod;
@@ -3601,44 +3601,3 @@ test.each([100, 5000])(
     );
   },
 );
-
-// The app restarts to update only once no agent works; a window that has not heard the thread list
-// since it loaded or since the host came back cannot tell, so it holds the update until then.
-test("the app's update waits while a thread works and while the window cannot tell, and goes ahead while the host is away", async () => {
-  const runner = fakeRunner();
-  const holds = () => holdsUpdate(runner.store.getState());
-  expect(holds()).toBe(true);
-
-  runner.ready();
-  expect(holds()).toBe(true);
-  runner.sent("thread/list")[0]?.answer({
-    outcome: "result",
-    result: { threads: [snapshot.thread] },
-  });
-  await settle();
-  expect(holds()).toBe(true);
-  runner.emit(7, {
-    type: "thread/updated",
-    thread: { ...snapshot.thread, activeTurnId: null, runningTasks: 1 },
-  });
-  expect(holds()).toBe(true);
-  runner.emit(8, {
-    type: "thread/updated",
-    thread: { ...snapshot.thread, activeTurnId: null },
-  });
-  expect(holds()).toBe(false);
-  runner.emit(9, { type: "thread/updated", thread: snapshot.thread });
-  expect(holds()).toBe(true);
-
-  // Away, the window shows no live work, and a host that refuses this app needs the update.
-  runner.lose();
-  expect(holds()).toBe(false);
-  runner.ready();
-  expect(holds()).toBe(true);
-  runner.sent("thread/list")[2]?.answer({
-    outcome: "result",
-    result: { threads: [{ ...snapshot.thread, activeTurnId: null }] },
-  });
-  await settle();
-  expect(holds()).toBe(false);
-});

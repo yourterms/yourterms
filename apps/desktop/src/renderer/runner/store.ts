@@ -27,7 +27,7 @@ import {
   createSends,
   type Submission,
 } from "./sends.ts";
-import { createThreads, isWorking } from "./threads.ts";
+import { createThreads } from "./threads.ts";
 
 /** Where the window keeps the language the member fixed for the agent, one choice for the whole app. */
 export const languageKey = "language";
@@ -48,12 +48,6 @@ export type RunnerState = {
    * (`listed`); the sidebar orders the agents by them.
    */
   threads: Thread[];
-  /**
-   * The IDs of the threads running a turn or background work (`isWorking`), from the thread list
-   * since the last Ready and each thread's header since, so a change costs the same however many
-   * agents and threads there are; null until that list answers, when the window cannot tell.
-   */
-  working: ReadonlySet<string> | null;
   /** The host's agents, oldest first; null until the host has listed them for this runner store. */
   agents: Agent[] | null;
   models: Model[];
@@ -99,21 +93,8 @@ export type RunnerState = {
 
 export type RunnerStore = ReturnType<typeof createRunnerStore>;
 
-/**
- * Whether the app's update must wait (docs/releasing.md#installing-an-update): a thread runs a turn
- * or background work, or the window cannot tell yet, as after it reloaded or the host came back.
- * While the host is unavailable the window shows no live work to interrupt, and a host that
- * refuses this app as too old has only the update to bring it back.
- */
-export function holdsUpdate({ connection, working }: RunnerState): boolean {
-  return (
-    connection.state !== "unavailable" && (working === null || working.size > 0)
-  );
-}
-
 const empty = {
   threads: [],
-  working: null,
   agents: null,
   models: [],
   defaultModelId: null,
@@ -240,7 +221,7 @@ export function createRunnerStore(
         submissions: sends.savedSubmissions(runnerId),
       });
     }
-    update({ connection, working: null, readies: state.readies + 1 });
+    update({ connection, readies: state.readies + 1 });
     sendLanguage();
     loadLists();
     // After a loss the window never saw (the link stayed Ready), an open thread is not syncing,
@@ -272,10 +253,6 @@ export function createRunnerStore(
           (thread) => thread.archived !== archived && !listed.has(thread.id),
         );
         update({ threads: [...others, ...reply.result.threads] });
-        if (!archived) {
-          const working = reply.result.threads.filter(isWorking);
-          update({ working: new Set(working.map(({ id }) => id)) });
-        }
       });
     void bridge.request("agent/list", {}).then((reply) => {
       if (reply.outcome === "result") update({ agents: reply.result.agents });
@@ -410,9 +387,6 @@ export function createRunnerStore(
     update({
       open,
       threads: state.threads.filter(({ id }) => !gone.has(id)),
-      working:
-        state.working &&
-        new Set([...state.working].filter((id) => !gone.has(id))),
       gone: {
         ...state.gone,
         ...Object.fromEntries([...gone].map((id) => [id, true])),

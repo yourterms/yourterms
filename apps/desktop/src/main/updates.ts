@@ -4,9 +4,9 @@
 // it against the release's SHA-256 list signed with our release key, and hands the installer over,
 // never while an agent is working. Free of Electron, so it runs under test: main.ts passes the
 // fetch, the folders and what installing does.
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { mkdir, open, rm } from "node:fs/promises";
+import { mkdir, open, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { readSignedSums } from "@yourterms/protocol/release";
 import type {
@@ -19,12 +19,14 @@ import type {
 const RELEASES = "https://api.github.com/repos/yourterms/yourterms/releases";
 /** How often the app looks for a new version while it runs, besides at its start. */
 const CHECK_EVERY_MS = 4 * 60 * 60 * 1000;
-/**
- * How long the member has been away before an automatic update restarts the app, and how often it
- * looks: Claude's and Grok Bot's 10 minutes without input.
- */
+/** How long the member has been away before an automatic update restarts the app: Claude's and
+ * Grok Bot's 10 minutes without input. */
 const AWAY_S = 10 * 60;
-const AWAY_CHECK_MS = 60_000;
+/**
+ * How often a waiting download tries to install: the member may have gone away or the host's work
+ * ended. Each try that may install asks the host once.
+ */
+const TRY_INSTALL_MS = 30_000;
 
 /** A release as the updater uses it: its version and its files' download URLs by name. */
 type Release = { version: string; files: Map<string, string> };
@@ -95,7 +97,6 @@ export function newestRelease(
 async function readReleases(
   fetch: (url: string, init?: RequestInit) => Promise<Response>,
   channel: UpdateChannel,
-  signal: AbortSignal,
 ): Promise<Release | null | "failed"> {
   try {
     const url =
@@ -103,7 +104,7 @@ async function readReleases(
     // A request a sleeping computer cut off would otherwise hold every later check.
     const response = await fetch(url, {
       headers: { Accept: "application/vnd.github+json" },
-      signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+      signal: AbortSignal.timeout(30_000),
     });
     // A repository with no release yet answers Stable's request 404.
     if (response.status === 404) return null;
@@ -141,12 +142,25 @@ class UpdateFailure extends Error {
   }
 }
 
-/** Where the download of the release on offer stands. */
+/** Where an offer's download stands. */
 type Download =
   | { state: "downloading" }
   | { state: "ready"; installer: string }
   | { state: "installing" }
   | { state: "failed"; reason: FailureReason };
+
+/**
+ * A release on offer, with everything that belongs to it alone: the member's consent, which is for
+ * this version, its download, what aborts that download, and its own folder. A newer release or
+ * another channel replaces the whole offer, so nothing of it can reach the next one.
+ */
+type Offer = {
+  release: Release;
+  consented: boolean;
+  download: Download | null;
+  abort: AbortController;
+  folder: string;
+};
 
 export function createUpdater(options: {
   /** This app's version. */
@@ -156,14 +170,19 @@ export function createUpdater(options: {
   /** Where the member's choices are saved. */
   settingsFile: string;
   /**
-   * Where releases are downloaded. The updater is its one owner (main.ts lets one app run per
-   * profile): it empties it at start, before each download, and whenever a download fails or its
-   * release stops being the one on offer.
+   * Where releases are downloaded, each offer in a folder of its own. The updater is its one owner
+   * (main.ts lets one app run per profile): it empties it at start and removes an offer's folder
+   * when its download fails or the offer is replaced.
    */
   folder: string;
   fetch: (url: string, init?: RequestInit) => Promise<Response>;
   /** Seconds since the member last used the computer. */
   idleSeconds: () => number;
+  /**
+   * The agent host's answer, asked as the app would restart: whether it runs work now, or null
+   * when it gives none.
+   */
+  hostWorking: () => Promise<boolean | null>;
   /**
    * Starts the checked installer, which takes over once the app has closed, and closes the app;
    * rejects, leaving the app open, when it could not start it.
@@ -172,26 +191,22 @@ export function createUpdater(options: {
   onChange: (updates: Updates) => void;
 }) {
   let settings = readSettings(options.settingsFile);
-  let checking = false;
+  let offer: Offer | null = null;
   let checkFailed = false;
-  /** The newest release on the channel, newer than this app, as the last check that answered found it. */
-  let found: Release | null = null;
-  let consented = false;
-  let download: Download | null = null;
-  // Until the window says otherwise, so a version found at start waits for the agents' state.
-  let busy = true;
-  // A new channel starts a new generation: what is on its way for the old one is aborted, and its
-  // answers are dropped.
-  let generation = 0;
-  let abort = new AbortController();
+  /** The number of the newest check; only its answer applies. */
+  let checks = 0;
+  let checking = false;
+  /** A question to the host is on its way. */
+  let asking = false;
 
-  // What the window shows is worked out from the facts above each time, never kept beside them.
+  // What the window shows is worked out from the offer and the settings each time.
   function status(): UpdateStatus {
-    if (!found)
+    if (!offer)
       return checkFailed
         ? { state: "failed", version: null, reason: "check" }
         : { state: "current" };
-    const { version } = found;
+    const { version } = offer.release;
+    const download = offer.download;
     switch (download?.state) {
       case "downloading":
       case "installing":
@@ -200,8 +215,8 @@ export function createUpdater(options: {
         return { state: "failed", version, reason: download.reason };
       case "ready":
         // Automatic updates turned off since it came leave it to the member's consent.
-        if (consented || settings.automatic)
-          return { state: "waiting", version, whenAway: !consented };
+        if (offer.consented || settings.automatic)
+          return { state: "waiting", version, whenAway: !offer.consented };
     }
     return { state: "available", version };
   }
@@ -233,99 +248,90 @@ export function createUpdater(options: {
     }
   }
 
-  // The folder's changes run one after another, so emptying it for a dropped offer never lands
-  // in the middle of the next download. A failure is logged and leaves the queue going, so the
-  // next download tries again.
-  let folderWork = Promise.resolve();
-  function clearFolder(): Promise<void> {
-    folderWork = folderWork.then(() =>
-      rm(options.folder, { recursive: true, force: true }).catch(
-        (error: unknown) => console.error("updates: could not clear", error),
-      ),
+  async function remove(folder: string): Promise<void> {
+    await rm(folder, { recursive: true, force: true }).catch((error) =>
+      console.error("updates: could not remove", folder, error),
     );
-    return folderWork;
   }
 
-  /** Forgets the offer and everything on its way for it. */
-  function drop(): void {
-    generation += 1;
-    abort.abort();
-    abort = new AbortController();
-    checking = false;
-    checkFailed = false;
-    found = null;
-    consented = false;
-    download = null;
-    void clearFolder();
+  /** Puts `release` on offer in place of the current offer, or nothing when null. */
+  function replaceOffer(release: Release | null): void {
+    if (offer) {
+      offer.abort.abort();
+      void remove(offer.folder);
+    }
+    offer = release && {
+      release,
+      consented: false,
+      download: null,
+      abort: new AbortController(),
+      folder: path.join(options.folder, randomUUID()),
+    };
   }
 
-  /** A download on its way, ready or installing, which a check leaves alone. */
-  const underWay = () => download !== null && download.state !== "failed";
-
-  async function check(): Promise<void> {
-    if (!options.supported || checking || underWay()) return;
-    const current = generation;
-    checking = true;
-    changed();
-    const release = await readReleases(
-      options.fetch,
-      settings.channel,
-      abort.signal,
-    );
-    if (current !== generation) return;
-    checking = false;
-    checkFailed = release === "failed";
-    if (release !== "failed") await offer(release);
-    changed();
-    if (consented || settings.automatic) void fetchOffer();
-  }
-
-  /** Puts `release` on offer, or nothing when it is not newer than this app; a new one starts over. */
-  async function offer(release: Release | null): Promise<void> {
+  /** Offers `release` when it is newer than this app and not on offer yet; nothing when it is not. */
+  function offerNewer(release: Release | null): void {
     const newer =
       release && isNewer(release.version, options.version) ? release : null;
-    if (newer?.version === found?.version) return;
-    found = newer;
-    consented = false;
-    download = null;
-    await clearFolder();
+    if (newer?.version !== offer?.release.version) replaceOffer(newer);
   }
 
-  /** Downloads and checks the release on offer, unless it is already downloaded or on its way. */
-  async function fetchOffer(): Promise<void> {
-    const release = found;
-    if (!release || underWay()) return;
-    const current = generation;
-    download = { state: "downloading" };
+  async function check(): Promise<void> {
+    if (!options.supported || offer?.download?.state === "installing") return;
+    const mine = ++checks;
+    checking = true;
     changed();
-    let next: Download;
+    const release = await readReleases(options.fetch, settings.channel);
+    if (mine !== checks) return;
+    checking = false;
+    checkFailed = release === "failed";
+    if (release !== "failed") offerNewer(release);
+    changed();
+    if (offer && (offer.consented || settings.automatic))
+      void fetchOffer(offer);
+  }
+
+  /** Downloads and checks `target`'s release, unless it is downloaded, on its way or replaced. */
+  async function fetchOffer(target: Offer): Promise<void> {
+    if (target !== offer) return;
+    if (target.download !== null && target.download.state !== "failed") return;
+    target.download = { state: "downloading" };
+    changed();
+    let download: Download;
     try {
-      next = {
-        state: "ready",
-        installer: await fetchChecked(release, abort.signal),
-      };
+      const installer = await fetchChecked(target);
+      download = { state: "ready", installer };
     } catch (error) {
-      console.error(`updates: ${release.version} was not downloaded`, error);
+      console.error(
+        `updates: ${target.release.version} was not downloaded`,
+        error,
+      );
       const reason = error instanceof UpdateFailure ? error.reason : "download";
-      next = { state: "failed", reason };
-      if (current === generation) await clearFolder();
+      download = { state: "failed", reason };
+      await remove(target.folder);
     }
-    if (current !== generation) return;
-    download = next;
+    // A replaced offer's download goes, whatever it came to.
+    if (target !== offer) return remove(target.folder);
+    target.download = download;
     changed();
-    installWhenIdle();
+    void tryInstall();
   }
 
-  /** Downloads the release's installer and returns its path, once it matches the signed list. */
-  async function fetchChecked(
-    release: Release,
-    signal: AbortSignal,
-  ): Promise<string> {
+  /**
+   * Downloads the offer's installer into its folder and returns its path. It is written under a
+   * temporary name and takes the installer's name only once its SHA-256 matches the signed list,
+   * so no file under that name was ever refused.
+   */
+  async function fetchChecked({
+    release,
+    abort,
+    folder,
+  }: Offer): Promise<string> {
     const name = installerName(release.version);
     const get = async (file: string) => {
       const url = release.files.get(file);
       if (!url) throw new UpdateFailure(file === name ? "download" : "verify");
-      const response = await options.fetch(url, { signal });
+      const response = await options.fetch(url, { signal: abort.signal });
       if (!response.ok || !response.body) throw new UpdateFailure("download");
       return response;
     };
@@ -343,13 +349,11 @@ export function createUpdater(options: {
     }
     if (!expected) throw new UpdateFailure("verify");
 
-    // Each download starts from an empty folder, so nothing of an earlier one is left over.
-    await clearFolder();
-    await mkdir(options.folder, { recursive: true });
-    const file = path.join(options.folder, name);
+    await mkdir(folder, { recursive: true });
+    const partial = path.join(folder, `${name}.part`);
     const response = await get(name);
     const hash = createHash("sha256");
-    const out = await open(file, "w");
+    const out = await open(partial, "w");
     try {
       for await (const chunk of response.body as AsyncIterable<Uint8Array>) {
         hash.update(chunk);
@@ -359,59 +363,80 @@ export function createUpdater(options: {
       await out.close();
     }
     if (hash.digest("hex") !== expected) throw new UpdateFailure("verify");
+    const file = path.join(folder, name);
+    await rename(partial, file);
     return file;
   }
 
+  /** Whether the offer may restart the app as far as the member is concerned. */
+  const allowed = (target: Offer) =>
+    target.consented || (settings.automatic && options.idleSeconds() >= AWAY_S);
+
   // The app never restarts while an agent works. With the member's consent it restarts as soon as
-  // none does; by itself, with Automatic updates still on, only once they have also been away.
-  function installWhenIdle(): void {
-    if (download?.state !== "ready" || busy) return;
-    const away = settings.automatic && options.idleSeconds() >= AWAY_S;
-    if (!consented && !away) return;
-    const { installer } = download;
-    download = { state: "installing" };
+  // the host says none does; by itself, with Automatic updates still on, only once they have also
+  // been away. The host is asked at that moment, and no answer counts as work.
+  async function tryInstall(): Promise<void> {
+    const target = offer;
+    const download = target?.download;
+    if (!target || download?.state !== "ready" || asking || !allowed(target))
+      return;
+    asking = true;
+    const working = await options.hostWorking();
+    asking = false;
+    if (working !== false || target !== offer || target.download !== download)
+      return;
+    if (!allowed(target)) return;
+    target.download = { state: "installing" };
     changed();
-    options.install(installer).catch((error: unknown) => {
+    options.install(download.installer).catch((error: unknown) => {
       console.error("updates: could not start the installer", error);
-      download = { state: "failed", reason: "install" };
+      target.download = { state: "failed", reason: "install" };
       changed();
     });
   }
 
   return {
     state,
-    /** Empties the download folder, checks, then checks every few hours; resolves after the first check. */
+    /**
+     * Empties the download folder and checks, then checks every few hours and, while a download
+     * waits, tries to install it every half minute; resolves after the first check.
+     */
     start(): Promise<void> {
       if (!options.supported) return Promise.resolve();
       setInterval(() => void check(), CHECK_EVERY_MS);
-      setInterval(installWhenIdle, AWAY_CHECK_MS);
-      return clearFolder().then(check);
+      setInterval(() => void tryInstall(), TRY_INSTALL_MS);
+      return remove(options.folder).then(check);
     },
     check: () => void check(),
     /** A new channel drops the old one's offer, download included, and checks the new one. */
     setChannel(channel: UpdateChannel): void {
-      if (channel === settings.channel || download?.state === "installing") {
+      if (
+        channel === settings.channel ||
+        offer?.download?.state === "installing"
+      ) {
         changed();
         return;
       }
       if (!save({ ...settings, channel })) return;
-      drop();
+      replaceOffer(null);
+      checkFailed = false;
       void check();
     },
     setAutomatic(automatic: boolean): void {
       if (!save({ ...settings, automatic })) return;
-      if (automatic) void fetchOffer();
-      installWhenIdle();
+      if (automatic && offer) void fetchOffer(offer);
+      void tryInstall();
     },
-    install(): void {
-      consented = true;
+    /** The member's consent to `version`, the one they saw on offer; any other is ignored. */
+    install(version: string): void {
+      if (!offer || offer.release.version !== version) {
+        changed();
+        return;
+      }
+      offer.consented = true;
       changed();
-      void fetchOffer();
-      installWhenIdle();
-    },
-    setBusy(next: boolean): void {
-      busy = next;
-      installWhenIdle();
+      void fetchOffer(offer);
+      void tryInstall();
     },
   };
 }

@@ -346,6 +346,7 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
       notifyAll,
       runnerId,
       processId,
+      working: () => recovering || running.size > 0 || tasks.running() > 0,
       firstAgent: () => prepareHost(store, agents, rules.newAgentModel),
     }),
     ...threadMethods({

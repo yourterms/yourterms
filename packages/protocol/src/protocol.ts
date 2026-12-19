@@ -152,6 +152,12 @@ export const runnerStatus = z.object({
   processId: id,
   /** Whether some model can accept a turn now. */
   modelReady: z.boolean(),
+  /**
+   * Whether the host runs work now: a turn, a background task, its own work after a turn (a
+   * review, a summary, a title), or what a host before it left running, while it picks that up.
+   * The desktop app asks before it restarts to update. Absent from a host before this field.
+   */
+  working: z.boolean().optional(),
 });
 
 /** A language the member can fix for the agent in the app: Dutch, French or English. */

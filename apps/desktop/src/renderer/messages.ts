@@ -666,12 +666,12 @@ const en = {
   "update.check": "Check for updates",
   "update.available": "YourTerms {version} is available.",
   "update.availableHint":
-    "To install it, YourTerms restarts once no agent is working.",
+    "To install it, YourTerms restarts once your agent host says no agent is working.",
   "update.install": "Update now",
   "update.downloading":
     "Downloading YourTerms {version} and checking its signature…",
   "update.waiting":
-    "YourTerms {version} is ready. YourTerms restarts to install it once no agent is working.",
+    "YourTerms {version} is ready. YourTerms restarts to install it once your agent host says no agent is working.",
   "update.waitingAway":
     "YourTerms {version} is ready. It installs while you’re away and no agent is working.",
   "update.restartNow": "Restart now",

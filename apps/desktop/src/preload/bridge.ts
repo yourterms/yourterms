@@ -208,12 +208,11 @@ export type AppUpdates = {
   /** Checks the release list now. */
   check(): void;
   /**
-   * The member's consent: downloads the version found, checks it and installs it as soon as no
-   * agent is working; one already waiting installs without waiting for them to be away.
+   * The member's consent to `version`, the one the window shows on offer: downloads it, checks it
+   * and installs it once the agent host says no agent is working, without waiting for the member
+   * to be away. A version no longer on offer changes nothing.
    */
-  install(): void;
-  /** Whether an agent is working, which holds the restart until it is not. */
-  setBusy(busy: boolean): void;
+  install(version: string): void;
 };
 
 /** A command of the application menu that the window carries out. */

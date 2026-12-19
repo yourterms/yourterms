@@ -70,7 +70,6 @@ import { syncedHeader } from "./runner/projection.ts";
 import { agentMenu, host, useAgentMenu, useStore } from "./runner/runner.ts";
 import type { SubmissionStatus } from "./runner/sends.ts";
 import {
-  holdsUpdate,
   languageKey,
   type RunnerState,
   type RunnerStore,
@@ -105,9 +104,6 @@ declare global {
 // it; then the agents and the chat of the one shown.
 export function App() {
   const connection = useStore(host, (s) => s.connection);
-  // The app's update waits while an agent works, or while the window cannot tell.
-  const holdUpdate = useStore(host, holdsUpdate);
-  useEffect(() => window.updates.setBusy(holdUpdate), [holdUpdate]);
   const [address, setAddress] = useState<string | null>(null);
   useEffect(() => {
     void window.host.address().then(setAddress);

@@ -51,11 +51,7 @@ export function createThreads(
   } = store;
   // A thread's header as the host sent it moves the thread list (`listed`).
   function listThread(thread: Thread): void {
-    const { threads, working } = get();
-    update({
-      threads: listed(threads, thread),
-      working: withWorking(working, thread),
-    });
+    update({ threads: listed(get().threads, thread) });
   }
 
   // What hears each thread's header as the host sends it (`onHeader`).
@@ -338,30 +334,6 @@ export function createThreads(
       },
     },
   };
-}
-
-/** Whether a thread runs work that holds the app's update: a turn or background work. */
-export function isWorking(thread: Thread): boolean {
-  return (
-    !thread.archived &&
-    (thread.activeTurnId !== null || thread.runningTasks > 0)
-  );
-}
-
-/**
- * The working threads after a thread's change; copied only when the thread starts or stops
- * working, so it costs what the threads working at once count, nothing per agent.
- */
-function withWorking(
-  working: ReadonlySet<string> | null,
-  thread: Thread,
-): ReadonlySet<string> | null {
-  if (working === null || working.has(thread.id) === isWorking(thread))
-    return working;
-  const next = new Set(working);
-  if (isWorking(thread)) next.add(thread.id);
-  else next.delete(thread.id);
-  return next;
 }
 
 /**

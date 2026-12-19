@@ -166,7 +166,6 @@ const updates: AppUpdates = {
   setChannel: (channel) => ipcRenderer.send("updates:setChannel", channel),
   setAutomatic: (on) => ipcRenderer.send("updates:setAutomatic", on),
   check: () => ipcRenderer.send("updates:check"),
-  install: () => ipcRenderer.send("updates:install"),
-  setBusy: (busy) => ipcRenderer.send("updates:setBusy", busy),
+  install: (version) => ipcRenderer.send("updates:install", version),
 };
 contextBridge.exposeInMainWorld("updates", updates);
