@@ -56,7 +56,12 @@ export type Host = {
   log: (line: string) => void;
 };
 
-/** Where install.sh puts the host. */
+/**
+ * The host's service and where it is, as the installer (release/install.py, `SERVICE` and
+ * `Machine`) puts them, which owns them; a test holds the two to the same values. The backups, the
+ * channel and the update lock are the update's own.
+ */
+export const SERVICE = "yourterms-host.service";
 export const INSTALLED = {
   versions: "/opt/yourterms",
   data: "/var/lib/yourterms",
@@ -315,11 +320,11 @@ async function main(args: string[]): Promise<number> {
     ...INSTALLED,
     get,
     stop: async () => {
-      execFileSync("systemctl", ["stop", "yourterms-host.service"]);
+      execFileSync("systemctl", ["stop", SERVICE]);
     },
     // `is-active` exits non-zero for every state but active, and prints it either way.
     state: () =>
-      spawnSync("systemctl", ["is-active", "yourterms-host.service"], {
+      spawnSync("systemctl", ["is-active", SERVICE], {
         encoding: "utf8",
       }).stdout.trim(),
     log: console.log,

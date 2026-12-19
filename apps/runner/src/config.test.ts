@@ -1,13 +1,17 @@
 // The configured models as the runner reaches them: which the composer offers for the keys that
 // are set, and what each request carries, checked at the local stand-in server. What they send
 // back of a provider's continuation data is continuation.test.ts's.
+import { once } from "node:events";
+import { createServer, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { streamText, type ToolSet, tool } from "ai";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { z } from "zod";
 import { catalogue } from "./catalogue.ts";
-import { configuredModels } from "./config.ts";
+import { checkKey, configuredModels, ERROR_BODY_LIMIT } from "./config.ts";
 import { type ModelServer, startModelServer } from "./fixtures/model-server.ts";
 import { hostTools, sdkTools } from "./tools.ts";
+import { Secret } from "./vault.ts";
 
 let server: ModelServer;
 beforeEach(async () => {
@@ -87,6 +91,72 @@ test("a request carries the chat's ID as its cache key, the output cap and a req
     },
   ]);
 });
+
+// The key the owner entered in the app is the one a call carries, also on a development checkout
+// whose environment has another, in the header each kind of route takes it in; a key saved or
+// removed takes effect without a restart.
+test.each([
+  { route: "Anthropic's", endpoint: "anthropic", model: "claude-haiku-5-5" },
+  { route: "OpenAI's", endpoint: "openai", model: "gpt-6-luna@openai" },
+])(
+  "a call on $route route carries the key saved in the app before the environment's",
+  async ({ endpoint, model }) => {
+    let saved: Secret<string> | undefined;
+    const models = configuredModels(
+      { YOURTERMS_MODEL_BASE_URL: server.url },
+      (asked) => (asked === endpoint ? saved : undefined),
+    );
+    expect(models.ready).toBe(false);
+    saved = new Secret("saved-key");
+    await streamText({
+      model: models.languageModel(model, "chat-1"),
+      prompt: "Hello",
+    }).consumeStream();
+    const withEnvironment = configuredModels(
+      {
+        YOURTERMS_MODEL_BASE_URL: server.url,
+        ANTHROPIC_API_KEY: "environment-key",
+        OPENAI_API_KEY: "environment-key",
+      },
+      (asked) => (asked === endpoint ? saved : undefined),
+    );
+    await streamText({
+      model: withEnvironment.languageModel(model, "chat-1"),
+      prompt: "Hello",
+    }).consumeStream();
+    expect(server.keys).toEqual(["saved-key", "saved-key"]);
+  },
+);
+
+// A provider's address that redirects elsewhere must not take the key with it: the SDK's fetch
+// would carry Anthropic's `x-api-key` to the second origin.
+test.each([
+  { route: "Anthropic's", endpoint: "anthropic", model: "claude-haiku-5-5" },
+  { route: "OpenAI's", endpoint: "openai", model: "gpt-6-luna@openai" },
+])(
+  "a call on $route route follows no redirect to another origin with the key",
+  async ({ endpoint, model }) => {
+    const elsewhere = new URL(server.url).origin;
+    const redirect = createServer((request, response) =>
+      response.writeHead(307, { location: `${elsewhere}${request.url}` }).end(),
+    );
+    redirect.listen(0, "127.0.0.1");
+    await once(redirect, "listening");
+    const { port } = redirect.address() as AddressInfo;
+    const models = configuredModels(
+      { YOURTERMS_MODEL_BASE_URL: `http://127.0.0.1:${port}/v1` },
+      (asked) => (asked === endpoint ? new Secret("saved-key") : undefined),
+    );
+    await streamText({
+      model: models.languageModel(model, "chat-1"),
+      prompt: "Hello",
+      maxRetries: 0,
+      onError: () => {},
+    }).consumeStream();
+    redirect.close();
+    expect(server.keys).toEqual([]);
+  },
+);
 
 test("a request to OpenAI's own API names the model by OpenAI's ID, carries the output cap as max_completion_tokens, and turns reasoning off only with tools, which OpenAI's models need", async () => {
   const models = configuredModels({
@@ -406,6 +476,109 @@ test("a request to Google's Gemini API carries no cache key, a field it refuses"
   expect(body).toMatchObject({ model: "gemini-3.8-flash" });
   expect(body).not.toHaveProperty("prompt_cache_key");
 });
+
+// Each provider's answer to a wrong key on the model list `checkKey` asks for, as the real
+// endpoints gave it on 19 Dec 2026: Google's is a 400 with the status INVALID_ARGUMENT, which was
+// once taken for a key that could not be checked.
+test.each([
+  {
+    endpoint: "openrouter",
+    status: 401,
+    body: '{"error":{"message":"Unauthorized","code":401}}',
+  },
+  {
+    endpoint: "anthropic",
+    status: 401,
+    body: '{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"},"request_id":"req_011CiBLKnt44RVj6FcA15Xdc"}',
+  },
+  {
+    endpoint: "openai",
+    status: 401,
+    body: '{ "error": { "message": "Incorrect API key provided: sk-test-************************0000. You can find your API key at https://platform.openai.com/account/api-keys.", "type": "invalid_request_error", "param": null, "code": "invalid_api_key" } }',
+  },
+  {
+    endpoint: "google",
+    status: 400,
+    body: '{ "error": { "code": 400, "message": "Please pass a valid API key", "status": "INVALID_ARGUMENT" } }',
+  },
+  { endpoint: "mistral", status: 401, body: '{"detail":"Invalid API Key"}' },
+] as const)(
+  "$endpoint's answer to a wrong key, $status, is a refused key",
+  async ({ endpoint, status, body }) => {
+    expect(await checkKeyAnswered(endpoint, status, body)).toBe("refused");
+  },
+);
+
+// A 400 that names the key while it is about something else is no refusal: only Google's answer
+// to a wrong key, read by its status field, is.
+test.each([
+  {
+    endpoint: "openai",
+    body: '{"error":{"message":"Invalid page size. The maximum for this API key is 50.","type":"invalid_request_error"}}',
+  },
+  {
+    endpoint: "google",
+    body: '{ "error": { "code": 400, "message": "User location is not supported for the API use with this API key.", "status": "FAILED_PRECONDITION" } }',
+  },
+] as const)(
+  "$endpoint's 400 about something else, which names the key, is a key that could not be checked",
+  async ({ endpoint, body }) => {
+    expect(await checkKeyAnswered(endpoint, 400, body)).toBe("unchecked");
+  },
+);
+
+// The status decides before the body is read, so a body that never ends changes nothing and holds
+// no later key change up for the check's 10 seconds.
+test.each([
+  { endpoint: "openai", status: 401, checked: "refused" },
+  { endpoint: "google", status: 403, checked: "refused" },
+  { endpoint: "google", status: 503, checked: "unchecked" },
+] as const)(
+  "$endpoint's $status with a body that never ends is $checked at once",
+  async ({ endpoint, status, checked }) => {
+    const started = Date.now();
+    expect(
+      await checkKeyAnswered(endpoint, status, (response) =>
+        response.writeHead(status).write('{"error":'),
+      ),
+    ).toBe(checked);
+    expect(Date.now() - started).toBeLessThan(2_000);
+  },
+);
+
+test("Google's 400 longer than the limit is not read whole, and is a key that could not be checked", async () => {
+  const refusal =
+    '{ "error": { "code": 400, "message": "Please pass a valid API key", "status": "INVALID_ARGUMENT" } }';
+  const body = refusal.replace("{", `{${" ".repeat(ERROR_BODY_LIMIT)}`);
+  expect(await checkKeyAnswered("google", 400, body)).toBe("unchecked");
+});
+
+/**
+ * What `checkKey` makes of a model list answered with `status` and `body`, or by `body` when it is
+ * a function; the provider's connections are closed once the check is done.
+ */
+async function checkKeyAnswered(
+  endpoint: Parameters<typeof checkKey>[0],
+  status: number,
+  body: string | ((response: ServerResponse) => void),
+) {
+  const provider = createServer((_, response) =>
+    typeof body === "function"
+      ? body(response)
+      : response
+          .writeHead(status, { "content-type": "application/json" })
+          .end(body),
+  );
+  provider.listen(0, "127.0.0.1");
+  await once(provider, "listening");
+  const { port } = provider.address() as AddressInfo;
+  const checked = await checkKey(endpoint, new Secret("k"), {
+    YOURTERMS_MODEL_BASE_URL: `http://127.0.0.1:${port}/v1`,
+  });
+  provider.closeAllConnections();
+  provider.close();
+  return checked;
+}
 
 // Google's endpoint keeps only the last system message and drops the others without an error, as a
 // code word in the first of two system messages showed: the model answered that it had none.

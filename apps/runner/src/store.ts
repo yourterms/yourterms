@@ -12,8 +12,8 @@
 // agents' computers. The activity table, the Activity tab's rows, is kept from the log as the views
 // are, with whether the member has read each.
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, renameSync } from "node:fs";
-import { dirname, posix } from "node:path";
+import { existsSync, renameSync, rmSync } from "node:fs";
+import { dirname, join, posix } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type {
   OAuthDiscoveryState,
@@ -53,7 +53,16 @@ import {
 import type { JSONValue, ProviderMetadata, SystemModelMessage } from "ai";
 import type { Compaction } from "./compaction.ts";
 import type { ContinuationRule, Usage } from "./counting.ts";
-import { repliersOf, SCHEMA, SCHEMA_VERSION, unreadFromOf } from "./schema.ts";
+import {
+  BASELINE_VERSION,
+  repliersOf,
+  SCHEMA,
+  SCHEMA_VERSION,
+  STEPS,
+  storedVersion,
+  unreadFromOf,
+  withFunctions,
+} from "./schema.ts";
 import type { Used } from "./state.ts";
 import { Secret, Vault } from "./vault.ts";
 
@@ -745,18 +754,17 @@ type Fork = {
 };
 
 /**
- * Opens the database at `path` and takes the runner's exclusive lock on it: this is the one-runner-
- * per-user lock. The operating system drops it when the process ends, also when it is killed. The
- * wait lets a runner that is just stopping finish before a new one gives up.
+ * Opens the SQLite file at `path`, runs `setup`, and takes an exclusive lock on it, held while the
+ * connection is open; the operating system drops it when the process ends, also when it is killed.
+ * The wait lets a runner that is just stopping finish before a new one gives up.
  */
-function lock(path: string): DatabaseSync {
+function locked(path: string, setup = ""): DatabaseSync {
   const db = new DatabaseSync(path);
   try {
     db.exec(`
       PRAGMA busy_timeout = 5000;
       PRAGMA locking_mode = EXCLUSIVE;
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = NORMAL;
+      ${setup}
       BEGIN EXCLUSIVE; COMMIT;
     `);
   } catch (error) {
@@ -768,7 +776,16 @@ function lock(path: string): DatabaseSync {
   return db;
 }
 
+/** A model provider's key's ID in the vault, which no MCP server's (a UUID) or the check row can take. */
+const modelKeyId = (provider: string) => `model-key:${provider}`;
+
 export class Store {
+  /**
+   * The one-runner lock: `runner.lock` beside the database, taken before the database or the vault
+   * is read and held until the store closes, so starts on one home take turns and each decides on
+   * the files as the one before it left them.
+   */
+  readonly #home: DatabaseSync;
   readonly #db: DatabaseSync;
   /** The credentials vault beside the database (vault.ts), which holds the MCP servers' secrets. */
   readonly #vault: Vault;
@@ -806,10 +823,12 @@ export class Store {
    * Opens the database and takes its lock; `onEvent` hears each event after it is stored,
    * `onDelta` each delta `stream` adds to an open item, and `onActivity` each Activity row an event
    * made, after the transaction's events. A new database gets the schema. One at an older
-   * version is moved aside to `<path>.bak`, with its WAL files, and a new one takes its place: its
-   * agents and chats are not carried over. One at a newer version is refused. The vault opens
-   * beside it with the key file the owner set (`vaultKey`), or its generated one, and a key that is
-   * missing or does not open it is refused.
+   * version gets the storage steps after its own, all in one transaction, so a step that fails
+   * leaves it as it was. One older than the baseline, which only a development machine holds, is
+   * moved aside to `<path>.bak`, with its WAL files, and a new one takes its place: its agents and
+   * chats are not carried over. One at a newer version is refused before the vault opens and left
+   * as it is. The vault opens beside it with the key file the owner set (`vaultKey`), or its
+   * generated one, and a key that is missing or does not open it is refused.
    */
   constructor(
     path: string,
@@ -826,37 +845,45 @@ export class Store {
     this.#onDelta = onDelta;
     this.#onActivity = onActivity;
     this.#now = now;
-    this.#db = lock(path);
-    // 0 for a new database.
-    let { user_version: version } = this.#db
-      .prepare("PRAGMA user_version")
-      .get() as { user_version: number };
-    if (version > 0 && version < SCHEMA_VERSION) {
-      this.#db.close();
-      for (const suffix of ["", "-wal", "-shm"])
-        if (existsSync(path + suffix))
-          renameSync(path + suffix, `${path}.bak${suffix}`);
-      console.error(
-        `storage version ${version} is older than ${SCHEMA_VERSION}: moved to ${path}.bak, its agents and chats not carried over; starting a new database`,
-      );
-      this.#db = lock(path);
-      version = 0;
-    }
-    // A reply's text as `lastReply` counts it, for a thread's repliers (`repliersOf`).
-    this.#db.function("has_text", { deterministic: true }, (text) =>
-      typeof text === "string" && text.trim() !== "" ? 1 : 0,
-    );
+    this.#home = locked(join(dirname(path), "runner.lock"));
+    // Read without writing, so a database or vault this host refuses stays exactly as it was.
+    let version: number;
     try {
+      version = storedVersion(path);
+      if (version > SCHEMA_VERSION)
+        throw new Error(
+          `${path} is at storage version ${version}, which a newer host wrote; this host knows up to ${SCHEMA_VERSION}. Run that version of the host or a later one; the database is left as it is.`,
+        );
+      // The vault's own refusals come before a database older than the baseline is moved aside.
       this.#vault = new Vault(dirname(path), vaultKey);
     } catch (error) {
-      this.#db.close();
+      this.#home.close();
       throw error;
     }
     try {
-      if (version > SCHEMA_VERSION)
-        throw new Error(
-          `The database has schema version ${version}; this runner knows ${SCHEMA_VERSION}.`,
+      if (version > 0 && version < BASELINE_VERSION) {
+        // Every file of an earlier backup goes first, so none of its log attaches to this one.
+        for (const suffix of ["", "-wal", "-shm"])
+          rmSync(`${path}.bak${suffix}`, { force: true });
+        for (const suffix of ["", "-wal", "-shm"])
+          if (existsSync(path + suffix))
+            renameSync(path + suffix, `${path}.bak${suffix}`);
+        console.error(
+          `storage version ${version} is older than ${BASELINE_VERSION}, the oldest this host carries forward: moved to ${path}.bak, its agents and chats not carried over; starting a new database`,
         );
+        version = 0;
+      }
+      this.#db = locked(
+        path,
+        "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;",
+      );
+    } catch (error) {
+      this.#vault.close();
+      this.#home.close();
+      throw error;
+    }
+    withFunctions(this.#db);
+    try {
       if (version === 0)
         this.transaction(() => {
           this.#db.exec(SCHEMA);
@@ -865,10 +892,21 @@ export class Store {
             .run(randomUUID());
           this.#db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
         });
+      else if (version < SCHEMA_VERSION) {
+        console.error(
+          `storage version ${version}: taking it through the storage steps to ${SCHEMA_VERSION}`,
+        );
+        this.transaction(() => {
+          for (const step of STEPS.slice(version - BASELINE_VERSION))
+            this.#db.exec(step);
+          this.#db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+        });
+      }
     } catch (error) {
-      // The creation rolled back; the lock goes with the connection.
+      // The creation or the steps rolled back; the locks go with the connections.
       this.#vault.close();
       this.#db.close();
+      this.#home.close();
       throw error;
     }
     this.#deletions = (
@@ -891,6 +929,7 @@ export class Store {
   close(): void {
     this.#db.close();
     this.#vault.close();
+    this.#home.close();
   }
 
   /**
@@ -2673,6 +2712,17 @@ export class Store {
   // ---- Agents and their files ----
 
   /** Every agent, oldest first. */
+  /** Whether the host has an agent that is not archived, read up to the first one found. */
+  hasActiveAgent(): boolean {
+    return (
+      this.#db
+        .prepare(
+          "SELECT 1 FROM agents WHERE NOT (agent ->> '$.archived') LIMIT 1",
+        )
+        .get() !== undefined
+    );
+  }
+
   agents(): Agent[] {
     const rows = this.#db
       .prepare("SELECT agent FROM agents ORDER BY agent ->> '$.createdAt', id")
@@ -2862,6 +2912,19 @@ export class Store {
   deleteMcpServer(id: string): void {
     this.#db.prepare("DELETE FROM mcp_servers WHERE id = ?").run(id);
     this.#vaultDeletes.push(id);
+  }
+
+  /** The API key saved in the app for the model provider `provider` (`provider/setKey`). */
+  modelKey(provider: string): Secret<string> | undefined {
+    return this.#vault.get(modelKeyId(provider))?.key as
+      | Secret<string>
+      | undefined;
+  }
+
+  /** Keeps the provider's API key in the vault in place of the one before, or removes it with null. */
+  saveModelKey(provider: string, key: Secret<string> | null): void {
+    if (key === null) this.#vault.delete([modelKeyId(provider)]);
+    else this.#vault.put(modelKeyId(provider), { key });
   }
 
   /** Keeps a file of the agent's, of the chat `threadId` or, for an upload not yet sent, of none. */

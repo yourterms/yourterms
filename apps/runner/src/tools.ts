@@ -1,8 +1,8 @@
 // The host's tools. The file tools, `shell`, `view_image`, `memory`, `skill` and `install_skill`
 // run in the agent's computer through `Computer` (computer-types.ts), so they work the same on the
 // Docker computers and on the tests' plain processes; `web_search` runs in the runner, on Exa's
-// keyless endpoint, and `search_chats` on the runner's own store. An agent's MCP servers add their
-// tools (mcp.ts).
+// keyless endpoint, `search_chats` on the runner's own store, and `help` on the member docs beside
+// the runner's source. An agent's MCP servers add their tools (mcp.ts).
 // Each returns what the model gets and what the user sees; the turn loop (loop.ts) records the
 // call as a `toolCall` item, cuts long results with `ends` and wraps them as outside content.
 // `ask_user` and `connect_server` open a card instead, which `withdraw_card` withdraws
@@ -10,7 +10,9 @@
 // ends the turn, when it is the model call's whole response (loop.ts). A `shell` command that runs long goes on in the background as a task, which
 // `stop_task` stops (tasks.ts). `save_routine`, `list_routines` and `delete_routine` keep the
 // agent's routines (routines.ts).
-import { posix } from "node:path";
+import { readdir, readFile as readOwnFile } from "node:fs/promises";
+import { join, posix } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   type AgentFile,
   type Item,
@@ -33,6 +35,7 @@ import {
   tool,
 } from "ai";
 import * as z from "zod";
+import packageJson from "../package.json" with { type: "json" };
 import { type Catalogue, closeMatches, describeConnector } from "./bridge.ts";
 import { type Computer, MAX_LOG_BYTES } from "./computer-types.ts";
 import { type ConfiguredModel, imageSize } from "./counting.ts";
@@ -719,6 +722,58 @@ const webSearch = hostTool({
     if (!found.ok) return failed(found.error);
     const count = found.text.match(/^URL: /gm)?.length ?? 0;
     return succeeded(count === 1 ? "1 result" : `${count} results`, found.text);
+  },
+});
+
+/**
+ * The member docs, `help/` at the repository's root: a host's release holds the `help/` of the
+ * commit it is built from at the same place beside the runner's source (apps/runner/release/build.py),
+ * so `help` reads the pages of the version that runs, an older release's included.
+ */
+const HELP = fileURLToPath(new URL("../../../help/", import.meta.url));
+/**
+ * The version that runs and where its source code is: a release's tag, or for a checkout's 0.0.0,
+ * `main`, which may differ from the checkout either way, so it is never called the same version.
+ */
+const RUNNING =
+  packageJson.version === "0.0.0"
+    ? {
+        name: "a development build",
+        code: "the source code of main, which may differ from this build, in your computer (git clone --depth 1 https://github.com/yourterms/yourterms)",
+      }
+    : {
+        name: `version ${packageJson.version}`,
+        code: `the source code of the same version in your computer (git clone --depth 1 --branch v${packageJson.version} https://github.com/yourterms/yourterms)`,
+      };
+
+const help = hostTool({
+  description:
+    "Answer YourTerms questions from this host's help. Read the index or a listed page.",
+  longDescription:
+    "The pages come with this host's release and describe the version it runs, which may be older than the newest release, and older or newer than the member's app, which updates on its own.",
+  inputSchema: z.object({ page: z.string().optional() }),
+  title: (input) =>
+    input.page === undefined
+      ? "Read the help"
+      : `Read the help page ${input.page}`,
+  target: (input) => input.page ?? "",
+  run: async (input) => {
+    const pages = (await readdir(HELP, { recursive: true }))
+      .filter((name) => name.endsWith(".md"))
+      .sort();
+    const page = input.page ?? "README.md";
+    // Only a page of the list is read, so a name cannot reach a file outside the folder.
+    if (!pages.includes(page))
+      return failed(
+        `The help has no page ${page}.`,
+        `The help has no page of that name. Its pages: ${pages.join(", ")}.`,
+      );
+    const text = await readOwnFile(join(HELP, page), "utf8");
+    return succeededWithNote(
+      lines(text),
+      text,
+      `(YourTerms help of ${RUNNING.name}, the one running on this host. Read the pages that cover the question first; only where they leave it unanswered, read ${RUNNING.code} and say that your answer comes from the code.)`,
+    );
   },
 });
 
@@ -1464,6 +1519,7 @@ export const hostTools: Record<string, HostTool> = {
   delete_routine: deleteRoutine,
   describe_tool: describeTool,
   edit_file: editFile,
+  help,
   install_skill: installSkillTool,
   list_routines: listRoutines,
   memory: memoryTool,

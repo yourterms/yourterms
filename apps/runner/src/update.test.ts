@@ -28,7 +28,13 @@ import releaseKey from "../../../packages/protocol/src/release-key.json" with {
 import { Client, manualClock } from "./fixtures/client.ts";
 import { home, useHost } from "./fixtures/host.ts";
 import { scriptedModel } from "./fixtures/scripted-model.ts";
-import { type Host, newerRelease, update } from "./update.ts";
+import {
+  type Host,
+  INSTALLED,
+  newerRelease,
+  SERVICE,
+  update,
+} from "./update.ts";
 
 const runners = useHost("update-test");
 let root = "";
@@ -416,4 +422,24 @@ test("Stable takes GitHub's latest release, Latest the newest published one, and
   await expect(newerRelease(host)).rejects.toThrow(
     'says "beta"; write latest or stable',
   );
+});
+
+// The installer lays the host down and the update finds it there, each in its own language, so one
+// path or name that differs would stop every update on an installed host.
+test("the update finds the host where the installer puts it, and takes a lock of its own", () => {
+  const installer = join(import.meta.dirname, "../release/install.py");
+  const laid = JSON.parse(
+    execFileSync("python3", [
+      "-c",
+      "import importlib.util, json, sys\nfrom pathlib import Path\nspec = importlib.util.spec_from_file_location('install', sys.argv[1])\ninstall = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(install)\nmachine = install.Machine(Path('/'))\nprint(json.dumps({'service': install.SERVICE, 'versions': str(machine.opt), 'data': str(machine.home.parent), 'lock': str(machine.lock)}))",
+      installer,
+    ]).toString(),
+  );
+  expect(laid).toMatchObject({
+    service: SERVICE,
+    versions: INSTALLED.versions,
+    data: INSTALLED.data,
+  });
+  // The installers an update runs take theirs while the update holds its own.
+  expect(laid.lock).not.toBe(INSTALLED.lockFile);
 });

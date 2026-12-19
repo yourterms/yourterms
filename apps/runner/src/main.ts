@@ -12,11 +12,11 @@ import { dockerComputers } from "./computer.ts";
 import { config, configuredModels } from "./config.ts";
 import { hostListen, hostPortPath, runnerHome, vaultKeyFile } from "./paths.ts";
 import { type HostOptions, startRunner } from "./runner.ts";
+import { agentSubnetBlock } from "./subnets.ts";
 
 const background = process.argv.includes("--background");
 /** How long a drain lets running work finish; the service's TimeoutStopSec leaves room for it. */
 const DRAIN_MS = 60_000;
-const models = configuredModels(process.env);
 
 try {
   const home = runnerHome();
@@ -27,12 +27,15 @@ try {
     );
   const host: HostOptions = {
     listen: hostListen(process.env, home),
-    computers: dockerComputers({ stack }),
+    computers: dockerComputers({
+      stack,
+      subnets: agentSubnetBlock(process.env),
+    }),
     searchUrl: config.searchUrl,
   };
   const runner = await startRunner({
     home,
-    models,
+    models: (savedKey) => configuredModels(process.env, savedKey),
     promptSlots: config.promptSlots,
     idleTimeoutMs: background ? 60_000 : null,
     host,
@@ -49,14 +52,6 @@ try {
   console.log(
     `host listening on ${host.listen.addresses.map((address) => `${address}:${runner.port}`).join(", ")}`,
   );
-  if (!models.ready)
-    console.log(
-      `no model can run: set at least one model key, ${Object.values(
-        config.endpoints,
-      )
-        .map(({ apiKeyVariable }) => apiKeyVariable)
-        .join(", ")}`,
-    );
   await runner.closed;
   console.log(`runner ${process.pid} stopped: ${stoppedBy}`);
 } catch (error) {

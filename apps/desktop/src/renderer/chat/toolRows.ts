@@ -246,6 +246,12 @@ const displays: Record<string, Display> = {
     done: "tool.describeTool.done",
     failed: "tool.describeTool.failed",
   },
+  help: {
+    icon: QuestionIcon,
+    running: "tool.help.running",
+    done: "tool.help.done",
+    failed: "tool.help.failed",
+  },
   stop_task: {
     icon: StopTaskIcon,
     running: "tool.stopTask.running",

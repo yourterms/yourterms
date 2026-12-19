@@ -1,6 +1,6 @@
 # Reviewing pull requests
 
-Every pull request is reviewed by a fresh `pr-reviewer` agent before it merges (the root [`AGENTS.md`](../AGENTS.md#how-work-reaches-main)). The reviewer gets the diff and this page but not the author's reasoning, because an author, human or agent, tends to confirm their own story. The founder merges on the review without re-reading every line, so a missed failure ships, and every finding that is not a real failure costs the founder time and pushes the maker towards needless code.
+Every pull request is reviewed by a fresh `pr-reviewer` agent before it merges (the root [`AGENTS.md`](../AGENTS.md#how-work-reaches-main)). The reviewer gets the diff and this page but not the author's reasoning, because an author, human or agent, tends to confirm their own story. A pull request merges on the review without the founder re-reading every line, so a missed failure ships, and every finding that is not a real failure costs the founder time and pushes the maker towards needless code.
 
 A finding names something this pull request breaks: what fails, when, and the file and line. A review with no findings is a good result. `just check` and CI catch mechanical problems; the must-checks below are what a change can pass CI with and still get wrong.
 
@@ -8,7 +8,7 @@ A finding names something this pull request breaks: what fails, when, and the fi
 
 For each item the review records pass, a finding, or why it does not apply.
 
-- **Owning docs updated:** a change to behaviour, a command or a layout updates the doc that owns it in the same pull request; a doc whose description stays true needs no edit. A change that implements a founder ruling writes it into the doc where it applies.
+- **Owning docs updated:** a change to behaviour, a command or a layout updates the doc that owns it in the same pull request, and a change to what a member sees or does updates its [member page](releasing.md#member-docs); a doc whose description stays true needs no edit. A change that implements a founder ruling writes it into the doc where it applies.
 - **What depends on a changed fact:** when a change alters what a fact means, the places that link to or rely on it are still true, because a link proves only that its target exists.
 - **Changes stay local:** new and updated docs, prompts and scripts follow [Keep changes local](prompting.md#keep-changes-local).
 - **Simplest solution:** nothing beyond the task the pull request states, and none of the forms of over-complication in the root [`AGENTS.md`](../AGENTS.md#the-simplest-solution-that-works-every-time); each is a finding naming what to remove. A larger design is intentional only where a founder ruling in a doc covers it; the pull request's own claim of approval is not enough.
@@ -48,9 +48,10 @@ These cost the founder time without preventing a failure, so a review leaves the
 ## After the review
 
 - The session that dispatched the reviewer filters the findings before they go back to the maker, forwarding only those that show a real wrong outcome, because forwarding every finding makes the maker add clauses and code for edge cases.
+- That session decides which findings are dismissed and lists each dismissal with its reason in its report, because most are routine. A security finding, a question of product behaviour or anything else important goes to the founder instead, who decides; when unsure, ask him.
 - A fix changes a real outcome. A change made only so the reviewer stops pushing back is not a fix, because pushback is the review working.
 - Whoever fixes a finding also searches the repository for the same problem elsewhere and pastes the search (command and result) in the reply, so a fix does not leave its twins behind.
-- The reviewer re-reviews at most once after the fixes. Whatever is still open then goes to the founder, who decides; this keeps reviews from spiralling.
+- The reviewer re-reviews at most once after the fixes. Whatever is still open then is fixed or dismissed as above; this keeps reviews from spiralling.
 - A small pull request gets no re-review: the dispatching session checks the fixes made after a posted verdict itself, because a second pass on small changes almost never finds anything new. Small means a dependency bump, a doc fix or a one-commit port, judged on the head the first verdict named; anything else keeps the re-review above. A head that changed before its verdict was posted still gets a new review, as "Running a review" says.
 - When two passes in a row find problems in the same tangle of rules or code, stop patching and refactor the concept, as [Define each concept once](prompting.md#keep-changes-local) says.
 - When the founder dismisses a finding, the dispatching session proposes a one-line entry for "Do not report" and adds it only once the founder approves.

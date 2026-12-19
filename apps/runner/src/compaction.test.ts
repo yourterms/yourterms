@@ -1837,6 +1837,31 @@ describe("recovery after a provider's too long", () => {
     });
     logged.mockRestore();
   });
+
+  // Words about a key decide nothing: a too long that names the key is still too long.
+  test("a too long whose message names the key fails the turn as too long", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { model, nextCall } = scriptedModel();
+    const { send, ended } = await start(model);
+    await send("Short.");
+    await reply(nextCall, "One.");
+    const second = await send("Short.");
+    (await nextCall()).fail(
+      new APICallError({
+        message: "Bad request",
+        url: "http://127.0.0.1:8317/v1/chat/completions",
+        requestBodyValues: {},
+        statusCode: 400,
+        responseBody:
+          '{"error":{"message":"The maximum context length for this API key is 8192 tokens. You sent 9000."}}',
+      }),
+    );
+    expect(await ended(second)).toMatchObject({
+      status: "failed",
+      error: { code: "context_too_long" },
+    });
+    logged.mockRestore();
+  });
 });
 
 describe("on a host", () => {

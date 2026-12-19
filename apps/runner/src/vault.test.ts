@@ -134,6 +134,23 @@ describe("vault", () => {
     expect(readFileSync(path).equals(before)).toBe(true);
   });
 
+  // Going back to an older host: it cannot know what a newer one changed in the vault.
+  test("a vault a newer host wrote is refused, naming the path, and left as it was", () => {
+    const vault = new Vault(dir);
+    vault.put("s", { token: new Secret("plain-token-1") });
+    vault.close();
+    const path = join(dir, "vault.db");
+    const raw = new DatabaseSync(path);
+    raw.exec("PRAGMA user_version = 1");
+    raw.close();
+    const before = readFileSync(path);
+
+    expect(() => new Vault(dir)).toThrow(
+      `${path} is at storage version 1, which a newer host wrote; this host knows up to 0. Run that version of the host or a later one; the vault is left as it is.`,
+    );
+    expect(readFileSync(path).equals(before)).toBe(true);
+  });
+
   test("a generated key that is gone while its vault stays is refused, naming the path, not made again", () => {
     new Vault(dir).close();
     const keyPath = join(dir, "vault.key");

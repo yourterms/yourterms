@@ -1,24 +1,28 @@
-// The credentials vault: the host's secrets in a file of their own, `vault.db` beside `runner.db`,
-// so a copy of the chats' database gives away no connected account. Each row is encrypted with
+// The credentials vault: the host's secrets, its connectors' credentials and its model providers'
+// API keys, in a file of their own, `vault.db` beside `runner.db`, so a copy of the chats'
+// database gives away no connected account or model key. Each row is encrypted with
 // AES-256-GCM under one key for the whole host, read from a file: the host generates that file in
 // its home unless the owner names another, so any key tool (systemd-creds, a Docker or Kubernetes
 // secret, a secrets manager, a TPM tool) can supply it. What the vault gives back is sealed: a
 // `Secret` can be handed on, but printing it shows `[secret]`, serialising it throws, and only
 // `reveal()` reads it, at the call that gives it to a library (an HTTP header, the OAuth client, a
-// local program's environment), so a bug cannot put one in a log line or a message.
+// local program's environment, a model provider's SDK), so a bug cannot put one in a log line or a
+// message.
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import {
   closeSync,
   existsSync,
   fsyncSync,
+  linkSync,
   openSync,
   readFileSync,
-  renameSync,
+  unlinkSync,
   writeSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { inspect } from "node:util";
+import { storedVersion } from "./schema.ts";
 
 /** A value the code may use but never print, log, serialise or send. */
 export class Secret<T = string> {
@@ -53,10 +57,16 @@ const KEY_BYTES = 32;
 const NONCE_BYTES = 12;
 const TAG_BYTES = 16;
 /**
- * The row, beside the callers' (MCP server IDs, which are UUIDs), that holds its own ID encrypted,
- * so a wrong key is found on opening, not on first use.
+ * The row, beside the callers' (MCP server IDs, which are UUIDs, and `model-key:<provider>`), that
+ * holds its own ID encrypted, so a wrong key is found on opening, not on first use.
  */
 const CHECK = "check";
+/**
+ * The vault's storage version, the one its single table has had from the first release; a vault
+ * at a higher one is refused. A change of that table gets storage steps as `runner.db`'s does
+ * (the README's Storage).
+ */
+const VAULT_VERSION = 0;
 
 export class Vault {
   readonly #db: DatabaseSync;
@@ -66,11 +76,18 @@ export class Vault {
    * Opens `vault.db` in `dir` with the key in `keyFile`, the owner's, or else `vault.key` in `dir`,
    * which is generated, readable by this user only, when neither it nor the vault exists yet.
    * Refuses, naming the path, a key file that is missing or holds no key, a key that does not open
-   * the vault, and a vault with credentials but no check row, which it leaves as it is.
+   * the vault, a vault with credentials but no check row, and one whose version is above
+   * `VAULT_VERSION`, which it leaves as they are.
    */
   constructor(dir: string, keyFile?: string) {
     const path = join(dir, "vault.db");
     const keyPath = keyFile ?? join(dir, "vault.key");
+    // Read without writing, before anything is made, so a vault this host refuses stays as it was.
+    const version = storedVersion(path);
+    if (version > VAULT_VERSION)
+      throw new Error(
+        `${path} is at storage version ${version}, which a newer host wrote; this host knows up to ${VAULT_VERSION}. Run that version of the host or a later one; the vault is left as it is.`,
+      );
     if (!existsSync(keyPath)) {
       if (keyFile !== undefined)
         throw new Error(
@@ -163,8 +180,8 @@ export class Vault {
 
 /**
  * Writes a new key, readable by this user only, durably before anything is encrypted with it: to a
- * temporary file that is synced, then renamed into place, and the folder synced, so a power loss
- * leaves the whole key or none.
+ * temporary file that is synced, then linked into place, which never replaces a key already there,
+ * and the folder synced, so a power loss leaves the whole key or none.
  */
 function writeKey(path: string): void {
   const temporary = `${path}.${randomBytes(6).toString("hex")}.tmp`;
@@ -180,7 +197,12 @@ function writeKey(path: string): void {
   } finally {
     closeSync(fd);
   }
-  renameSync(temporary, path);
+  // A link never replaces: a key another start put there first stays, and this one fails.
+  try {
+    linkSync(temporary, path);
+  } finally {
+    unlinkSync(temporary);
+  }
   // Windows cannot open a folder to sync it.
   if (process.platform !== "win32") {
     const folder = openSync(dirname(path), "r");

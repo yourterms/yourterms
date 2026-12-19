@@ -17,7 +17,7 @@ if (home === undefined)
 const { model, nextCall } = scriptedModel();
 await startRunner({
   home,
-  models: scriptedModels(model),
+  models: () => scriptedModels(model),
   promptSlots: config.promptSlots,
   idleTimeoutMs: null,
   locale: "en-GB",

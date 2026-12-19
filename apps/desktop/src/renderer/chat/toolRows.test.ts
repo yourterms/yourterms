@@ -149,6 +149,14 @@ test.each([
     "shell",
   ],
   [
+    "help",
+    { page: "installing.md" },
+    "Reading the YourTerms help",
+    "Read the YourTerms help",
+    "Couldn’t read the YourTerms help",
+    "installing.md",
+  ],
+  [
     "stop_task",
     { id: "t1" },
     "Stopping a background task",
