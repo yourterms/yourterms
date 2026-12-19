@@ -13,6 +13,7 @@ import {
   sendFrom,
   test,
   threadFrom,
+  toolbarOf,
 } from "./app.ts";
 
 // Past the longest text a message holds, so the host keeps it as a file.
@@ -155,8 +156,7 @@ test("Up in an empty box steps back through this conversation's messages and Dow
   const plan = transcript
     .getByRole("group", { name: "Message from You" })
     .filter({ hasText: "Plan the trip" });
-  await plan.hover();
-  await plan
+  await (await toolbarOf(plan))
     .getByRole("button", { name: "Reply in thread to your message" })
     .click();
   await paneEditor.fill("Only in the thread");
@@ -200,17 +200,11 @@ test("Use again puts a message's text in the box to send as it is, Up reads the 
       .getByRole("group", { name: "Message from You" })
       .filter({ hasText: text });
   const useAgain = window.getByRole("menuitem", { name: "Use again" });
-  async function chooseUseAgain(text: string) {
-    await message(text).hover();
-    await message(text).getByRole("button", { name: "More actions" }).click();
-    await useAgain.click();
-  }
 
   // A message deleted while Up shows another is passed over by the next Up.
   await editor.press("ArrowUp");
   await expect(editor).toHaveValue("Keep this");
-  await message("Remove this").hover();
-  await message("Remove this")
+  await (await toolbarOf(message("Remove this")))
     .getByRole("button", { name: "More actions" })
     .click();
   await window.getByRole("menuitem", { name: "Delete message…" }).click();
@@ -227,8 +221,9 @@ test("Use again puts a message's text in the box to send as it is, Up reads the 
 
   // Use again, with the key that brings back the last one, puts the text in the box with focus
   // there; one that starts with a `/` word opens no `/` menu, so Enter sends it as it is.
-  await message("/th").hover();
-  await message("/th").getByRole("button", { name: "More actions" }).click();
+  await (await toolbarOf(message("/th")))
+    .getByRole("button", { name: "More actions" })
+    .click();
   await expect(useAgain).toContainText("↑");
   await useAgain.click();
   await expect(editor).toHaveValue("/th");
@@ -242,7 +237,7 @@ test("Use again puts a message's text in the box to send as it is, Up reads the 
   // restore; that draft restored is an ordinary draft, which Down leaves alone.
   await editor.press("ArrowUp");
   await expect(editor).toHaveValue("/th");
-  await chooseUseAgain("Keep this");
+  await useAgainOn(window, message("Keep this"));
   await expect(editor).toHaveValue("Keep this");
   await expect(chat).not.toContainText("Earlier message");
   await chat.getByRole("button", { name: "Restore earlier draft" }).click();
@@ -255,16 +250,13 @@ test("Use again puts a message's text in the box to send as it is, Up reads the 
   await expect(editor).toHaveValue("/th");
 
   // The member's message on top of its thread offers Use again too, into the thread's box.
-  await message("Keep this").hover();
-  await message("Keep this")
+  await (await toolbarOf(message("Keep this")))
     .getByRole("button", { name: "Reply in thread to your message" })
     .click();
   const parent = pane
     .getByRole("group", { name: "Message from You" })
     .filter({ hasText: "Keep this" });
-  await parent.hover();
-  await parent.getByRole("button", { name: "More actions" }).click();
-  await useAgain.click();
+  await useAgainOn(window, parent);
   await expect(paneEditor).toHaveValue("Keep this");
 });
 
@@ -433,8 +425,9 @@ test("a deleted thread takes its pane's draft kept aside, and its file, with it"
     "In the thread",
   );
   const latest = mine(window, "Latest");
-  await latest.hover();
-  await latest.getByRole("button", { name: "View thread" }).click();
+  await (await toolbarOf(latest))
+    .getByRole("button", { name: "View thread" })
+    .click();
   await expect(pane).toContainText("Only here.");
   await paneEditor.fill("Old draft");
   await deliver(paneEditor, "drop", [notes]);
@@ -443,8 +436,7 @@ test("a deleted thread takes its pane's draft kept aside, and its file, with it"
 
   await client.request("thread/delete", { threadId });
   await expect(pane).toHaveCount(0);
-  await latest.hover();
-  await latest
+  await (await toolbarOf(latest))
     .getByRole("button", { name: "Reply in thread to your message" })
     .click();
   await expect(paneEditor).toHaveValue("");
@@ -659,8 +651,9 @@ test("a thread deleted after its pane closed takes the pane's draft kept aside w
     "In the thread",
   );
   const latest = mine(window, "Latest");
-  await latest.hover();
-  await latest.getByRole("button", { name: "View thread" }).click();
+  await (await toolbarOf(latest))
+    .getByRole("button", { name: "View thread" })
+    .click();
   await expect(pane).toContainText("Only here.");
   await paneEditor.fill("Old draft");
   await deliver(paneEditor, "drop", [notes]);
@@ -670,11 +663,7 @@ test("a thread deleted after its pane closed takes the pane's draft kept aside w
   await expect(pane).toHaveCount(0);
 
   await client.request("thread/delete", { threadId });
-  await latest.hover();
-  await expect(
-    latest.getByRole("button", { name: "Reply in thread to your message" }),
-  ).toBeVisible();
-  await latest
+  await (await toolbarOf(latest))
     .getByRole("button", { name: "Reply in thread to your message" })
     .click();
   await expect(paneEditor).toHaveValue("");
@@ -770,8 +759,9 @@ test("an archived chat's messages offer no Use again, as it has no message box",
     chat.getByRole("button", { name: "Restore agent" }),
   ).toBeVisible();
   const mine = transcript.getByRole("group", { name: "Message from You" });
-  await mine.hover();
-  await mine.getByRole("button", { name: "More actions" }).click();
+  await (await toolbarOf(mine))
+    .getByRole("button", { name: "More actions" })
+    .click();
   await expect(
     window.getByRole("menuitem", { name: "Delete message…" }),
   ).toBeVisible();
@@ -978,14 +968,16 @@ test("New message, also back on the same recipient, ends Up's place and the `/` 
   ]);
   const find = window.getByRole("combobox", { name: "Find an agent" });
   const chip = window.getByRole("button", { name: "Remove Assistant" });
+  await holdFrames(window);
   async function sameRecipientAgain() {
     await window.keyboard.press("Control+n");
-    // Backspace marks the chip, then removes it; pressed again while the opening's focus settles
-    // under load.
-    await expect(async () => {
-      await find.press("Backspace");
-      await expect(chip).toHaveCount(0, { timeout: 500 });
-    }).toPass();
+    // The opening frame used to take focus back from To: between the two Backspaces.
+    await expect(chip).toBeVisible();
+    await find.press("Backspace");
+    await runFrames(window);
+    await expect(find).toBeFocused();
+    await window.keyboard.press("Backspace");
+    await expect(chip).toHaveCount(0);
     await find.fill("Assistant");
     await find.press("Enter");
     await expect(chip).toBeVisible();

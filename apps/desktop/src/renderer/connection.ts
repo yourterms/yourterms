@@ -22,7 +22,8 @@ export function unavailableReason(
   if (connection.state !== "unavailable") return null;
   const labels = {
     noAnswer: "host.noAnswer",
-    incompatible: "host.incompatible",
+    appOutdated: "host.appOutdated",
+    hostOutdated: "host.hostOutdated",
     noAddress: "runner.noAddress",
   } as const;
   return labels[connection.reason];

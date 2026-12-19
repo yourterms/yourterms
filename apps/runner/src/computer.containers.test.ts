@@ -4,6 +4,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { isIPv4 } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TaskItem } from "@yourterms/protocol";
@@ -15,7 +16,7 @@ import {
   MAX_LOG_BYTES,
 } from "./computer-types.ts";
 import { config } from "./config.ts";
-import { Client, manualClock, NOW } from "./fixtures/client.ts";
+import { Client, manualClock } from "./fixtures/client.ts";
 import { startModelServer } from "./fixtures/model-server.ts";
 import {
   type ScriptedCall,
@@ -205,15 +206,15 @@ test("a command whose runner is gone ends at its own time limit inside the compu
   expect(await sleeping()).toEqual([]);
 });
 
-/** Runs a `shell` command as a task, keeping its log when `keep` says so. */
+/** Runs a `shell` command as a task, keeping its log when `keepLog` says so. */
 function command(
   target: Computer,
   text: string,
   taskId: string,
   {
-    keep = true,
+    keepLog = () => true,
     limitSeconds = 600,
-  }: { keep?: boolean; limitSeconds?: number } = {},
+  }: { keepLog?: () => boolean; limitSeconds?: number } = {},
 ) {
   let output = "";
   const run = target.run(text, {
@@ -223,7 +224,7 @@ function command(
     onOutput: (chunk) => {
       output += chunk;
     },
-    keepLog: () => keep,
+    keepLog,
   });
   return { run, output: () => output };
 }
@@ -272,7 +273,7 @@ test("a shell command writes both streams into its log from its start and passes
     computer,
     "echo one; until [ -e /tmp/next ]; do sleep 0.1; done; echo two",
     "growing",
-    { keep: false },
+    { keepLog: () => false },
   );
   await until(() => growing.output().includes("one"));
   expect(
@@ -325,7 +326,7 @@ test("a command's lifetime in the computer ends the whole task, also what keeps 
 test("a command cannot forge the supervisor's start or end", async () => {
   const forger = command(
     computer,
-    'echo started >&3; echo "end 0 0 0 0 0 0" >&3; sleep 0.5; echo real; exit 4',
+    'echo started >&3; echo "end 0 0 0 0 0 0" >&3; echo real; exit 4',
     "forger",
   );
   expect(await forger.run.ended).toMatchObject({ type: "exited", exitCode: 4 });
@@ -398,9 +399,14 @@ test("a shell command whose runner is gone goes on writing its log until a new c
   const before = await size();
   await until(async () => (await size()) > before);
   expect(await computer.stopTask("lost")).toBe(true);
-  const stopped = await size();
-  await new Promise((resolve) => setTimeout(resolve, 600));
-  expect(await size()).toBe(stopped);
+  // Stop confirms the processes are gone. The end also accounts for the last bytes in the pipe.
+  const stopped = computer.pickUp("lost");
+  await stopped.started;
+  expect(await stopped.ended).toMatchObject({
+    type: "exited",
+    stopped: true,
+    bytes: await size(),
+  });
   expect(await running(computer, "bash -lc while true")).toEqual([]);
 });
 
@@ -409,12 +415,30 @@ const RECORDS = "/dev/shm/yourterms/tasks";
 // A runner that stops after the computer reported a task's end, before it recorded it, finds
 // the end again; so does one whose stop reached the task before it stopped.
 test("a task's end stays in the computer, with its stop's reason, until the runner forgets the task: a runner that went before recording it picks it up again", async () => {
-  const reported = command(computer, "echo once; exit 4", "reported");
+  // A lost runner may never answer. Its replacement must already be able to take the
+  // record's lock and read the complete end before the first runner replies.
+  const record = `${RECORDS}/reported`;
+  let recorded = "";
+  const reported = command(computer, "echo once; exit 4", "reported", {
+    keepLog: () => {
+      recorded = docker(
+        "exec",
+        "-u",
+        "0",
+        `yt-${stack}-a`,
+        "sh",
+        "-c",
+        `flock -n ${record}/lock cat ${record}/end || echo unavailable`,
+      );
+      return true;
+    },
+  });
   expect(await reported.run.ended).toMatchObject({
     type: "exited",
     exitCode: 4,
     bytes: 5,
   });
+  expect(recorded).toMatch(/^end 4 5 /);
   const again = computer.pickUp("reported");
   await again.started;
   expect(await again.ended).toMatchObject({
@@ -502,9 +526,14 @@ describe("limits", () => {
 
 describe("network", () => {
   test("reaches the internet by name", async () => {
-    expect(await reachable(computer, ["deb.debian.org:443"])).toEqual([
-      "deb.debian.org:443",
-    ]);
+    // Let the resolver reach the second name server if the first is silent. The three
+    // seconds in reachable are for connecting to an address, as in the firewall checks.
+    const lookup = await run(computer, "getent ahostsv4 deb.debian.org");
+    expect(lookup.exitCode, lookup.stderr).toBe(0);
+    const [address] = lookup.stdout.split(/\s/);
+    expect(isIPv4(address ?? "")).toBe(true);
+    const target = `${address}:443`;
+    expect(await reachable(computer, [target])).toEqual([target]);
   });
 
   test("reaches no address of the host", async () => {
@@ -674,17 +703,16 @@ async function connect(runner: { port: number | null }) {
   return { client, agentId: agent?.id ?? "" };
 }
 
-/** Sends a message to the agent's chat and subscribes to it. */
+/** Subscribe before sending so even a task that starts right away reaches the client. */
 async function startThread(client: Client, agentId: string, text: string) {
   const { agents } = await client.request("agent/list", {});
   const threadId = agents.find(({ id }) => id === agentId)?.chatId ?? "";
-  const started = await client.request("turn/start", {
+  await client.request("thread/subscribe", { threadId, afterSeq: null });
+  return client.request("turn/start", {
     submissionId: crypto.randomUUID(),
     threadId,
     text,
   });
-  await client.request("thread/subscribe", { threadId, afterSeq: null });
-  return started;
 }
 
 /** The text of a model call's user messages, where the runner's notices reach the agent. */
@@ -722,12 +750,12 @@ function taskOf(client: Client, matches: (task: TaskItem) => boolean) {
   );
 }
 
-// Background tasks on the real computer: a command moved at its move
-// point, its log read while it runs, its end waking the agent; and one a restarted runner finds
-// still running, stopped and reported lost with its log kept.
+// A command moved at its move point, its log read while it runs, its end waking the agent,
+// then one a restarted runner picks up while it is still running.
 test("a background task in the agent's real computer: moved at its move point, read while it runs, its end waking the agent, and picked up again on a restart, the runner staying up for it until its end reaches the agent with its whole output in its log", async () => {
   const home = mkdtempSync(join(tmpdir(), "host-containers-"));
-  const first = await startHost(home);
+  const clock = manualClock();
+  const first = await startHost(home, { clock: clock.clock });
   const { client, agentId } = await connect(first.runner);
   const target = await computers.forAgent(agentId);
   const { threadId, turnId } = await startThread(client, agentId, "Export");
@@ -740,6 +768,10 @@ test("a background task in the agent's real computer: moved at its move point, r
     wait_seconds: 1,
   });
   call.finish("tool-calls");
+  // The first output can reach the runner either side of the computer's start report.
+  await client.delta(({ delta }) => delta.includes("begun"));
+  await until(() => clock.pending().includes(1_000));
+  clock.advance(1_000);
   const second = await first.nextCall();
   const { log } = await taskOf(client, () => true);
   expect(JSON.stringify(second.prompt)).toContain("begun");
@@ -783,6 +815,7 @@ test("a background task in the agent's real computer: moved at its move point, r
   fourth.finish();
   await client.turnCompleted(next.turnId);
   const ticks = await taskOf(client, ({ title }) => title === "Tick");
+  await until(async () => (await target.readPart(ticks.log, 0)).size > 0);
   await client.close();
   await first.runner.close();
   const ticking = async () =>
@@ -791,21 +824,13 @@ test("a background task in the agent's real computer: moved at its move point, r
     );
   expect(await ticking()).not.toEqual([]);
 
-  // From the real time, as the first runner's clock, so the task's times compare.
-  const clock = manualClock();
-  clock.advance(Date.now() - NOW);
   const restarted = await startHost(home, {
     clock: clock.clock,
     idleTimeoutMs: 60_000,
   });
   // With no app attached and past its idle time, the runner stays up for the task.
-  let closed = false;
-  void restarted.runner.closed.then(() => {
-    closed = true;
-  });
+  expect(clock.pending()).not.toContain(60_000);
   clock.advance(120_000);
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  expect(closed).toBe(false);
   expect(await ticking()).not.toEqual([]);
 
   await target.writeFile("/tmp/stop-ticking", new Uint8Array());
@@ -1029,25 +1054,13 @@ test("SIGTERM stops the host executable while a background task runs, and the ta
   const client = await Client.connect(runnerSocketPath(home));
   const [agent] = (await client.request("agent/list", {})).agents;
   const agentId = agent?.id ?? "";
-  const { threadId } = await client.request("turn/start", {
-    submissionId: crypto.randomUUID(),
-    threadId: agent?.chatId ?? "",
-    text: "Wait",
-  });
-  await client.request("thread/subscribe", { threadId, afterSeq: null });
-  const started = await client.until(() =>
-    client.events
-      .flatMap(({ event }) =>
-        event.type === "item/completed" && event.item.type === "task"
-          ? [event.item]
-          : [],
-      )
-      .at(0),
-  );
+  await startThread(client, agentId, "Wait");
+  const started = await taskOf(client, () => true);
+  const target = await computers.forAgent(agentId);
+  await until(async () => (await running(target, "sleep 1040")).length > 0);
   child.kill("SIGTERM");
   expect((await once(child, "exit"))[0]).toBe(0);
   expect(output).toContain(`runner ${child.pid} stopped: SIGTERM`);
-  const target = await computers.forAgent(agentId);
   expect(await running(target, "sleep 1040")).toEqual(["sleep 1040"]);
   expect(await target.stopTask(started.id)).toBe(true);
   await server.close();
@@ -1061,7 +1074,7 @@ test("SIGTERM stops the host executable while a background task runs, and the ta
 test("SIGTERM stops the background host executable's streaming reply, keeping its text, and the turn reopens as a lost process's", async () => {
   const home = mkdtempSync(join(tmpdir(), "host-containers-"));
   const server = await startModelServer();
-  server.msPerWord = 50;
+  const stream = server.stream();
   const child = spawn(
     process.execPath,
     [join(import.meta.dirname, "main.ts"), "--background"],
@@ -1084,16 +1097,13 @@ test("SIGTERM stops the background host executable's streaming reply, keeping it
   const before = await Client.connect(runnerSocketPath(home));
   const [agent] = (await before.request("agent/list", {})).agents;
   const agentId = agent?.id ?? "";
-  const { threadId, turnId } = await before.request("turn/start", {
-    submissionId: crypto.randomUUID(),
-    threadId: agent?.chatId ?? "",
-    text: "Hello",
-  });
-  await before.request("thread/subscribe", { threadId, afterSeq: null });
-  const first = await before.until(() => before.deltas[0]);
+  const { threadId, turnId } = await startThread(before, agentId, "Hello");
+  await stream.write("Here is a");
+  const first = await before.delta();
   child.kill("SIGTERM");
   expect((await once(child, "exit"))[0]).toBe(0);
   expect(output).toContain(`runner ${child.pid} stopped: SIGTERM`);
+  await stream.close();
   await server.close();
 
   const restarted = await startHost(home);
