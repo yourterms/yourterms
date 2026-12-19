@@ -8,7 +8,7 @@ The release chain avoids third-party dependencies at its critical points (buildi
 
 - **Pinned runtimes.** Electron's Windows download is checked against the checksums in the `electron` package's `checksums.json`, pinned by the lockfile, and the host's Node.js against nodejs.org's signed checksum list.
 - **Releases signed with our own key.** Each release's list of SHA-256 sums is signed with our own Ed25519 key, and the app's and the host's updaters check it with a public key built into them before installing anything, as Signal does ([the signed list](#the-signed-list)). It works while the Windows app is unsigned, and it rejects a release our key did not sign even if GitHub is compromised.
-- **A publish job that runs no npm code.** The job that installs and builds, and so runs npm code, holds no secrets. The publish job only publishes the files it is given, matched by digest, runs no npm code, and waits for the founder's approval.
+- **A publish job that runs no npm code.** The job that installs and builds, and so runs npm code, holds no secrets and cannot write to the repository. The publish job runs no npm code and publishes only the files it is given whose digests match a list the founder signed, so his signature is his approval.
 
 The signing key stays on the founder's machine, protected by a passphrase only he knows. At each release he approves, the release skill pauses, and he runs one signing command and enters the passphrase. Agents cannot sign without him, and GitHub never holds the key. Signing stays one simple command; that is the founder's condition for keeping the key with him.
 
@@ -38,12 +38,17 @@ A release's tag, `v` and its version (`v2027.1.3`), is the one source of its ver
 
 ## Making a release
 
-Agents make releases with the founder's approval, through a release skill, so that everyone does it the same way:
+Agents make releases with the founder's approval, through the [release skill](../.agents/skills/release/SKILL.md), so that everyone does it the same way:
 
-1. On the founder's word, an agent runs the full tier of tests ([tiers](testing.md#tiers-and-time-limits)), drafts the release notes and shows them.
-2. On the founder's OK it tags the commit, the release workflow builds it, the skill pauses for the founder to [sign](#the-supply-chain-rule), and the publish job, once he approves it, publishes the release to Latest.
+1. On the founder's word, an agent runs the full tier of tests on `main` ([tiers](testing.md#tiers-and-time-limits)), drafts the release notes and shows them.
+2. On the founder's OK it tags the commit the full tier passed on with an annotated tag, `v<version>`, whose message is the notes, and pushes it.
+3. The tag starts [release.yml](../.github/workflows/release.yml). It checks that the tag is annotated, on `main`, and on a commit where `full.yml` passed, stamps the version, builds the [host's release](#the-host) and the [Windows installer](#the-windows-app), and keeps them and their `SHA256SUMS` as its run's artifacts. It holds no secret and can only read the repository.
+4. The skill pauses for the founder to sign: in a checkout on his machine he runs `just release-sign v<version>` and enters the key's passphrase. It downloads that run's `SHA256SUMS`, shows it, signs it with `~/.yourterms/release-key` and starts [publish.yml](../.github/workflows/publish.yml) with the signature.
+5. The publish job checks out nothing and runs only `gh`, `ssh-keygen`, `jq` and coreutils from the runner image. It checks that the run is `release.yml`'s for that tag and passed, that the signature is the release key's as `release-key.json` holds it at the tag, and that the run's files are exactly those the list names, each named with the tag's version and matching its sum. Then it publishes them with `SHA256SUMS` and `SHA256SUMS.sig` as a pre-release, which Latest clients take: first as a draft, then published once every file is on it, because an immutable release's files cannot be added later. The skill checks the published release against the signed list.
 
-**Release notes** are written for members in plain words, grouped as new, improved and fixed, and the same text is the app's "What's new". The full change list for developers comes from GitHub.
+A failed check publishes nothing. A tag whose build failed has no release, so with the founder's OK it is deleted and the version made again once `main` has the fix; a published release is never replaced, only followed by the next.
+
+**Release notes** are written for members in plain words, grouped under the headings New, Improved and Fixed, and the same text is the app's "What's new". They are the annotated tag's message, which the publish job makes the release's notes on GitHub, so they are written once, travel with the tag, and need no file or pull request of their own. The full change list for developers comes from GitHub.
 
 **Prompts.** Until evaluations exist, a release carries each prompt version marked "unevaluated", with `prompt-reviewer`'s review as the gate ([changing the prompt](../apps/runner/prompts/README.md#changing-the-prompt)).
 
@@ -53,7 +58,7 @@ Release files are published on the public repository's GitHub Releases. This rep
 
 The two channels are GitHub's own release flags. A new release is published as a pre-release. **Latest** clients consider every published release, pre-releases and promoted ones alike, and take the newest. **Stable** clients take only the release GitHub marks as latest. The apps and the host read GitHub's release list directly, and our backend serves no update files, which leaves one fewer moving part.
 
-**Promotion to Stable.** The founder promotes a release by hand. After at least three days on Latest, the release skill shows what is known about it (the founder's own use, feedback reports) and asks; on his OK the release's pre-release flag is cleared and the same release is marked as GitHub's latest, since GitHub does not let a pre-release be the latest. A release that carries the fix for a critical or actively exploited advisory reaching our code ([security fixes](../.agents/rules/dependencies.md#security-fixes)) may be promoted before its three days, again on his OK at promotion, because Stable members would otherwise stay exposed for those days. Promotion is manual because nothing tells yet whether a release ran "without reported failures"; automatic promotion with holds waits until enough installs run Latest for that to mean something.
+**Promotion to Stable.** The founder promotes a release by hand. After at least three days on Latest, the release skill shows what is known about it (the founder's own use, feedback reports) and asks; on his OK the release's pre-release flag is cleared and the same release is marked as GitHub's latest (`gh release edit <tag> --prerelease=false --latest`), since GitHub does not let a pre-release be the latest; an immutable release still allows both. A release that carries the fix for a critical or actively exploited advisory reaching our code ([security fixes](../.agents/rules/dependencies.md#security-fixes)) may be promoted before its three days, again on his OK at promotion, because Stable members would otherwise stay exposed for those days. Promotion is manual because nothing tells yet whether a release ran "without reported failures"; automatic promotion with holds waits until enough installs run Latest for that to mean something.
 
 ## The Windows app
 
