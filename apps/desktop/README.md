@@ -50,6 +50,16 @@ It locks the window down. Every renderer is sandboxed with context isolation and
 
 **Renderer** (`src/renderer/`) is the window: React 19 and Tailwind CSS, loaded from the app's own files only. Its Content Security Policy, for the packaged build and the development server, is set and explained in [vite.renderer.config.ts](vite.renderer.config.ts). The renderer has its own `tsconfig.json` without Node.js types, so Node.js APIs cannot creep in.
 
+### Third-party licences
+
+The app ships the licences of the third-party code and fonts it bundles, because MIT, Apache and the SIL Open Font License ask for their notice with every copy. The production build writes them beside its output, and Forge puts them in the app's `app.asar` when it packages the app, the debug build included; `just desktop`'s development server writes none. Each build writes one file: `.vite/renderer/main_window/third-party-notices.txt` for the window, and `.vite/build/third-party-notices-main.txt` and `-preload.txt` for the main process and the preload, by the `thirdPartyNotices` plugin ([third-party-notices.ts](third-party-notices.ts)).
+
+- **Found from the output.** Each file first lists every package that a bundled module or an emitted file (a font, an image, a worker) comes from, found at each build by that file's own path, so how the code or a style sheet names it does not matter. Each installed version is its own entry, with its name, version, declared licence and the text of its licence file (one whose name starts with `LICENSE`, `LICENCE` or `COPYING`). A package without one fails the build, unless that version is listed in `withoutLicenceFile` there, for a package that publishes none.
+- **No inline queries.** Vite turns a file named with `?inline` into a data: URL and tells no plugin which file that was, so our code and style sheets fail the build on an inline query; bundled files stay files.
+- **Kept by hand.** The `notices` list in [vite.renderer.config.ts](vite.renderer.config.ts) adds what no bundled file shows: Tailwind, whose generated CSS the style sheet holds, and the code and data PDF.js bundles beyond its own licence through the `pdfjs-data` modules. A change that bundles such a part adds its entry there.
+
+Electron's own licences, Chromium's included, sit beside the app's binary as `LICENSE` and `LICENSES.chromium.html`, put there by Forge's packager.
+
 ## The runner link
 
 The app speaks the protocol of [`packages/protocol`](../../packages/protocol/README.md), whose README is the contract: what each message means, how sequence numbers and catch-up work, and what submissions and Stop guarantee. This section says how the app uses it.
@@ -425,7 +435,7 @@ A sent or shared file opens in a quick look over the whole window, as Slack's (`
 | Markdown | Rendered with the chat's safe renderer, never as source; Find (Ctrl+F) and Copy text, which copies it as written |
 | Anything else (Office files, email, audio, video, archives, HEIC photos) | The same viewer, with the type's icon, the name, its type and size, "No preview for this type of file yet", Download and Open with your default app, or Show in folder for a program |
 
-**Third-party notices.** The licences of what the viewer bundles beyond its packages' own (PDF.js, its Foxit fonts, the JBIG2, OpenJPEG and qcms decoders), and of the bundled emoji font ([Reactions](#turns-and-wake-markers)), ship beside the window's page as `third-party-notices.txt`, written by the `pdfjs-data` plugin.
+**Third-party notices.** The licences of PDF.js and of what it bundles ship with the app ([third-party licences](#third-party-licences)).
 
 Find matches in any case at the text's own offsets, a character whose lower case is longer (`İ`) compared as it is.
 
