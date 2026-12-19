@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
@@ -40,44 +40,37 @@ const pdfjs = path.dirname(
   createRequire(import.meta.url).resolve("pdfjs-dist/package.json"),
 );
 
-// The notices of the third-party code and data the viewer bundles beyond its npm licences' own
-// packages, and of the fonts the window bundles (the SIL Open Font License asks for its
-// notice with every copy), shipped as `third-party-notices.txt` beside the window's page. PDF.js's
+// The notices Vite's licence list (`build.license`, below) cannot see, shipped as
+// `third-party-notices.txt` beside the window's page. First the packages the window's CSS imports
+// (`@import "<package>…"` or `url("<package>/…")`): Tailwind and the fonts reach the bundle through
+// Tailwind's CSS pipeline, not as modules, and the SIL Open Font License asks for its notice with
+// every copy. Then the third-party code and data PDF.js bundles beyond its own licence. PDF.js's
 // Liberation fonts (GPL with a font exception) are not bundled at all (src/renderer/viewer/pdf.ts).
+const renderer = new URL("src/renderer/", import.meta.url);
+const cssPackages = new Set(
+  readdirSync(renderer, { recursive: true, encoding: "utf8" })
+    .filter((file) => file.endsWith(".css"))
+    .flatMap((file) => [
+      ...readFileSync(new URL(file, renderer), "utf8").matchAll(
+        /(?:@import|url\()\s*"(@[\w.-]+\/[\w.-]+|[a-z][\w.-]*)(?=["/])/g,
+      ),
+    ])
+    .map((match) => match[1] as string),
+);
 const notices: [title: string, files: string[]][] = [
-  [
-    "Atkinson Hyperlegible Next",
-    [
-      createRequire(import.meta.url).resolve(
-        "@fontsource/atkinson-hyperlegible-next/LICENSE",
-      ),
-    ],
-  ],
-  [
-    "Atkinson Hyperlegible Mono",
-    [
-      createRequire(import.meta.url).resolve(
-        "@fontsource/atkinson-hyperlegible-mono/LICENSE",
-      ),
-    ],
-  ],
-  [
-    "Schibsted Grotesk",
-    [
-      createRequire(import.meta.url).resolve(
-        "@fontsource/schibsted-grotesk/LICENSE",
-      ),
-    ],
-  ],
-  [
-    "Noto Color Emoji",
-    [
-      createRequire(import.meta.url).resolve(
-        "@fontsource/noto-color-emoji/LICENSE",
-      ),
-    ],
-  ],
-  ["PDF.js", [path.join(pdfjs, "LICENSE")]],
+  ...[...cssPackages]
+    .sort()
+    .map((name): [string, string[]] => [
+      name,
+      [
+        path.join(
+          path.dirname(
+            createRequire(import.meta.url).resolve(`${name}/package.json`),
+          ),
+          "LICENSE",
+        ),
+      ],
+    ]),
   [
     "PDF.js standard fonts (Foxit)",
     [path.join(pdfjs, "standard_fonts/LICENSE_FOXIT")],
@@ -170,5 +163,8 @@ export default defineConfig(({ command }) => ({
   build: {
     // Bundled fonts and images stay files, never data: URLs; the policy's data: is for connector icons.
     assetsInlineLimit: 0,
+    // The name, version and licence text of every npm package whose code the bundle holds, found
+    // from the bundled modules at each build, beside the window's page (README: Third-party licences).
+    license: { fileName: "third-party-licenses.md" },
   },
 }));

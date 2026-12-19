@@ -5,15 +5,24 @@ import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 
 // The main process and preload builds: Forge's Vite plugin supplies their settings
-// (CommonJS output in .vite/build, Electron and Node built-ins left external).
-export default defineConfig({
-  // `just desktop-debug` sets YOURTERMS_DEBUG_BUILD to `<branch> @ <commit>` (forge.config.ts).
-  define: {
-    YOURTERMS_DEBUG_BUILD: JSON.stringify(
-      process.env.YOURTERMS_DEBUG_BUILD || null,
-    ),
-  },
-  plugins: [buildStamp()],
+// (CommonJS output in .vite/build, Electron and Node built-ins left external), and passes the
+// build's own entry from forge.config.ts as `forgeConfigSelf`, which Vite's types do not know.
+export default defineConfig((env) => {
+  const { target } = (
+    env as typeof env & { forgeConfigSelf: { target: string } }
+  ).forgeConfigSelf;
+  return {
+    // `just desktop-debug` sets YOURTERMS_DEBUG_BUILD to `<branch> @ <commit>` (forge.config.ts).
+    define: {
+      YOURTERMS_DEBUG_BUILD: JSON.stringify(
+        process.env.YOURTERMS_DEBUG_BUILD || null,
+      ),
+    },
+    plugins: [buildStamp()],
+    // The npm packages the build bundles, with their licence texts (README: Third-party
+    // licences), named by its target, because both builds write to the same folder.
+    build: { license: { fileName: `third-party-licenses-${target}.md` } },
+  };
 });
 
 /** The sources the main process and the preload are built from, tests aside. */

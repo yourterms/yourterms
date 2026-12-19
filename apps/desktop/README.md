@@ -50,6 +50,15 @@ It locks the window down. Every renderer is sandboxed with context isolation and
 
 **Renderer** (`src/renderer/`) is the window: React 19 and Tailwind CSS, loaded from the app's own files only. Its Content Security Policy, for the packaged build and the development server, is set and explained in [vite.renderer.config.ts](vite.renderer.config.ts). The renderer has its own `tsconfig.json` without Node.js types, so Node.js APIs cannot creep in.
 
+### Third-party licences
+
+Every build writes the licences of the third-party code and fonts it bundles into the app's `app.asar`, because MIT, Apache and the SIL Open Font License ask for their notice with every copy, so nobody keeps a list by hand:
+
+- `.vite/renderer/main_window/third-party-licenses.md`, `.vite/build/third-party-licenses-main.md` and `-preload.md`: the name, version, licence and licence text of each npm package whose modules the window, the main process or the preload bundles, from Vite's `build.license`, so it follows the versions the lockfile installed.
+- `.vite/renderer/main_window/third-party-notices.txt`: what that list cannot see. The packages the window's CSS imports (Tailwind and the `@fontsource` fonts, which reach the bundle through Tailwind's CSS, not as modules), found in its CSS at each build, and the code and data PDF.js bundles beyond its own licence (its Foxit fonts and its JBIG2, OpenJPEG and qcms decoders), listed beside the `pdfjs-data` plugin that bundles them and writes the file ([vite.renderer.config.ts](vite.renderer.config.ts)).
+
+A package the window's CSS imports that has no `LICENSE` file fails the build; Vite lists a bundled package without one by its name and licence alone. Electron's own licences, Chromium's included, sit beside the app's binary as `LICENSE` and `LICENSES.chromium.html`, put there by Forge's packager.
+
 ## The runner link
 
 The app speaks the protocol of [`packages/protocol`](../../packages/protocol/README.md), whose README is the contract: what each message means, how sequence numbers and catch-up work, and what submissions and Stop guarantee. This section says how the app uses it.
@@ -421,7 +430,7 @@ A sent or shared file opens in a quick look over the whole window, as Slack's (`
 | Markdown | Rendered with the chat's safe renderer, never as source; Find (Ctrl+F) and Copy text, which copies it as written |
 | Anything else (Office files, email, audio, video, archives, HEIC photos) | The same viewer, with the type's icon, the name, its type and size, "No preview for this type of file yet", Download and Open with your default app, or Show in folder for a program |
 
-**Third-party notices.** The licences of what the viewer bundles beyond its packages' own (PDF.js, its Foxit fonts, the JBIG2, OpenJPEG and qcms decoders), and of the bundled emoji font ([Reactions](#turns-and-wake-markers)), ship beside the window's page as `third-party-notices.txt`, written by the `pdfjs-data` plugin.
+**Third-party notices.** The licences of PDF.js and of what it bundles beyond its own (its Foxit fonts, the JBIG2, OpenJPEG and qcms decoders) ship with the app ([third-party licences](#third-party-licences)).
 
 Find matches in any case at the text's own offsets, a character whose lower case is longer (`İ`) compared as it is.
 
