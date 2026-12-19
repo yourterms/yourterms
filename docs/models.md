@@ -21,7 +21,7 @@ Use your own harness's subagent tools whenever they can run the route, because n
 
 - **From Claude Code,** a building or research agent, and a review on the Claude route, is a native subagent. Its call takes a model alias such as `opus` or `fable`, not a full model ID, so use the alias only while it resolves to the route's model.
 - **From Codex,** a review on the Codex route is a native child with the route's model and effort. A child inherits its parent's access program, so this holds only when the parent runs on `standard`.
-- **A review from a Claude Code or opencode session** runs on the Codex route through Codex's command line, in the foreground, with the [Codex command](harness-compatibility.md#running-an-agent-on-another-harness) run from the repository root and these `<flags>`:
+- **A review the table gives to Codex, from a Claude Code or opencode session,** goes through Codex's command line, with the [Codex command](harness-compatibility.md#running-an-agent-on-another-harness) run from the repository root and these `<flags>`:
 
 ```sh
 --cyber-access-program standard <sandbox> -m gpt-6.3-astra -c model_reasoning_effort=xhigh

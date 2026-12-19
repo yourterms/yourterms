@@ -34,7 +34,7 @@ mkdir -p "$h/config" "$h/secrets" && chmod 700 "$h" "$h/config" "$h/secrets"
 ```
 
 - `config/personal-terms.txt` (optional): your own identifiers, one per line (name, usernames, machine names); `just check` then fails when a repository file contains one, without printing it. Without the file the check is skipped, as in CI.
-- `config/private-tree` (optional): the path of a repository that keeps private material beside this one; `just check` then also fails on that repository's private paths and words, in files and in the branch's commit messages ([layout](layout.md#per-machine-folder)). Such a repository's own setup writes it.
+- `config/private-tree` (optional): the path of a repository that keeps private material beside this one; `just check` then also fails on that repository's private paths and words, in files and, in a checkout that has `origin/main`, in the messages of the commits on `origin/main..HEAD` ([layout](layout.md#per-machine-folder)); `scripts/checks/boundary.py --text` checks text on stdin against the same manifests. Such a repository's own setup writes it.
 - `config/AGENTS.local.md` (optional): your own notes for agents, such as a wrapper to run in place of a harness; which harness loads it how is in [personal notes](harness-compatibility.md#personal-notes).
 - `secrets/`: one file per secret, written by you by hand ([tools/secret](../tools/secret/README.md)).
 

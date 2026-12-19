@@ -11,7 +11,7 @@ If the guidance turns out not to be a skill, put it where it belongs and say so 
 
 ## 1. Decide whether it is a skill
 
-Every skill's description is loaded into every session (in the harness's list and the root index), except an explicit-only skill's, so each skill costs context even when unused; keep the set small. Decide with "Where each instruction goes" and "Skill or agent?" in `docs/prompting.md`; a deterministic check or transform is a script in `scripts/` instead.
+A skill's description is loaded into sessions (where, per harness: "Expected context" in `docs/harness-compatibility.md`), so each skill costs context even when unused; keep the set small. Decide with "Where each instruction goes" and "Skill or agent?" in `docs/prompting.md`; a deterministic check or transform is a script in `scripts/` instead.
 
 ## 2. Write it
 

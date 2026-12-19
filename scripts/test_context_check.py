@@ -104,32 +104,51 @@ class Expected(unittest.TestCase):
 
 
 class LinkedRepositories(unittest.TestCase):
-    """A place that lists other repositories expects their skills and agents as the sync's copies."""
+    """A place that lists other repositories expects their skills and agents, as their pinned files say."""
 
     def setUp(self):
-        policy = "policy:\n  allow_implicit_invocation: false\n"
-        self.files = {
+        self.place = place_with(self, {
             "AGENTS.md": AGENTS,
-            ".agents/repos.txt": "other other 0123456789abcdef0123456789abcdef01234567\n",
             ".agents/agents/own.md": "---\nname: own\ndescription: Own job.\n---\nprompt\n",
-            ".codex/skills/tidy/SKILL.md": "---\nname: tidy\ndescription: Tidies code.\n---\nbody\n",
-            ".codex/skills/ship/SKILL.md": '---\nname: ship\ndescription: "Use only when explicitly invoked: ships."\n---\n',
-            ".codex/skills/ship/agents/openai.yaml": policy,
-            ".claude/agents/own.md": '---\nname: "own"\ndescription: "Own job."\n---\nprompt\n',
-            ".claude/agents/check.md": '---\nname: "check"\ndescription: "Checks one change."\n---\nprompt\n',
+        })
+        other = self.place / ".other"
+        files = {
+            ".agents/skills/tidy/SKILL.md": "---\nname: tidy\ndescription: Tidies code.\n---\nbody\n",
+            ".agents/skills/ship/SKILL.md": '---\nname: ship\ndescription: "Use only when explicitly invoked: ships."\n---\n',
+            ".agents/skills/ship/agents/openai.yaml": "policy:\n  allow_implicit_invocation: false\n",
+            ".agents/agents/check.md": "---\nname: check\ndescription: Checks one change.\n---\nprompt\n",
         }
+        for path, text in files.items():
+            (other / path).parent.mkdir(parents=True, exist_ok=True)
+            (other / path).write_text(text)
+        env = cc.sync.git_env(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="t",
+                              GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com")
+        for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "x"]):
+            subprocess.run(["git", *args], cwd=other, env=env, check=True, capture_output=True)
+        commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=other, env=env, check=True, capture_output=True,
+                                text=True).stdout.strip()
+        (self.place / ".agents/repos.txt").write_text(f"# name folder commit\nother other {commit}\n")
 
-    def test_the_copies_of_listed_repositories_are_expected(self):
-        files = cc.context_files(place_with(self, self.files))
+    def test_the_pinned_skills_and_agents_are_expected_even_when_their_copies_are_missing(self):
+        # No copy exists in the place: the expectation still holds them, so a sync that lost them fails.
+        files = {kind: [path for path, _ in entries] for kind, entries in cc.context_files(self.place).items()}
         self.assertEqual(files["skill"], [".codex/skills/tidy/SKILL.md"])
         self.assertEqual(files["explicit-only skill"], [".codex/skills/ship/SKILL.md"])
         self.assertEqual(files["agent definition"], [".agents/agents/own.md", ".claude/agents/check.md"])
+        self.assertEqual(cc.expected(self.place, "claude")[".codex/skills/tidy/SKILL.md"], ["Tidies code."])
+        problems = cc.compare(self.place, "claude", cc.request_text([json.dumps({"input": [AGENTS, *NOTES_LINES]}).encode()]))
+        self.assertIn(".codex/skills/tidy/SKILL.md: its marker missing, first: 'Tidies code.'", problems)
 
-    def test_a_place_that_lists_none_keeps_its_codex_skills_out_of_it(self):
-        # A developer's own .codex/skills are not this repository's to check.
-        files = cc.context_files(place_with(self, {k: v for k, v in self.files.items() if k != ".agents/repos.txt"}))
+    def test_a_list_with_only_comments_lists_nothing(self):
+        # A developer's own .codex/skills are then not this repository's to check.
+        (self.place / ".agents/repos.txt").write_text("# name folder commit\n")
+        (self.place / ".codex/skills/mine").mkdir(parents=True)
+        (self.place / ".codex/skills/mine/SKILL.md").write_text("---\nname: mine\ndescription: Mine.\n---\n")
+        files = {kind: [path for path, _ in entries] for kind, entries in cc.context_files(self.place).items()}
         self.assertEqual((files["skill"], files["explicit-only skill"]), ([], []))
         self.assertEqual(files["agent definition"], [".agents/agents/own.md"])
+        self.assertEqual(cc.compare(self.place, "claude", cc.request_text([json.dumps(
+            {"input": [AGENTS, *NOTES_LINES, "Own job."]}).encode()])), [])
 
 
 class IndexIsNoProof(unittest.TestCase):

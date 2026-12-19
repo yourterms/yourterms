@@ -6,6 +6,7 @@ attribution back on or stops loading the developer's personal notes.
 """
 
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -23,16 +24,15 @@ _spec.loader.exec_module(sync)
 
 
 def build(root, files):
-    """The sync's generated files and problems for a tree with these files, as `main` computes them."""
+    """The sync's generated files and problems for a tree with these files, as `main` computes them:
+    nothing when a listed repository cannot be read."""
     repos, problems = sync.repositories(root, files)
-    outputs, more = sync.build(root, repos)
-    return outputs, problems + more
+    return sync.build(root, repos) if not problems else ({}, problems)
 
 
 def tracked(root, files):
     repos, problems = sync.repositories(root, files)
-    updates, more = sync.tracked_updates(root, files, None if problems else repos)
-    return updates, problems + more
+    return sync.tracked_updates(root, files, repos) if not problems else ({}, problems)
 
 
 def fields_of(frontmatter_lines):
@@ -277,27 +277,74 @@ class SharedConventions(unittest.TestCase):
         self.assertEqual(outputs[".codex/skills/own/SKILL.md"], skill)
 
     def test_everything_comes_from_the_pinned_commit(self):
-        # The checkout moves past the commit the tree's CI checks against: an explicit-only switch, a
-        # new description, a removed skill and new root rules there change nothing in the tree until the
-        # pin moves, so the index and the copies never disagree.
+        # The checkout moves past the commit the tree's CI checks against: a rule's scope, a reviewer's
+        # prompt, an explicit-only switch, a new description, a removed skill and new root rules there
+        # change nothing in the tree until the pin moves, so the index and the copies never disagree.
         self.tree_agents_md()
         before = (tracked(self.tree, ["AGENTS.md"]), build(self.tree, []))
+        self.write(self.here, ".agents/rules/py.md", '---\ndescription: "Python."\npaths: ["**/*.py"]\n---\nRule.\n')
+        self.write(self.here, ".agents/agents/rev.md", '---\nname: rev\ndescription: "Reviews."\n---\nNew reviewer.\n')
         self.write(self.here, ".agents/skills/own/agents/openai.yaml", "policy:\n  allow_implicit_invocation: false\n")
         self.write(self.here, ".agents/skills/own/SKILL.md", '---\nname: own\ndescription: "Changed."\n---\nSkill.\n')
         self.write(self.here, "AGENTS.md", (self.here / "AGENTS.md").read_text().replace("## Safety", "## Safety first"))
         self.git(self.here, "add", "-A", ".agents", "AGENTS.md")
         moved = self.commit(self.here)
         self.assertEqual((tracked(self.tree, ["AGENTS.md"]), build(self.tree, [])), before)
+        outputs, _ = build(self.tree, [])
+        self.assertEqual(outputs[".claude/rules/py.md"].split("---\n")[1], 'paths:\n  - "*.py"\n')
+        self.assertEqual(outputs[".claude/agents/rev.md"], '---\nname: "rev"\ndescription: "Reviews."\n---\nReview.\n')
         self.git(self.here, "rm", "-rq", ".agents/skills")
         self.commit(self.here)
         self.assertEqual((tracked(self.tree, ["AGENTS.md"]), build(self.tree, [])), before)
-        # Moving the pin brings the switch to the copies and takes the skill out of the index together.
+        # Moving the pin brings every change at once: the rule, the reviewer, and the switch to the
+        # copies together with the skill's leaving the index.
         self.pin_to(moved)
         outputs, _ = build(self.tree, [])
+        self.assertEqual(outputs[".claude/rules/py.md"], '---\npaths:\n  - "**/*.py"\n---\nRule.\n')
+        self.assertTrue(outputs[".claude/agents/rev.md"].endswith("---\nNew reviewer.\n"))
+        self.assertIn("matching `**/*.py`", sync.build_index(sync.repositories(self.tree, [])[0]))
         self.assertIn(b"disable-model-invocation: true", outputs[".claude/skills/own/SKILL.md"])
         self.assertEqual(outputs[".codex/skills/own/agents/openai.yaml"], b"policy:\n  allow_implicit_invocation: false\n")
         self.assertNotIn(".claude/skills/own/agents/openai.yaml", outputs)
         self.assertNotIn("own", sync.build_index(sync.repositories(self.tree, [])[0]))
+
+    def test_a_link_inside_a_skill_reaches_the_pinned_copy_of_its_file(self):
+        self.write(self.here, ".agents/skills/own/SKILL.md", '---\nname: own\ndescription: "Own."\n---\nSee [guide](references/guide.md).\n')
+        self.write(self.here, ".agents/skills/own/references/guide.md", "Pinned guide.\n")
+        self.git(self.here, "add", "-A", ".agents/skills")
+        self.pin_to(self.commit(self.here))
+        before = build(self.tree, [])
+        self.write(self.here, ".agents/skills/own/references/guide.md", "Different guide.\n")
+        self.git(self.here, "add", "-A", ".agents/skills")
+        self.commit(self.here)
+        self.git(self.here, "rm", "-rq", ".agents/skills/own/references")
+        self.commit(self.here)
+        outputs, problems = build(self.tree, [])
+        self.assertEqual((outputs, problems), before)
+        for copy in (".claude/skills/own", ".codex/skills/own"):
+            self.assertTrue(outputs[f"{copy}/SKILL.md"].endswith(b"See [guide](references/guide.md).\n"), copy)
+            self.assertEqual(outputs[f"{copy}/references/guide.md"], b"Pinned guide.\n")
+
+    def test_a_failed_sync_changes_nothing_on_disk(self):
+        # A listed commit the checkout lacks must not cost the tree its generated reviewers and skills.
+        self.tree_agents_md()
+        env = self.env
+        for args in (["init", "-q"], ["add", "AGENTS.md", sync.LINKED]):
+            subprocess.run(["git", *args], cwd=self.tree, env=env, check=True, capture_output=True)
+        argv = ["sync-agents.py", "--quiet"]
+        with mock.patch.object(sys, "argv", argv), mock.patch("sys.stdout", new=io.StringIO()):
+            self.assertEqual(sync.main(), 0)
+        on_disk = {p.relative_to(self.tree).as_posix(): p.read_bytes()
+                   for p in self.tree.rglob("*") if p.is_file() and ".git" not in p.parts and ".shared" not in p.parts}
+        self.assertIn(".claude/agents/rev.md", on_disk)
+        self.pin_to("0" * 40)
+        on_disk[sync.LINKED] = (self.tree / sync.LINKED).read_bytes()
+        with mock.patch.object(sys, "argv", argv), mock.patch("sys.stderr", new=io.StringIO()) as err:
+            self.assertEqual(sync.main(), 1)
+        self.assertIn("nothing written", err.getvalue())
+        self.assertEqual({p.relative_to(self.tree).as_posix(): p.read_bytes()
+                          for p in self.tree.rglob("*") if p.is_file() and ".git" not in p.parts and ".shared" not in p.parts},
+                         on_disk)
 
     def test_files_with_windows_line_endings_read_as_the_same_text(self):
         self.write(self.here, ".agents/rules/py.md", '---\r\ndescription: "Python."\r\npaths: ["*.py"]\r\n---\r\nRule.\r\n')

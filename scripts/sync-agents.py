@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -369,13 +370,16 @@ def shared(repos: list[Repo]) -> dict[str, bytes]:
     return next((sources for name, base, sources in repos if name and base == HERE), {})
 
 
-def linked_from(base: Path, body: str, path: str) -> str:
+def linked_from(base: Path, body: str, path: str, within: str = "") -> str:
     """A file of another repository, copied into this tree: links to that repository's files become
     absolute paths there, in angle brackets so a space in the path keeps the link, because they
-    must resolve from the untracked copies the sync writes here."""
+    must resolve from the untracked copies the sync writes here. A link to a file under `within`,
+    the folder copied with it, stays as written, so it reaches the copy of that file."""
 
     def absolute(m: re.Match) -> str:
         target, _, fragment = m.group(2).partition("#")
+        if within and posixpath.normpath(posixpath.join(posixpath.dirname(path), target)).startswith(within):
+            return m.group(0)
         resolved = ((base / path).parent / target).resolve().as_posix()
         return f"[{m.group(1)}](<{resolved}{'#' + fragment if fragment else ''}>)"
 
@@ -454,7 +458,7 @@ def build(root: Path, repos: list[Repo]) -> tuple[dict[str, str | bytes], list[s
                 rel, data = path[len(prefix) :], sources[path]
                 if base != root:
                     if rel.endswith(".md"):
-                        data = linked_from(base, text(data), path).encode()
+                        data = linked_from(base, text(data), path, within=prefix).encode()
                     outputs[f".codex/skills/{name}/{rel}"] = data
                 if rel == CODEX_POLICY:
                     continue
@@ -542,16 +546,13 @@ def build_index(repos: list[Repo]) -> str:
     return "\n".join(lines)
 
 
-def tracked_updates(root: Path, files: list[str], repos: list[Repo] | None) -> tuple[dict[str, str], list[str]]:
-    """Root index and CLAUDE.md shims: tracked files the sync keeps current. With `repos` None, because
-    a listed repository could not be read, the root AGENTS.md stays as it is."""
+def tracked_updates(root: Path, files: list[str], repos: list[Repo]) -> tuple[dict[str, str], list[str]]:
+    """Root index and CLAUDE.md shims: tracked files the sync keeps current."""
     updates: dict[str, str] = {}
     problems: list[str] = []
 
     agents_md = root / "AGENTS.md"
-    if repos is None:
-        pass
-    elif agents_md.is_file():
+    if agents_md.is_file():
         text_now = agents_md.read_text()
         start, end = text_now.find(INDEX_BEGIN), text_now.find(INDEX_END)
         if start == -1 or end < start:
@@ -635,11 +636,17 @@ def main() -> int:
     except (OSError, subprocess.CalledProcessError) as err:
         print(f"sync-agents: cannot read a listed repository with git: {err}", file=sys.stderr)
         return 2
-    generated, build_problems = build(ROOT, repos)
+    if problems:
+        # Without every listed repository, the generated files would lose what it gives; change nothing.
+        for problem in problems:
+            print(f"sync-agents: problem: {problem}", file=sys.stderr)
+        print("sync-agents: nothing written.", file=sys.stderr)
+        return 1
+    generated, problems = build(ROOT, repos)
     if args.tracked_only:
         generated = {}
-    tracked, tracked_problems = tracked_updates(ROOT, files, None if problems else repos)
-    problems += build_problems + tracked_problems
+    tracked, tracked_problems = tracked_updates(ROOT, files, repos)
+    problems += tracked_problems
     wanted = {**generated, **tracked}
     orphans = [] if args.tracked_only else sorted(owned_existing(ROOT, repos) - set(generated))
 
