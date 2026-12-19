@@ -55,26 +55,46 @@ export function agentSubnetBlock(env: NodeJS.ProcessEnv): string {
   return block;
 }
 
+/** The start of the first `size` addresses, aligned, in `[low, high)` that overlap no range of `taken`, sorted by start. */
+function firstFree(
+  [low, high]: Range,
+  taken: readonly Range[],
+  size: number,
+): number | undefined {
+  let start = low;
+  for (const [from, to] of taken) {
+    if (from >= start + size) break;
+    if (to > start) start = Math.ceil(to / size) * size;
+  }
+  return start + size <= high ? start : undefined;
+}
+
+/** The size of the block the error suggests when none is left: the default's. */
+const SUGGESTED_PREFIX = 16;
+
 /**
  * The first /28 of `block` that overlaps none of `used`, what this machine already uses: Docker's
  * networks' subnets and its routes' destinations. Entries that are not IPv4 are passed over. It
  * walks `used` once in order, so its cost grows with the machine's networks and routes, not with
- * the block's size.
+ * the block's size. When none is left, the error names a free /16 from the same view, so the
+ * owner sets one the host itself finds free.
  */
 export function freeSubnet(block: string, used: readonly string[]): string {
-  const [blockStart, blockEnd] = parse(block) as Range;
   const taken = used
     .map(parse)
     .filter((range) => range !== undefined)
     .sort((a, b) => a[0] - b[0]);
-  let start = blockStart;
-  for (const [low, high] of taken) {
-    if (low >= start + SUBNET_SIZE) break;
-    if (high > start) start = Math.ceil(high / SUBNET_SIZE) * SUBNET_SIZE;
-  }
-  if (start + SUBNET_SIZE > blockEnd)
-    throw new Error(
-      `No free /${SUBNET_PREFIX} is left in ${block} for a new agent's network: Docker's networks and this machine's routes use all of it. Set YOURTERMS_AGENT_SUBNETS to a free private block (docs/install.md#agents-networks).`,
-    );
-  return `${format(start)}/${SUBNET_PREFIX}`;
+  const start = firstFree(parse(block) as Range, taken, SUBNET_SIZE);
+  if (start !== undefined) return `${format(start)}/${SUBNET_PREFIX}`;
+  const size = 2 ** (32 - SUGGESTED_PREFIX);
+  const free = FIREWALLED.map((range) => firstFree(range, taken, size)).find(
+    (found) => found !== undefined,
+  );
+  throw new Error(
+    `No free /${SUBNET_PREFIX} is left in ${block} for a new agent's network: Docker's networks and this machine's routes use all of it. ${
+      free === undefined
+        ? "No private /16 is free on this machine either"
+        : `Set YOURTERMS_AGENT_SUBNETS=${format(free)}/${SUGGESTED_PREFIX}, which nothing on this machine uses now`
+    } (help/installing.md, If an agent's computer cannot be made).`,
+  );
 }

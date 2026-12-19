@@ -50,7 +50,7 @@ The agent host needs Linux on x64 with systemd and Python 3, and two things set 
    Keep a copy of the vault's key, /etc/yourterms/vault.key, apart from the data in /var/lib/yourterms and its backups, such as in your password manager (sudo cat /etc/yourterms/vault.key shows it). Without it, the saved model keys and connections cannot be read back from a backup.
    ```
 
-   Give that address to everyone who installs the app. If an address was set for the agent host before, by hand or by an earlier install, the installer keeps it and prints that one, so check that it is this machine's Tailscale address (`tailscale ip -4`) before you share it. Keep the key's copy as it says: the agent host encrypts saved model keys and connections with it, so a backup of the data cannot bring them back without that copy, and a backup that holds the key gives them away to whoever gets it.
+   Give that address to everyone who installs the app. If an address was set for the agent host before, by an earlier install or by hand (with `sudo systemctl edit yourterms-host`, or in the service's file itself), the installer keeps it and prints that one, so check that it is this machine's Tailscale address (`tailscale ip -4`) before you share it. Keep the key's copy as it says: the agent host encrypts saved model keys and connections with it, so a backup of the data cannot bring them back without that copy, and a backup that holds the key gives them away to whoever gets it.
 
    If something is missing, such as Docker, gVisor or nftables, the installer stops and says what to do ([below](#if-the-installer-stops)). With no address set before and no Tailscale on the machine, the agent host answers on the machine only, and the installer says so: set up Tailscale, then run the installer again. From then on the agent host starts by itself whenever the machine starts.
 
@@ -62,24 +62,30 @@ It prints `install:` and the reason. What to do for each:
 
 - **Docker does not answer:** start it with `sudo systemctl start docker`, check that `sudo docker info` answers, and run the installer again.
 - **No gVisor runtime, nftables or `ip` missing:** do the Docker with gVisor step [above](#what-the-machine-needs-first), then run the installer again.
-- **The vault exists but its key does not:** put back your copy of the key at `/etc/yourterms/vault.key` and run the installer again; the other ways out are under [when the host refuses the vault](https://github.com/yourterms/yourterms/blob/main/docs/install.md#when-the-host-refuses-the-vault).
+- **The vault exists but its key does not:** put back your copy of the key at `/etc/yourterms/vault.key` and run the installer again. Without a copy, the saved model keys and connections cannot be read again. To start over without them, set the vault aside with `sudo mv /var/lib/yourterms/runner/vault.db /var/lib/yourterms/runner/vault.db.lost` and run the installer again, which makes a new key; then keep a copy of that key, enter your model keys again and add your connections again in the app.
 - **The host did not answer within 30 seconds:** `sudo journalctl -u yourterms-host -n 50 --no-pager` says why; fix that and run the installer again.
 - **The firewall's table is not loaded:** run `sudo systemctl restart yourterms-agent-firewall`, then the installer again.
 - **A command failed:** its own output, just above, says why.
 
 ### If an agent's computer cannot be made
 
-The agent host gives each agent's computer a small network of its own, from the addresses `10.213.0.0` to `10.213.255.255`, skipping any this machine already uses. If your network or a VPN uses all of that range, the agent host's log (`sudo journalctl -u yourterms-host`) says `No free /28 is left` and names `YOURTERMS_AGENT_SUBNETS`. Then give it another range:
+The agent host gives each agent's computer a small network of its own, from the addresses `10.213.0.0` to `10.213.255.255`, skipping any this machine already uses. If your network or a VPN uses all of that range, the agent host cannot make a new agent's computer, and its log says `No free /28 is left` and names a range nothing on the machine uses at that moment, found the way the agent host finds its networks. Then give it that range:
 
-1. Pick a private range this machine does not use, such as `10.214.0.0/16`: `ip -4 route show table all | grep '10\.214\.'` prints nothing for it. It must lie inside `10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`, start on its own boundary (`10.214.0.0/16`, not `10.214.1.0/16`) and be `/28` or larger.
-2. Run `sudo systemctl edit yourterms-host`, add these two lines with that range, and save:
+1. Print the range the agent host named:
+
+   ```sh
+   sudo journalctl -u yourterms-host --no-pager | grep -o 'YOURTERMS_AGENT_SUBNETS=[0-9./]*' | tail -n 1
+   ```
+
+   It prints a line such as `YOURTERMS_AGENT_SUBNETS=172.29.0.0/16`. If the log says `No private /16 is free on this machine either`, every private range is in use, and only freeing one, such as by leaving a VPN, helps.
+2. Run `sudo systemctl edit yourterms-host`, add these two lines, the second one being the line step 1 printed after `Environment=`, and save:
 
    ```ini
    [Service]
-   Environment=YOURTERMS_AGENT_SUBNETS=10.214.0.0/16
+   Environment=YOURTERMS_AGENT_SUBNETS=172.29.0.0/16
    ```
 
-3. Run `sudo systemctl restart yourterms-host`. In the app, make the agent again with **New agent**; it appears. A range the agent host refuses stops it at its start instead, and the log says which ranges it takes.
+3. Run `sudo systemctl restart yourterms-host`. If you had no agent yet, the agent host makes your first agent, Assistant, as it starts, and it appears in the app: do not make another. If you already had agents and only a new one failed, make it again with **New agent**.
 
 ## The app on Windows
 

@@ -38,14 +38,23 @@ test.each([
   expect(freeSubnet(block, used)).toBe(free);
 });
 
-test("a block with no subnet left says so and names the setting", () => {
+test("a block with no subnet left names a free block the host finds", () => {
   expect(() =>
     freeSubnet("10.213.0.0/27", ["10.213.0.0/28", "10.213.0.17"]),
   ).toThrow(
-    /No free \/28 is left in 10\.213\.0\.0\/27.*YOURTERMS_AGENT_SUBNETS/,
+    /No free \/28 is left in 10\.213\.0\.0\/27.*YOURTERMS_AGENT_SUBNETS=10\.0\.0\.0\/16, which nothing/,
   );
-  // A VPN that routes all of 10.0.0.0/8 leaves nothing of the default block.
-  expect(() => freeSubnet("10.213.0.0/16", ["10.0.0.0/8"])).toThrow(/No free/);
+  // A VPN that routes all of 10.0.0.0/8 covers any 10.x block, so the one named is past it.
+  expect(() =>
+    freeSubnet("10.213.0.0/16", ["10.0.0.0/8", "172.16.0.0/16"]),
+  ).toThrow(/YOURTERMS_AGENT_SUBNETS=172\.17\.0\.0\/16, which nothing/);
+  expect(() =>
+    freeSubnet("10.213.0.0/16", [
+      "10.0.0.0/8",
+      "172.16.0.0/12",
+      "192.168.0.0/16",
+    ]),
+  ).toThrow(/No private \/16 is free on this machine either/);
 });
 
 test("the block is the default unless YOURTERMS_AGENT_SUBNETS names another", () => {

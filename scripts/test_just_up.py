@@ -1,4 +1,4 @@
-"""`just up` before the host runs: it installs a dependency the lockfile added before the watched
+"""`just up` before the host runs: it stops without `ip` with JSON output, and installs a dependency the lockfile added before the watched
 host loads, without the variable watch mode gives the host. Each test runs the real recipe and
 preload in a temporary copy, with stand-ins for systemctl, docker and pnpm on PATH and a host that
 imports a package only the install provides."""
@@ -22,6 +22,8 @@ STANDINS = {
     "systemctl": "#!/bin/sh\nexit 0\n",
     # Builds the agent image.
     "docker": "#!/bin/sh\nexit 0\n",
+    # The machine's routes, as iproute2's `ip -j` prints them, or none on a machine without it.
+    "ip": "#!/bin/sh\n[ -n \"$NO_IP\" ] && exit 127\necho '[]'\n",
     # Records its arguments and whether watch mode's variable reached it, then installs `dep`.
     "pnpm": """#!/bin/sh
 echo "$* ${WATCH_REPORT_DEPENDENCIES-unset}" >> pnpm.log
@@ -99,6 +101,12 @@ class Up(unittest.TestCase):
     def installs(self):
         log = self.dir / "pnpm.log"
         return log.read_text().splitlines() if log.exists() else []
+
+    def test_stops_without_ip_and_names_its_package(self):
+        code, output = self.up(NO_IP="1")
+        self.assertEqual(code, 1, output)
+        self.assertIn("install iproute2", output)
+        self.assertNotIn("host up", output)
 
     def test_installs_a_new_dependency_before_the_host_loads(self):
         code, output = self.up()
