@@ -146,6 +146,15 @@ class PersonalNotes(unittest.TestCase):
                     context = out["hookSpecificOutput"]["additionalContext"]
                     self.assertTrue(context.endswith("\n\nRun ccsx in place of codex.\n"), context)
 
+    def test_every_hook_carries_its_title(self):
+        # Without a status message Codex lists the hook as "Unnamed hook" when it asks for trust.
+        for path in (".claude/settings.json", ".codex/hooks.json"):
+            for event in ("SessionStart", "SubagentStart"):
+                with self.subTest(path=path, event=event):
+                    (entry,) = json.loads(self.outputs[path])["hooks"][event]
+                    (hook,) = entry["hooks"]
+                    self.assertEqual(hook["statusMessage"], sync.NOTES_TITLE)
+
     def test_without_yourterms_home_the_hook_reads_the_folder_in_the_home_directory(self):
         notes = self.home / ".yourterms/config/AGENTS.local.md"
         notes.parent.mkdir(parents=True)

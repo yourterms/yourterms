@@ -51,7 +51,7 @@ CI also scans the git history with Betterleaks ([the workflow](../.github/workfl
 
 Run `pnpm install --frozen-lockfile` again after a pull that changes `pnpm-lock.yaml`.
 
-In Codex, trust the project's hooks once per clone with `/hooks`, so it loads your notes; every worktree of the clone reuses that trust ([hook trust](harness-compatibility.md#why-it-is-set-up-this-way)).
+In Codex, when it shows "Hooks need review" for the YourTerms notes hook, choose "Trust all and continue", so it loads your notes; this comes once per clone, and every worktree of the clone reuses that trust ([hook trust](harness-compatibility.md#why-it-is-set-up-this-way)).
 
 Signing in is the developer's own step, because each sign-in is interactive and binds the machine to their account: `gh auth login` for GitHub and `codex login` for Codex. Agents never run them.
 

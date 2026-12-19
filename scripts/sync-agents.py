@@ -48,8 +48,8 @@ CODEX_POLICY = "agents/openai.yaml"
 NOTES = "config/AGENTS.local.md"
 # Claude Code and Codex run this at session and subagent start; it prints the notes as the
 # JSON both read as added context, or nothing when the file is missing. It finds the file when it
-# runs, so the command is the same on every machine: Codex trusts a hook by the hash of its
-# command, and any change to it costs every developer a new trust in `/hooks`.
+# runs, so the command is the same on every machine: Codex trusts a hook by the hash of its whole
+# entry (event, command and status message), and any change to it costs every developer a new trust.
 NOTES_HOOK = (
     "python3 -c 'import json,os,pathlib,sys; e=json.load(sys.stdin)[\"hook_event_name\"]; "
     f"f=pathlib.Path(os.environ.get(\"YOURTERMS_HOME\") or \"~/.yourterms\").expanduser()/\"{NOTES}\"; "
@@ -57,6 +57,9 @@ NOTES_HOOK = (
     f"\"Personal notes, {NOTES} of the per-machine folder that the root AGENTS.md names:"
     "\\n\\n\"+f.read_text()}}))'"
 )
+# Names the hook in Codex's `/hooks` review (otherwise "Unnamed hook") and in Claude Code's spinner;
+# it is part of what Codex trusts.
+NOTES_TITLE = f"YourTerms: load your machine notes ({NOTES})"
 # Claude Code passes on at most 10,000 characters of hook text and Codex about 2,500 tokens.
 NOTES_LIMIT = 8000
 
@@ -248,7 +251,7 @@ def codex_agent(name: str, description: str, body: str, source: str) -> str:
 
 def notes_hooks() -> dict:
     """The `hooks` setting that loads the personal notes, the same in Claude Code and Codex."""
-    hook = [{"hooks": [{"type": "command", "command": NOTES_HOOK}]}]
+    hook = [{"hooks": [{"type": "command", "command": NOTES_HOOK, "statusMessage": NOTES_TITLE}]}]
     return {"SessionStart": hook, "SubagentStart": hook}
 
 
