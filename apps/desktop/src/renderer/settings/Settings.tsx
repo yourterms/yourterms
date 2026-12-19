@@ -1257,7 +1257,7 @@ type UpdateLine = {
   action: { label: MessageKey; primary?: boolean; run: () => void } | null;
 };
 
-function updateLine({ checking, status }: Updates): UpdateLine {
+function updateLine({ checking, automatic, status }: Updates): UpdateLine {
   const { check, install } = window.updates;
   if (checking)
     return { icon: "spinner", words: t("update.checking"), action: null };
@@ -1282,16 +1282,23 @@ function updateLine({ checking, status }: Updates): UpdateLine {
         action: null,
       };
     case "waiting":
-      return status.whenAway
+      if (!status.whenAway)
+        return {
+          icon: "spinner",
+          words: t("update.waiting", version),
+          action: null,
+        };
+      // With Automatic updates turned off since, it waits for the member's consent.
+      return automatic
         ? {
             icon: null,
             words: t("update.waitingAway", version),
             action: { label: "update.restartNow", run: install },
           }
         : {
-            icon: "spinner",
-            words: t("update.waiting", version),
-            action: null,
+            icon: null,
+            words: `${t("update.available", version)} ${t("update.availableHint")}`,
+            action: { label: "update.install", primary: true, run: install },
           };
     case "installing":
       return {

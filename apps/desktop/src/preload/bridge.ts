@@ -165,7 +165,7 @@ export type UpdateStatus =
   /**
    * Downloaded and checked; it installs once no agent is working, and when it came by itself
    * (`whenAway`, automatic updates without the member's consent) once they have also been away
-   * for 10 minutes.
+   * for 10 minutes, as long as Automatic updates stays on; turned off, it waits for consent.
    */
   | { state: "waiting"; version: string; whenAway: boolean }
   /** The app is closing for the installer, which opens the new version when it ends. */

@@ -99,8 +99,10 @@ async function readReleases(
   try {
     const url =
       channel === "stable" ? `${RELEASES}/latest` : `${RELEASES}?per_page=30`;
+    // A request a sleeping computer cut off would otherwise hold every later check.
     const response = await fetch(url, {
       headers: { Accept: "application/vnd.github+json" },
+      signal: AbortSignal.timeout(30_000),
     });
     // A repository with no release yet answers Stable's request 404.
     if (response.status === 404) return null;
@@ -296,10 +298,11 @@ export function createUpdater(options: {
   }
 
   // The app never restarts while an agent works. With the member's consent it restarts as soon as
-  // none does; by itself, only once they have also been away.
+  // none does; by itself, with Automatic updates still on, only once they have also been away.
   function installWhenIdle(): void {
     if (status.state !== "waiting" || busy || !installer) return;
-    if (!consented && options.idleSeconds() < AWAY_S) return;
+    const away = settings.automatic && options.idleSeconds() >= AWAY_S;
+    if (!consented && !away) return;
     set({ state: "installing", version: status.version });
     options.install(installer);
   }

@@ -246,6 +246,31 @@ test("automatic updates install without asking, once no agent works and the memb
   expect(installed).toEqual(["installer of 2027.1.2"]);
 });
 
+test("Automatic updates turned off while a version waits for the member to be away leaves it to their consent", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval"] });
+  writeFileSync(
+    join(home, "updates.json"),
+    '{"channel":"stable","automatic":true}',
+  );
+  const idle = { seconds: 0 };
+  const { updater, installed, status } = startUpdater(
+    gitHub([stable], stable),
+    { idle },
+  );
+  updater.setBusy(false);
+  updater.check();
+  await expect
+    .poll(status)
+    .toEqual({ state: "waiting", version: "2027.1.2", whenAway: true });
+
+  updater.setAutomatic(false);
+  idle.seconds = 60 * 60;
+  vi.advanceTimersByTime(60_000);
+  expect(installed).toEqual([]);
+  updater.install();
+  expect(installed).toEqual(["installer of 2027.1.2"]);
+});
+
 // The acceptance test: a release whose installer, list or signature is not what our release key
 // signed is never installed, and its download is deleted.
 test.each([
