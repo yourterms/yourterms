@@ -16,7 +16,7 @@ Any client that writes one JSON-RPC message per line can talk to it, for example
 
 ## Lifecycle
 
-The runner is started by hand, with `just up` ([The agent host](#the-agent-host)) or `node src/main.ts --background` with `YOURTERMS_STACK` set, or in a test with `startRunner`. The desktop app starts none: it speaks to an agent host, because agents are the product.
+The runner is started by hand, with `just up` ([The agent host](#the-agent-host)) or `node src/main.ts --background` with `YOURTERMS_STACK` set, by the service of an installed host ([the host's release](../../docs/releasing.md#the-host)), or in a test with `startRunner`. The desktop app starts none: it speaks to an agent host, because agents are the product.
 
 **One runner per home.** A runner opens its database with an exclusive SQLite lock and keeps it for as long as it runs. A second runner waits up to 5 seconds for the lock (so one that is just stopping can finish) and then exits with `Another runner is using …`. Two runners started at once on one home therefore end with one. The operating system drops the lock when the process ends, also when it is killed.
 
