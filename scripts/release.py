@@ -1,22 +1,23 @@
 #!/usr/bin/env python3
-"""The release gate (docs/releasing.md#making-a-release), shared by the build, the founder's signing
-command and the publish job, so each check is written once.
+"""The release gate (docs/releasing.md#making-a-release): the release rules, the publish job's
+signing, and the maintainer's promotion to Stable. Standard library only and no import of its own,
+so the promotion command also runs as this one file outside a checkout.
 
-  python3 scripts/release.py check <tag>      release.yml, in the tag's checkout, before building:
-                                              the tag is annotated, on main, and passed the full tier
-  python3 scripts/release.py collect <tag>    release.yml, after building: the release's files and
-                                              their SHA256SUMS, in release/
-  python3 scripts/release.py sign <tag>       the founder's signing command (`just release-sign`)
-  python3 scripts/release.py publish          publish.yml, with TAG, TAG_OBJECT, COMMIT, RUN and
-                                              SIGNATURE set as the signing command dispatched them
+  python3 scripts/release.py ready <commit> <notes.md>   the release skill, before it tags: the
+                                                         release rules for that commit and notes
+  python3 scripts/release.py collect <tag>               release.yml, after building: the files and
+                                                         their SHA256SUMS, in release/
+  python3 scripts/release.py publish <tag>               publish.yml: the rules again, then signs
+                                                         with LATEST_KEY and publishes a pre-release
+  python3 scripts/release.py promote <tag>               the maintainer's promotion to Stable
 
 Every comparison is exact and every lookup fails closed: a failed or empty answer from gh refuses.
-A tag is resolved once to its tag object and commit, and both are carried through every later step.
+GH_REPO names the repository; without it, gh takes the checkout's.
 """
 
 from __future__ import annotations
 
-import base64
+import datetime
 import hashlib
 import json
 import os
@@ -27,16 +28,25 @@ import sys
 import tempfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from version import VERSION
-
-# The GitHub CLI. A test puts its stand-in here, so it never reaches the real one.
-GH = ["gh"]
-NAMESPACE = "yourterms-release"
+# A release version, YYYY.M.N, without leading zeros, so it is also valid semver (version.py).
+VERSION = re.compile(r"[1-9][0-9]{3}\.([1-9]|1[0-2])\.[1-9][0-9]*")
 SHA = re.compile(r"[0-9a-f]{40}")
 # One line of SHA256SUMS, as packages/protocol/src/release.ts reads it.
 SUM_LINE = re.compile(rb"([0-9a-f]{64})  ([A-Za-z0-9][A-Za-z0-9._-]*)")
 LISTS = ["SHA256SUMS", "SHA256SUMS.sig"]
+# The required release tests: workflows that must have passed on a release's commit. A new suite,
+# such as the desktop app's end-to-end tests on Windows, is one more file name here.
+REQUIRED_TESTS = ["full.yml"]
+# The check every pull request must pass before it merges into main.
+REQUIRED_CHECK = "ci-ok"
+# What reaches members: a release needs a change under one of these.
+SHIPPED = ("apps/", "packages/", "help/")
+# Each channel's keys sign in their own namespace, as release.ts checks them.
+NAMESPACES = {"latest": "yourterms-latest", "stable": "yourterms-stable"}
+# Where 1Password's SSH agent listens on macOS and Linux. On Windows it takes the pipe of Windows'
+# own OpenSSH, which Git for Windows' copy of OpenSSH does not reach, so signing uses Windows' own.
+ONEPASSWORD_SOCKETS = ["Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock", ".1password/agent.sock"]
+WINDOWS_OPENSSH = Path(os.environ.get("SystemRoot", "C:\\Windows")) / "System32" / "OpenSSH"
 
 
 class Refused(Exception):
@@ -60,7 +70,7 @@ def version_of(tag: str) -> str:
 
 def gh(*args: str) -> str:
     """gh's output, stripped; a failed or empty answer refuses."""
-    result = subprocess.run([*GH, *args], capture_output=True, text=True)
+    result = subprocess.run(["gh", *args], capture_output=True, text=True)
     what = "gh " + " ".join(arg for arg in args[:3] if not arg.startswith("-"))
     if result.returncode != 0:
         raise Refused(f"{what} failed: {result.stderr.strip()}")
@@ -78,6 +88,13 @@ def api(*args: str):
         raise Refused(f"gh api {args[-1]} gave no JSON: {answer[:200]!r}") from None
 
 
+def download(*args: str) -> None:
+    """A gh command that writes files and prints nothing; a failure refuses."""
+    result = subprocess.run(["gh", *args], capture_output=True, text=True)
+    if result.returncode != 0:
+        raise Refused(f"gh {' '.join(args[:3])} failed: {result.stderr.strip()}")
+
+
 def repository() -> str:
     repo = os.environ.get("GH_REPO") or gh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
@@ -85,8 +102,8 @@ def repository() -> str:
     return repo
 
 
-def resolve_tag(repo: str, tag: str) -> tuple[str, str]:
-    """The annotated tag's object and the commit it points to, both as full SHAs."""
+def resolve_tag(repo: str, tag: str) -> tuple[str, str, str]:
+    """The annotated tag's object, the commit it points to, both as full SHAs, and its message."""
     ref = api(f"repos/{repo}/git/ref/tags/{tag}").get("object", {})
     obj = ref.get("sha", "")
     if ref.get("type") != "tag" or not SHA.fullmatch(obj):
@@ -96,15 +113,12 @@ def resolve_tag(repo: str, tag: str) -> tuple[str, str]:
     commit = target.get("sha", "")
     if annotated.get("tag") != tag or target.get("type") != "commit" or not SHA.fullmatch(commit):
         raise Refused(f"{tag}'s tag object does not point to a commit: {target!r}")
-    return obj, commit
+    return obj, commit, annotated.get("message", "")
 
 
 def sha256(path: Path) -> str:
-    digest = hashlib.sha256()
     with path.open("rb") as file:
-        for chunk in iter(lambda: file.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+        return hashlib.file_digest(file, "sha256").hexdigest()
 
 
 def read_sums(path: Path, version: str) -> dict[str, str]:
@@ -124,20 +138,108 @@ def read_sums(path: Path, version: str) -> dict[str, str]:
     return sums
 
 
-def check(tag: str) -> None:
-    """release.yml's gate before it builds, run in the tag's checkout."""
-    version_of(tag)
-    repo = repository()
-    _, commit = resolve_tag(repo, tag)
-    head = subprocess.run(["git", "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
-    if head != commit:
-        raise Refused(f"the checkout is at {head}, not at {tag}'s commit {commit}")
-    if subprocess.run(["git", "merge-base", "--is-ancestor", commit, "origin/main"]).returncode != 0:
+def keys(repo: str, commit: str, channel: str) -> list[str]:
+    """The channel's public keys as packages/protocol/src/release-key.json holds them at `commit`,
+    which is what that release's own app and host build in."""
+    raw = gh("api", "-H", "Accept: application/vnd.github.raw", f"repos/{repo}/contents/packages/protocol/src/release-key.json?ref={commit}")
+    listed = json.loads(raw).get(channel)
+    if not listed or not all(isinstance(key, str) and re.match(r"ssh-ed25519 [A-Za-z0-9+/]+=* ?", key) for key in listed):
+        raise Refused(f"release-key.json at {commit} holds no {channel} keys: {listed!r}")
+    return [" ".join(key.split()[:2]) for key in listed]
+
+
+def verify(data: Path, signature: Path, channel: str, signers: list[str]) -> None:
+    """Refuses unless `signature` is one of `signers`' signatures of `data`'s exact bytes in the
+    channel's namespace."""
+    namespace = NAMESPACES[channel]
+    allowed = signature.parent / "allowed_signers"
+    allowed.write_text("".join(f"{namespace} {key}\n" for key in signers))
+    with data.open("rb") as file:
+        verified = subprocess.run(
+            ["ssh-keygen", "-Y", "verify", "-f", str(allowed), "-I", namespace, "-n", namespace, "-s", str(signature)],
+            stdin=file,
+            capture_output=True,
+        )
+    allowed.unlink()
+    if verified.returncode != 0:
+        raise Refused(f"{signature.name} is not a {channel} key's signature of {data.name}")
+
+
+def last_release(repo: str, stable: bool = False) -> str | None:
+    """The tag of the newest published release, or of the newest Stable one; None before the first.
+    GitHub lists releases newest first."""
+    for release in api(f"repos/{repo}/releases?per_page=100"):
+        if release.get("draft") is False and (not stable or release.get("prerelease") is False):
+            return release.get("tag_name")
+    return None
+
+
+def merged_pull(repo: str, sha: str) -> dict:
+    """The pull request whose merge into main made first-parent commit `sha`, once its required
+    check passed on its last commit."""
+    for pull in api(f"repos/{repo}/commits/{sha}/pulls"):
+        if pull.get("merged_at") and pull.get("base", {}).get("ref") == "main" and pull.get("merge_commit_sha") == sha:
+            break
+    else:
+        raise Refused(f"{sha} on main came through no merged pull request")
+    head = pull.get("head", {}).get("sha", "")
+    runs = api(f"repos/{repo}/commits/{head}/check-runs?check_name={REQUIRED_CHECK}").get("check_runs", [])
+    if not runs or any(run.get("conclusion") != "success" for run in runs):
+        raise Refused(f"#{pull.get('number')} did not pass {REQUIRED_CHECK} on its last commit {head}")
+    return pull
+
+
+def rules(repo: str, commit: str, notes: str) -> list[int]:
+    """The release rules a Latest release must meet (docs/releasing.md#the-release-rules); returns
+    the pull requests it releases."""
+    for workflow in REQUIRED_TESTS:
+        passed = api(f"repos/{repo}/actions/workflows/{workflow}/runs?head_sha={commit}&status=success&per_page=1").get("total_count")
+        if not isinstance(passed, int) or passed < 1:
+            raise Refused(f"{workflow} has not passed on {commit}")
+    # GitHub lists open issues unless asked for others.
+    blockers = api(f"repos/{repo}/issues?labels=release-blocker&per_page=1")
+    if blockers != []:
+        raise Refused(f"an open issue is labelled release-blocker: {str(blockers)[:300]}")
+    if api(f"repos/{repo}/compare/{commit}...main?per_page=1").get("status") not in ("ahead", "identical"):
         raise Refused(f"{commit} is not on main")
-    passed = api(f"repos/{repo}/actions/workflows/full.yml/runs?head_sha={commit}&status=success&per_page=1").get("total_count")
-    if not isinstance(passed, int) or passed < 1:
-        raise Refused(f"the full tier has not passed on {commit}")
-    print(f"release: {tag} is annotated, on main at {commit}, and passed the full tier")
+
+    last = last_release(repo)
+    base = None
+    if last:
+        base = resolve_tag(repo, last)[1]
+        since = api(f"repos/{repo}/compare/{base}...{commit}?per_page=1")
+        if since.get("status") != "ahead":
+            raise Refused(f"{commit} does not come after the last release, {last}")
+        # GitHub lists at most 300 files; past that a change under SHIPPED may be missed, which refuses.
+        if not any(file.get("filename", "").startswith(SHIPPED) for file in since.get("files", [])):
+            raise Refused(f"nothing under {', '.join(SHIPPED)} changed since {last}")
+
+    # Each first-parent commit since the last release, back to the repository's first commit
+    # before the first release, which no pull request made.
+    pulls, sha = [], commit
+    while sha != base:
+        parents = api(f"repos/{repo}/git/commits/{sha}").get("parents", [])
+        if not parents:
+            break
+        pulls.append(merged_pull(repo, sha))
+        sha = parents[0].get("sha")
+
+    missing = [f"#{pull['number']}" for pull in pulls if not re.search(rf"#{pull['number']}(?![0-9])", notes)]
+    if missing:
+        raise Refused(f"the notes do not account for {', '.join(missing)} (docs/releasing.md#release-notes)")
+    act = [f"#{pull['number']}" for pull in pulls if "before-update" in [label.get("name") for label in pull.get("labels", [])]]
+    if bool(act) != bool(re.search(r"^### Before you update$", notes, re.MULTILINE)):
+        raise Refused(f"the notes need ### Before you update exactly when a pull request is labelled before-update: {act or 'none is'}")
+    if not re.sub(r"<!--.*?-->", "", notes, flags=re.DOTALL).strip():
+        raise Refused("the notes hold nothing for members")
+    return [pull["number"] for pull in pulls]
+
+
+def ready(commit: str, notes_file: str) -> None:
+    if not SHA.fullmatch(commit):
+        raise Refused(f"{commit!r} is not a full commit SHA")
+    pulls = rules(repository(), commit, Path(notes_file).read_text(encoding="utf-8"))
+    print(f"release: {commit} meets the release rules; its notes account for {', '.join(f'#{n}' for n in pulls) or 'no pull request'}")
 
 
 def collect(tag: str) -> None:
@@ -152,98 +254,50 @@ def collect(tag: str) -> None:
     print("".join(lines), end="")
 
 
-def build_run(repo: str, tag: str, commit: str) -> tuple[str, str]:
-    """The one passed release.yml run pushed for `tag` at `commit`: its ID and link. GitHub filters
-    the runs by each of those, so any second run is a second build of the same tag and commit."""
-    pages = api(
-        "--paginate",
-        "--slurp",
-        f"repos/{repo}/actions/workflows/release.yml/runs?event=push&branch={tag}&head_sha={commit}&status=success&per_page=100",
-    )
-    found = [run for page in pages for run in page.get("workflow_runs", [])]
-    if len(found) != 1:
-        raise Refused(f"want one passed release.yml run for {tag} at {commit}, found {len(found)}")
-    return str(found[0]["id"]), found[0]["html_url"]
+def build_run(repo: str, tag: str, commit: str) -> str:
+    """The one passed release.yml run pushed for `tag` at `commit`. A version tag never moves, so a
+    second one would be a second build of the same tag, which nothing makes."""
+    found = api(f"repos/{repo}/actions/workflows/release.yml/runs?event=push&branch={tag}&head_sha={commit}&status=success&per_page=1")
+    runs = found.get("workflow_runs", [])
+    if found.get("total_count") != 1 or len(runs) != 1:
+        raise Refused(f"want one passed release.yml run for {tag} at {commit}, found {found.get('total_count')}")
+    return str(runs[0]["id"])
 
 
-def sign(tag: str) -> None:
+def sign_latest(sums: Path) -> None:
+    """Signs `sums` with the automation key, which publish.yml's environment gives as LATEST_KEY."""
+    secret = os.environ.get("LATEST_KEY", "").strip()
+    if not secret:
+        raise Refused("LATEST_KEY, the automation key, is not set")
+    key = sums.parent.parent / "latest-key"
+    with os.fdopen(os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
+        file.write(secret + "\n")
+    signed = subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", str(key), "-n", NAMESPACES["latest"], str(sums)], capture_output=True, text=True)
+    key.unlink()
+    if signed.returncode != 0:
+        raise Refused(f"signing with LATEST_KEY failed: {signed.stderr.strip()}")
+
+
+def publish(tag: str) -> None:
     version = version_of(tag)
     repo = repository()
-    tag_object, commit = resolve_tag(repo, tag)
-    run, url = build_run(repo, tag, commit)
-    key = Path(os.environ.get("YOURTERMS_HOME") or Path.home() / ".yourterms") / "secrets" / "release-key"
-    with tempfile.TemporaryDirectory() as temporary:
-        folder = Path(temporary)
-        download(run, "sums", folder)
-        read_sums(folder / "SHA256SUMS", version)
-        print(f"release-sign: {tag} at {commit}, built by {url}:")
-        print((folder / "SHA256SUMS").read_text(), end="")
-        subprocess.run(["ssh-keygen", "-Y", "sign", "-f", str(key), "-n", NAMESPACE, str(folder / "SHA256SUMS")], check=True)
-        signature = base64.b64encode((folder / "SHA256SUMS.sig").read_bytes()).decode()
-    fields = {"tag": tag, "tag-object": tag_object, "commit": commit, "run": run, "signature": signature}
-    # gh says where the run it started is on stderr or stdout, depending on its version.
-    dispatched = subprocess.run(
-        [*GH, "workflow", "run", "publish.yml", *(arg for name, value in fields.items() for arg in ("-f", f"{name}={value}"))],
-        capture_output=True,
-        text=True,
-    )
-    if dispatched.returncode != 0:
-        raise Refused(f"gh workflow run publish.yml failed: {dispatched.stderr.strip()}")
-    link = re.search(rf"https://github\.com/{re.escape(repo)}/actions/runs/[0-9]+", dispatched.stdout + dispatched.stderr)
-    if not link:
-        raise Refused(
-            "publish.yml was started but gh gave no link to its run, so it may already be running: "
-            f"find the run named 'publish {tag} from run {run}' with gh run list --workflow publish.yml"
-        )
-    print(f"release-sign: signed. Give the agent this publish run: {link[0]}")
-
-
-def download(run: str, artifact: str, into: Path) -> None:
-    result = subprocess.run([*GH, "run", "download", run, "--name", artifact, "--dir", str(into)], capture_output=True, text=True)
-    if result.returncode != 0:
-        raise Refused(f"gh run download {run} {artifact} failed: {result.stderr.strip()}")
-
-
-def publish() -> None:
-    tag, tag_object, commit, run = (os.environ[name] for name in ["TAG", "TAG_OBJECT", "COMMIT", "RUN"])
-    version = version_of(tag)
-    if not SHA.fullmatch(tag_object) or not SHA.fullmatch(commit) or not run.isdigit():
-        raise Refused(f"TAG_OBJECT {tag_object!r}, COMMIT {commit!r} or RUN {run!r} is malformed")
-    repo = repository()
-    if resolve_tag(repo, tag) != (tag_object, commit):
-        raise Refused(f"{tag} is no longer the tag object {tag_object} at {commit} that was signed")
-    found = api(f"repos/{repo}/actions/runs/{run}")
-    built = [found.get(name) for name in ["path", "event", "head_branch", "head_sha", "conclusion"]]
-    if built != [".github/workflows/release.yml", "push", tag, commit, "success"]:
-        raise Refused(f"run {run} is not a passed release.yml run for {tag} at {commit}: {built!r}")
+    tag_object, commit, notes = resolve_tag(repo, tag)
+    rules(repo, commit, notes)
+    run = build_run(repo, tag, commit)
 
     with tempfile.TemporaryDirectory() as temporary:
         folder = Path(temporary) / "release"
-        download(run, "release", folder)
-        (folder / "SHA256SUMS.sig").write_bytes(base64.b64decode(os.environ["SIGNATURE"], validate=True))
-        key = json.loads(gh("api", "-H", "Accept: application/vnd.github.raw", f"repos/{repo}/contents/packages/protocol/src/release-key.json?ref={commit}"))["publicKey"]
-        signers = Path(temporary) / "allowed_signers"
-        signers.write_text(f"{NAMESPACE} {key}\n")
-        with (folder / "SHA256SUMS").open("rb") as sums_file:
-            verified = subprocess.run(
-                ["ssh-keygen", "-Y", "verify", "-f", str(signers), "-I", NAMESPACE, "-n", NAMESPACE, "-s", str(folder / "SHA256SUMS.sig")],
-                stdin=sums_file,
-                capture_output=True,
-            )
-        if verified.returncode != 0:
-            raise Refused("SHA256SUMS.sig is not the release key's signature of SHA256SUMS")
+        download("run", "download", run, "--name", "release", "--dir", str(folder))
         sums = read_sums(folder / "SHA256SUMS", version)
-        upload = sorted([*release_files(version), *LISTS])
         present = sorted(path.name for path in folder.iterdir())
-        if present != upload:
-            raise Refused(f"the build gave {present}, not exactly {upload}")
+        if present != sorted([*release_files(version), "SHA256SUMS"]):
+            raise Refused(f"the build gave {present}, not exactly {sorted([*release_files(version), 'SHA256SUMS'])}")
         for name, expected in sums.items():
             if sha256(folder / name) != expected:
-                raise Refused(f"{name} does not match its signed sum")
-        notes = api(f"repos/{repo}/git/tags/{tag_object}").get("message", "")
-        if not notes.strip():
-            raise Refused(f"{tag}'s message holds no release notes")
-        want = sorted(f"{name} sha256:{sha256(folder / name)}" for name in upload)
+                raise Refused(f"{name} does not match its sum")
+        sign_latest(folder / "SHA256SUMS")
+        verify(folder / "SHA256SUMS", folder / "SHA256SUMS.sig", "latest", keys(repo, commit, "latest"))
+        want = sorted([*(f"{name} sha256:{digest}" for name, digest in sums.items()), *(f"{name} sha256:{sha256(folder / name)}" for name in LISTS)])
 
         # A draft first, by its ID, published once every file is on it and checked there, because
         # an immutable release's files cannot change after it is published.
@@ -253,50 +307,136 @@ def publish() -> None:
         ).get("id"))  # fmt: skip
         if not release.isdigit():
             raise Refused(f"not a release ID: {release!r}")
-        draft = f"draft release {release} stays unpublished: gh api repos/{repo}/releases/{release}"
         try:
-            for name in upload:
+            for name in sorted([*release_files(version), *LISTS]):
                 api(
                     "-X", "POST", f"https://uploads.github.com/repos/{repo}/releases/{release}/assets?name={name}",
                     "-H", "Content-Type: application/octet-stream", "--input", str(folder / name),
                 )  # fmt: skip
-            assets = api(f"repos/{repo}/releases/{release}").get("assets", [])
-            attached = sorted(f"{asset.get('name')} {asset.get('digest')}" for asset in assets)
+            attached = sorted(f"{asset.get('name')} {asset.get('digest')}" for asset in api(f"repos/{repo}/releases/{release}").get("assets", []))
             if attached != want:
                 raise Refused(f"the draft holds {attached}, not exactly {want}")
-            if resolve_tag(repo, tag) != (tag_object, commit):
+            if resolve_tag(repo, tag)[:2] != (tag_object, commit):
                 raise Refused(f"{tag} moved after it was checked")
         except Refused as refused:
-            raise Refused(f"{refused}; {draft}") from None
+            raise Refused(f"{refused}; draft release {release} stays unpublished: gh api repos/{repo}/releases/{release}") from None
 
     # From the publish request on, the release may be public whatever fails, so a failure says so.
     try:
         api("-X", "PATCH", f"repos/{repo}/releases/{release}", "-F", "draft=false")
-        if resolve_tag(repo, tag) != (tag_object, commit):
+        if resolve_tag(repo, tag)[:2] != (tag_object, commit):
             raise Refused(f"{tag} moved while it was published")
     except Refused as refused:
-        raise Refused(
-            f"{refused}; release {release} may be published: check it with gh api repos/{repo}/releases/{release} "
-            "before another attempt, and delete it if it is"
-        ) from None
-    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-        output.write(f"release={release}\n")
+        raise Refused(f"{refused}; release {release} may be published: check it with gh api repos/{repo}/releases/{release}") from None
     print(f"publish: {tag} published at {commit} as pre-release {release}")
 
 
+def numbers(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
+
+
+def regressions(repo: str, version: str, stable: str | None) -> list[str]:
+    """Open issues labelled regression that name `version` or a release after the Stable one."""
+    floor = numbers(stable[1:]) if stable else (0,)
+    found = []
+    for page in api("--paginate", "--slurp", f"repos/{repo}/issues?labels=regression&per_page=100"):
+        for issue in page:
+            named = re.findall(r"v([0-9]{4}\.[0-9]{1,2}\.[0-9]+)", f"{issue.get('title')} {issue.get('body')}")
+            if any(floor < numbers(each) <= numbers(version) for each in named):
+                found.append(f"#{issue.get('number')} {issue.get('title')}")
+    return found
+
+
+def plain(text: str) -> str:
+    """Text from GitHub without control characters, which could rewrite what the terminal shows."""
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", text or "")
+
+
+def sign_stable(sums: Path, signers: list[str]) -> Path:
+    """Signs `sums` with the stable key that the SSH agent holds, 1Password's where it runs; the
+    private key stays in the agent."""
+    env = dict(os.environ)
+    for socket in ONEPASSWORD_SOCKETS:
+        if (Path.home() / socket).exists():
+            env["SSH_AUTH_SOCK"] = str(Path.home() / socket)
+            break
+    ssh_add, ssh_keygen = (str(WINDOWS_OPENSSH / f"{tool}.exe") if os.name == "nt" else tool for tool in ["ssh-add", "ssh-keygen"])
+    held = subprocess.run([ssh_add, "-L"], env=env, capture_output=True, text=True).stdout.splitlines()
+    key = next((" ".join(line.split()[:2]) for line in held if " ".join(line.split()[:2]) in signers), None)
+    if not key:
+        raise Refused("the SSH agent holds none of release-key.json's stable keys: docs/releasing.md#the-founders-key")
+    folder = sums.parent / "stable"
+    folder.mkdir()
+    (folder / "key.pub").write_text(key + "\n")
+    shutil.copy(sums, folder / "SHA256SUMS")
+    # -U: the private key must be in the agent; ssh-keygen before OpenSSH 9.1 takes it from there anyway.
+    signed = subprocess.run(
+        [ssh_keygen, "-Y", "sign", "-U", "-f", str(folder / "key.pub"), "-n", NAMESPACES["stable"], str(folder / "SHA256SUMS")],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    if signed.returncode != 0:
+        raise Refused(f"ssh-keygen did not sign, so nothing was changed: {signed.stderr.strip()}")
+    return folder / "SHA256SUMS.sig"
+
+
+def promote(tag: str) -> None:
+    version = version_of(tag)
+    repo = repository()
+    release = api(f"repos/{repo}/releases/tags/{tag}")
+    if [release.get(field) for field in ["draft", "prerelease", "immutable"]] != [False, True, True]:
+        raise Refused(f"{tag} is not a published, immutable pre-release: draft, prerelease, immutable = {[release.get(f) for f in ['draft', 'prerelease', 'immutable']]}")
+    _, commit, _ = resolve_tag(repo, tag)
+    stable = last_release(repo, stable=True)
+    blocking = regressions(repo, version, stable)
+    if blocking:
+        raise Refused(f"open regression issues name {tag} or a release since {stable or 'the first'}: {'; '.join(blocking)}")
+
+    with tempfile.TemporaryDirectory() as temporary:
+        folder = Path(temporary)
+        download("release", "download", tag, "-R", repo, "-p", "SHA256SUMS", "-p", "SHA256SUMS.sig", "-D", str(folder))
+        sums = read_sums(folder / "SHA256SUMS", version)
+        verify(folder / "SHA256SUMS", folder / "SHA256SUMS.sig", "latest", keys(repo, commit, "latest"))
+        attached = sorted(f"{asset.get('name')} {asset.get('digest')}" for asset in release.get("assets", []))
+        want = sorted([*(f"{name} sha256:{digest}" for name, digest in sums.items()), *(f"{name} sha256:{sha256(folder / name)}" for name in LISTS)])
+        if attached != want:
+            raise Refused(f"the release holds {attached}, not exactly the signed {want}")
+
+        published = datetime.datetime.fromisoformat(release.get("published_at", "").replace("Z", "+00:00"))
+        days = (datetime.datetime.now(datetime.timezone.utc) - published).total_seconds() / 86400
+        proposals = api("-X", "GET", "search/issues", "-f", f'q=repo:{repo} is:issue is:open in:title "Promote {tag} to Stable"').get("items", [])
+        print(f"Promote {tag} to Stable: commit {commit}, after {stable or 'no Stable release yet'}")
+        print(f"On Latest since {published:%Y-%m-%d %H:%M} UTC: {days:.1f} days (a proposal needs 3)")
+        print(f"No open regression issue names it or a release since {stable or 'the first'}.")
+        print(f"It met the release rules, {', '.join(REQUIRED_TESTS)} passed included, when it was published.")
+        print(f"The automation key signed its files' sums, and GitHub holds exactly these:\n{(folder / 'SHA256SUMS').read_text()}")
+        for proposal in proposals:
+            print(f"Proposal {proposal.get('html_url')}:\n{plain(proposal.get('body'))}\n")
+        if not proposals:
+            print(f'No open issue titled "Promote {tag} to Stable" gives the evidence.\n')
+        if input(f"Type {version} to sign it for Stable: ").strip() != version:
+            raise Refused("not confirmed; nothing was signed")
+
+        signers = keys(repo, commit, "stable")
+        signature = sign_stable(folder / "SHA256SUMS", signers)
+        verify(folder / "SHA256SUMS", signature, "stable", signers)
+        body = f"{(release.get('body') or '').rstrip()}\n\n### Stable signature\n\n```\n{signature.read_text().strip()}\n```\n"
+
+    api("-X", "PATCH", f"repos/{repo}/releases/{release.get('id')}", "-f", f"body={body}", "-F", "prerelease=false", "-f", "make_latest=true")
+    if api(f"repos/{repo}/releases/latest").get("tag_name") != tag:
+        raise Refused(f"{tag} was signed and edited, but GitHub does not show it as the latest release: gh release view {tag} -R {repo}")
+    print(f"promote: {tag} is Stable")
+
+
 def main(argv: list[str]) -> int:
+    commands = {"ready": (ready, 4), "collect": (collect, 3), "publish": (publish, 3), "promote": (promote, 3)}
+    command, count = commands.get(argv[1] if len(argv) > 1 else "", (None, 0))
+    if command is None or len(argv) != count:
+        print("usage: release.py ready <commit> <notes.md> | collect <tag> | publish <tag> | promote <tag>", file=sys.stderr)
+        return 2
     try:
-        if argv[1:2] == ["check"] and len(argv) == 3:
-            check(argv[2])
-        elif argv[1:2] == ["collect"] and len(argv) == 3:
-            collect(argv[2])
-        elif argv[1:2] == ["sign"] and len(argv) == 3:
-            sign(argv[2])
-        elif argv[1:] == ["publish"]:
-            publish()
-        else:
-            print("usage: release.py check <tag> | collect <tag> | sign <tag> | publish", file=sys.stderr)
-            return 2
+        command(*argv[2:])
     except Refused as refused:
         print(f"release: refused: {refused}", file=sys.stderr)
         return 1
