@@ -1,13 +1,13 @@
 ---
 name: release
-description: "Makes a YourTerms release with the founder: drafts the release's section of help/release-notes.md for a pull request, runs the full tier, tags the commit, waits for the founder to sign, and checks the published pre-release; with `promote <tag>`, promotes a release to Stable on his OK. Use only when explicitly invoked: `/release` in Claude Code, `$release` in Codex; in opencode, when the release skill is asked for by name. Not for building an installer or host archive to try a branch."
+description: "Makes a YourTerms release with the founder: runs the full tier on main, drafts the member release notes, tags the commit with them, waits for the founder to sign, and checks the published pre-release; with `promote <tag>`, promotes a release to Stable on his OK. Use only when explicitly invoked: `/release` in Claude Code, `$release` in Codex; in opencode, when the release skill is asked for by name. Not for building an installer or host archive to try a branch."
 ---
 
 # Release
 
-Outcome: release `v<version>` on the public repository's GitHub Releases as a pre-release, built from a commit on `main` that holds its notes and passed the full tier, with its files, `SHA256SUMS` and `SHA256SUMS.sig`, and the founder told where it is. Given `promote <tag>`, the outcome is that release marked Stable instead ([Promote](#promote)). The procedure, and why each step is there, is in [Making a release](../../../docs/releasing.md#making-a-release); this skill is how an agent carries it out.
+Outcome: release `v<version>` on the public repository's GitHub Releases as a pre-release, built from a commit on `main` that passed the full tier, with its member notes, its files, `SHA256SUMS` and `SHA256SUMS.sig`, and the founder told where it is. Given `promote <tag>`, the outcome is that release marked Stable instead ([Promote](#promote)). The procedure, and why each step is there, is in [Making a release](../../../docs/releasing.md#making-a-release); this skill is how an agent carries it out.
 
-Members install what this publishes, and an immutable release's files and tag can never change, so a wrong file or note reaches them and stays. Tag nothing without the founder's OK on the notes in this conversation and their pull request merged, and stop and report, rather than work around it, when a check fails: the full tier, `release.yml`, `publish.yml` or the final check, or when you cannot tell which run is yours. A run that ends without a release is a valid result when it says which step stopped it and why.
+Members install what this publishes, and an immutable release's files and tag can never change, so a wrong file or note reaches them and stays. Tag nothing without the founder's OK on the commit and the notes in this conversation, and stop and report, rather than work around it, when a check fails: the full tier, `release.yml`, `publish.yml` or the final check, or when you cannot tell which run is yours. A run that ends without a release is a valid result when it says which step stopped it and why.
 
 Work in a clone or worktree with `gh` signed in to an account that can push tags; `{owner}/{repo}` below is filled in from its remote. Start with `git fetch origin --tags`, and fetch again before each step that reads `origin/main`.
 
@@ -18,27 +18,28 @@ Check once, and stop and ask the founder if either fails, because both need him:
 - `git show origin/main:packages/protocol/src/release-key.json` has an `ssh-ed25519` line as `publicKey`, the release key's public half ([the signed list](../../../docs/releasing.md#the-signed-list)).
 - `gh api repos/{owner}/{repo}/immutable-releases` says `"enabled":true`, because GitHub protects only releases published after it is on. Reading it needs administration read access to the repository: when the call is refused (403 or 404), ask the founder to confirm the setting under Settings > General > Releases rather than report it off.
 
-## 2. The notes
+## 2. The commit and its full tier
 
-1. The version is `python3 scripts/version.py next`.
-2. The last published release is `gh release list --exclude-drafts --limit 1 --json tagName --jq '.[].tagName'`, pre-releases included; a tag without a published release does not count, because its changes have not reached members. The changes since are `git log --first-parent --format='%s%n%b' <that tag>..origin/main`, or all of `main` when nothing was published yet; open a pull request with `gh pr view <number>` where its title does not say what changed for members.
-3. Write the section `## <version>` at the top of the releases in [help/release-notes.md](../../../help/release-notes.md), as [release notes](../../../docs/releasing.md#making-a-release) says.
-4. Show the founder the version and the section, change it as he asks, and on his OK put it on `main` through a pull request, reviewed and merged as every change is ([reviewing](../../../docs/reviewing.md)). Wait for the merge.
-
-## 3. The commit and its full tier
-
-1. `git fetch origin`; the commit to release is `git rev-parse origin/main`. `git show <commit>:help/release-notes.md` must have `## <version>`.
+1. `git fetch origin --tags`; the commit to release is `git rev-parse origin/main`, and its version `python3 scripts/version.py next`.
 2. Start the full tier on `main`: `gh workflow run full.yml --ref main`. Its run is the one `gh run list --workflow full.yml --commit <commit> --event workflow_dispatch --json databaseId,status` lists; wait for it with `gh run watch <id> --exit-status`. If it fails, stop and report the failing jobs.
-3. If `main` moved before the run started, so that no run has your commit, start this step again on the new commit; when what came in changes something members meet, add it to the notes first, as step 2 does.
+3. If `main` moved before the run started, so that no run has your commit, start this step again on the new commit.
+
+## 3. The notes
+
+The notes are written in this one step, into one file, `notes.md` outside the checkout, which step 4 makes the tag's message; the publish job reads them from there.
+
+1. The last published release is `gh release list --exclude-drafts --limit 1 --json tagName --jq '.[].tagName'`, pre-releases included; a tag without a published release does not count, because its changes have not reached members. The changes since are `git log --first-parent --format='%s%n%b' <that tag>..<commit>`, or all of `main` up to the commit when nothing was published yet; open a pull request with `gh pr view <number>` where its title does not say what changed for members.
+2. Write them as [release notes](../../../docs/releasing.md#making-a-release) says.
+3. Show the founder the version, the commit, the full tier's run and the notes, change them as he asks, and wait for his OK.
 
 ## 4. Tag and build
 
 ```sh
-git tag -a -m "YourTerms <version>" v<version> <commit>
+git tag -a --cleanup=verbatim -F <notes.md> v<version> <commit>
 git push origin v<version>
 ```
 
-The push starts `release.yml`. Its run is the one `gh run list --workflow release.yml --commit <commit> --event push --json databaseId,headBranch` lists with `headBranch` equal to `v<version>`; if there are several, take the newest and say so. Wait for it with `gh run watch <id> --exit-status`. If it fails, report the failing step and stop; with the founder's OK, delete the tag (`git push origin :refs/tags/v<version>` and `git tag -d v<version>`), fix the cause on `main` through a pull request and start again at step 3. Nothing was published, so the version is free again.
+`--cleanup=verbatim` keeps the `###` headings, which git's default cleanup deletes as comments. The push starts `release.yml`. Its run is the one `gh run list --workflow release.yml --commit <commit> --event push --json databaseId,headBranch` lists with `headBranch` equal to `v<version>`; if there are several, take the newest and say so. Wait for it with `gh run watch <id> --exit-status`. If it fails, report the failing step and stop; with the founder's OK, delete the tag (`git push origin :refs/tags/v<version>` and `git tag -d v<version>`), fix the cause on `main` through a pull request and start again at step 2. Nothing was published, so the version is free again.
 
 ## 5. The founder signs
 
@@ -46,7 +47,7 @@ Ask the founder to run `just release-sign v<version>` in a checkout on the machi
 
 ## 6. Check the release
 
-- `gh release view v<version> --json isPrerelease,isDraft,assets,body`: a published pre-release with the two files, `SHA256SUMS` and `SHA256SUMS.sig`, and the section from step 2 as its text.
+- `gh release view v<version> --json isPrerelease,isDraft,assets,body`: a published pre-release with the two files, `SHA256SUMS` and `SHA256SUMS.sig`, and the notes from step 3 as its text.
 - `gh api repos/{owner}/{repo}/releases/tags/v<version> --jq .immutable` prints `true`.
 - Download it into an empty folder (`gh release download v<version>`) and check the whole release by hand as [the signed list](../../../docs/releasing.md#the-signed-list) says, with the key from `git show <commit>:packages/protocol/src/release-key.json`.
 
