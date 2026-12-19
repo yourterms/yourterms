@@ -47,7 +47,6 @@ EXPECTED = {
     "instructions": {"claude": "lines", "codex": "lines", "opencode": "lines"},
     "personal notes": {"claude": "scratch", "codex": "scratch", "opencode": "scratch"},
     "skill": {"claude": "description", "codex": "skill-path", "opencode": "description"},
-    "explicit-only skill": {"opencode": "description"},
     "agent definition": {"claude": "description", "opencode": "description"},
 }
 OMITTED = {
@@ -73,25 +72,25 @@ def relative(path: PurePath, place: PurePath) -> str:
 
 def context_files(place: Path) -> dict[str, list[str]]:
     """The files of each kind in EXPECTED that a place has, as paths relative to it."""
-    skills = sorted(p.parent for p in (place / ".agents/skills").glob("*/SKILL.md"))
 
     def rel(paths) -> list[str]:
         return [relative(p, place) for p in paths]
 
-    # A place that uses this repository's conventions, having no sync script of its own, gets its
-    # agents and skills too; they are named by their path here.
-    shared = [] if (place / "scripts/sync-agents.py").is_file() else sync.repo_sources(ROOT)
-    agents = rel(sorted((place / ".agents/agents").glob("*.md")))
-    agents += [(ROOT / p).as_posix() for p in shared if sync.AGENT.fullmatch(p)]
-    skills = [(s, rel([s / "SKILL.md"])[0]) for s in skills]
-    skills += [((ROOT / p).parent, (ROOT / p).as_posix()) for p in shared if sync.SKILL.fullmatch(p)]
+    # A place that lists other repositories gets their skills and agents as the copies the sync writes
+    # there: skills whole in .codex/skills (policy file included), agents in .claude/agents.
+    lists = (place / sync.LINKED).is_file()
+    skills = sorted(p.parent for p in (place / ".agents/skills").glob("*/SKILL.md"))
+    skills += sorted(p.parent for p in (place / ".codex/skills").glob("*/SKILL.md")) if lists else []
+    own_agents = sorted((place / ".agents/agents").glob("*.md"))
+    agents = own_agents + (sorted(p for p in (place / ".claude/agents").glob("*.md")
+                                  if p.name not in {a.name for a in own_agents}) if lists else [])
 
     return {
         "instructions": ["AGENTS.md"],
         "personal notes": [NOTES_SHOWN],
-        "skill": [shown for s, shown in skills if not sync.explicit_only(s)],
-        "explicit-only skill": [shown for s, shown in skills if sync.explicit_only(s)],
-        "agent definition": agents,
+        "skill": rel(s / "SKILL.md" for s in skills if not sync.explicit_only(s)),
+        "explicit-only skill": rel(s / "SKILL.md" for s in skills if sync.explicit_only(s)),
+        "agent definition": rel(agents),
     }
 
 
@@ -153,9 +152,15 @@ def missing(want: dict[str, list[str]], text: str) -> list[str]:
 
 def compare(place: Path, harness: str, text: str) -> list[str]:
     """Every problem with what one harness sent in one place: a file missing, or one that arrived though it must not."""
-    problems = missing(expected(place, harness), text)
+    # The root AGENTS.md names skills, rules and folders in its index; only what arrives outside it shows
+    # that the harness delivered those files.
+    instructions = set(markers(place, "AGENTS.md", "lines"))
+    beyond = "\n".join(line for line in text.splitlines() if line.strip() not in instructions)
+    want = expected(place, harness)
+    problems = missing({p: m for p, m in want.items() if p == "AGENTS.md"}, text)
+    problems += missing({p: m for p, m in want.items() if p != "AGENTS.md"}, beyond)
     for path, texts in expected(place, harness, OMITTED).items():
-        if any(t in text for t in texts):
+        if any(t in beyond for t in texts):
             problems.append(f"{path}: arrived, though {harness} must leave it out")
     return problems
 

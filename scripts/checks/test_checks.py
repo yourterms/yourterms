@@ -448,14 +448,23 @@ class ChecksTest(unittest.TestCase):
         self.git("update-ref", "-d", "refs/remotes/origin/main")
         self.assertEqual(self.run_check("boundary.py", private_tree=private).returncode, 0)
 
+    def test_boundary_passes_a_key_name_in_a_commit_message(self):
+        # The app's menu key, which files may name only through their own [allow] lines, is no ruling.
+        private = self.private_tree()
+        self.git("commit", "-q", "--allow-empty", "-m", "Open the application menu with " + KEY)
+        result = self.run_check("boundary.py", private_tree=private)
+        self.assertEqual((result.returncode, result.stdout), (0, ""))
+
     def test_boundary_checks_text_on_stdin(self):
         private = self.private_tree()
         self.write("docs/a.md", "A secretword in a file is not this run's.\n")
         env = {**GIT_ENV, "YOURTERMS_HOME": str(self.home), "YOURTERMS_PRIVATE_TREE": str(private)}
         env.pop("YOURTERMS_TREE", None)
         cases = [("Fix the toolbar\n\nNothing private.\n", 0, ""),
-                 ("Fix the toolbar\n\nSee apps/site/ and " + RULING + ".\n", 1,
-                  f"-:3: cites private material: apps/site/\n-:3: cites private material: {RULING}\n")]
+                 # A key name, a quarter or a date in a message is not a ruling: only the manifests' names count.
+                 ("Open the application menu with " + KEY + "\n\nAs " + RULING + " planned on " + DAY + ".\n", 0, ""),
+                 ("Fix the toolbar\n\nSee apps/site/ and the secretword.\n", 1,
+                  "-:3: cites private material: apps/site/\n-:3: cites private material: secretword\n")]
         for text, code, out in cases:
             with self.subTest(text):
                 result = subprocess.run([sys.executable, str(self.repo / "scripts/checks/boundary.py"), "--text"],

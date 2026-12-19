@@ -22,7 +22,7 @@ Node.js, pnpm and Rust have one version each, pinned in their standard files, so
 
 Node.js follows the Node.js line that the current stable Electron bundles, so the tools and the desktop app run on the same Node.js.
 
-The agent harnesses (Claude Code, Codex, opencode) are yours: install and update them however you like. opencode needs version 2 or later, which honours the explicit-only switch on the `.claude/skills/` copies; its install script also edits your shell profile unless you pass `--no-modify-path`. It has no model route of its own ([models](models.md)), so give it a provider you already use: a local OpenAI-compatible proxy as a custom provider in your own opencode config, with the proxy's key passed in through `just secret exec`, or its `claude-agent` provider, which runs Claude Code on your existing login.
+The agent harnesses (Claude Code, Codex, opencode) are yours: install and update them however you like. opencode's install script edits your shell profile unless you pass `--no-modify-path`. It has no model route of its own ([models](models.md)), so give it a provider you already use: a local OpenAI-compatible proxy as a custom provider in your own opencode config, with the proxy's key passed in through `just secret exec`, or its `claude-agent` provider, which runs Claude Code on your existing login.
 
 ## Per-machine folder
 

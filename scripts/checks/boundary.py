@@ -34,7 +34,9 @@ machine knows it; the paths and words of its scripts/boundary.txt then count as 
 this manifest, otherwise skipped, fails on a line holding one of them that it does not list itself,
 comments included. With such a tree, the messages of this branch's commits (`origin/main..HEAD`,
 where the checkout has `origin/main`) are checked line by line too, because a commit message is
-published with the branch.
+published with the branch. A message, like text on stdin, is checked for the manifests' paths and
+words only: the dated-name, date and ruling-ID patterns are let through in a file only by its own
+[allow] lines, which a message has none of, so there they would fail an ordinary function-key name.
 
   boundary.py           check the files of the tree (and with a private tree, the branch's commit messages)
   boundary.py --text    check the text on stdin instead, such as a pull request's title and body
@@ -129,7 +131,7 @@ def resolves_private(path, target):
     return False
 
 
-def citations(path, raw):
+def citations(path, raw, patterns=True):
     line = raw.replace("\\", "/")
     spans, found = [], []
     for m in PATHS.finditer(line):
@@ -147,9 +149,11 @@ def citations(path, raw):
         if any(sync.under(tail, private) or sync.under(tail + "/", private) for tail in tails):
             spans.append(m.span())
             found.append(m.group())
+    found += [m.group() for m in WORDS.finditer(raw)] if WORDS else []
+    if not patterns:
+        return found
     found += [m.group() for m in DATED_NAME.finditer(line) if not any(s <= m.start() < e for s, e in spans)]
     found += [m.group() for m in RULED_DATE.finditer(line)]
-    found += [m.group() for m in WORDS.finditer(raw)] if WORDS else []
     for m in ID.finditer(raw):
         key = KEY.search(raw[: m.start()])
         allowed = any(in_phrase(phrase, raw, *m.span()) for phrase in allow.get(path, ()))
@@ -158,22 +162,22 @@ def citations(path, raw):
     return found
 
 
-def lines_of(label, text):
+def lines_of(label, text, patterns=True):
     return [f"{label}:{number}: cites private material: {match}"
-            for number, line in enumerate(text.split("\n"), 1) for match in citations(label, line)]
+            for number, line in enumerate(text.split("\n"), 1) for match in citations(label, line, patterns)]
 
 
 problems = []
 if "--text" in sys.argv[1:]:
     files = []
-    problems += lines_of("-", sys.stdin.read())
+    problems += lines_of("-", sys.stdin.read(), patterns=False)
 elif private_tree and subprocess.run(["git", "rev-parse", "-q", "--verify", "origin/main"], cwd=ROOT,
                                      env=sync.git_env(), capture_output=True).returncode == 0:
     # A checkout without origin/main, such as one CI made of a pinned commit, has no branch to publish.
     log = subprocess.run(["git", "log", "--format=%H%x00%B%x00", "origin/main..HEAD"], cwd=ROOT, env=sync.git_env(),
                          capture_output=True, text=True, check=True).stdout.split("\0")
     for commit, message in zip(log[0::2], log[1::2]):
-        problems += lines_of(f"commit {commit.strip()[:12]}", message)
+        problems += lines_of(f"commit {commit.strip()[:12]}", message, patterns=False)
 for path in files:
     if sync.under(path, private):
         problems.append(f"{path}: private material in this repository")
