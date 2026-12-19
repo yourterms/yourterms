@@ -10,11 +10,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeEach, expect, test } from "vitest";
-import { readSignedSums } from "./release.ts";
-import releaseKey from "./release-key.json" with { type: "json" };
+import { type Channel, readSignedSums } from "./release.ts";
+import releaseKeys from "./release-key.json" with { type: "json" };
 
-// Throwaway keys made by OpenSSH's ssh-keygen, and signatures made as the founder's signing
-// command (`just release-sign`) makes them, so the check is tested against the real tool's output.
+// Throwaway keys made by OpenSSH's ssh-keygen, and signatures made as the publish job and the
+// maintainer's promotion make them, so the check is tested against the real tool's output.
 const dir = mkdtempSync(join(tmpdir(), "release-test-"));
 afterAll(() => rmSync(dir, { recursive: true }));
 
@@ -31,11 +31,7 @@ function newKey(name: string): string {
   return readFileSync(join(dir, `${name}.pub`), "utf8");
 }
 
-function sign(
-  key: string,
-  sums: string,
-  namespace = "yourterms-release",
-): string {
+function sign(key: string, sums: string, namespace: string): string {
   const file = join(dir, "SHA256SUMS");
   writeFileSync(file, sums);
   rmSync(`${file}.sig`, { force: true });
@@ -52,42 +48,128 @@ function sign(
   return readFileSync(`${file}.sig`, "utf8");
 }
 
-const theKey = newKey("release");
+/** The notes of a release promoted to Stable, as the promotion command writes them. */
+function promoted(signature: string): string {
+  return `### Fixed\n\n- Messages keep their order (#2).\n\n### Stable signature\n\n\`\`\`\n${signature.trim()}\n\`\`\`\n`;
+}
+
+const latestKey = newKey("latest");
+const stableKey = newKey("stable");
+const backupKey = newKey("backup");
 newKey("other");
-// The built-in key is the throwaway one, as release-key.json holds the founder's.
+// The built-in keys are the throwaway ones, as release-key.json holds the real ones.
+const keys = releaseKeys as Record<Channel, string[]>;
 beforeEach(() => {
-  releaseKey.publicKey = theKey;
+  keys.latest = [latestKey];
+  keys.stable = [stableKey, backupKey];
 });
 
 const sums = `${"a".repeat(64)}  YourTerms-Setup-2027.1.3-x64.exe\n${"b".repeat(64)}  yourterms-host-2027.1.3-linux-x64.tar.gz\n`;
 const bytes = Buffer.from(sums);
+type Release = { notes: string; signature?: string };
+const byAutomation = () => sign("latest", sums, "yourterms-latest");
+const byMaintainer = (key = "stable") =>
+  promoted(sign(key, sums, "yourterms-stable"));
 
-test("a list the release key signed gives each file's sum", () => {
-  expect([...readSignedSums(bytes, sign("release", sums))]).toEqual([
+test("a list the automation key signed gives each file's sum on Latest", () => {
+  expect([
+    ...readSignedSums("latest", bytes, {
+      notes: "### Fixed\n",
+      signature: byAutomation(),
+    }),
+  ]).toEqual([
     ["YourTerms-Setup-2027.1.3-x64.exe", "a".repeat(64)],
     ["yourterms-host-2027.1.3-linux-x64.tar.gz", "b".repeat(64)],
   ]);
 });
 
-test.each<[string, () => Parameters<typeof readSignedSums>]>([
+test.each<[string, Channel, () => Release]>([
+  [
+    "Stable takes the maintainer's signature",
+    "stable",
+    () => ({ notes: byMaintainer() }),
+  ],
+  [
+    "Stable takes his backup key's",
+    "stable",
+    () => ({ notes: byMaintainer("backup") }),
+  ],
+  [
+    "Latest takes it too, without SHA256SUMS.sig",
+    "latest",
+    () => ({ notes: byMaintainer() }),
+  ],
+  [
+    "a broken block before the good one does not hide it",
+    "stable",
+    () => ({
+      notes: `-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n${byMaintainer()}`,
+    }),
+  ],
+])("%s", (_, channel, release) => {
+  expect(readSignedSums(channel, bytes, release()).size).toBe(2);
+});
+
+test.each<[string, Channel, () => [Uint8Array, Release]]>([
+  [
+    "the automation's signature on Stable",
+    "stable",
+    () => [bytes, { notes: "", signature: byAutomation() }],
+  ],
+  [
+    "the automation's signature pasted into the notes on Stable",
+    "stable",
+    () => [bytes, { notes: promoted(byAutomation()) }],
+  ],
+  [
+    "the maintainer's key in the automation's namespace",
+    "latest",
+    () => [
+      bytes,
+      { notes: "", signature: sign("stable", sums, "yourterms-latest") },
+    ],
+  ],
   [
     "a changed list",
-    () => [Buffer.from(sums.replace("a", "c")), sign("release", sums)],
+    "latest",
+    () => [
+      Buffer.from(sums.replace("a", "c")),
+      { notes: byMaintainer(), signature: byAutomation() },
+    ],
   ],
-  ["another key's signature", () => [bytes, sign("other", sums)]],
   [
-    "the release key's signature in another namespace",
-    () => [bytes, sign("release", sums, "file")],
+    "another key's signature",
+    "latest",
+    () => [
+      bytes,
+      {
+        notes: promoted(sign("other", sums, "yourterms-stable")),
+        signature: sign("other", sums, "yourterms-latest"),
+      },
+    ],
   ],
-  ["a cut-off signature", () => [bytes, sign("release", sums).slice(0, 200)]],
-])("refuses %s", (_, args) => {
-  expect(() => readSignedSums(...args())).toThrow();
+  [
+    "a signature in another namespace",
+    "latest",
+    () => [bytes, { notes: "", signature: sign("latest", sums, "file") }],
+  ],
+  [
+    "a cut-off signature",
+    "latest",
+    () => [bytes, { notes: "", signature: byAutomation().slice(0, 200) }],
+  ],
+])("refuses %s", (_, channel, args) => {
+  const [list, release] = args();
+  expect(() => readSignedSums(channel, list, release)).toThrow(
+    `no ${channel} key signed`,
+  );
 });
 
 test("refuses every list while release-key.json holds no key", () => {
-  const signature = sign("release", sums);
-  releaseKey.publicKey = "";
-  expect(() => readSignedSums(bytes, signature)).toThrow();
+  const release = { notes: byMaintainer(), signature: byAutomation() };
+  keys.latest = [];
+  keys.stable = [];
+  expect(() => readSignedSums("latest", bytes, release)).toThrow();
 });
 
 test.each([
@@ -101,14 +183,15 @@ test.each([
   ["lines ending in CRLF", sums.replaceAll("\n", "\r\n")],
   ["lines ending in CR", sums.replaceAll("\n", "\r")],
 ])("refuses a signed list with %s", (_, list) => {
+  const signature = sign("latest", list, "yourterms-latest");
   expect(() =>
-    readSignedSums(Buffer.from(list), sign("release", list)),
+    readSignedSums("latest", Buffer.from(list), { notes: "", signature }),
   ).toThrow(/SHA256SUMS:/);
 });
 
-// The release gate (scripts/release.py) writes the list the founder signs; what it writes, the
+// The release gate (scripts/release.py) writes the list the keys sign; what it writes, the
 // updaters must read, so the two agree on the format.
-test("reads the list the release gate collects and the founder signs", () => {
+test("reads the list the release gate collects", () => {
   const root = join(dir, "checkout");
   const built = {
     "YourTerms-Setup-2027.1.3-x64.exe": "apps/desktop/out",
@@ -125,8 +208,9 @@ test("reads the list the release gate collects and the founder signs", () => {
   const python = process.platform === "win32" ? "python" : "python3";
   execFileSync(python, [gate, "collect", "v2027.1.3"], { cwd: root });
   const list = readFileSync(join(root, "release", "SHA256SUMS"));
+  const signature = sign("latest", list.toString(), "yourterms-latest");
   expect(
-    [...readSignedSums(list, sign("release", list.toString()))].map(
+    [...readSignedSums("latest", list, { notes: "", signature })].map(
       ([name]) => name,
     ),
   ).toEqual(Object.keys(built));

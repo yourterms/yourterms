@@ -1,7 +1,7 @@
 # The full tier (docs/testing.md, "Tiers and time limits"), on demand for a branch
 # (`gh workflow run full.yml --ref <branch>`) and before a release: the fast tier's jobs (ci.yml),
-# the end-to-end flows, the Windows installer's build and the container tests, so one run gives the
-# whole tier's result for its commit.
+# the end-to-end flows, the Windows installer's build, the proof that each check of the release gate
+# has a test, and the container tests, so one run gives the whole tier's result for its commit.
 name: full
 
 on:
@@ -75,6 +75,16 @@ jobs:
           if-no-files-found: error
           # The installer itself, named as it is, rather than a zip holding it.
           archive: false
+
+  # Every check of the release gate has a test that fails without it (docs/releasing.md#the-gate).
+  release-gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/release_mutations.py
 
   # The agent's computer on real Docker and gVisor (`just test-containers`), on a runner set up as
   # docs/install.md#agent-host sets up the agent host.
