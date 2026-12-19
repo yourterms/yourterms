@@ -316,7 +316,9 @@ export function createAgentMenu(
       dropRoutine(notification.params.agentId, notification.params.routineId);
   }
 
-  // Whichever way the sign-in ends, the server's state comes from the host's list.
+  // Whichever way the sign-in ends, the server's state comes from the host's list. A server the
+  // host then lists as failed shows its reason on its row, such as to add it again, which says more
+  // than Try again.
   async function signIn(
     agentId: string,
     serverId: string,
@@ -327,7 +329,9 @@ export function createAgentMenu(
     } catch {
       failed = "connections.signInFailed";
     }
-    return (await loadServers(agentId)) ?? failed;
+    const loaded = await loadServers(agentId);
+    const server = state.servers[agentId]?.find(({ id }) => id === serverId);
+    return loaded ?? (server?.state === "failed" ? null : failed);
   }
 
   return {

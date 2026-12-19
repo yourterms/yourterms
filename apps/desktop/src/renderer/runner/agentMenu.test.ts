@@ -252,11 +252,13 @@ test("a server whose name the host refuses says to check the name and address", 
 });
 
 test.each([
-  [false, null],
-  [true, "connections.signInFailed"],
+  [false, "connected", null],
+  [true, "needs_sign_in", "connections.signInFailed"],
+  // The host refused and marked the server failed, its row saying why, such as to add it again.
+  [true, "failed", null],
 ] as const)(
-  "a sign-in that failed: %s reads the servers again, and says so when it did not finish",
-  async (failed, reason) => {
+  "a sign-in that failed: %s reads the servers again (%s), and says Try again only when the row does not say why",
+  async (failed, serverState, reason) => {
     const host = fakeHost();
 
     const signingIn = host.menu.signIn("a1", "s1");
@@ -264,14 +266,14 @@ test.each([
     expect(host.sent("mcpServer/list")).toHaveLength(0);
     host.finishSignIn(failed);
     await settle();
-    const connected = server("s1");
+    const listed = server("s1", { state: serverState });
     host.sent("mcpServer/list")[0]?.answer({
       outcome: "result",
-      result: { servers: [connected] },
+      result: { servers: [listed] },
     });
 
     expect(await signingIn).toBe(reason);
-    expect(host.menu.getState().servers.a1).toEqual([connected]);
+    expect(host.menu.getState().servers.a1).toEqual([listed]);
   },
 );
 

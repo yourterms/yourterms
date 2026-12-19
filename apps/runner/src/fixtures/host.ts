@@ -11,7 +11,7 @@ import type { Computer, Computers } from "../computer-types.ts";
 import { config } from "../config.ts";
 import { writeTogether } from "../home.ts";
 import type { RoutineCaps } from "../routines.ts";
-import { type Models, startRunner } from "../runner.ts";
+import { type Models, type RunnerOptions, startRunner } from "../runner.ts";
 import { Client, manualClock } from "./client.ts";
 import { localComputers } from "./local-computers.ts";
 import {
@@ -62,10 +62,11 @@ export function useHost(prefix: string, cleanup?: () => Promise<void>) {
   /**
    * Starts a runner on a host in the test's home, settling once it has recovered and is ready.
    * Every call goes to the scripted `model`, or `model` is the runner's whole `Models`, such as
-   * the catalogue's at a model server; then `models` is not read.
+   * the catalogue's at a model server, or makes them from the keys saved in the app; then `models`
+   * is not read.
    */
   async function launch(
-    model: MockLanguageModelV4 | Models,
+    model: MockLanguageModelV4 | Models | RunnerOptions["models"],
     {
       models = [testModel("scripted", "Scripted", 400_000)],
       clock = manualClock(),
@@ -78,7 +79,11 @@ export function useHost(prefix: string, cleanup?: () => Promise<void>) {
   ) {
     const runner = await startRunner({
       home,
-      models: "languageModel" in model ? model : scriptedModels(model, models),
+      models:
+        typeof model === "function"
+          ? model
+          : () =>
+              "languageModel" in model ? model : scriptedModels(model, models),
       promptSlots: config.promptSlots,
       idleTimeoutMs,
       clock: clock.clock,

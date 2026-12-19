@@ -13,7 +13,7 @@
 // are, with whether the member has read each.
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, renameSync } from "node:fs";
-import { posix } from "node:path";
+import { dirname, posix } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type {
   OAuthDiscoveryState,
@@ -55,6 +55,7 @@ import type { Compaction } from "./compaction.ts";
 import type { ContinuationRule, Usage } from "./counting.ts";
 import { repliersOf, SCHEMA, SCHEMA_VERSION, unreadFromOf } from "./schema.ts";
 import type { Used } from "./state.ts";
+import { Secret, Vault } from "./vault.ts";
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
@@ -518,12 +519,14 @@ export type McpServerRecord = Omit<McpServer, "tools" | "icon"> & {
   off: string[];
 };
 
-/** An MCP server's secrets, which no result or event carries. */
-type McpSecrets = {
-  headers: Record<string, string>;
-  env: Record<string, string>;
-  clientSecret: string | null;
-  oauth: McpOAuth;
+/** An MCP server's secrets, kept in the vault and sealed (`Secret`), so no result or event carries them. */
+export type McpSecrets = {
+  /** A remote server's address as the member gave it, with any credentials in it; null for a local program. */
+  url: Secret<string | null>;
+  headers: Secret<Record<string, string>>;
+  env: Secret<Record<string, string>>;
+  clientSecret: Secret<string | null>;
+  oauth: Secret<McpOAuth>;
 };
 
 /** What a browser sign-in left: the registered client, the tokens and where the server's sign-in was found. */
@@ -765,8 +768,13 @@ function lock(path: string): DatabaseSync {
   return db;
 }
 
+/** A model provider's key's ID in the vault, which no MCP server's (a UUID) or the check row can take. */
+const modelKeyId = (provider: string) => `model-key:${provider}`;
+
 export class Store {
   readonly #db: DatabaseSync;
+  /** The credentials vault beside the database (vault.ts), which holds the MCP servers' secrets. */
+  readonly #vault: Vault;
   readonly #onEvent: (params: ThreadEventParams) => void;
   readonly #onDelta: (params: ThreadDeltaParams) => void;
   readonly #onActivity: (
@@ -779,6 +787,8 @@ export class Store {
   #pending: ThreadEventParams[] = [];
   /** Activity rows the open transaction added or changed; they go to `onActivity` after its events. */
   #pendingActivity: [Activity, "added" | "changed"][] = [];
+  /** Servers whose secrets leave the vault once the open transaction commits. */
+  #vaultDeletes: string[] = [];
   /** Each turn's last reply the open transaction looked up (`#lastReplyItem`). */
   #replies = new Map<string, { id: string; text: string } | undefined>();
   /**
@@ -800,7 +810,9 @@ export class Store {
    * `onDelta` each delta `stream` adds to an open item, and `onActivity` each Activity row an event
    * made, after the transaction's events. A new database gets the schema. One at an older
    * version is moved aside to `<path>.bak`, with its WAL files, and a new one takes its place: its
-   * agents and chats are not carried over. One at a newer version is refused.
+   * agents and chats are not carried over. One at a newer version is refused. The vault opens
+   * beside it with the key file the owner set (`vaultKey`), or its generated one, and a key that is
+   * missing or does not open it is refused.
    */
   constructor(
     path: string,
@@ -811,6 +823,7 @@ export class Store {
       activity: Activity,
       change: "added" | "changed",
     ) => void = () => {},
+    vaultKey?: string,
   ) {
     this.#onEvent = onEvent;
     this.#onDelta = onDelta;
@@ -837,6 +850,12 @@ export class Store {
       typeof text === "string" && text.trim() !== "" ? 1 : 0,
     );
     try {
+      this.#vault = new Vault(dirname(path), vaultKey);
+    } catch (error) {
+      this.#db.close();
+      throw error;
+    }
+    try {
       if (version > SCHEMA_VERSION)
         throw new Error(
           `The database has schema version ${version}; this runner knows ${SCHEMA_VERSION}.`,
@@ -851,6 +870,7 @@ export class Store {
         });
     } catch (error) {
       // The creation rolled back; the lock goes with the connection.
+      this.#vault.close();
       this.#db.close();
       throw error;
     }
@@ -873,6 +893,26 @@ export class Store {
 
   close(): void {
     this.#db.close();
+    this.#vault.close();
+  }
+
+  /**
+   * Removes committed servers' secrets from the vault in one vault commit, after making the commit
+   * that removed the servers durable, so a power loss cannot bring back a server whose secrets are
+   * gone. Best effort: a failure is logged and leaves encrypted rows no server refers to, which is
+   * harmless.
+   */
+  #removeSecrets(ids: string[]): void {
+    try {
+      const { busy, log, checkpointed } = this.#db
+        .prepare("PRAGMA wal_checkpoint(FULL)")
+        .get() as { busy: number; log: number; checkpointed: number };
+      if (busy !== 0 || log !== checkpointed)
+        throw new Error("The checkpoint did not finish.");
+      this.#vault.delete(ids);
+    } catch (error) {
+      console.error("removing secrets from the vault failed:", error);
+    }
   }
 
   /**
@@ -893,6 +933,7 @@ export class Store {
     } catch (error) {
       // SQLite has rolled back already after some errors, such as a full disk.
       if (this.#db.isTransaction) this.#db.exec("ROLLBACK");
+      this.#vaultDeletes = [];
       this.#pending = [];
       this.#texts = {};
       this.#pendingActivity = [];
@@ -903,6 +944,9 @@ export class Store {
     }
     this.#undo = [];
     this.#replies.clear();
+    const removed = this.#vaultDeletes;
+    this.#vaultDeletes = [];
+    if (removed.length > 0) this.#removeSecrets(removed);
     const committed = this.#pending;
     const activities = this.#pendingActivity;
     this.#pending = [];
@@ -2632,6 +2676,17 @@ export class Store {
   // ---- Agents and their files ----
 
   /** Every agent, oldest first. */
+  /** Whether the host has an agent that is not archived, read up to the first one found. */
+  hasActiveAgent(): boolean {
+    return (
+      this.#db
+        .prepare(
+          "SELECT 1 FROM agents WHERE NOT (agent ->> '$.archived') LIMIT 1",
+        )
+        .get() !== undefined
+    );
+  }
+
   agents(): Agent[] {
     const rows = this.#db
       .prepare("SELECT agent FROM agents ORDER BY agent ->> '$.createdAt', id")
@@ -2666,6 +2721,10 @@ export class Store {
   /** Deletes the agent with its threads, their events and everything kept for them. */
   deleteAgent(id: string): void {
     for (const threadId of this.agentThreads(id)) this.deleteThread(threadId);
+    const servers = this.#db
+      .prepare("SELECT id FROM mcp_servers WHERE agent_id = ?")
+      .all(id) as { id: string }[];
+    for (const server of servers) this.#vaultDeletes.push(server.id);
     for (const statement of [
       "DELETE FROM files WHERE agent_id = ?",
       "DELETE FROM mcp_servers WHERE agent_id = ?",
@@ -2779,18 +2838,17 @@ export class Store {
     return row === undefined ? undefined : JSON.parse(row.server);
   }
 
-  /** Adds the server with its secrets. */
+  /**
+   * Adds the server, its secrets to the vault first, written through to disk, so a stop or a power
+   * loss between the two leaves at most secrets without a server, encrypted and harmless.
+   */
   addMcpServer(server: McpServerRecord, secrets: McpSecrets): void {
+    this.#vault.put(server.id, secrets);
     this.#db
       .prepare(
-        "INSERT INTO mcp_servers (id, agent_id, server, secrets) VALUES (?, ?, ?, ?)",
+        "INSERT INTO mcp_servers (id, agent_id, server) VALUES (?, ?, ?)",
       )
-      .run(
-        server.id,
-        server.agentId,
-        JSON.stringify(server),
-        JSON.stringify(secrets),
-      );
+      .run(server.id, server.agentId, JSON.stringify(server));
   }
 
   /** Saves a server that exists; its secrets stay. */
@@ -2801,22 +2859,36 @@ export class Store {
   }
 
   mcpSecrets(id: string): McpSecrets | undefined {
-    const row = this.#db
-      .prepare("SELECT secrets FROM mcp_servers WHERE id = ?")
-      .get(id) as { secrets: string } | undefined;
-    return row === undefined ? undefined : JSON.parse(row.secrets);
+    return this.#vault.get(id) as McpSecrets | undefined;
   }
 
+  /** Replaces the server's OAuth state in the vault; nothing once the server was removed. */
   saveMcpOAuth(id: string, oauth: McpOAuth): void {
-    this.#db
-      .prepare(
-        "UPDATE mcp_servers SET secrets = json_set(secrets, '$.oauth', json(?)) WHERE id = ?",
-      )
-      .run(JSON.stringify(oauth), id);
+    const secrets = this.mcpSecrets(id);
+    if (secrets !== undefined)
+      this.#vault.put(id, { ...secrets, oauth: new Secret(oauth) });
   }
 
+  /**
+   * Removes the server, and its secrets from the vault once the transaction commits and is on disk
+   * (`#removeSecrets`). Call inside `transaction`.
+   */
   deleteMcpServer(id: string): void {
     this.#db.prepare("DELETE FROM mcp_servers WHERE id = ?").run(id);
+    this.#vaultDeletes.push(id);
+  }
+
+  /** The API key saved in the app for the model provider `provider` (`provider/setKey`). */
+  modelKey(provider: string): Secret<string> | undefined {
+    return this.#vault.get(modelKeyId(provider))?.key as
+      | Secret<string>
+      | undefined;
+  }
+
+  /** Keeps the provider's API key in the vault in place of the one before, or removes it with null. */
+  saveModelKey(provider: string, key: Secret<string> | null): void {
+    if (key === null) this.#vault.delete([modelKeyId(provider)]);
+    else this.#vault.put(modelKeyId(provider), { key });
   }
 
   /** Keeps a file of the agent's, of the chat `threadId` or, for an upload not yet sent, of none. */

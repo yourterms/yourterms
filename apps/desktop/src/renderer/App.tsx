@@ -360,6 +360,8 @@ function AgentsView({
     modelsVerified: state.modelsVerified,
     onUpdateAgent: store.updateAgent,
     onSetModelsShown: store.setModelsShown,
+    providers: state.providers,
+    onSetModelKey: store.setModelKey,
     connection,
     address,
     onSaveAddress,

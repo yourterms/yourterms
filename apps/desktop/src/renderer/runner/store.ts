@@ -9,6 +9,7 @@ import {
   type Language,
   language,
   type Model,
+  type ModelProvider,
   type RunnerNotification,
   type RunnerNotificationParams,
   type Thread,
@@ -57,6 +58,8 @@ export type RunnerState = {
   agents: Agent[] | null;
   models: Model[];
   defaultModelId: string | null;
+  /** The providers whose key the owner sets in Settings › Models, with where each key is from. */
+  providers: ModelProvider[];
   /** False until the runner confirms `models` after each (re)connect; until then they are the last known ones. */
   modelsVerified: boolean;
   /**
@@ -114,6 +117,7 @@ const empty = {
   agents: null,
   models: [],
   defaultModelId: null,
+  providers: [],
   modelsVerified: false,
   open: {},
   submissions: {},
@@ -306,6 +310,21 @@ export function createRunnerStore(
       case "model/updated":
         onModels(notification.params.models);
         break;
+      case "model/listChanged": {
+        // A key saved or removed: the whole list anew, and whether a model can run now.
+        const { modelReady, ...lists } = notification.params;
+        const { connection } = state;
+        update({
+          ...lists,
+          ...(connection.state === "ready" && {
+            connection: {
+              ...connection,
+              runner: { ...connection.runner, modelReady },
+            },
+          }),
+        });
+        break;
+      }
       case "agent/deleted":
         removeAgent(notification.params.agentId);
         break;

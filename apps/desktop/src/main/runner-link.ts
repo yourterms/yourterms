@@ -304,7 +304,20 @@ export function createRunnerLink(handlers: {
       return;
     }
     // The params passed the method's schema; TypeScript cannot tie `method` to its params' type.
-    handlers.onEvent({ method, params: params.data } as RunnerNotification);
+    const notification = { method, params: params.data } as RunnerNotification;
+    // A key saved or removed changes whether a model can run: a window that opens or reloads later
+    // starts from the status as it is now; the open windows take it from the notification.
+    if (
+      notification.method === "model/listChanged" &&
+      connection.state === "ready"
+    ) {
+      const { modelReady } = notification.params;
+      connection = {
+        ...connection,
+        runner: { ...connection.runner, modelReady },
+      };
+    }
+    handlers.onEvent(notification);
   }
 
   function receiveResponse(message: Response): void {
