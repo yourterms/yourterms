@@ -168,12 +168,6 @@ up: pinned-node
         echo "up: the agents' host firewall is not active, so their computers would reach this machine and its networks; apply it first (docs/install.md#host-firewall)" >&2
         exit 1
     fi
-    # Assigned first, so a Docker that does not answer stops here with its own error under set -e.
-    pools="$(docker info --format '{{{{json .DefaultAddressPools}}')"
-    if [ "$pools" = null ]; then
-        echo "up: Docker has its default address pools, which hold about 30 agents' networks for the whole machine; configure a pool first (docs/install.md#address-pools)" >&2
-        exit 1
-    fi
     dir={{ quote(stack_dir) }}
     port="$dir/runner/port"
     if [ -s "$port" ] && (exec 3<>"/dev/tcp/127.0.0.1/$(cat "$port")") 2>/dev/null; then

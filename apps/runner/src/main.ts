@@ -10,6 +10,7 @@ import { dockerComputers } from "./computer.ts";
 import { config, configuredModels } from "./config.ts";
 import { hostListen, hostPortPath, runnerHome, vaultKeyFile } from "./paths.ts";
 import { type HostOptions, startRunner } from "./runner.ts";
+import { agentSubnetBlock } from "./subnets.ts";
 
 const background = process.argv.includes("--background");
 
@@ -22,7 +23,10 @@ try {
     );
   const host: HostOptions = {
     listen: hostListen(process.env, home),
-    computers: dockerComputers({ stack }),
+    computers: dockerComputers({
+      stack,
+      subnets: agentSubnetBlock(process.env),
+    }),
     searchUrl: config.searchUrl,
   };
   const runner = await startRunner({

@@ -3,8 +3,9 @@
 // objects of its own stack.
 
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { promisify } from "node:util";
 import { MAX_FILE_BYTES } from "@yourterms/protocol";
 import {
   type CommandEnd,
@@ -20,6 +21,7 @@ import {
 import { writeTogether } from "./home.ts";
 import { ends, OUTPUT_KEPT } from "./output.ts";
 import { keyedQueue } from "./queue.ts";
+import { freeSubnet } from "./subnets.ts";
 
 /** Every agent bridge's name starts with this, so one firewall rule matches them all (scripts/host-firewall.py). */
 const BRIDGE_PREFIX = "ytb-";
@@ -298,8 +300,63 @@ async function mustDocker(args: string[], stdin?: Uint8Array): Promise<Buffer> {
   return run.stdout;
 }
 
-/** The computers of one stack, from the image `yourterms-agent:<stack>` (`just agent-image`). */
-export function dockerComputers({ stack }: { stack: string }): Computers {
+/** What this machine's addresses already go to: every Docker network's subnets and every route's destination. */
+async function usedSubnets(): Promise<string[]> {
+  const ids = (await mustDocker(["network", "ls", "-q"]))
+    .toString()
+    .split("\n")
+    .filter(Boolean);
+  // A network removed since the list fails the inspect but leaves the others' lines.
+  const networks = await docker([
+    "network",
+    "inspect",
+    "-f",
+    "{{range .IPAM.Config}}{{.Subnet}} {{end}}",
+    ...ids,
+  ]);
+  const routes = await promisify(execFile)("ip", [
+    ...["-4", "-j", "route", "show", "table", "all"],
+  ]);
+  return [
+    ...networks.stdout.toString().split(/\s+/),
+    ...(JSON.parse(routes.stdout) as { dst: string }[]).map(({ dst }) => dst),
+  ];
+}
+
+/**
+ * Creates a network on the first free subnet of `block`. Another host on this machine can take
+ * that subnet between the look and the create; Docker then refuses it as overlapping, and the next
+ * look finds it taken.
+ */
+async function createNetwork(block: string, args: string[]) {
+  for (let attempt = 1; ; attempt++) {
+    const subnet = freeSubnet(block, await usedSubnets());
+    const run = await docker([
+      "network",
+      "create",
+      "--subnet",
+      subnet,
+      ...args,
+    ]);
+    if (run.code === 0) return;
+    if (attempt === 5 || !/overlaps/.test(run.stderr))
+      throw new Error(
+        run.stderr.trim() || `docker network create exited with ${run.code}`,
+      );
+  }
+}
+
+/**
+ * The computers of one stack, from the image `yourterms-agent:<stack>` (`just agent-image`), each
+ * on a network of its own with a subnet from the block `subnets` (`agentSubnetBlock`).
+ */
+export function dockerComputers({
+  stack,
+  subnets,
+}: {
+  stack: string;
+  subnets: string;
+}): Computers {
   const image = `yourterms-agent:${stack}`;
   const stackLabel = `yourterms.stack=${stack}`;
   const agentLabel = (agentId: string) => `yourterms.agent=${agentId}`;
@@ -325,9 +382,7 @@ export function dockerComputers({ stack }: { stack: string }): Computers {
       const bridge =
         BRIDGE_PREFIX +
         createHash("sha256").update(name).digest("hex").slice(0, 11);
-      await mustDocker([
-        "network",
-        "create",
+      await createNetwork(subnets, [
         "--label",
         stackLabel,
         "--label",

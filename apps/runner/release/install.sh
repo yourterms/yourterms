@@ -1,6 +1,7 @@
 #!/bin/sh
-# Installs this release of the YourTerms agent host, or puts it in place of the installed one, and
-# starts it as the service yourterms-host (docs/install.md#installing-the-agent-host).
+# Installs this release of the YourTerms agent host, or puts it in place of the installed one,
+# starts it as the service yourterms-host, checks that it answers, and prints the address the app
+# connects to (docs/install.md#installing-the-agent-host).
 # Run it as root from the unpacked release: sudo ./install.sh
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -19,12 +20,10 @@ flock 9
 umask 022
 command -v systemctl >/dev/null || fail "the host runs as a systemd service, and this machine has no systemd" installing-the-agent-host
 # The same machine steps a development host needs: the agents' computers run in Docker under
-# gVisor, behind the host firewall, which needs nftables, on networks from an address pool.
+# gVisor, behind the host firewall, which needs nftables.
 runsc=$(docker info --format '{{json .Runtimes.runsc}}') || fail "Docker does not answer" docker-and-gvisor
 [ "$runsc" != null ] || fail "Docker has no gVisor runtime runsc" docker-and-gvisor
 [ -x /usr/sbin/nft ] || fail "nftables is missing, which the host firewall needs" docker-and-gvisor
-[ "$(docker info --format '{{json .DefaultAddressPools}}')" != null ] ||
-    fail "Docker has its default address pools, which hold about 30 agents' networks; configure a pool first" address-pools
 
 # Applied only when its table is not loaded: reapplying restarts the unit, which drops the table
 # before it loads it again, and a development host on the machine may have agents running behind it.
@@ -54,15 +53,29 @@ fi
 # Set on every run, so a key put back by hand, such as with a plain copy, is the host's to read.
 chown root:yourterms "$key"
 chmod 0640 "$key"
+# The host is reached over Tailscale only, since it asks for no sign-in: it listens on the
+# machine's Tailscale address when the machine has one, unless a drop-in, such as one written by
+# `systemctl edit`, sets the address already. That setting stays as it is.
+dropins=/etc/systemd/system/yourterms-host.service.d
+tailnet=$(tailscale ip -4 2>/dev/null | head -n 1)
+if [ -n "$tailnet" ] && ! grep -qs YOURTERMS_HOST_INTERFACE "$dropins"/*.conf; then
+    mkdir -p "$dropins"
+    printf '%s\n' "# Written by install.sh: this machine's Tailscale address, where the app connects." \
+        '[Unit]' 'After=tailscaled.service' '' '[Service]' "Environment=YOURTERMS_HOST_INTERFACE=$tailnet" >"$dropins/address.conf"
+fi
 docker build -t yourterms-agent:yourterms --label yourterms.stack=yourterms "$here/app/apps/runner/agent-image"
 
+# Run again from its installed folder, as /opt/yourterms/current/install.sh, a release stays where
+# it is, because deleting that folder first would delete the files it copies.
 # Each version in a folder of its own, root's, and `current` points at the one the service runs.
 dest=/opt/yourterms/$version
-rm -rf "$dest"
-mkdir -p /opt/yourterms
+if [ ! "$here" -ef "$dest" ]; then
+    rm -rf "$dest"
+    mkdir -p /opt/yourterms
+    cp -R "$here" "$dest"
+fi
 chown root:root /opt/yourterms
 chmod 0755 /opt/yourterms
-cp -R "$here" "$dest"
 # The release keeps the modes of the umask it was unpacked under; the service must read all of it.
 chmod -R u=rwX,go=rX "$dest"
 ln -sfn "$dest" /opt/yourterms/current
@@ -71,21 +84,37 @@ chmod 0644 /etc/systemd/system/yourterms-host.service
 systemctl daemon-reload
 systemctl enable yourterms-host.service
 systemctl restart yourterms-host.service
-# The service counts as started once Node runs; the host has started once it answers runner/status,
-# which it does only after all its listeners are up.
+# The service counts as started once Node runs; the host has started once it answers runner/status
+# where the app connects: on the address its unit sets, else loopback, at the port it saved, which
+# it does only after all its listeners are up.
+home=/var/lib/yourterms/runner
 started=no
 for _ in $(seq 30); do
+    address=$(systemctl show -p Environment --value yourterms-host | tr ' ' '\n' | sed -n 's/^YOURTERMS_HOST_INTERFACE=//p' | tail -n 1)
+    address=${address:-127.0.0.1}:$(cat "$home/port" 2>/dev/null || true)
     if python3 -c '
 import socket, sys
-connection = socket.socket(socket.AF_UNIX)
-connection.settimeout(5)
-connection.connect(sys.argv[1])
+host, port = sys.argv[1].rsplit(":", 1)
+connection = socket.create_connection((host, int(port)), timeout=5)
 connection.sendall(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"runner/status\"}\n")
-sys.exit(b"\"result\"" not in connection.makefile("rb").readline())' /var/lib/yourterms/runner/runner.sock 2>/dev/null; then
+sys.exit(b"\"result\"" not in connection.makefile("rb").readline())' "$address" 2>/dev/null; then
         started=yes
         break
     fi
     sleep 1
 done
-[ "$started" = yes ] || fail "the host did not start within 30 seconds; journalctl -u yourterms-host says why" installing-the-agent-host
-echo "install: the YourTerms agent host $version runs as yourterms-host.service; its address: journalctl -u yourterms-host"
+[ "$started" = yes ] || fail "the host did not answer its startup check; journalctl -u yourterms-host says why" installing-the-agent-host
+nft list table inet yourterms_agents >/dev/null ||
+    fail "the host firewall's table is not loaded; sudo systemctl restart yourterms-agent-firewall loads it" host-firewall
+
+echo
+echo "The YourTerms agent host $version runs as yourterms-host.service, behind the firewall that keeps the agents' computers off this machine and its network."
+echo
+case $address in
+127.0.0.1:*)
+    echo "It answers on this machine only ($address), so the app cannot reach it from another device yet. Put this machine on Tailscale (https://tailscale.com/download), sign in, and run this installer again." ;;
+*)
+    echo "In the app, enter this agent host's address: $address" ;;
+esac
+echo
+echo "Keep a copy of the vault's key, $key, apart from the data in /var/lib/yourterms and its backups, such as in your password manager (sudo cat $key shows it). Without it, the saved model keys and connections cannot be read back from a backup."

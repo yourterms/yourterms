@@ -8,7 +8,7 @@ Your agents think with an AI model from a provider such as Anthropic or OpenAI. 
 2. Get an API key on the website of one of them, and copy it.
 3. Under that provider, paste the key into its **API key** field and choose **Save key**. The agent host checks the key with the provider before it saves it.
 
-The provider then says "Key saved on the agent host", and its models appear under it. With most providers, your first agent, Assistant, appears in the app. If it does not, the agent host could not make the agent's computer, for example because Docker's address pool is full: `sudo journalctl -u yourterms-host` on the agent host's machine says why. Fix it as [installing the agent host](installing.md#what-the-machine-needs-first) shows, then make the agent with **New agent**.
+The provider then says "Key saved on the agent host", and its models appear under it. With most providers, your first agent, Assistant, appears in the app. If it does not, the agent host could not make the agent's computer, for example because Docker is not running: `sudo journalctl -u yourterms-host` on the agent host's machine says why. Fix it as [installing the agent host](installing.md#what-the-machine-needs-first) shows, then make the agent with **New agent**.
 
 OpenRouter is different: its models all start switched off, so no agent appears yet. Choose **Show all … models** under it, or search its models, and switch on the one your agents should use. Then make your first agent with **New agent**.
 
