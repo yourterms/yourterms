@@ -192,6 +192,10 @@ up: pinned-node
 host-release: pinned-node
     {{ python }} apps/runner/release/build.py
 
+# The founder's signing command: sign the list of sums release.yml built for <tag> with the release key in the per-machine folder, then start publish.yml (docs/releasing.md#making-a-release).
+release-sign tag:
+    {{ python }} scripts/release.py sign {{ quote(tag) }}
+
 # The destructive reset: remove this worktree's stopped agent host's Docker objects (label yourterms.stack=<stack>) and delete .local/stack/, its chats included. Linux only.
 down:
     #!/usr/bin/env bash

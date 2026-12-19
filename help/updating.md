@@ -6,17 +6,42 @@ You can update the agent host and the apps separately. If one is too old for the
 
 ## The agent host
 
-Before you install, check three things:
+Before you install, check two things:
 
-1. **The notes of every release since yours,** not only the newest. The agent host compares the way your data is stored with the way the new release stores it, so a change in a release you skip counts too. If any of them says the agent host stores its data differently, your agents and chats do not carry over to the new version (below).
-2. **What you want to keep.** Installing by hand keeps no backup: if your agents and chats do not carry over, the agent host keeps only its old database, which the app cannot open. Download any file you want to keep from the chats first, even when no note warns you; for a file an agent has not shared, ask it to share it.
-3. **That no agent is working.** The installer restarts the agent host, which cuts off every reply in progress. A command can also keep running after its reply ended: a chat's **Background work** tab shows it, with **Stop**. Let such commands finish, or stop them, because if your agents and chats do not carry over, a command still running goes on with no agent to hear its result.
+1. **That no agent is working.** The installer restarts the agent host, which cuts off every reply in progress.
+2. **A way back.** Installing by hand keeps no backup, and a newer release may store your data in a way an older one cannot read. If you might want to go back to the version you have, stop the agent host and copy its data first, into a new folder named after the time:
+
+   ```sh
+   sudo systemctl stop yourterms-host
+   backup=/var/lib/yourterms.before-update-$(date +%Y%m%d-%H%M%S)
+   sudo cp -a /var/lib/yourterms "$backup"
+   echo "$backup"
+   ```
+
+   Note the folder name the last line prints: it is the copy to put back.
 
 Then install the newer release exactly as the first time: download it, unpack it and run its installer, as [installing the agent host](installing.md#install-it) shows. Your address setting and model keys stay.
 
-**When the data carries over,** your agents, their chats and their computers stay. A reply cut off by the restart keeps what it wrote so far, and you can ask the agent to go on. A command an agent left running in the background may keep running through the restart; the agent host picks it up again and the agent gets its result when it ends.
+Your agents, their chats and their computers stay: the new release carries your data forward, also across releases you skipped. A reply cut off by the restart keeps what it wrote so far, and you can ask the agent to go on. A command an agent left running in the background may keep running through the restart; the agent host picks it up again and the agent gets its result when it ends.
 
-**When it does not,** the agent host sets its old database aside, in `/var/lib/yourterms/runner/runner.db.bak`, and starts a new one: your agents and chats are gone from the app. Your model keys stay, but which models are switched on goes back to how a new agent host starts: every OpenRouter model off, every other provider's on. Before you chat, open Settings › Models and switch them as you want them. A new, empty Assistant appears if a model is switched on; check which model it got in its **Settings** tab. With only an OpenRouter key, switch a model on and make an agent with **New agent**. The old agents' computers and their files stay in Docker, apart from that copy, and a command left running there may go on, but no agent hears of it.
+### Going back to an older release
+
+Run the older release's installer from its download, as [installing the agent host](installing.md#install-it) shows: in the folder where you unpacked it, or after downloading and unpacking it again,
+
+```sh
+sudo ./yourterms-host-<older version>-linux-x64/install.sh
+```
+
+If a release since then stored your data in a newer way, the older agent host does not start on it and the installer says the host did not start; `journalctl -u yourterms-host` then says the database "is at storage version …, which a newer host wrote". Your data is left as it is. Put back the copy you made before the update, with the folder name you noted in place of `<your copy>`, and run the installer again:
+
+```sh
+sudo systemctl stop yourterms-host
+sudo mv /var/lib/yourterms /var/lib/yourterms.after-update-$(date +%Y%m%d-%H%M%S)
+sudo mv <your copy> /var/lib/yourterms
+sudo ./yourterms-host-<older version>-linux-x64/install.sh
+```
+
+Your chats from after the update stay only in the `yourterms.after-update-…` folder, which the older release cannot open.
 
 ## The app on Windows
 

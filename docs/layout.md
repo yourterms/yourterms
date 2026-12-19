@@ -41,6 +41,8 @@ packages/<name>/         shared libraries
   secrets/       secret values, one file per secret
 ```
 
+On the founder's machine only, `secrets/` also holds the release key, `release-key`, encrypted under its passphrase, and its public half, `release-key.pub` ([the signed list](releasing.md#the-signed-list)).
+
 Agents reach secrets only through `just secret check` and `just secret exec`; the rule and its reason are in the root [AGENTS.md](../AGENTS.md).
 
 ## Adding something new
