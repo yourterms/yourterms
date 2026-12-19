@@ -1,8 +1,10 @@
+import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import buildStamp from "virtual:build-stamp";
+import { RELEASE_PUBLIC_KEY } from "@yourterms/protocol/release";
 import {
   app,
   BrowserWindow,
@@ -12,6 +14,8 @@ import {
   Menu,
   type MenuItemConstructorOptions,
   nativeTheme,
+  net,
+  powerMonitor,
   screen,
   session,
   shell,
@@ -34,6 +38,7 @@ import {
 import { isWebLink } from "./links.ts";
 import { mcpSignIn } from "./mcp-sign-in.ts";
 import { createRunnerLink } from "./runner-link.ts";
+import { createUpdater, isRelease } from "./updates.ts";
 
 // Set by Forge's Vite plugin: the dev server URL under `electron-forge start`, undefined when packaged.
 declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string | undefined;
@@ -500,6 +505,7 @@ void app.whenReady().then(() => {
   openFiles();
   setMenu();
   stampBuild();
+  updateApp();
   createWindow();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -518,6 +524,79 @@ function stampBuild(): void {
       writeFileSync(process.env.YOURTERMS_RESTART_FILE, "");
     app.quit();
   });
+}
+
+// The app's own updater (updates.ts), in an installed release on Windows, the one platform with
+// an installer; a checkout's version is 0.0.0, which no release carries, so it never updates. The
+// window shows its state, takes the member's choices and consent on the `updates` IPC channels, and
+// says whether an agent is working.
+function updateApp(): void {
+  const updater = createUpdater({
+    version: app.getVersion(),
+    supported: process.platform === "win32" && isRelease(app.getVersion()),
+    settingsFile: path.join(app.getPath("userData"), "updates.json"),
+    folder: path.join(app.getPath("userData"), "Updates"),
+    publicKey: RELEASE_PUBLIC_KEY,
+    fetch: (url, init) => net.fetch(url, init),
+    idleSeconds: () => powerMonitor.getSystemIdleTime(),
+    install: runInstaller,
+    onChange: (updates) => {
+      for (const window of BrowserWindow.getAllWindows())
+        window.webContents.send("updates", updates);
+    },
+  });
+  ipcMain.on("updates:get", (event) =>
+    event.sender.send("updates", updater.state()),
+  );
+  ipcMain.on("updates:setChannel", (_event, channel: unknown) => {
+    if (channel === "stable" || channel === "latest")
+      updater.setChannel(channel);
+  });
+  ipcMain.on("updates:setAutomatic", (_event, on: unknown) =>
+    updater.setAutomatic(on === true),
+  );
+  ipcMain.on("updates:check", () => updater.check());
+  ipcMain.on("updates:install", () => updater.install());
+  ipcMain.on("updates:setBusy", (_event, busy: unknown) =>
+    updater.setBusy(busy !== false),
+  );
+  updater.start();
+}
+
+// The installer replaces the app's files, so it runs once the app has closed: a hidden PowerShell
+// waits for this process to end, runs the installer silently, again each second for up to 30 s
+// while the app's last processes still hold its files (the installer's exit code 2), then opens
+// the app, the new version once the installer finished. The paths reach it as environment
+// variables, so no path is quoted into the script.
+function runInstaller(installer: string): void {
+  const script = [
+    "Wait-Process -Id $env:YOURTERMS_PID -ErrorAction SilentlyContinue",
+    "for ($i = 0; $i -lt 30; $i++) { $run = Start-Process -FilePath $env:YOURTERMS_INSTALLER -ArgumentList '/S' -Wait -PassThru; if ($run.ExitCode -ne 2) { break }; Start-Sleep -Seconds 1 }",
+    "Start-Process -FilePath $env:YOURTERMS_APP",
+  ].join("; ");
+  spawn(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-WindowStyle",
+      "Hidden",
+      "-Command",
+      script,
+    ],
+    {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+      env: {
+        ...process.env,
+        YOURTERMS_PID: String(process.pid),
+        YOURTERMS_INSTALLER: installer,
+        YOURTERMS_APP: process.execPath,
+      },
+    },
+  ).unref();
+  app.quit();
 }
 
 app.on("window-all-closed", () => {
