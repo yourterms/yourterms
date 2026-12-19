@@ -1,6 +1,6 @@
 # Install
 
-What a machine needs to work in this repository, how to set up a clone, and how to change a tool's version. Supported systems are macOS, Linux and Windows, where `just` runs in Git Bash ([Windows](#windows)). The agent host and its commands (`just up`, `just down`) need Linux; a laptop runs the desktop app against the host on the Linux machine ([a laptop on the agent host](#a-laptop-on-the-agent-host)).
+What a machine needs to work in this repository, how to set up a clone, how to install the agent host from a release, and how to change a tool's version. Supported systems are macOS, Linux and Windows, where `just` runs in Git Bash ([Windows](#windows)). The agent host and its commands (`just up`, `just down`) need Linux; a laptop runs the desktop app against the host on the Linux machine ([a laptop on the agent host](#a-laptop-on-the-agent-host)).
 
 ## Tools
 
@@ -15,7 +15,9 @@ Node.js, pnpm and Rust have one version each, pinned in their standard files, so
 | pnpm | pinned in `packageManager` in `package.json` | `npm install -g pnpm`; inside the repository pnpm switches itself to the pinned version |
 | Rust, with rustfmt and clippy | pinned in `rust-toolchain.toml` | rustup from [rustup.rs](https://rustup.rs); the first `cargo` command in the repository installs the pinned toolchain |
 | cargo-deny | pinned in `tool:` of the install step in `.github/workflows/ci.yml` | `cargo install cargo-deny --locked --version <that version>`; needed only for the [Rust checks](code-style.md#rust) |
+| NSIS (`makensis`) | Ubuntu's | `sudo apt install nsis`; only building the [Windows installer](releasing.md#the-windows-app) (`just desktop-installer`, on Linux) needs it |
 | GitHub CLI (`gh`) | any recent | your system's package manager or [its releases](https://github.com/cli/cli/releases) |
+| GnuPG (`gpg`, `gpgv`) | any recent | Ubuntu ships it; elsewhere your system's package manager. [Docker and gVisor](#docker-and-gvisor) installs `gpg` and uses it for gVisor's signing key; building the [host release](releasing.md#the-host) (`just host-release`) checks Node.js's signature with `gpgv`; that build's tests make their keys with `gpg` and are skipped unless both are there |
 
 Node.js follows the Node.js line that the current stable Electron bundles, so the tools and the desktop app run on the same Node.js.
 
@@ -39,8 +41,7 @@ mkdir -p "$h/config" "$h/secrets" && chmod 700 "$h" "$h/config" "$h/secrets"
 From the repository root, once per clone or worktree:
 
 ```sh
-just setup                        # git hooks, then the generated agent files
-pnpm install --frozen-lockfile    # TypeScript tools exactly as locked
+just setup                        # git hooks, the generated agent files, then the TypeScript tools as locked
 just check && just test           # the checks and tests CI runs on every pull request
 ```
 
@@ -112,6 +113,18 @@ Install the desktop portal once per machine (`sudo apt install -y xdg-desktop-po
 
 Run `just` in Git Bash, which Git for Windows installs, never in PowerShell or the Command Prompt: the recipes are bash, and Windows looks for a program in `System32` before `PATH`, where WSL puts its own `bash.exe`. The `justfile` therefore runs its one-line recipes in Git's `sh` (`windows-shell`), calls Python as `python` (`python3` on Windows can be the Microsoft Store's stand-in), and sets `PYTHONUTF8=1` so the scripts read files as UTF-8. Install Node.js and pnpm so that `node` and `pnpm` are on Git Bash's `PATH`. The laptop recipes (`setup`, `desktop`, `desktop-debug`, `check`, `test`) are built to run there; the git hooks call `python3` and do nothing where it is missing, and the end-to-end flows have run on Linux only so far.
 
+### Installing on Windows
+
+A Windows PC that uses YourTerms, rather than working on it, installs the desktop app with its installer ([what it is](releasing.md#the-windows-app)), taken from one of two places:
+
+- **A release:** its installer from the release on GitHub Releases ([where releases live](releasing.md#where-releases-live-and-the-channels)).
+- **A branch's build,** to try work that is not released: sign in to GitHub, which artifacts need, and open Actions, then the `full` workflow, then the run for the commit the agent host runs, then Artifacts. Take that run, because the app connects only to a host that speaks its protocol.
+
+Close YourTerms if it runs, then run the installer as yourself; it asks for no administrator. If the build is unsigned, Windows may first show Windows protected your PC: choose More info, then Run anyway, for this file only. If Windows blocks it with no way to go on, as Smart App Control or a managed PC's policy can, stop and ask the PC's administrator. The installer adds a Start menu and a desktop shortcut and opens the app; give the app the agent host's address ([its address](#its-address)).
+
+- **Check:** YourTerms is in the Start menu, and Settings > Apps lists it with its version.
+- **Undo:** close YourTerms, then Settings > Apps > YourTerms > Uninstall, which removes the app, its shortcuts and its entry. The app's data stays in `%APPDATA%\YourTerms` until you delete it.
+
 ## Agent host
 
 The agent host is the runner started by `just up` in a worktree on the Linux development machine ([the stack](../apps/runner/README.md#the-stack)). It gives each agent a computer of its own: a Docker container under gVisor ([the runner README](../apps/runner/README.md#the-agents-computer)). Once per such machine the computers need the steps below, [Docker and gVisor](#docker-and-gvisor), the [host firewall](#host-firewall) and, where Docker has none, an [address pool](#address-pools), each with `sudo`, so the developer runs them, not an agent; `just test-containers` then checks the first two ([testing](testing.md#container-tests)). A laptop that only runs the desktop app needs none of them.
@@ -162,9 +175,34 @@ Each agent's computer has a Docker network of its own, so agents cannot reach ea
 - **Check:** `just up` no longer stops at this step, and `docker network create yt-pool-check && docker network inspect -f '{{json .IPAM.Config}}' yt-pool-check && docker network rm yt-pool-check` shows a `/24` from that range.
 - **Undo:** delete the keys this step added and restart Docker.
 
+## Installing the agent host
+
+A machine that runs YourTerms for real work, rather than a checkout, installs the agent host from its release ([what the release is](releasing.md#the-host)). It needs Linux on x64 with systemd and Python 3, and two of the [agent host](#agent-host)'s machine steps, each with `sudo`: [Docker and gVisor](#docker-and-gvisor), which also installs the nftables the firewall needs, and an [address pool](#address-pools). The installer applies the [host firewall](#host-firewall) itself when its rules are not loaded. From the folder that holds the downloaded release:
+
+```sh
+tar xzf yourterms-host-<version>-linux-x64.tar.gz
+sudo ./yourterms-host-<version>-linux-x64/install.sh
+```
+
+It stops, naming the step, while Docker does not answer or lacks gVisor or an address pool, or nftables is missing, and when the host does not answer on its socket within 30 seconds of starting. Otherwise it ends with `install: the YourTerms agent host <version> runs as yourterms-host.service`.
+
+**It cannot run an agent yet.** The host reads no model key from the secret store or a file: the owner is to enter providers and their keys in the app, which keeps them in the host's vault ([the host](releasing.md#the-host)), and the app cannot do that yet. So the installed host starts with no model, its log says `no model can run`, and it makes no agent ([configuration](../apps/runner/README.md#configuration)).
+
+- **What it changes:** the host firewall, as [its step](#host-firewall) says, unless its rules are already loaded; the system user `yourterms`, which has no login; the agent image `yourterms-agent:yourterms`, which it builds; the release in `/opt/yourterms/<version>`, owned by root, with the link `/opt/yourterms/current` to the version that runs; and the unit `/etc/systemd/system/yourterms-host.service` (`apps/runner/release/yourterms-host.service`), enabled and started. The unit runs `current` as `yourterms`, with its home and data in `/var/lib/yourterms` and its Docker objects under the stack name `yourterms`. It grants the service the `docker` group, to make the agents' computers, which amounts to root on the machine. It lets the service write only in `/var/lib/yourterms` and a `/tmp` and `/var/tmp` of its own, hides `/home`, `/root` and `/run/user` from it, and puts no model key in its environment. It requires the firewall's unit: it starts only with it and stops when it stops. That unit stays active once it has loaded the rules, so a step that removes the rules without stopping it, such as the one [the firewall's step](#host-firewall) warns of, leaves the host running unprotected until the rules are applied again.
+- **Another release:** run its `install.sh` the same way; it puts that version in place and restarts the host. The data stays when the new version knows the database's schema. A new version with a newer schema moves the database aside to `runner.db.bak` and starts a new one, without the agents and chats ([storage](../apps/runner/README.md#storage)), and one with an older schema refuses to start.
+- **Its address:** the host listens on loopback, on a port its first start picks and keeps; `journalctl -u yourterms-host` shows its line `host listening on <address>:<port>, …`. To reach it from another device, choose an address as [its address](#its-address) says and give it to the service: `sudo systemctl edit yourterms-host`, add the two lines below, then `sudo systemctl restart yourterms-host`. That saves them in `/etc/systemd/system/yourterms-host.service.d/override.conf`.
+
+  ```ini
+  [Service]
+  Environment=YOURTERMS_HOST_INTERFACE=<address>
+  ```
+
+- **Check:** `systemctl is-active yourterms-host` prints `active`, and the journal shows `host listening on …`: the host runs and takes connections from the app. Its log's `no model can run` is expected, as above.
+- **Undo:** `sudo python3 /opt/yourterms/current/host-firewall.py remove` unless a development host on the machine still needs the firewall, then `sudo systemctl disable --now yourterms-host`, `sudo rm -rf /etc/systemd/system/yourterms-host.service /etc/systemd/system/yourterms-host.service.d`, which also removes the address setting and any other drop-in of the service being removed, `sudo systemctl daemon-reload` and `sudo rm -rf /opt/yourterms`. The data, chats included, stays in `/var/lib/yourterms` until you delete it and the user (`sudo userdel yourterms`); the agents' computers are the Docker objects labelled `yourterms.stack=yourterms`.
+
 ## A laptop on the agent host
 
-A Windows or macOS laptop runs the desktop app from a checkout and connects to a stack on the Linux machine over a private network both are on, a LAN or a tailnet; it needs no Docker and no secrets, because the model key stays on the host. Once per laptop: install the [tools](#tools) (on Windows used from Git Bash, as [above](#windows); Rust and cargo-deny serve only the [Rust checks](code-style.md#rust), and `gh` is not needed for the app), join that network (for a tailnet, install Tailscale and sign it in yourself, because that is a sign-in to your account), and set up the clone with `just setup` and `pnpm install --frozen-lockfile` as in [each clone](#each-clone). To fetch branches that are not pushed, add the development machine's clone as a remote once, over SSH: `git remote add dev <machine>:<path of its clone>`. Then, for each branch to try:
+A Windows or macOS laptop runs the desktop app from a checkout and connects to a stack on the Linux machine over a private network both are on, a LAN or a tailnet; it needs no Docker and no secrets, because the model key stays on the host. Once per laptop: install the [tools](#tools) (on Windows used from Git Bash, as [above](#windows); Rust and cargo-deny serve only the [Rust checks](code-style.md#rust), and `gh` is not needed for the app), join that network (for a tailnet, install Tailscale and sign it in yourself, because that is a sign-in to your account), and set up the clone with `just setup` as in [each clone](#each-clone). To fetch branches that are not pushed, add the development machine's clone as a remote once, over SSH: `git remote add dev <machine>:<path of its clone>`. Then, for each branch to try:
 
 1. On the Linux machine, with `YOURTERMS_HOST_INTERFACE` set as [its address](#its-address) says, in the branch's worktree: `just up`, and wait for its line `host listening on <address>:<port>, …`. Check that it names the private address, else the host answers on loopback only; the port is the stack's. Leave it running, and use another terminal for anything else on that machine.
 2. On the laptop, get the branch from `<remote>`, `origin` after a push or `dev` without one. When the laptop has no local branch of that name yet: `git fetch <remote> <branch> && git switch --track <remote>/<branch>`. When it has one, such as `main` in a fresh clone, and to bring in new commits later: `git switch <branch> && git pull --ff-only`. Then `pnpm install --frozen-lockfile`.
@@ -184,7 +222,8 @@ Every version is exact. Packages and crates are changed as the [dependencies rul
 | What | Where | How |
 |---|---|---|
 | GitHub Actions | commit SHAs in `.github/workflows/` | the commit SHA of the release's tag, with `# v<version>` after it |
-| Node.js | `.nvmrc` | the newest patch of the Node.js line that the current stable Electron bundles ([releases.electronjs.org](https://releases.electronjs.org)); `.nvmrc` holds only the version. `@types/node` in `pnpm-workspace.yaml` stays on that line's major, because types for a newer Node.js would let code call APIs the pinned runtime lacks, so a new Node.js line moves it too |
+| Node.js | `.nvmrc` | the newest patch of the Node.js line that the current stable Electron bundles ([releases.electronjs.org](https://releases.electronjs.org)); `.nvmrc` holds only the version. `@types/node` in `pnpm-workspace.yaml` stays on that line's major, because types for a newer Node.js would let code call APIs the pinned runtime lacks, so a new Node.js line moves it too. The [host release](releasing.md#the-host) ships this version |
+| Node.js's release keys, for the host release | `NODE_KEYS_URL` and `NODE_KEYS_SHA256` in `apps/runner/release/build.py` | when `just host-release` finds no good signature because a new releaser signed the Node.js release: the newest commit of [nodejs/release-keys](https://github.com/nodejs/release-keys) that changed `gpg-only-active-keys/pubring.kbx`, in the URL, and that file's `sha256sum` |
 | pnpm | `packageManager` in `package.json` | the version and its sha512 in hex: `pnpm view pnpm@<version> dist.integrity \| cut -d- -f2- \| base64 -d \| od -An -v -tx1 \| tr -d ' \n'` |
 | Rust | `rust-toolchain.toml` | a newer stable release in `channel` |
 | just, cargo-deny | `tool:` of the install steps in `.github/workflows/` (cargo-deny only in `ci.yml`) | the action checks each download against its own checksum list |

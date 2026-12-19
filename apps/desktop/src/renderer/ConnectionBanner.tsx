@@ -39,7 +39,8 @@ export function ConnectionBanner({
           seconds: String(Math.max(1, Math.ceil((retryAt - now) / 1000))),
         })
       : unavailable &&
-        connection.reason !== "incompatible" &&
+        connection.reason !== "appOutdated" &&
+        connection.reason !== "hostOutdated" &&
         t("banner.retrying");
 
   // Announced as an alert when the host is lost or the reason changes, and once when it is back;
