@@ -153,7 +153,7 @@ class PersonalNotes(unittest.TestCase):
                 with self.subTest(path=path, event=event):
                     (entry,) = json.loads(self.outputs[path])["hooks"][event]
                     (hook,) = entry["hooks"]
-                    self.assertEqual(hook["statusMessage"], sync.NOTES_TITLE)
+                    self.assertEqual(hook["statusMessage"], "YourTerms: load your machine notes (config/AGENTS.local.md)")
 
     def test_without_yourterms_home_the_hook_reads_the_folder_in_the_home_directory(self):
         notes = self.home / ".yourterms/config/AGENTS.local.md"

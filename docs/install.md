@@ -51,7 +51,7 @@ CI also scans the git history with Betterleaks ([the workflow](../.github/workfl
 
 Run `pnpm install --frozen-lockfile` again after a pull that changes `pnpm-lock.yaml`.
 
-In Codex, when it shows "Hooks need review" for the YourTerms notes hook, choose "Trust all and continue", so it loads your notes; this comes once per clone, and every worktree of the clone reuses that trust ([hook trust](harness-compatibility.md#why-it-is-set-up-this-way)).
+In Codex, when it shows "Hooks need review", choose "Review hooks" rather than "Trust all and continue", which would also trust any unrelated hook that is pending. Open `SessionStart` and then `SubagentStart`, check that the entry is "YourTerms: load your machine notes (config/AGENTS.local.md)" from this project's `.codex/hooks.json`, and press `t` on it to trust it, so Codex loads your notes. When Codex asks again is in [hook trust](harness-compatibility.md#why-it-is-set-up-this-way).
 
 Signing in is the developer's own step, because each sign-in is interactive and binds the machine to their account: `gh auth login` for GitHub and `codex login` for Codex. Agents never run them.
 

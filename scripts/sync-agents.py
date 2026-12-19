@@ -48,8 +48,9 @@ CODEX_POLICY = "agents/openai.yaml"
 NOTES = "config/AGENTS.local.md"
 # Claude Code and Codex run this at session and subagent start; it prints the notes as the
 # JSON both read as added context, or nothing when the file is missing. It finds the file when it
-# runs, so the command is the same on every machine: Codex trusts a hook by the hash of its whole
-# entry (event, command and status message), and any change to it costs every developer a new trust.
+# runs, so the command is the same on every machine: Codex trusts a hook by a hash of its definition
+# (event, command, status message and its other settings), so changing any of them costs every
+# developer a new trust; reformatting the file does not.
 NOTES_HOOK = (
     "python3 -c 'import json,os,pathlib,sys; e=json.load(sys.stdin)[\"hook_event_name\"]; "
     f"f=pathlib.Path(os.environ.get(\"YOURTERMS_HOME\") or \"~/.yourterms\").expanduser()/\"{NOTES}\"; "
