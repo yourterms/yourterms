@@ -13,9 +13,10 @@ import {
   closeSync,
   existsSync,
   fsyncSync,
+  linkSync,
   openSync,
   readFileSync,
-  renameSync,
+  unlinkSync,
   writeSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
@@ -179,8 +180,8 @@ export class Vault {
 
 /**
  * Writes a new key, readable by this user only, durably before anything is encrypted with it: to a
- * temporary file that is synced, then renamed into place, and the folder synced, so a power loss
- * leaves the whole key or none.
+ * temporary file that is synced, then linked into place, which never replaces a key already there,
+ * and the folder synced, so a power loss leaves the whole key or none.
  */
 function writeKey(path: string): void {
   const temporary = `${path}.${randomBytes(6).toString("hex")}.tmp`;
@@ -196,7 +197,12 @@ function writeKey(path: string): void {
   } finally {
     closeSync(fd);
   }
-  renameSync(temporary, path);
+  // A link never replaces: a key another start put there first stays, and this one fails.
+  try {
+    linkSync(temporary, path);
+  } finally {
+    unlinkSync(temporary);
+  }
   // Windows cannot open a folder to sync it.
   if (process.platform !== "win32") {
     const folder = openSync(dirname(path), "r");

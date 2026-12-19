@@ -1,7 +1,14 @@
 // The runner's database schema: the tables and indexes a new database is made with (`SCHEMA`), at
 // version `SCHEMA_VERSION`, and the storage steps that bring a member's database from the baseline
 // on to it (`STEPS`). The store (store.ts) opens the database and reads and writes it.
-import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  readSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
 /**
@@ -37,12 +44,13 @@ export function withFunctions(db: DatabaseSync): void {
  * The `user_version` of the SQLite file at `path`, 0 when there is none, read without writing to
  * the file or its write-ahead log, so a file a host refuses stays exactly as it was: from the
  * header (byte 60, sqlite.org/fileformat.html) while no log holds later commits, else through a
- * read-only connection, which never checkpoints. A file another runner holds is refused, as its
- * lock (`lock` in store.ts) is.
+ * read-only connection, which never checkpoints. The log is looked for beside the file a symlink
+ * leads to, where SQLite keeps it. A file another process holds is waited for as `locked` in
+ * store.ts waits, then refused.
  */
 export function storedVersion(path: string): number {
   if (!existsSync(path)) return 0;
-  const wal = `${path}-wal`;
+  const wal = `${realpathSync(path)}-wal`;
   if (!existsSync(wal) || statSync(wal).size === 0) {
     const header = Buffer.alloc(64);
     const file = openSync(path, "r");
@@ -55,6 +63,7 @@ export function storedVersion(path: string): number {
   }
   const db = new DatabaseSync(path, { readOnly: true });
   try {
+    db.exec("PRAGMA busy_timeout = 5000");
     return (db.prepare("PRAGMA user_version").get() as { user_version: number })
       .user_version;
   } catch (error) {

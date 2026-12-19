@@ -12,8 +12,8 @@
 // agents' computers. The activity table, the Activity tab's rows, is kept from the log as the views
 // are, with whether the member has read each.
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, renameSync } from "node:fs";
-import { dirname, posix } from "node:path";
+import { existsSync, renameSync, rmSync } from "node:fs";
+import { dirname, join, posix } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type {
   OAuthDiscoveryState,
@@ -754,18 +754,17 @@ type Fork = {
 };
 
 /**
- * Opens the database at `path` and takes the runner's exclusive lock on it: this is the one-runner-
- * per-user lock. The operating system drops it when the process ends, also when it is killed. The
- * wait lets a runner that is just stopping finish before a new one gives up.
+ * Opens the SQLite file at `path`, runs `setup`, and takes an exclusive lock on it, held while the
+ * connection is open; the operating system drops it when the process ends, also when it is killed.
+ * The wait lets a runner that is just stopping finish before a new one gives up.
  */
-function lock(path: string): DatabaseSync {
+function locked(path: string, setup = ""): DatabaseSync {
   const db = new DatabaseSync(path);
   try {
     db.exec(`
       PRAGMA busy_timeout = 5000;
       PRAGMA locking_mode = EXCLUSIVE;
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = NORMAL;
+      ${setup}
       BEGIN EXCLUSIVE; COMMIT;
     `);
   } catch (error) {
@@ -781,6 +780,12 @@ function lock(path: string): DatabaseSync {
 const modelKeyId = (provider: string) => `model-key:${provider}`;
 
 export class Store {
+  /**
+   * The one-runner lock: `runner.lock` beside the database, taken before the database or the vault
+   * is read and held until the store closes, so starts on one home take turns and each decides on
+   * the files as the one before it left them.
+   */
+  readonly #home: DatabaseSync;
   readonly #db: DatabaseSync;
   /** The credentials vault beside the database (vault.ts), which holds the MCP servers' secrets. */
   readonly #vault: Vault;
@@ -840,27 +845,41 @@ export class Store {
     this.#onDelta = onDelta;
     this.#onActivity = onActivity;
     this.#now = now;
+    this.#home = locked(join(dirname(path), "runner.lock"));
     // Read without writing, so a database or vault this host refuses stays exactly as it was.
-    let version = storedVersion(path);
-    if (version > SCHEMA_VERSION)
-      throw new Error(
-        `${path} is at storage version ${version}, which a newer host wrote; this host knows up to ${SCHEMA_VERSION}. Run that version of the host or a later one; the database is left as it is.`,
-      );
-    // The vault's own refusals come before a database older than the baseline is moved aside.
-    this.#vault = new Vault(dirname(path), vaultKey);
-    if (version > 0 && version < BASELINE_VERSION) {
-      for (const suffix of ["", "-wal", "-shm"])
-        if (existsSync(path + suffix))
-          renameSync(path + suffix, `${path}.bak${suffix}`);
-      console.error(
-        `storage version ${version} is older than ${BASELINE_VERSION}, the oldest this host carries forward: moved to ${path}.bak, its agents and chats not carried over; starting a new database`,
-      );
-      version = 0;
+    let version: number;
+    try {
+      version = storedVersion(path);
+      if (version > SCHEMA_VERSION)
+        throw new Error(
+          `${path} is at storage version ${version}, which a newer host wrote; this host knows up to ${SCHEMA_VERSION}. Run that version of the host or a later one; the database is left as it is.`,
+        );
+      // The vault's own refusals come before a database older than the baseline is moved aside.
+      this.#vault = new Vault(dirname(path), vaultKey);
+    } catch (error) {
+      this.#home.close();
+      throw error;
     }
     try {
-      this.#db = lock(path);
+      if (version > 0 && version < BASELINE_VERSION) {
+        // Every file of an earlier backup goes first, so none of its log attaches to this one.
+        for (const suffix of ["", "-wal", "-shm"])
+          rmSync(`${path}.bak${suffix}`, { force: true });
+        for (const suffix of ["", "-wal", "-shm"])
+          if (existsSync(path + suffix))
+            renameSync(path + suffix, `${path}.bak${suffix}`);
+        console.error(
+          `storage version ${version} is older than ${BASELINE_VERSION}, the oldest this host carries forward: moved to ${path}.bak, its agents and chats not carried over; starting a new database`,
+        );
+        version = 0;
+      }
+      this.#db = locked(
+        path,
+        "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;",
+      );
     } catch (error) {
       this.#vault.close();
+      this.#home.close();
       throw error;
     }
     withFunctions(this.#db);
@@ -884,9 +903,10 @@ export class Store {
         });
       }
     } catch (error) {
-      // The creation or the steps rolled back; the lock goes with the connection.
+      // The creation or the steps rolled back; the locks go with the connections.
       this.#vault.close();
       this.#db.close();
+      this.#home.close();
       throw error;
     }
     this.#deletions = (
@@ -909,6 +929,7 @@ export class Store {
   close(): void {
     this.#db.close();
     this.#vault.close();
+    this.#home.close();
   }
 
   /**

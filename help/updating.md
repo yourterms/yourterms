@@ -9,12 +9,16 @@ You can update the agent host and the apps separately. If one is too old for the
 Before you install, check two things:
 
 1. **That no agent is working.** The installer restarts the agent host, which cuts off every reply in progress.
-2. **A way back.** Installing by hand keeps no backup, and a newer release may store your data in a way an older one cannot read. If you might want to go back to the version you have, stop the agent host and copy its data first, with the release you are about to install in place of `<new version>`:
+2. **A way back.** Installing by hand keeps no backup, and a newer release may store your data in a way an older one cannot read. If you might want to go back to the version you have, stop the agent host and copy its data first, into a new folder named after the time:
 
    ```sh
    sudo systemctl stop yourterms-host
-   sudo cp -a /var/lib/yourterms /var/lib/yourterms.before-<new version>
+   backup=/var/lib/yourterms.before-update-$(date +%Y%m%d-%H%M%S)
+   sudo cp -a /var/lib/yourterms "$backup"
+   echo "$backup"
    ```
+
+   Note the folder name the last line prints: it is the copy to put back.
 
 Then install the newer release exactly as the first time: download it, unpack it and run its installer, as [installing the agent host](installing.md#install-it) shows. Your address setting and model keys stay.
 
@@ -22,16 +26,22 @@ Your agents, their chats and their computers stay: the new release carries your 
 
 ### Going back to an older release
 
-Run the older release's installer again: `sudo /opt/yourterms/<older version>/install.sh`. If a release since then stored your data in a newer way, the older agent host does not start on it and the installer says the host did not start; `journalctl -u yourterms-host` then says the database "is at storage version …, which a newer host wrote". Your data is left as it is. Put back the copy you made before the update and install again:
+Run the older release's installer from its download, as [installing the agent host](installing.md#install-it) shows: in the folder where you unpacked it, or after downloading and unpacking it again,
+
+```sh
+sudo ./yourterms-host-<older version>-linux-x64/install.sh
+```
+
+If a release since then stored your data in a newer way, the older agent host does not start on it and the installer says the host did not start; `journalctl -u yourterms-host` then says the database "is at storage version …, which a newer host wrote". Your data is left as it is. Put back the copy you made before the update, with the folder name you noted in place of `<your copy>`, and run the installer again:
 
 ```sh
 sudo systemctl stop yourterms-host
-sudo mv /var/lib/yourterms /var/lib/yourterms.after-<new version>
-sudo mv /var/lib/yourterms.before-<new version> /var/lib/yourterms
-sudo /opt/yourterms/<older version>/install.sh
+sudo mv /var/lib/yourterms /var/lib/yourterms.after-update-$(date +%Y%m%d-%H%M%S)
+sudo mv <your copy> /var/lib/yourterms
+sudo ./yourterms-host-<older version>-linux-x64/install.sh
 ```
 
-Your chats from after the update stay only in the `.after-` folder, which the older release cannot open.
+Your chats from after the update stay only in the `yourterms.after-update-…` folder, which the older release cannot open.
 
 ## The app on Windows
 
