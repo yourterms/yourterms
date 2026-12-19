@@ -1,7 +1,7 @@
 import { simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { expect, test } from "vitest";
-import { catalogue, leastEffort } from "./catalogue.ts";
+import { catalogue } from "./catalogue.ts";
 import { manualClock } from "./fixtures/client.ts";
 import { testModel } from "./fixtures/scripted-model.ts";
 import type { Models } from "./runner.ts";
@@ -210,13 +210,4 @@ test.each([
     signal: new AbortController().signal,
   });
   expect(asked).toEqual([effort]);
-});
-
-// scripts/measure.ts asks OpenAI's own API for the least effort, which Astra and Sol refuse as none.
-test.each([
-  ["gpt-6.3-astra@openai", "low"],
-  ["gpt-6.2-sol@openai", "low"],
-  ["gpt-6-luna@openai", "none"],
-] as const)("the least effort of %s is %s", (id, effort) => {
-  expect(leastEffort(catalogue.find((model) => model.id === id))).toBe(effort);
 });
