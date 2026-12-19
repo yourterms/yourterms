@@ -1948,6 +1948,48 @@ describe("host", () => {
     expect(agents.map(({ id }) => id)).not.toContain(agent.id);
   });
 
+  // A drain once started its minute only after the accepted requests had ended, past the service's
+  // stop timeout, and a close without a drain meanwhile left the minute to run.
+  test("a drain's time counts from the close, also while an accepted request runs, and a close without one ends it", async () => {
+    const time = manualClock();
+    const held = heldComputers();
+    const { model, nextCall } = scriptedModel();
+    const runner = await startHost(model, time, held.computers);
+    const client = await Client.connect(runner.socketPath);
+    const [primary] = (await client.request("agent/list", {})).agents;
+    const { threadId, turnId } = await client.request(
+      "turn/start",
+      nextMessage(primary?.chatId ?? "", "Hello"),
+    );
+    (await nextCall()).text("Partial");
+    const { agent } = await client.request("agent/create", { name: "Leaving" });
+    void client.request("agent/delete", { agentId: agent.id }).catch(() => {});
+    await held.removing;
+
+    const closing = runner.close(45_000);
+    expect(time.pending()).toContain(45_000);
+    void runner.close();
+    expect(time.pending()).not.toContain(45_000);
+    held.release();
+    await closing;
+
+    const again = await startHost(scriptedModel().model);
+    const after = await Client.connect(again.socketPath);
+    const { snapshot } = await after.request("thread/subscribe", {
+      threadId,
+      afterSeq: null,
+    });
+    expect(snapshot?.turns.at(-1)).toMatchObject({
+      id: turnId,
+      status: "interrupted",
+      reason: "process_lost",
+      items: [
+        { type: "userMessage" },
+        { type: "agentMessage", text: "Partial" },
+      ],
+    });
+  });
+
   // The agent host is reached over TCP with the socket's messages; both reach the same runner.
   test("serves a client on its TCP port as on its socket", async () => {
     const runner = await startHost(scriptedModel().model);

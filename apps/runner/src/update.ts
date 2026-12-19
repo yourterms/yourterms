@@ -7,9 +7,9 @@
 //   sudo yourterms-host-update --yes     updates without asking, as the nightly timer does
 //
 // An update takes the steps docs/releasing.md#the-host lists: it checks the download against the
-// signed list, stops the host, which lets running work finish for up to a minute first (main.ts),
-// backs up the host's data, runs the new release's installer, which puts it in place and waits for
-// it to answer, and when that fails puts the data back and runs the previous version's installer.
+// signed list, stops the host, which drains first (main.ts), backs up the host's data, runs the new
+// release's installer, which puts it in place and waits for it to answer, and when that fails puts
+// the data back and runs the previous version's installer. One update runs at a time.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -19,6 +19,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -42,12 +43,12 @@ export type Host = {
   backups: string;
   /** Names the channel, `latest` or `stable`; Stable, the default, when it is missing. */
   channelFile: string;
+  /** Holds the ID of the process that updates, so that two updates never run at once. */
+  lockFile: string;
   /** The body of a GET of `url`; throws unless the answer is 200. */
   get: (url: string) => Promise<Buffer>;
   /** Stops the host's service, which drains first; settles once it has stopped. */
   stop: () => Promise<void>;
-  /** The release key's public line; the one built in when absent. */
-  publicKey?: string;
   log: (line: string) => void;
 };
 
@@ -57,13 +58,13 @@ export const INSTALLED = {
   data: "/var/lib/yourterms",
   backups: "/var/lib/yourterms-backups",
   channelFile: "/etc/yourterms/channel",
+  lockFile: "/run/yourterms-host-update.pid",
 };
 
 export const installedVersion = (host: Host) =>
   readFileSync(join(host.versions, "current/VERSION"), "utf8").trim();
 
-/** The newest release on the host's channel when it is newer than the installed one, else null. */
-export async function newerRelease(host: Host): Promise<Release | null> {
+export function channelOf(host: Host): "latest" | "stable" {
   const channel = existsSync(host.channelFile)
     ? readFileSync(host.channelFile, "utf8").trim()
     : "stable";
@@ -71,6 +72,12 @@ export async function newerRelease(host: Host): Promise<Release | null> {
     throw new Error(
       `${host.channelFile} says ${JSON.stringify(channel)}; write latest or stable`,
     );
+  return channel;
+}
+
+/** The newest release on the host's channel when it is newer than the installed one, else null. */
+export async function newerRelease(host: Host): Promise<Release | null> {
+  const channel = channelOf(host);
   // Stable takes the release GitHub marks as latest; Latest every published one, pre-releases too
   // (docs/releasing.md#where-releases-live-and-the-channels). GitHub lists the newest first.
   const body = await host.get(
@@ -105,57 +112,30 @@ function newer(a: string, b: string): boolean {
 }
 
 /**
- * Puts `release` in place of the installed version; returns true once it runs, and false once the
- * version before runs again on the data as it was. Throws before it changes anything when the
- * download fails its check, after starting the host again when the backup fails, and when going
- * back fails too, naming the backup.
+ * Puts `release` in place of the installed version, unless the host already runs it or a newer
+ * one, such as after the timer's update; returns true once it runs, and false once the version
+ * before runs again on the data as it was. Throws when another update runs; before it changes
+ * anything when the download fails its check; and when the backup fails, or going back fails,
+ * saying whether the host runs and where the backup is.
  */
 export async function update(host: Host, release: Release): Promise<boolean> {
-  const name = `yourterms-host-${release.version}-linux-x64`;
-  const base = `${RELEASES}/download/${release.tag}`;
-  const sums = readSignedSums(
-    await host.get(`${base}/SHA256SUMS`),
-    (await host.get(`${base}/SHA256SUMS.sig`)).toString(),
-    host.publicKey,
-  );
-  const archive = await host.get(`${base}/${name}.tar.gz`);
-  if (
-    createHash("sha256").update(archive).digest("hex") !==
-    sums.get(`${name}.tar.gz`)
-  )
-    throw new Error(`${name}.tar.gz is not the file the signed list gives`);
-
+  const unlock = lock(host.lockFile);
   const unpacked = mkdtempSync(join(tmpdir(), "yourterms-update-"));
   try {
-    writeFileSync(join(unpacked, `${name}.tar.gz`), archive);
-    execFileSync("tar", ["xzf", `${name}.tar.gz`], { cwd: unpacked });
-    const previous = realpathSync(join(host.versions, "current"));
     const was = installedVersion(host);
+    if (!newer(release.version, was)) {
+      host.log(`update: the host already runs ${was}`);
+      return true;
+    }
+    const folder = await download(host, release, unpacked);
+    const previous = realpathSync(join(host.versions, "current"));
     host.log(
       `update: stopping the host ${was}; running work has up to a minute to finish`,
     );
     await host.stop();
-    // Named by the version that wrote it, which is the version an update goes back to.
-    const backup = join(host.backups, was);
-    try {
-      mkdirSync(host.backups, { recursive: true, mode: 0o700 });
-      rmSync(backup, { recursive: true, force: true });
-      execFileSync("cp", ["-a", host.data, backup]);
-    } catch (error) {
-      // Such as a full disk: the host runs on as it was, and the update stops.
-      installer(previous);
-      throw error;
-    }
-    host.log(`update: backed up the host's data to ${backup}`);
-
-    if (installer(join(unpacked, name))) {
-      // What an update can go back to stays: the version before and its backup.
-      for (const entry of readdirSync(host.versions))
-        if (!["current", was, release.version].includes(entry))
-          rmSync(join(host.versions, entry), { recursive: true, force: true });
-      for (const entry of readdirSync(host.backups))
-        if (entry !== was)
-          rmSync(join(host.backups, entry), { recursive: true, force: true });
+    const backup = backUp(host, was, previous);
+    if (installer(folder)) {
+      keepOnly(host.versions, ["current", was, release.version]);
       host.log(`update: the host runs ${release.version}`);
       return true;
     }
@@ -163,16 +143,117 @@ export async function update(host: Host, release: Release): Promise<boolean> {
       `update: ${release.version} did not start; going back to ${was} and the data as it was`,
     );
     await host.stop();
-    rmSync(host.data, { recursive: true, force: true });
-    execFileSync("cp", ["-a", backup, host.data]);
+    restore(host, backup);
     if (!installer(previous))
       throw new Error(
-        `${was} did not start again either; its data is in ${backup}`,
+        `${was} did not start again either: the host is stopped, on the data as it was before the update; the backup is in ${backup}`,
       );
-    host.log(`update: the host runs ${was} again`);
+    keepOnly(host.versions, ["current", was]);
+    host.log(`update: the host runs ${was} again, on the data as it was`);
     return false;
   } finally {
     rmSync(unpacked, { recursive: true, force: true });
+    unlock();
+  }
+}
+
+/**
+ * Downloads the release's archive into `into` and unpacks it there once the signed list vouches for
+ * it, in the order docs/releasing.md#the-signed-list gives; returns the release's folder.
+ */
+async function download(
+  host: Host,
+  release: Release,
+  into: string,
+): Promise<string> {
+  const name = `yourterms-host-${release.version}-linux-x64`;
+  const base = `${RELEASES}/download/${release.tag}`;
+  const sums = readSignedSums(
+    await host.get(`${base}/SHA256SUMS`),
+    (await host.get(`${base}/SHA256SUMS.sig`)).toString(),
+  );
+  const sum = sums.get(`${name}.tar.gz`);
+  if (sum === undefined)
+    throw new Error(
+      `the signed list of ${release.tag} names no ${name}.tar.gz`,
+    );
+  const archive = await host.get(`${base}/${name}.tar.gz`);
+  if (createHash("sha256").update(archive).digest("hex") !== sum)
+    throw new Error(`${name}.tar.gz is not the file the signed list gives`);
+  writeFileSync(join(into, `${name}.tar.gz`), archive);
+  execFileSync("tar", ["xzf", `${name}.tar.gz`], { cwd: into });
+  return join(into, name);
+}
+
+/**
+ * Copies the data to the backup of version `was`, the only one kept, so the disk holds one copy
+ * beside the data. It is written under another name first, so a backup by its name is whole. When
+ * it fails, such as on a full disk, the host starts again as it was and the update stops.
+ */
+function backUp(host: Host, was: string, previous: string): string {
+  const backup = join(host.backups, was);
+  const partial = `${backup}.partial`;
+  try {
+    mkdirSync(host.backups, { recursive: true, mode: 0o700 });
+    keepOnly(host.backups, []);
+    execFileSync("cp", ["-a", host.data, partial]);
+    renameSync(partial, backup);
+  } catch (error) {
+    rmSync(partial, { recursive: true, force: true });
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      installer(previous)
+        ? `the backup failed, so nothing was updated; the host runs ${was} again: ${reason}`
+        : `the backup failed and ${was} did not start again: the host is stopped, its data untouched: ${reason}`,
+    );
+  }
+  host.log(`update: backed up the host's data to ${backup}`);
+  return backup;
+}
+
+/** Puts the backup in place of the data, copied beside it first, so a copy that fails changes nothing. */
+function restore(host: Host, backup: string): void {
+  const restoring = `${host.data}.restoring`;
+  rmSync(restoring, { recursive: true, force: true });
+  execFileSync("cp", ["-a", backup, restoring]);
+  rmSync(host.data, { recursive: true, force: true });
+  renameSync(restoring, host.data);
+}
+
+/** Deletes every entry of `folder` but those named in `keep`. */
+function keepOnly(folder: string, keep: string[]): void {
+  for (const entry of readdirSync(folder))
+    if (!keep.includes(entry))
+      rmSync(join(folder, entry), { recursive: true, force: true });
+}
+
+/**
+ * Takes the update lock: `path` created holding this process's ID. One left by a process that has
+ * ended, such as after a power cut, is taken over. Returns what releases it.
+ */
+function lock(path: string): () => void {
+  for (;;) {
+    try {
+      writeFileSync(path, `${process.pid}\n`, { flag: "wx" });
+      return () => rmSync(path, { force: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+    const holder = Number(readFileSync(path, "utf8"));
+    if (running(holder))
+      throw new Error(
+        `another update runs (process ${holder}); try again once it has ended`,
+      );
+    rmSync(path, { force: true });
+  }
+}
+
+function running(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
   }
 }
 
@@ -211,7 +292,7 @@ async function main(args: string[]): Promise<number> {
   const release = await newerRelease(host);
   if (release === null) {
     console.log(
-      `update: ${installedVersion(host)} is the newest release on this host's channel`,
+      `update: no release on the ${channelOf(host)} channel is newer than ${installedVersion(host)}, which this host runs`,
     );
     return 0;
   }

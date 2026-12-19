@@ -14,7 +14,7 @@ import { changeLines } from "./loop.ts";
 import { failureOf, patient, RETRIES, StaleRequest } from "./model-call.ts";
 import type { ModelRules } from "./model-rules.ts";
 import { reviewDue, runReview } from "./review.ts";
-import type { Clock, Core, Lookups } from "./runner.ts";
+import type { Core, Lookups } from "./runner.ts";
 import { skillFilesBlock } from "./skills.ts";
 import {
   GREETING,
@@ -37,23 +37,6 @@ export type Work = {
   /** Settles once the work has ended and written all it writes. */
   ended: Promise<void>;
 };
-
-/**
- * Waits until the work in `running` now has ended or `ms` has passed on `clock`, as a drain does;
- * `end` stops the wait at once.
- */
-export function drain(running: Map<string, Work>, clock: Clock, ms: number) {
-  let end = () => {};
-  const done = new Promise<void>((resolve) => {
-    const cancel = clock.setTimeout(resolve, ms);
-    end = () => {
-      cancel();
-      resolve();
-    };
-    void Promise.all([...running.values()].map(({ ended }) => ended)).then(end);
-  });
-  return { done, end };
-}
 
 /**
  * Where running work is kept: a turn by its ID, a review, a summary or a title call by its thread's,
@@ -81,6 +64,7 @@ export function backgroundReviews({
   prompts,
   host,
   running,
+  closing,
   stayAwake,
   sleepWhenIdle,
   modelOf,
@@ -94,6 +78,7 @@ export function backgroundReviews({
   | "prompts"
   | "host"
   | "running"
+  | "closing"
   | "stayAwake"
   | "sleepWhenIdle"
 > &
@@ -113,7 +98,8 @@ export function backgroundReviews({
       turn?.status !== "completed" ||
       thread?.activeTurnId !== null ||
       running.has(workKey("review", threadId)) ||
-      !models.ready
+      !models.ready ||
+      closing()
     )
       return;
     const model = modelOf(turn.modelId);
@@ -248,7 +234,7 @@ export function threadNaming({
   ): void {
     const thread = store.thread(threadId);
     const model = modelOf(thread?.modelId);
-    if (thread === undefined || model === undefined) return;
+    if (thread === undefined || model === undefined || closing()) return;
     // A member's message read deletes; the agent's never does.
     const sources = [
       message.id,
@@ -302,7 +288,7 @@ export function threadNaming({
         running.delete(workKey("title", threadId));
         const next = waitingTitles.get(threadId);
         waitingTitles.delete(threadId);
-        if (next !== undefined && !work.controller.signal.aborted && !closing())
+        if (next !== undefined && !work.controller.signal.aborted)
           askTitle(threadId, next);
         sleepWhenIdle();
         ended.resolve();
