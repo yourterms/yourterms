@@ -267,6 +267,9 @@ class SharedConventions(unittest.TestCase):
         self.assertNotIn(".claude/skills/own/agents/openai.yaml", outputs)
         self.assertNotIn(b"disable-model-invocation", outputs[".codex/skills/own/SKILL.md"])
         self.assertEqual(outputs[".codex/skills/own/agents/openai.yaml"], b"policy:\n  allow_implicit_invocation: false\n")
+        # The index leaves it out, since a skill listed there is one the model may start.
+        self.write(self.tree, sync.LINKED, f"shared my-shared {self.commit(self.here)}\n")
+        self.assertNotIn("own", sync.build_index(self.tree, []))
 
     def test_this_repository_writes_no_codex_skills_of_its_own(self):
         # Codex reads .agents/skills here already and would list a second copy twice.

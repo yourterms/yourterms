@@ -446,7 +446,8 @@ def build(root: Path, files: list[str]) -> tuple[dict[str, str | bytes], list[st
 def index_entries(root: Path, files: list[str]) -> list[tuple[str | None, str, str, str | list[str]]]:
     """What the root index lists, as (repository, kind, file to read, scope): the repository is a
     linked one's name, or None for this tree; the kind is "folder" (an AGENTS.md, scoped to its
-    folder), "rule" (scoped to its `paths:` globs) or "skill" (scoped to its description). A file to
+    folder), "rule" (scoped to its `paths:` globs) or "skill" (scoped to its description; explicit-only
+    skills are left out). A file to
     read is named from the root of a worktree of its repository, except a linked repository's skill,
     whose copy is here. This tree's files are read as they are, the rules this tree shares and every
     linked repository's files at the commit the tree pins, so a commit here never picks up a change
@@ -454,10 +455,12 @@ def index_entries(root: Path, files: list[str]) -> list[tuple[str | None, str, s
     pins = {path: commit for _, path, commit in linked(root)}
     entries: list[tuple[str | None, str, str, str | list[str]]] = []
 
+    def text(base: Path, path: str) -> str:
+        return (base / path).read_text() if base == root else text_at(base, path, pins.get(base))
+
     def fields(base: Path, path: str) -> dict:
-        text = (base / path).read_text() if base == root else text_at(base, path, pins.get(base))
         try:
-            return parse_frontmatter(text)[0] or {}
+            return parse_frontmatter(text(base, path))[0] or {}
         except ValueError:
             return {}
 
@@ -474,9 +477,13 @@ def index_entries(root: Path, files: list[str]) -> list[tuple[str | None, str, s
         if base == root and ROOT != HERE:
             # The rules this tree shares, read in their generated copies, which every synced checkout has.
             rules(HERE, repo_sources(HERE, pins.get(HERE)), None, lambda p: ".claude/rules/" + Path(p).name)
+    # An explicit-only skill stays out, because a skill the model sees listed is one it may start.
     for repo, base, paths in repos:
         for path, m in [(p, SKILL.fullmatch(p)) for p in paths]:
-            description = fields(base, path).get("description") if m else None
+            policy = path.replace("SKILL.md", CODEX_POLICY)
+            if not m or policy in paths and re.search(r"allow_implicit_invocation:\s*false", text(base, policy)):
+                continue
+            description = fields(base, path).get("description")
             if isinstance(description, str):
                 entries.append((repo, "skill", path if repo is None else f".claude/skills/{m[1]}/SKILL.md", description))
     return entries
