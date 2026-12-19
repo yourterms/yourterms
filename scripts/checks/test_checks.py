@@ -443,6 +443,10 @@ class ChecksTest(unittest.TestCase):
         # Commits already on main are not this branch's.
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.assertEqual(self.run_check("boundary.py", private_tree=private).returncode, 0)
+        # Nor has a checkout without origin/main, as CI makes of a pinned commit, a branch to publish.
+        self.git("commit", "-q", "--allow-empty", "-m", "The secretword again.")
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        self.assertEqual(self.run_check("boundary.py", private_tree=private).returncode, 0)
 
     def test_boundary_checks_text_on_stdin(self):
         private = self.private_tree()

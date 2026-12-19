@@ -32,8 +32,9 @@ YOURTERMS_PRIVATE_TREE may name a repository that keeps private material beside 
 otherwise `config/private-tree` of the per-machine folder may hold its path, so every check on such a
 machine knows it; the paths and words of its scripts/boundary.txt then count as this manifest's, and
 this manifest, otherwise skipped, fails on a line holding one of them that it does not list itself,
-comments included. With such a tree, the messages of this branch's commits (`origin/main..HEAD`)
-are checked line by line too, because a commit message is published with the branch.
+comments included. With such a tree, the messages of this branch's commits (`origin/main..HEAD`,
+where the checkout has `origin/main`) are checked line by line too, because a commit message is
+published with the branch.
 
   boundary.py           check the files of the tree (and with a private tree, the branch's commit messages)
   boundary.py --text    check the text on stdin instead, such as a pull request's title and body
@@ -166,7 +167,9 @@ problems = []
 if "--text" in sys.argv[1:]:
     files = []
     problems += lines_of("-", sys.stdin.read())
-elif private_tree:
+elif private_tree and subprocess.run(["git", "rev-parse", "-q", "--verify", "origin/main"], cwd=ROOT,
+                                     env=sync.git_env(), capture_output=True).returncode == 0:
+    # A checkout without origin/main, such as one CI made of a pinned commit, has no branch to publish.
     log = subprocess.run(["git", "log", "--format=%H%x00%B%x00", "origin/main..HEAD"], cwd=ROOT, env=sync.git_env(),
                          capture_output=True, text=True, check=True).stdout.split("\0")
     for commit, message in zip(log[0::2], log[1::2]):
