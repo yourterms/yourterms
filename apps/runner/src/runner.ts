@@ -74,9 +74,11 @@ export type Clock = {
 
 /**
  * A drain: waits until the requests `accepted` and the work `running` now have ended, or `ms` has
- * passed on `clock`; `end` stops the wait at once, and with `ms` 0 it waits for nothing. Nothing new
- * starts meanwhile, because every start checks `closing`, and routines start no run but still stop
- * one at its hour (`routines.drain`).
+ * passed on `clock` since the close, so the service's stop timeout bounds the whole stop; `end` stops
+ * the wait at once, and with `ms` 0 it waits for nothing. Nothing new starts meanwhile, because every
+ * start checks `closing`, and routines start no run but still stop one at its hour
+ * (`routines.drain`). A request still running at its end is not waited for: it fails at the closed
+ * store, as after a crash, such as a deletion that removed the computer but not yet the agent.
  */
 function drain(
   accepted: Set<Promise<unknown>>,
@@ -138,6 +140,8 @@ export type RunnerOptions = {
   /** The runner machine's locale, which the environment layer tells the model as possibly not the user's. */
   locale?: string;
   host: HostOptions;
+  /** The vault's key file the owner set; without one the runner keeps a generated key in its home. */
+  vaultKey?: string;
 };
 
 export type Runner = {
@@ -227,6 +231,7 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
         method: "activity/updated",
         params: { [change]: row, unread: store.unreadActivity() },
       }),
+    options.vaultKey,
   );
   const runnerId = store.runnerId();
   const core: Core = {
@@ -463,8 +468,7 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
     // A close without a drain, such as Ctrl-C during one, ends the drain at once.
     if (drainMs === 0) endDrain();
     closing ??= (async () => {
-      // Counted from here, so the service's stop timeout bounds it (`drain`).
-      const drained = drain(accepted, running, clock, drainMs);
+      const drained = drain(accepted, running, clock, drainMs); // counted from here
       endDrain = drained.end;
       stayAwake();
       pauses.close();
@@ -477,11 +481,11 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
       );
       await drained.done;
       routines.close();
-      // What still runs stops, a turn keeping what streamed but ending as a lost process's does.
-      // Accepted requests finish, such as a deletion between removing a computer and its database
-      // write, and work one of them started stops too; then the store closes.
+      // What still runs stops (a turn keeps its text), then accepted requests finish, such as a
+      // deletion before its database write, and work one started stops; a drain bounds them too
+      // (`drain`), so the service's stop timeout never cuts the store's close.
       for (const work of running.values()) work.controller.abort(SHUTDOWN);
-      await Promise.all(accepted);
+      if (drainMs === 0) await Promise.all(accepted);
       const stopping = [...running.values()];
       for (const work of stopping) work.controller.abort(SHUTDOWN);
       await Promise.all(stopping.map((work) => work.ended));
