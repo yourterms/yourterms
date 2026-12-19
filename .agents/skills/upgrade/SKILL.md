@@ -9,7 +9,7 @@ Outcome, for a routine run: one pull request with every minor and patch update t
 
 Given an advisory ID (`/upgrade GHSA-…` or `RUSTSEC-…`), the run triages only that advisory, as [Security fixes](../../rules/dependencies.md#security-fixes) says. If its deadline calls for a fix now, make it on a branch `upgrade/<ID>` and finish as step 5 says, with no routine updates and no run summary: its check results go in its pull request description, and none of its commits carries an `Upgrade-Cutoff` trailer, because the next routine run reads the holds from the last summary that does; otherwise report the triage and which run will fix it.
 
-A pull request merges on the review and the commit messages without anyone reading every changelog, so a wrong "nothing we use" ships a break to members. Say what you checked; a part you could not check is stated as unchecked, which is a valid result.
+Whoever merges relies on the review and the commit messages without re-reading every changelog, so a wrong "nothing we use" ships a break to members. Say what you checked; a part you could not check is stated as unchecked, which is a valid result.
 
 For a major update whose migration is more than mechanical, bring the founder a plan and a question instead of a branch. What else needs the founder (an age exception, an ignored advisory, an `allowBuilds` entry), and the licence and release-chain checks for a package new to the lockfile, are in the [dependencies rule](../../rules/dependencies.md).
 
