@@ -109,6 +109,8 @@ export type RunnerOptions = {
   /** The runner machine's locale, which the environment layer tells the model as possibly not the user's. */
   locale?: string;
   host: HostOptions;
+  /** The vault's key file the owner set; without one the runner keeps a generated key in its home. */
+  vaultKey?: string;
 };
 
 export type Runner = {
@@ -197,6 +199,7 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
         method: "activity/updated",
         params: { [change]: row, unread: store.unreadActivity() },
       }),
+    options.vaultKey,
   );
   const runnerId = store.runnerId();
   const core: Core = {

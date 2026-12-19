@@ -5,7 +5,7 @@
  * The schema's version. A database at an older version is moved aside and a new one takes its
  * place (`Store`'s constructor); one at a newer version is refused.
  */
-export const SCHEMA_VERSION = 61;
+export const SCHEMA_VERSION = 62;
 
 /**
  * A thread's `repliers` as JSON text for the thread whose ID the SQL `thread` gives, by the rule
@@ -172,7 +172,7 @@ CREATE INDEX submissions_by_thread ON submissions (thread_id);
 CREATE TABLE withdrawals (id TEXT PRIMARY KEY) STRICT;
 
 -- The host's agents, their files (thread_id null for an upload not yet sent) and their MCP
--- servers, whose secrets have a column of their own that no view reads; and the models the member
+-- servers, whose secrets are in the vault (vault.ts); and the models the member
 -- switched on or off for the app's model pickers (model/setShown), one row each, a model without a
 -- row being as its catalogue entry starts (startsHidden).
 CREATE TABLE agents (id TEXT PRIMARY KEY, agent TEXT NOT NULL) STRICT;
@@ -188,8 +188,7 @@ CREATE INDEX files_by_agent ON files (agent_id);
 CREATE TABLE mcp_servers (
   id TEXT PRIMARY KEY,
   agent_id TEXT NOT NULL,
-  server TEXT NOT NULL,
-  secrets TEXT NOT NULL
+  server TEXT NOT NULL
 ) STRICT;
 CREATE INDEX mcp_servers_by_agent ON mcp_servers (agent_id);
 CREATE TABLE shown_models (model_id TEXT PRIMARY KEY, shown INTEGER NOT NULL) STRICT;

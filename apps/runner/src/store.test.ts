@@ -23,6 +23,7 @@ import { scriptedModel } from "./fixtures/scripted-model.ts";
 import { claimDeliveries } from "./requests.ts";
 import { repliersOf, SCHEMA_VERSION } from "./schema.ts";
 import { lastMessage, Store } from "./store.ts";
+import { Secret } from "./vault.ts";
 
 const { startHost } = useHost("store-test");
 
@@ -908,7 +909,13 @@ describe("store", () => {
           tools: [],
           off: [],
         },
-        { headers: {}, env: {}, clientSecret: null, oauth: {} },
+        {
+          url: new Secret(null),
+          headers: new Secret({}),
+          env: new Secret({}),
+          clientSecret: new Secret(null),
+          oauth: new Secret({}),
+        },
       );
       store.saveFile("a", file("upload"), data, null); // not sent yet: the agent's
       store.append("t", { type: "thread/updated", thread: thread("t", "a") });
@@ -1100,6 +1107,59 @@ describe("store", () => {
       routine_state: 0,
       run_notices: 0,
     });
+  });
+
+  test("an MCP server's secrets leave the vault when it is removed or its agent is deleted, and only once the change commits", () => {
+    const store = open();
+    const server = (id: string, agentId: string) =>
+      store.addMcpServer(
+        {
+          id,
+          agentId,
+          name: id,
+          createdAt: NOW,
+          transport: { type: "stdio", command: "node", args: [], envNames: [] },
+          state: "connected",
+          error: null,
+          tools: [],
+          off: [],
+        },
+        {
+          url: new Secret(null),
+          headers: new Secret({}),
+          env: new Secret({ TOKEN: `token-${id}` }),
+          clientSecret: new Secret(null),
+          oauth: new Secret({}),
+        },
+      );
+    store.transaction(() => {
+      store.saveAgent(agent("a"));
+      store.saveAgent(agent("b"));
+      server("s1", "a");
+      server("s2", "a");
+      server("s3", "b");
+    });
+    expect(() =>
+      store.transaction(() => {
+        store.deleteMcpServer("s3");
+        throw new Error("rolled back");
+      }),
+    ).toThrow("rolled back");
+    store.transaction(() => store.saveAgent(agent("c")));
+    expect(store.mcpSecrets("s3")?.env.reveal()).toEqual({
+      TOKEN: "token-s3",
+    });
+
+    store.transaction(() => store.deleteMcpServer("s3"));
+    store.transaction(() => store.deleteAgent("a"));
+    store.close();
+    const reopened = open();
+    expect(["s1", "s2", "s3"].map((id) => reopened.mcpSecrets(id))).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    reopened.close();
   });
 
   // Bound continuation data is bound to what its call's request held: a deletion takes the

@@ -48,6 +48,10 @@ export type McpServerOptions = {
   notifyDuringCalls?: boolean;
   /** A header every request to this origin must carry, as a gateway in front of a server asks. */
   requiredHeader?: { name: string; value: string };
+  /** The MCP endpoint's path, `/mcp` when absent; a server keyed by its address may put the key here. */
+  path?: string;
+  /** A query parameter every MCP request must carry, as a server keyed by its address asks. */
+  requiredQuery?: { name: string; value: string };
   /** Answer every MCP request with a redirect to this URL. */
   redirectTo?: string;
   /** The content every tool call answers with, in place of the tool's text. */
@@ -208,7 +212,8 @@ export async function startMcpServer(options: McpServerOptions = {}) {
     server.listen(0, "127.0.0.1", () => resolve()),
   );
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const url = `${origin}/mcp`;
+  const mcpPath = options.path ?? "/mcp";
+  const url = `${origin}${mcpPath}`;
   const issuer = origin;
   const resourceMetadataUrl = `${origin}/.well-known/oauth-protected-resource/mcp`;
 
@@ -266,7 +271,10 @@ export async function startMcpServer(options: McpServerOptions = {}) {
     at: URL,
     response: ServerResponse,
   ) {
-    if (at.pathname !== "/mcp") return json(response, 404, {});
+    if (at.pathname !== mcpPath) return json(response, 404, {});
+    const query = options.requiredQuery;
+    if (query && at.searchParams.get(query.name) !== query.value)
+      return json(response, 401, {});
     if (request.headers["last-event-id"] !== undefined) seen.resumptions++;
     if (request.method !== "POST") return response.writeHead(405).end();
     const message = JSON.parse(await body(request));
@@ -543,7 +551,7 @@ export async function startMcpServer(options: McpServerOptions = {}) {
     at: URL,
     response: ServerResponse,
   ) {
-    if (at.pathname === "/mcp" && request.method === "GET")
+    if (at.pathname === mcpPath && request.method === "GET")
       return openStream(request, response);
     const stream = sseStreams.get(at.searchParams.get("session") ?? "");
     if (at.pathname !== "/messages" || stream === undefined)
