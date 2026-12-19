@@ -3,9 +3,8 @@
 // objects of its own stack.
 
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { promisify } from "node:util";
 import { MAX_FILE_BYTES } from "@yourterms/protocol";
 import {
   type CommandEnd,
@@ -271,8 +270,17 @@ exec timeout 60 dd if="$1" iflag=skip_bytes,count_bytes skip=$((start + $3)) cou
 type Run = { code: number; stdout: Buffer; stderr: string };
 
 function docker(args: string[], stdin?: Uint8Array): Promise<Run> {
+  return command("docker", args, stdin);
+}
+
+/** Runs `program`, keeping all it prints, however long. */
+function command(
+  program: string,
+  args: string[],
+  stdin?: Uint8Array,
+): Promise<Run> {
   return new Promise((resolve, reject) => {
-    const child = spawn("docker", args);
+    const child = spawn(program, args);
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
@@ -291,35 +299,48 @@ function docker(args: string[], stdin?: Uint8Array): Promise<Run> {
 }
 
 async function mustDocker(args: string[], stdin?: Uint8Array): Promise<Buffer> {
-  const run = await docker(args, stdin);
+  return mustRun("docker", args, stdin);
+}
+
+async function mustRun(
+  program: string,
+  args: string[],
+  stdin?: Uint8Array,
+): Promise<Buffer> {
+  const run = await command(program, args, stdin);
   if (run.code !== 0) {
     throw new Error(
-      run.stderr.trim() || `docker ${args[0]} exited with ${run.code}`,
+      run.stderr.trim() || `${program} ${args[0]} exited with ${run.code}`,
     );
   }
   return run.stdout;
 }
 
-/** What this machine's addresses already go to: every Docker network's subnets and every route's destination. */
+/**
+ * What this machine's addresses already go to: every Docker network's subnets and every IPv4
+ * route's destination (`ip` with JSON output, from iproute2). A query that fails stops the network's
+ * creation with its own error, because a list missing some would hand out a subnet in use.
+ */
 async function usedSubnets(): Promise<string[]> {
   const ids = (await mustDocker(["network", "ls", "-q"]))
     .toString()
     .split("\n")
     .filter(Boolean);
-  // A network removed since the list fails the inspect but leaves the others' lines.
-  const networks = await docker([
+  const networks = await mustDocker([
     "network",
     "inspect",
     "-f",
     "{{range .IPAM.Config}}{{.Subnet}} {{end}}",
     ...ids,
   ]);
-  const routes = await promisify(execFile)("ip", [
+  const routes = await mustRun("ip", [
     ...["-4", "-j", "route", "show", "table", "all"],
   ]);
   return [
-    ...networks.stdout.toString().split(/\s+/),
-    ...(JSON.parse(routes.stdout) as { dst: string }[]).map(({ dst }) => dst),
+    ...networks.toString().split(/\s+/),
+    ...(JSON.parse(routes.toString()) as { dst: string }[]).map(
+      ({ dst }) => dst,
+    ),
   ];
 }
 

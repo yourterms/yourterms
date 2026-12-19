@@ -168,6 +168,11 @@ up: pinned-node
         echo "up: the agents' host firewall is not active, so their computers would reach this machine and its networks; apply it first (docs/install.md#host-firewall)" >&2
         exit 1
     fi
+    # The host reads the machine's routes this way to pick its agents' networks.
+    if ! ip -4 -j route show table all 2>/dev/null | {{ python }} -c 'import json, sys; json.load(sys.stdin)' 2>/dev/null; then
+        echo "up: the ip command with JSON output is missing, which the host needs to pick its agents' networks; install iproute2 (docs/install.md#docker-and-gvisor)" >&2
+        exit 1
+    fi
     dir={{ quote(stack_dir) }}
     port="$dir/runner/port"
     if [ -s "$port" ] && (exec 3<>"/dev/tcp/127.0.0.1/$(cat "$port")") 2>/dev/null; then

@@ -12,10 +12,10 @@ The commands below write `<version>` where the release's version goes. Put the v
 
 The agent host needs Linux on x64 with systemd and Python 3, and two things set up once per machine, as an administrator:
 
-- **Docker with gVisor.** Docker runs the agents' computers, and gVisor wraps each one in a kernel of its own, so an agent cannot reach the machine through it. Install Docker, nftables and gVisor, from [gVisor's own package source](https://gvisor.dev/docs/user_guide/install/), and register gVisor in Docker; on Ubuntu:
+- **Docker with gVisor.** Docker runs the agents' computers, and gVisor wraps each one in a kernel of its own, so an agent cannot reach the machine through it. Install Docker, nftables, iproute2 (whose `ip` command the agent host reads the machine's routes with) and gVisor, from [gVisor's own package source](https://gvisor.dev/docs/user_guide/install/), and register gVisor in Docker; on Ubuntu:
 
   ```sh
-  sudo apt-get update && sudo apt-get install -y docker.io nftables curl gpg
+  sudo apt-get update && sudo apt-get install -y docker.io nftables iproute2 curl gpg
   curl -fsSL https://gvisor.dev/archive.key | sudo gpg --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
   echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" | sudo tee /etc/apt/sources.list.d/gvisor.list
   sudo apt-get update && sudo apt-get install -y runsc
@@ -38,7 +38,7 @@ The agent host needs Linux on x64 with systemd and Python 3, and two things set 
    sudo ./install.sh
    ```
 
-   It needs `sudo` because the agent host runs as a system service under a user of its own, sets the firewall rules that keep the agents' computers off the machine and your network, and keeps its key where only it can read it. That one command is all; it changes nothing else on the machine and restarts no other service or container.
+   It needs `sudo` because the agent host runs as a system service under a user of its own, sets the firewall rules that keep the agents' computers off the machine and your network, and keeps its key where only it can read it. That one command is all: it leaves Docker's settings alone and restarts neither Docker nor any other container on the machine.
 
    It checks its own work and ends by printing what you need next:
 
@@ -50,11 +50,36 @@ The agent host needs Linux on x64 with systemd and Python 3, and two things set 
    Keep a copy of the vault's key, /etc/yourterms/vault.key, apart from the data in /var/lib/yourterms and its backups, such as in your password manager (sudo cat /etc/yourterms/vault.key shows it). Without it, the saved model keys and connections cannot be read back from a backup.
    ```
 
-   Give that address to everyone who installs the app. Keep the key's copy as it says: the agent host encrypts saved model keys and connections with it, so a backup of the data cannot bring them back without that copy, and a backup that holds the key gives them away to whoever gets it.
+   Give that address to everyone who installs the app. If an address was set for the agent host before, by hand or by an earlier install, the installer keeps it and prints that one, so check that it is this machine's Tailscale address (`tailscale ip -4`) before you share it. Keep the key's copy as it says: the agent host encrypts saved model keys and connections with it, so a backup of the data cannot bring them back without that copy, and a backup that holds the key gives them away to whoever gets it.
 
-   If something is missing, such as Docker, gVisor or nftables, the installer stops, names the step and what to do. Without Tailscale on the machine, the agent host answers on the machine only, and the installer says so: set up Tailscale, then run the installer again. From then on the agent host starts by itself whenever the machine starts.
+   If something is missing, such as Docker, gVisor or nftables, the installer stops and says what to do ([below](#if-the-installer-stops)). With no address set before and no Tailscale on the machine, the agent host answers on the machine only, and the installer says so: set up Tailscale, then run the installer again. From then on the agent host starts by itself whenever the machine starts.
 
 To run the installer again later, such as after setting up Tailscale, run it from the unpacked folder or as `sudo /opt/yourterms/current/install.sh`. It keeps the address, the key and your data.
+
+### If the installer stops
+
+It prints `install:` and the reason. What to do for each:
+
+- **Docker does not answer:** start it with `sudo systemctl start docker`, check that `sudo docker info` answers, and run the installer again.
+- **No gVisor runtime, nftables or `ip` missing:** do the Docker with gVisor step [above](#what-the-machine-needs-first), then run the installer again.
+- **The vault exists but its key does not:** put back your copy of the key at `/etc/yourterms/vault.key` and run the installer again; the other ways out are under [when the host refuses the vault](https://github.com/yourterms/yourterms/blob/main/docs/install.md#when-the-host-refuses-the-vault).
+- **The host did not answer within 30 seconds:** `sudo journalctl -u yourterms-host -n 50 --no-pager` says why; fix that and run the installer again.
+- **The firewall's table is not loaded:** run `sudo systemctl restart yourterms-agent-firewall`, then the installer again.
+- **A command failed:** its own output, just above, says why.
+
+### If an agent's computer cannot be made
+
+The agent host gives each agent's computer a small network of its own, from the addresses `10.213.0.0` to `10.213.255.255`, skipping any this machine already uses. If your network or a VPN uses all of that range, the agent host's log (`sudo journalctl -u yourterms-host`) says `No free /28 is left` and names `YOURTERMS_AGENT_SUBNETS`. Then give it another range:
+
+1. Pick a private range this machine does not use, such as `10.214.0.0/16`: `ip -4 route show table all | grep '10\.214\.'` prints nothing for it. It must lie inside `10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`, start on its own boundary (`10.214.0.0/16`, not `10.214.1.0/16`) and be `/28` or larger.
+2. Run `sudo systemctl edit yourterms-host`, add these two lines with that range, and save:
+
+   ```ini
+   [Service]
+   Environment=YOURTERMS_AGENT_SUBNETS=10.214.0.0/16
+   ```
+
+3. Run `sudo systemctl restart yourterms-host`. In the app, make the agent again with **New agent**; it appears. A range the agent host refuses stops it at its start instead, and the log says which ranges it takes.
 
 ## The app on Windows
 
