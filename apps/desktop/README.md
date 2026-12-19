@@ -34,7 +34,7 @@ It is unsigned, like every build so far. On a Linux host that restricts user nam
 pnpm --filter @yourterms/desktop run package
 ```
 
-It writes the app to `apps/desktop/out/YourTerms-<platform>-<arch>/`, with its Electron fuses set (below). Start it with `--host=<host>:<port>`, or without it to enter the agent host's address in the app. Whether a Linux host needs a sandbox profile for the packaged binary's own path is in [install](../../docs/install.md#linux).
+It writes the app to `apps/desktop/out/YourTerms-<platform>-<arch>/`, with its Electron fuses set (below). Start it with `--host=<host>:<port>`, or without it to enter the agent host's address in the app. Whether a Linux host needs a sandbox profile for the packaged binary's own path is in [install](../../docs/install.md#linux). `just desktop-installer` packages it for Windows, also on Linux, and wraps it in the Windows installer ([releasing](../../docs/releasing.md#the-windows-app)).
 
 ## How it is built
 
