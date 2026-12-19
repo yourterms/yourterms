@@ -18,6 +18,7 @@ Node.js, pnpm and Rust have one version each, pinned in their standard files, so
 | NSIS (`makensis`) | Ubuntu's | `sudo apt install nsis`; only building the [Windows installer](releasing.md#the-windows-app) (`just desktop-installer`, on Linux) needs it |
 | GitHub CLI (`gh`) | any recent | your system's package manager or [its releases](https://github.com/cli/cli/releases) |
 | GnuPG (`gpg`, `gpgv`) | any recent | Ubuntu ships it; elsewhere your system's package manager. [Docker and gVisor](#docker-and-gvisor) installs `gpg` and uses it for gVisor's signing key; building the [host release](releasing.md#the-host) (`just host-release`) checks Node.js's signature with `gpgv`; that build's tests make their keys with `gpg` and are skipped unless both are there |
+| OpenSSH's `ssh-keygen` | any recent | comes with Linux, macOS and Git for Windows; `just test` uses it to check a release's [signed list](releasing.md#the-signed-list) with throwaway keys, and the founder's `just release-sign` signs with it |
 
 Node.js follows the Node.js line that the current stable Electron bundles, so the tools and the desktop app run on the same Node.js.
 

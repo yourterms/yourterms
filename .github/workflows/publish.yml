@@ -1,0 +1,70 @@
+# Publishes a release that release.yml built, as a pre-release, once the founder signed its list of
+# sums (docs/releasing.md#making-a-release). His signing command starts it (`just release-sign`).
+# It checks out nothing and runs no npm code: only gh, ssh-keygen, jq and coreutils, all part of
+# the runner image. It publishes only when the signature is the release key's at the tagged commit
+# and every file matches the signed list, so no one can publish a release the founder did not sign.
+name: publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release's tag, such as v2027.1.3"
+        required: true
+      run:
+        description: "The ID of the release workflow's run that built it"
+        required: true
+      signature:
+        description: "SHA256SUMS.sig in base64, on one line"
+        required: true
+
+permissions: {}
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      # To create the release.
+      contents: write
+      # To download the build run's artifacts.
+      actions: read
+    env:
+      TAG: ${{ inputs.tag }}
+      RUN: ${{ inputs.run }}
+      SIGNATURE: ${{ inputs.signature }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Check that the run is release.yml's for this tag, and passed
+        run: |
+          run=$(gh api "repos/$GH_REPO/actions/runs/$RUN" --jq '[.path, .event, .head_branch, .head_sha, .conclusion] | join(" ")')
+          commit=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+          [ "$run" = ".github/workflows/release.yml push $TAG $commit success" ] ||
+            { echo "::error::run $RUN is not a passed release.yml run for $TAG at $commit: $run"; exit 1; }
+      - name: Download its files
+        run: gh run download "$RUN" --name release --dir "$RUNNER_TEMP/release"
+      - name: Check the signature and every file against the signed list
+        working-directory: ${{ runner.temp }}/release
+        run: |
+          printf '%s' "$SIGNATURE" | base64 -d > SHA256SUMS.sig
+          key=$(gh api -H "Accept: application/vnd.github.raw" "repos/$GH_REPO/contents/packages/protocol/src/release-key.json?ref=$TAG" | jq -r .publicKey)
+          echo "yourterms-release $key" > "$RUNNER_TEMP/allowed_signers"
+          ssh-keygen -Y verify -f "$RUNNER_TEMP/allowed_signers" -I yourterms-release -n yourterms-release -s SHA256SUMS.sig < SHA256SUMS
+          sha256sum --check --strict SHA256SUMS
+          # Exactly the listed files, each named with this release's version.
+          listed=$(cut -c67- SHA256SUMS)
+          [ "$(ls | grep -vx 'SHA256SUMS\|SHA256SUMS.sig' | LC_ALL=C sort)" = "$(LC_ALL=C sort <<< "$listed")" ] ||
+            { echo "::error::the files are not exactly those SHA256SUMS lists"; exit 1; }
+          if grep -vF -- "-${TAG#v}-" <<< "$listed"; then
+            echo "::error::these files are not named with ${TAG#v}"; exit 1
+          fi
+      # A draft first, published once every file is on it, because an immutable release's files
+      # cannot change after it is published. Its notes are the annotated tag's message.
+      - name: Publish the release as a pre-release
+        working-directory: ${{ runner.temp }}/release
+        run: |
+          tag=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)
+          gh api "repos/$GH_REPO/git/tags/$tag" --jq .message > "$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" --verify-tag --draft --prerelease --title "YourTerms ${TAG#v}" --notes-file "$RUNNER_TEMP/notes.md" -- *
+          gh release edit "$TAG" --draft=false
