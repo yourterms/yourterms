@@ -59,7 +59,9 @@ import {
   SCHEMA,
   SCHEMA_VERSION,
   STEPS,
+  storedVersion,
   unreadFromOf,
+  withFunctions,
 } from "./schema.ts";
 import type { Used } from "./state.ts";
 import { Secret, Vault } from "./vault.ts";
@@ -838,38 +840,30 @@ export class Store {
     this.#onDelta = onDelta;
     this.#onActivity = onActivity;
     this.#now = now;
-    this.#db = lock(path);
-    // 0 for a new database.
-    let { user_version: version } = this.#db
-      .prepare("PRAGMA user_version")
-      .get() as { user_version: number };
-    if (version > SCHEMA_VERSION) {
-      this.#db.close();
+    // Read without writing, so a database or vault this host refuses stays exactly as it was.
+    let version = storedVersion(path);
+    if (version > SCHEMA_VERSION)
       throw new Error(
         `${path} is at storage version ${version}, which a newer host wrote; this host knows up to ${SCHEMA_VERSION}. Run that version of the host or a later one; the database is left as it is.`,
       );
-    }
+    // The vault's own refusals come before a database older than the baseline is moved aside.
+    this.#vault = new Vault(dirname(path), vaultKey);
     if (version > 0 && version < BASELINE_VERSION) {
-      this.#db.close();
       for (const suffix of ["", "-wal", "-shm"])
         if (existsSync(path + suffix))
           renameSync(path + suffix, `${path}.bak${suffix}`);
       console.error(
         `storage version ${version} is older than ${BASELINE_VERSION}, the oldest this host carries forward: moved to ${path}.bak, its agents and chats not carried over; starting a new database`,
       );
-      this.#db = lock(path);
       version = 0;
     }
-    // A reply's text as `lastReply` counts it, for a thread's repliers (`repliersOf`).
-    this.#db.function("has_text", { deterministic: true }, (text) =>
-      typeof text === "string" && text.trim() !== "" ? 1 : 0,
-    );
     try {
-      this.#vault = new Vault(dirname(path), vaultKey);
+      this.#db = lock(path);
     } catch (error) {
-      this.#db.close();
+      this.#vault.close();
       throw error;
     }
+    withFunctions(this.#db);
     try {
       if (version === 0)
         this.transaction(() => {

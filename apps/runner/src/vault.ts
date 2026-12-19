@@ -21,6 +21,7 @@ import {
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { inspect } from "node:util";
+import { storedVersion } from "./schema.ts";
 
 /** A value the code may use but never print, log, serialise or send. */
 export class Secret<T = string> {
@@ -60,8 +61,9 @@ const TAG_BYTES = 16;
  */
 const CHECK = "check";
 /**
- * The vault's storage version, the one its single table has had from the first release. A change
- * of that table gets storage steps as `runner.db`'s does (the README's Storage).
+ * The vault's storage version, the one its single table has had from the first release; a vault
+ * at a higher one is refused. A change of that table gets storage steps as `runner.db`'s does
+ * (the README's Storage).
  */
 const VAULT_VERSION = 0;
 
@@ -73,12 +75,18 @@ export class Vault {
    * Opens `vault.db` in `dir` with the key in `keyFile`, the owner's, or else `vault.key` in `dir`,
    * which is generated, readable by this user only, when neither it nor the vault exists yet.
    * Refuses, naming the path, a key file that is missing or holds no key, a key that does not open
-   * the vault, a vault with credentials but no check row, and one a newer host wrote
-   * (`VAULT_VERSION`), which it leaves as they are.
+   * the vault, a vault with credentials but no check row, and one whose version is above
+   * `VAULT_VERSION`, which it leaves as they are.
    */
   constructor(dir: string, keyFile?: string) {
     const path = join(dir, "vault.db");
     const keyPath = keyFile ?? join(dir, "vault.key");
+    // Read without writing, before anything is made, so a vault this host refuses stays as it was.
+    const version = storedVersion(path);
+    if (version > VAULT_VERSION)
+      throw new Error(
+        `${path} is at storage version ${version}, which a newer host wrote; this host knows up to ${VAULT_VERSION}. Run that version of the host or a later one; the vault is left as it is.`,
+      );
     if (!existsSync(keyPath)) {
       if (keyFile !== undefined)
         throw new Error(
@@ -93,13 +101,6 @@ export class Vault {
     this.#key = readKey(keyPath);
     this.#db = new DatabaseSync(path);
     try {
-      const { user_version: version } = this.#db
-        .prepare("PRAGMA user_version")
-        .get() as { user_version: number };
-      if (version > VAULT_VERSION)
-        throw new Error(
-          `${path} is at storage version ${version}, which a newer host wrote; this host knows up to ${VAULT_VERSION}. Run that version of the host or a later one; the vault is left as it is.`,
-        );
       // One transaction: a new vault has its check row from its first commit. secure_delete
       // overwrites a removed or replaced secret in the file. EXTRA: a write is on disk, the
       // journal's removal that commits it included, before the runner's database relies on it;

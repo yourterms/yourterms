@@ -1,6 +1,8 @@
 // The runner's database schema: the tables and indexes a new database is made with (`SCHEMA`), at
 // version `SCHEMA_VERSION`, and the storage steps that bring a member's database from the baseline
 // on to it (`STEPS`). The store (store.ts) opens the database and reads and writes it.
+import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 
 /**
  * The oldest version a host carries forward: the schema of the first releases, which members'
@@ -21,13 +23,56 @@ export const STEPS: string[] = [];
 export const SCHEMA_VERSION = BASELINE_VERSION + STEPS.length;
 
 /**
+ * Registers the SQL functions the store's queries and the steps call on `db`, the store's
+ * connection or a test's that replays the steps: `has_text`, a reply's text as `lastReply` counts
+ * it, for a thread's repliers (`repliersOf`).
+ */
+export function withFunctions(db: DatabaseSync): void {
+  db.function("has_text", { deterministic: true }, (text) =>
+    typeof text === "string" && text.trim() !== "" ? 1 : 0,
+  );
+}
+
+/**
+ * The `user_version` of the SQLite file at `path`, 0 when there is none, read without writing to
+ * the file or its write-ahead log, so a file a host refuses stays exactly as it was: from the
+ * header (byte 60, sqlite.org/fileformat.html) while no log holds later commits, else through a
+ * read-only connection, which never checkpoints. A file another runner holds is refused, as its
+ * lock (`lock` in store.ts) is.
+ */
+export function storedVersion(path: string): number {
+  if (!existsSync(path)) return 0;
+  const wal = `${path}-wal`;
+  if (!existsSync(wal) || statSync(wal).size === 0) {
+    const header = Buffer.alloc(64);
+    const file = openSync(path, "r");
+    try {
+      readSync(file, header, 0, 64, 0);
+    } finally {
+      closeSync(file);
+    }
+    return header.readInt32BE(60);
+  }
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    return (db.prepare("PRAGMA user_version").get() as { user_version: number })
+      .user_version;
+  } catch (error) {
+    if ((error as { errcode?: number }).errcode !== 5) throw error; // SQLITE_BUSY
+    throw new Error(`Another runner is using ${path}.`, { cause: error });
+  } finally {
+    db.close();
+  }
+}
+
+/**
  * A thread's `repliers` as JSON text for the thread whose ID the SQL `thread` gives, by the rule
  * the live updates follow (`withReplier`): the member when a message of theirs that started a turn
  * stays, not a copy sent from a thread, one that started a thread nor one sent into a running turn;
  * the agent when a turn that ended had a reply with text (`has_text`, JavaScript's trim, as
  * `lastReply` reads it), not a result posted from a thread; the one written later first. Each reads
  * its index (`events_opening_messages`, `items_agent_replies`) newest first and stops at the first
- * that counts. `has_text` is the store's (`Store`'s constructor).
+ * that counts. `has_text` is `withFunctions`'s.
  */
 export const repliersOf = (thread: string) => `(SELECT CASE
     WHEN member IS NULL AND agent IS NULL THEN '[]'

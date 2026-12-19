@@ -1,6 +1,12 @@
 // The runner's database through `Store`, on a temporary file: what the views and the live items
 // hold against what the log holds, and what deleting a chat leaves.
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type {
@@ -26,9 +32,10 @@ import {
   repliersOf,
   SCHEMA_VERSION,
   STEPS,
+  withFunctions,
 } from "./schema.ts";
 import { lastMessage, Store } from "./store.ts";
-import { Secret } from "./vault.ts";
+import { Secret, Vault } from "./vault.ts";
 
 const { startHost } = useHost("store-test");
 
@@ -312,42 +319,101 @@ function quietLines(store: Store, count: number): void {
 }
 
 /**
+ * The version fixtures/version-62.sql is at, written here rather than read from
+ * `BASELINE_VERSION`, so raising the baseline fails the tests instead of relabelling the fixture.
+ */
+const FIXTURE_VERSION = 62;
+
+/**
  * Makes the database a host of `version` left, at the store's path: a member's database at the
- * baseline (fixtures/version-62.sql) taken through the steps up to `version`.
+ * baseline (fixtures/version-62.sql) taken through the steps up to `version`, on a connection with
+ * the store's SQL functions, and marked with the version those steps reach.
  */
 function databaseAt(version: number): void {
   // Not defensive, so the full-text tables' shadow tables take their rows.
   const db = new DatabaseSync(join(home, "runner.db"), { defensive: false });
+  withFunctions(db);
   db.exec(
     readFileSync(new URL("fixtures/version-62.sql", import.meta.url), "utf8"),
   );
-  for (const step of STEPS.slice(0, version - BASELINE_VERSION)) db.exec(step);
-  db.exec(`PRAGMA user_version = ${version}`);
+  const steps = STEPS.slice(0, version - FIXTURE_VERSION);
+  for (const step of steps) db.exec(step);
+  db.exec(`PRAGMA user_version = ${FIXTURE_VERSION + steps.length}`);
   db.close();
 }
 
 /**
- * The tables, indexes and version of the database at `path`, each statement without its comments
- * and with its spacing evened out, since a step's `ALTER TABLE` writes its columns on the line it
- * adds them to.
+ * The schema of the database at `path` as SQLite reads it, and its version: each ordinary table by
+ * its kind, columns (type, default, NOT NULL, key) and foreign keys, since a step's `ALTER TABLE`
+ * rewrites its text; every other object (index, trigger, view, full-text table) by the text its
+ * one `CREATE` wrote, and each index by its columns too. CHECK constraints are not compared.
  */
 function schemaOf(path: string) {
   const db = new DatabaseSync(path);
-  const statements = (
-    db
-      .prepare("SELECT type, name, sql FROM sqlite_schema ORDER BY name")
-      .all() as { type: string; name: string; sql: string | null }[]
-  ).map(({ type, name, sql }) => ({
-    type,
-    name,
-    sql: sql
-      ?.replace(/--[^\n]*/g, "")
-      .replace(/\s+/g, " ")
-      .replace(/ ?([(),]) ?/g, "$1"),
-  }));
+  const all = (sql: string) => db.prepare(sql).all();
+  const objects = (
+    all(
+      "SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY name",
+    ) as {
+      type: string;
+      name: string;
+      tbl_name: string;
+      sql: string | null;
+    }[]
+  ).map(({ type, name, tbl_name, sql }) => {
+    const table = type === "table" && !sql?.startsWith("CREATE VIRTUAL TABLE");
+    return {
+      type,
+      name,
+      on: tbl_name,
+      sql: table ? null : sql,
+      ...(table && {
+        kind: all(`SELECT * FROM pragma_table_list('${name}')`),
+        columns: all(`SELECT * FROM pragma_table_xinfo('${name}')`),
+        foreignKeys: all(`SELECT * FROM pragma_foreign_key_list('${name}')`),
+      }),
+      ...(type === "index" && {
+        columns: all(`SELECT * FROM pragma_index_xinfo('${name}')`),
+      }),
+    };
+  });
   const version = db.prepare("PRAGMA user_version").get();
   db.close();
-  return { statements, version };
+  return { objects, version };
+}
+
+/** Each file's bytes, or null for one that does not exist. */
+function filesAt(paths: string[]): (Buffer | null)[] {
+  return paths.map((path) => (existsSync(path) ? readFileSync(path) : null));
+}
+
+/**
+ * Puts at `path` the database `make` builds, its commits all still in its write-ahead log, as a
+ * host that stopped without closing it leaves it: its file's own header still says version 0.
+ */
+function withPendingLog(path: string, make: (db: DatabaseSync) => void) {
+  const scratch = join(home, "scratch.db");
+  const db = new DatabaseSync(scratch, { defensive: false });
+  db.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
+  make(db);
+  copyFileSync(scratch, path);
+  copyFileSync(`${scratch}-wal`, `${path}-wal`);
+  db.close();
+  rmSync(scratch);
+}
+
+/**
+ * Makes the vault and its key in `home`, then puts in its place a vault a newer host wrote, version
+ * 1, with that commit still in its write-ahead log.
+ */
+function newerVault(): void {
+  new Vault(home).close();
+  withPendingLog(join(home, "vault.db"), (db) =>
+    db.exec(`
+      CREATE TABLE credentials (id TEXT PRIMARY KEY, sealed BLOB NOT NULL) STRICT;
+      PRAGMA user_version = 1;
+    `),
+  );
 }
 
 /** The store over the database in `home`. */
@@ -1874,8 +1940,8 @@ describe("store", () => {
   // change of the schema without its step fails here.
   test.each(
     Array.from(
-      { length: SCHEMA_VERSION - BASELINE_VERSION + 1 },
-      (_, i) => BASELINE_VERSION + i,
+      { length: SCHEMA_VERSION - FIXTURE_VERSION + 1 },
+      (_, i) => FIXTURE_VERSION + i,
     ),
   )(
     "a database at version %i opens with its agents and chats, on a new database's schema",
@@ -1939,6 +2005,68 @@ describe("store", () => {
     });
     fresh.close();
   });
+
+  // A refusal leaves every file as it was, a write-ahead log of commits not yet in the file
+  // included, so going back to the newer host, or to the update's backup, loses nothing: no file is
+  // moved, made or checkpointed before every check that can refuse has passed.
+  test.each([
+    {
+      case: "a database a newer host wrote",
+      make: () =>
+        withPendingLog(join(home, "runner.db"), (db) =>
+          db.exec(`
+            CREATE TABLE agents (id TEXT PRIMARY KEY, agent TEXT NOT NULL) STRICT;
+            INSERT INTO agents (id, agent) VALUES ('a1', '{}');
+            PRAGMA user_version = ${SCHEMA_VERSION + 1};
+          `),
+        ),
+      refusal: `${join(home, "runner.db")} is at storage version ${SCHEMA_VERSION + 1}, which a newer host wrote; this host knows up to ${SCHEMA_VERSION}. Run that version of the host or a later one; the database is left as it is.`,
+    },
+    {
+      case: "a database at the baseline with a vault a newer host wrote",
+      make: () => {
+        withPendingLog(join(home, "runner.db"), (db) =>
+          db.exec(
+            readFileSync(
+              new URL("fixtures/version-62.sql", import.meta.url),
+              "utf8",
+            ),
+          ),
+        );
+        newerVault();
+      },
+      refusal: `${join(home, "vault.db")} is at storage version 1, which a newer host wrote; this host knows up to 0. Run that version of the host or a later one; the vault is left as it is.`,
+    },
+    {
+      case: "a database older than the baseline, beside an earlier backup, with a vault a newer host wrote",
+      make: () => {
+        withPendingLog(join(home, "runner.db"), (db) =>
+          db.exec(`PRAGMA user_version = ${BASELINE_VERSION - 1}`),
+        );
+        const backup = new DatabaseSync(join(home, "runner.db.bak"));
+        backup.exec(`PRAGMA user_version = ${BASELINE_VERSION - 2}`);
+        backup.close();
+        newerVault();
+      },
+      refusal: `${join(home, "vault.db")} is at storage version 1, which a newer host wrote; this host knows up to 0. Run that version of the host or a later one; the vault is left as it is.`,
+    },
+  ])(
+    "$case is refused, and every file is left byte for byte",
+    ({ make, refusal }) => {
+      make();
+      const files = [
+        "runner.db",
+        "runner.db-wal",
+        "runner.db.bak",
+        "vault.db",
+        "vault.db-wal",
+        "vault.key",
+      ].map((name) => join(home, name));
+      const before = filesAt(files);
+      expect(() => open()).toThrow(refusal);
+      expect(filesAt(files)).toEqual(before);
+    },
+  );
 
   // Code review of 4 Dec 2026: the repliers walked a thread's whole history when nothing counted.
   test("a thread's repliers are read from the indexes of turn-opening messages and agent messages", () => {
@@ -2351,32 +2479,6 @@ describe("store", () => {
     store.transaction(() => store.markSent("t"));
     expect(store.longestUnsentAnswer(["t"])).toBe(0);
     store.close();
-  });
-
-  // Going back to an older host never loses or opens the newer one's data: the owner puts the
-  // newer host back, or the update's backup with the older one.
-  test("a database newer than the runner is refused and left as it was, the vault not opened", () => {
-    const path = join(home, "runner.db");
-    const newer = new DatabaseSync(path);
-    newer.exec(`
-      CREATE TABLE agents (id TEXT PRIMARY KEY, agent TEXT NOT NULL) STRICT;
-      INSERT INTO agents (id, agent) VALUES ('a1', '{}');
-      PRAGMA user_version = ${SCHEMA_VERSION + 1};
-    `);
-    newer.close();
-    expect(() => open()).toThrow(
-      `${path} is at storage version ${SCHEMA_VERSION + 1}, which a newer host wrote; this host knows up to ${SCHEMA_VERSION}. Run that version of the host or a later one; the database is left as it is.`,
-    );
-    const after = new DatabaseSync(path);
-    expect(after.prepare("PRAGMA user_version").get()).toEqual({
-      user_version: SCHEMA_VERSION + 1,
-    });
-    expect(after.prepare("SELECT id FROM agents").all()).toEqual([
-      { id: "a1" },
-    ]);
-    after.close();
-    expect(existsSync(`${path}.bak`)).toBe(false);
-    expect(existsSync(join(home, "vault.db"))).toBe(false);
   });
 
   // The re-review of 8 Dec: what a routine keeps apart from its 20 lines outlives them. Twenty
