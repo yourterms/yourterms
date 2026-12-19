@@ -200,6 +200,8 @@ test.each([
     list: catalogue,
     defaultModelId: null,
     ready: true,
+    providers: [],
+    checkKey: async () => "accepted",
     languageModel: () => titled,
   };
   await makeTitle({
