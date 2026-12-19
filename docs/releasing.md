@@ -7,10 +7,28 @@ How finished work reaches the people who run YourTerms: one version for everythi
 The release chain avoids third-party dependencies at its critical points (building, packaging, signing, publishing and updating), because a compromised package there reaches every install. Self-managed or open-source tooling is preferred where possible, and each dependency that remains there is a deliberate choice, with its reason in the pull request that adds it. Three measures cut what the chain is exposed to:
 
 - **Pinned runtimes.** Electron's Windows download is checked against the checksums in the `electron` package's `checksums.json`, pinned by the lockfile, and the host's Node.js against nodejs.org's signed checksum list.
-- **Releases signed with our own key.** Each release's list of SHA-256 sums is signed with our own Ed25519 key, and the app's and the host's updaters check it with a public key built into them before installing anything, as Signal does. It works while the Windows app is unsigned, and it rejects a release our key did not sign even if GitHub is compromised.
+- **Releases signed with our own key.** Each release's list of SHA-256 sums is signed with our own Ed25519 key, and the app's and the host's updaters check it with a public key built into them before installing anything, as Signal does ([the signed list](#the-signed-list)). It works while the Windows app is unsigned, and it rejects a release our key did not sign even if GitHub is compromised.
 - **A publish job that runs no npm code.** The job that installs and builds, and so runs npm code, holds no secrets. The publish job only publishes the files it is given, matched by digest, runs no npm code, and waits for the founder's approval.
 
 The signing key stays on the founder's machine, protected by a passphrase only he knows. At each release he approves, the release skill pauses, and he runs one signing command and enters the passphrase. Agents cannot sign without him, and GitHub never holds the key. Signing stays one simple command; that is the founder's condition for keeping the key with him.
+
+### The signed list
+
+Every release carries two files beside the ones members download:
+
+- **`SHA256SUMS`** has one line per other file of the release, sorted by name, in `sha256sum`'s format: the file's SHA-256 in lowercase hex, two spaces, its name, and a newline (`3f2a…9c  yourterms-host-2027.1.3-linux-x64.tar.gz`). Names are plain file names (letters, digits, `.`, `_` and `-`) and each holds the release's version, so one release's list never vouches for another release's files.
+- **`SHA256SUMS.sig`** is an OpenSSH signature of `SHA256SUMS`'s exact bytes (`ssh-keygen -Y sign`, format [PROTOCOL.sshsig](https://github.com/openssh/openssh-portable/blob/master/PROTOCOL.sshsig)) by the release key, an Ed25519 key, in the namespace `yourterms-release`, over a SHA-512 hash, ssh-keygen's default.
+
+The release key is an OpenSSH key because `ssh-keygen` comes with Linux, macOS and Git for Windows, keeps the private key encrypted under a passphrase, and makes a signature that `node:crypto` checks on its own, so the chain adds no signing tool or package. The founder makes the key once with `ssh-keygen -t ed25519 -C yourterms-release -f ~/.yourterms/release-key`, with a passphrase, and its private half never leaves his machine. Its public line, `ssh-ed25519 …`, is `publicKey` in [packages/protocol/src/release-key.json](../packages/protocol/src/release-key.json), the one place it is written; it is empty until the key exists, and then no list passes.
+
+The app and the host build the key in through [packages/protocol/src/release.ts](../packages/protocol/src/release.ts), imported as `@yourterms/protocol/release`: `readSignedSums(sums, signature)` takes the bytes of `SHA256SUMS` and the text of `SHA256SUMS.sig`, checks the signature against the built-in key and namespace, and returns each file's SHA-256 by name; it throws when the signature is not the release key's or a line is not a sum. An updater installs a release only after these steps, and refuses the release, deleting what it downloaded, at the first that fails:
+
+1. Download `SHA256SUMS` and `SHA256SUMS.sig` from the release.
+2. Read them with `readSignedSums`.
+3. Look up the file it needs under the name that file has in the release's version, the release's tag without its `v`.
+4. Download that file and compare its SHA-256 with the listed one.
+
+Anyone can check a release by hand with OpenSSH and coreutils, from the folder that holds its files: write the one line `yourterms-release ssh-ed25519 …`, with the public line from `release-key.json`, to a file `allowed_signers`, then run `ssh-keygen -Y verify -f allowed_signers -I yourterms-release -n yourterms-release -s SHA256SUMS.sig < SHA256SUMS`, which prints `Good "yourterms-release" signature`, and `sha256sum -c --ignore-missing SHA256SUMS`, which prints `OK` for each file there.
 
 ## Versions
 
