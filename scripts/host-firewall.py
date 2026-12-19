@@ -63,11 +63,17 @@ def run(*args: str) -> None:
 
 
 def apply() -> None:
+    # Root's and readable by all, whatever umask sudo passed on: under 077 the installed host could
+    # not reach its vault key in the same folder, and under 000 anyone could change the rules.
+    os.umask(0o022)
     RULES.parent.mkdir(parents=True, exist_ok=True)
-    RULES.write_text(RULESET)
-    print(f"wrote {RULES}")
-    UNIT.write_text(UNIT_FILE)
-    print(f"wrote {UNIT}")
+    os.chown(RULES.parent, 0, 0)
+    RULES.parent.chmod(0o755)
+    for path, text in ((RULES, RULESET), (UNIT, UNIT_FILE)):
+        path.write_text(text)
+        # An existing file keeps its mode through write_text.
+        path.chmod(0o644)
+        print(f"wrote {path}")
     run("systemctl", "daemon-reload")
     run("systemctl", "enable", UNIT_NAME)
     run("systemctl", "restart", UNIT_NAME)

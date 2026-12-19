@@ -26,7 +26,7 @@ test.each([
     env: { CLIPROXY_API_KEY: "k" },
     endpoints: ["proxy"],
     ready: true,
-    defaultModelId: "gpt-6.2-sol",
+    defaultModelId: "gpt-6.3-astra",
   },
   {
     keys: "OpenAI's key only",
