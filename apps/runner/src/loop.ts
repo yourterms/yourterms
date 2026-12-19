@@ -89,7 +89,6 @@ import {
 import {
   brokeOff,
   failureOf,
-  keyRefused,
   outOfCredit,
   patient,
   RETRIES,
@@ -2579,7 +2578,7 @@ function mapError(cause: unknown): TurnError {
         "The model provider's account is out of credit. Add credit there, then try again.",
     };
   }
-  if (keyRefused(status, cause.responseBody)) {
+  if (status === 401 || status === 403) {
     return {
       code: "provider_auth_failed",
       message: "The model provider did not accept the key.",

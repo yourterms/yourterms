@@ -1682,26 +1682,21 @@ describe("model calls", () => {
     logged.mockRestore();
   });
 
-  // Google's Gemini API answers a call with a wrong key with a 400, its error in an array, as it did
-  // on 19 Dec 2026, which once showed as "returned an error"; another 400 still does.
-  test.each([
-    {
-      name: "Google's 400 for a wrong key",
-      body: '[{ "error": { "code": 400, "message": "Please pass a valid API key", "status": "INVALID_ARGUMENT" } } ]',
-      code: "provider_auth_failed",
-    },
-    {
-      name: "a 400 that does not name the key",
-      body: '[{ "error": { "code": 400, "message": "Request contains an invalid argument.", "status": "INVALID_ARGUMENT" } } ]',
-      code: "provider_error",
-    },
-  ])("$name fails the turn with $code", async ({ body, code }) => {
+  // Google's 400 to a call with a wrong key, as it answered on 19 Dec 2026, carries only
+  // INVALID_ARGUMENT, which every invalid argument shares, and words about a key decide nothing, so
+  // it stays a provider error; `checkKey` refuses that key before it is saved.
+  test("Google's 400 for a wrong key on a call fails the turn as a provider error", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const { client, nextCall, turnId } = await chat();
-    (await nextCall()).refuse(failure(400, body));
+    (await nextCall()).refuse(
+      failure(
+        400,
+        '[{ "error": { "code": 400, "message": "Please pass a valid API key", "status": "INVALID_ARGUMENT" } } ]',
+      ),
+    );
     expect(await client.endedTurn(turnId)).toMatchObject({
       status: "failed",
-      error: { code },
+      error: { code: "provider_error" },
     });
     logged.mockRestore();
   });

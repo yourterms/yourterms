@@ -2,13 +2,13 @@
 // are set, and what each request carries, checked at the local stand-in server. What they send
 // back of a provider's continuation data is continuation.test.ts's.
 import { once } from "node:events";
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { streamText, type ToolSet, tool } from "ai";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { z } from "zod";
 import { catalogue } from "./catalogue.ts";
-import { checkKey, configuredModels } from "./config.ts";
+import { checkKey, configuredModels, ERROR_BODY_LIMIT } from "./config.ts";
 import { type ModelServer, startModelServer } from "./fixtures/model-server.ts";
 import { hostTools, sdkTools } from "./tools.ts";
 import { Secret } from "./vault.ts";
@@ -478,8 +478,8 @@ test("a request to Google's Gemini API carries no cache key, a field it refuses"
 });
 
 // Each provider's answer to a wrong key on the model list `checkKey` asks for, as the real
-// endpoints gave it on 19 Dec 2026: Google's is a 400, which was once taken for a key that could
-// not be checked.
+// endpoints gave it on 19 Dec 2026: Google's is a 400 with the status INVALID_ARGUMENT, which was
+// once taken for a key that could not be checked.
 test.each([
   {
     endpoint: "openrouter",
@@ -509,22 +509,65 @@ test.each([
   },
 );
 
-test("a 400 that does not name the key is a key that could not be checked", async () => {
-  const body =
-    '{ "error": { "code": 400, "message": "Request contains an invalid argument.", "status": "INVALID_ARGUMENT" } }';
+// A 400 that names the key while it is about something else is no refusal: only Google's answer
+// to a wrong key, read by its status field, is.
+test.each([
+  {
+    endpoint: "openai",
+    body: '{"error":{"message":"Invalid page size. The maximum for this API key is 50.","type":"invalid_request_error"}}',
+  },
+  {
+    endpoint: "google",
+    body: '{ "error": { "code": 400, "message": "User location is not supported for the API use with this API key.", "status": "FAILED_PRECONDITION" } }',
+  },
+] as const)(
+  "$endpoint's 400 about something else, which names the key, is a key that could not be checked",
+  async ({ endpoint, body }) => {
+    expect(await checkKeyAnswered(endpoint, 400, body)).toBe("unchecked");
+  },
+);
+
+// The status decides before the body is read, so a body that never ends changes nothing and holds
+// no later key change up for the check's 10 seconds.
+test.each([
+  { endpoint: "openai", status: 401, checked: "refused" },
+  { endpoint: "google", status: 403, checked: "refused" },
+  { endpoint: "google", status: 503, checked: "unchecked" },
+] as const)(
+  "$endpoint's $status with a body that never ends is $checked at once",
+  async ({ endpoint, status, checked }) => {
+    const started = Date.now();
+    expect(
+      await checkKeyAnswered(endpoint, status, (response) =>
+        response.writeHead(status).write('{"error":'),
+      ),
+    ).toBe(checked);
+    expect(Date.now() - started).toBeLessThan(2_000);
+  },
+);
+
+test("Google's 400 longer than the limit is not read whole, and is a key that could not be checked", async () => {
+  const refusal =
+    '{ "error": { "code": 400, "message": "Please pass a valid API key", "status": "INVALID_ARGUMENT" } }';
+  const body = refusal.replace("{", `{${" ".repeat(ERROR_BODY_LIMIT)}`);
   expect(await checkKeyAnswered("google", 400, body)).toBe("unchecked");
 });
 
-/** What `checkKey` makes of a model list answered with `status` and `body`. */
+/**
+ * What `checkKey` makes of a model list answered with `status` and `body`, or by `body` when it is
+ * a function; the provider's connections are closed once the check is done.
+ */
 async function checkKeyAnswered(
   endpoint: Parameters<typeof checkKey>[0],
   status: number,
-  body: string,
+  body: string | ((response: ServerResponse) => void),
 ) {
   const provider = createServer((_, response) =>
-    response
-      .writeHead(status, { "content-type": "application/json" })
-      .end(body),
+    typeof body === "function"
+      ? body(response)
+      : response
+          .writeHead(status, { "content-type": "application/json" })
+          .end(body),
   );
   provider.listen(0, "127.0.0.1");
   await once(provider, "listening");
@@ -532,6 +575,7 @@ async function checkKeyAnswered(
   const checked = await checkKey(endpoint, new Secret("k"), {
     YOURTERMS_MODEL_BASE_URL: `http://127.0.0.1:${port}/v1`,
   });
+  provider.closeAllConnections();
   provider.close();
   return checked;
 }

@@ -18,7 +18,6 @@ import {
   providerOf,
   routeModelId,
 } from "./catalogue.ts";
-import { keyRefused } from "./model-call.ts";
 import type { Models } from "./runner.ts";
 import { Secret } from "./vault.ts";
 
@@ -131,10 +130,10 @@ const noRedirect: typeof fetch = (input, init) =>
 
 /**
  * Asks the endpoint for its model list with `key`, which costs nothing and sends no prompt:
- * `accepted`, `refused` when its answer says the key is not accepted (`keyRefused`: 401 or 403, or
- * Google's 400 that names the key), or `unchecked` when it cannot be reached in 10 seconds or
- * answers anything else. OpenRouter's own list needs no key, so its user's list, which
- * does, is asked instead.
+ * `accepted`, `refused` when it answers 401 or 403, or Google's 400 for a wrong key
+ * (`googleRefused`), or `unchecked` when it cannot be reached in 10 seconds or answers anything
+ * else. The status decides before any body is read, and only Google's 400 has its body read.
+ * OpenRouter's own list needs no key, so its user's list, which does, is asked instead.
  */
 export async function checkKey(
   endpoint: Endpoint,
@@ -151,15 +150,46 @@ export async function checkKey(
       `${endpointOf(endpoint, env).baseURL}${path}`,
       { headers, signal: AbortSignal.timeout(10_000) },
     );
-    if (response.ok) {
-      await response.body?.cancel();
-      return "accepted";
-    }
-    return keyRefused(response.status, await response.text())
+    if (endpoint === "google" && response.status === 400)
+      return (await googleRefused(response)) ? "refused" : "unchecked";
+    await response.body?.cancel();
+    if (response.ok) return "accepted";
+    return response.status === 401 || response.status === 403
       ? "refused"
       : "unchecked";
   } catch {
     return "unchecked";
+  }
+}
+
+/** The most of an error body `googleRefused` reads; Google's answer to a wrong key is 100 bytes. */
+export const ERROR_BODY_LIMIT = 16_384;
+
+/**
+ * Whether Google's 400 to the model list refuses the key. Its Gemini API answers a wrong key with
+ * 400 and the status `INVALID_ARGUMENT` (asked on 19 Dec 2026), which Google's error model defines
+ * as "Client specified an invalid argument" (https://cloud.google.com/apis/design/errors); the list
+ * is asked with no argument but the key, so that status can only be about the key. Its answer
+ * carries no reason field to read instead. At most `ERROR_BODY_LIMIT` bytes are read, within the
+ * check's time limit; a longer body is not that answer.
+ */
+async function googleRefused(response: Response): Promise<boolean> {
+  const reader = response.body?.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  while (reader !== undefined && size <= ERROR_BODY_LIMIT) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    size += value.byteLength;
+  }
+  await reader?.cancel();
+  if (size > ERROR_BODY_LIMIT) return false;
+  try {
+    const body = JSON.parse(new TextDecoder().decode(Buffer.concat(chunks)));
+    return body?.error?.status === "INVALID_ARGUMENT";
+  } catch {
+    return false;
   }
 }
 

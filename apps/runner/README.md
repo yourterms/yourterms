@@ -127,7 +127,7 @@ A call that still fails fails the turn with a code and a fixed message for the u
 
 | Provider answer | `error.code` |
 |---|---|
-| HTTP 401 or 403, or a 400 whose JSON error message names the API key, as Google's Gemini API answers a wrong key (`keyRefused` in `src/model-call.ts`, which `checkKey` uses too) | `provider_auth_failed` |
+| HTTP 401 or 403. Google's 400 for a wrong key carries only `INVALID_ARGUMENT`, which every invalid argument shares, so it is `provider_error`; the key check (`checkKey` in `src/config.ts`) refuses that key before it is saved | `provider_auth_failed` |
 | HTTP 402, or a 429 whose JSON body's own error code (`error.code`, decoded) says the balance or quota ran out (`credit_balance_exhausted`, `insufficient_quota`), a code elsewhere in the body or in a message deciding nothing: no wait cures it, so neither the call nor a summary's attempt is asked again (`outOfCredit` in `src/model-call.ts`) | `provider_out_of_credit` |
 | any other HTTP 429 | `provider_rate_limited` |
 | HTTP 413, or a body that says the request is too long for the model's context, after [recovery](#compaction) could not help | `context_too_long` |
