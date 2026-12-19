@@ -19,10 +19,11 @@ model_keys := "CLIPROXY_API_KEY=cliproxy/api_key OPENROUTER_API_KEY=openrouter/a
 default:
     @just --list
 
-# Once per clone: turn on the git hooks in .githooks/ (worktrees share them), then generate the agent files.
+# Once per clone or worktree: turn on the git hooks in .githooks/ (worktrees share them), generate the agent files, then install the TypeScript tools exactly as locked, which some checks run.
 setup:
     git config core.hooksPath .githooks
     {{ python }} scripts/sync-agents.py
+    pnpm install --frozen-lockfile
 
 # Generate each harness's agent files from .agents/ and refresh the root AGENTS.md index (docs/harness-compatibility.md).
 sync:
@@ -38,18 +39,19 @@ context-check *checkouts:
 check:
     #!/usr/bin/env bash
     set -uo pipefail
-    failed=0
+    # Each failed step is named in the last line, so nobody scrolls back to find it.
+    failed=""
     for check in scripts/checks/*.py; do
         case "$check" in */test_*.py) continue ;; esac  # the checks' own tests run in `just test`
         echo "==> $check"
-        {{ python }} "$check" || failed=1
+        {{ python }} "$check" || failed="$failed, $check"
     done
     echo "==> pnpm run lint"
-    pnpm run lint || failed=1
+    pnpm run lint || failed="$failed, pnpm run lint"
     echo "==> pnpm run typecheck"
-    pnpm run typecheck || failed=1
-    {{ python }} scripts/rust.py check || failed=1
-    if [ "$failed" -ne 0 ]; then echo "check: FAILED"; exit 1; fi
+    pnpm run typecheck || failed="$failed, pnpm run typecheck"
+    {{ python }} scripts/rust.py check || failed="$failed, scripts/rust.py check"
+    if [ -n "$failed" ]; then echo "check: FAILED: ${failed#, }"; exit 1; fi
     echo "check: all passed"
 
 # Run the fast tier's tests: unittest for test_*.py, Vitest, and cargo test when Cargo.toml exists (`just e2e` and `just test-containers` run the slow ones, docs/testing.md).
