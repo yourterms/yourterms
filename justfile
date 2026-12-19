@@ -168,10 +168,9 @@ up: pinned-node
         echo "up: the agents' host firewall is not active, so their computers would reach this machine and its networks; apply it first (docs/install.md#host-firewall)" >&2
         exit 1
     fi
-    # Assigned first, so a Docker that does not answer stops here with its own error under set -e.
-    pools="$(docker info --format '{{{{json .DefaultAddressPools}}')"
-    if [ "$pools" = null ]; then
-        echo "up: Docker has its default address pools, which hold about 30 agents' networks for the whole machine; configure a pool first (docs/install.md#address-pools)" >&2
+    # The host reads the machine's routes this way to pick its agents' networks.
+    if ! ip -4 -j route show table all 2>/dev/null | {{ python }} -c 'import json, sys; json.load(sys.stdin)' 2>/dev/null; then
+        echo "up: the ip command with JSON output is missing, which the host needs to pick its agents' networks; install iproute2 (docs/install.md#docker-and-gvisor)" >&2
         exit 1
     fi
     dir={{ quote(stack_dir) }}
@@ -193,9 +192,9 @@ up: pinned-node
 host-release: pinned-node
     {{ python }} apps/runner/release/build.py
 
-# The founder's signing command: sign the list of sums release.yml built for <tag> with the release key in the per-machine folder, then start publish.yml (docs/releasing.md#making-a-release).
-release-sign tag:
-    {{ python }} scripts/release.py sign {{ quote(tag) }}
+# The maintainer's promotion of a Latest release to Stable: shows it, signs it with his stable key from 1Password's SSH agent and marks it latest (docs/releasing.md#promotion-to-stable).
+release-promote tag:
+    {{ python }} scripts/release.py promote {{ quote(tag) }}
 
 # The destructive reset: remove this worktree's stopped agent host's Docker objects (label yourterms.stack=<stack>) and delete .local/stack/, its chats included. Linux only.
 down:
