@@ -34,7 +34,8 @@ const RELEASES = "https://github.com/yourterms/yourterms/releases";
 const RELEASES_API =
   "https://api.github.com/repos/yourterms/yourterms/releases";
 
-export type Release = { version: string; tag: string };
+/** A release GitHub offers, with its notes (`body`), which may carry its Stable signature. */
+export type Release = { version: string; tag: string; notes: string };
 
 export type Host = {
   /** Each version's folder, and `current`, the link to the one the service runs. */
@@ -86,27 +87,30 @@ export function channelOf(host: Host): "latest" | "stable" {
 
 /** The newest release on the host's channel when it is newer than the installed one, else null. */
 export async function newerRelease(host: Host): Promise<Release | null> {
-  const channel = channelOf(host);
-  // Stable takes the release GitHub marks as latest; Latest every published one, pre-releases too
-  // (docs/releasing.md#where-releases-live-and-the-channels). GitHub lists the newest first.
-  const body = await host.get(
-    channel === "stable"
-      ? `${RELEASES_API}/latest`
-      : `${RELEASES_API}?per_page=30`,
+  // The one release the channel offers, as docs/releasing.md#the-signed-list says: on Stable the
+  // one GitHub marks latest, on Latest the newest published, pre-releases too (GitHub lists the
+  // newest first). An older one never comes back as an update, since GitHub's flags are unsigned.
+  const stable = channelOf(host) === "stable";
+  const body = JSON.parse(
+    (
+      await host.get(
+        stable ? `${RELEASES_API}/latest` : `${RELEASES_API}?per_page=1`,
+      )
+    ).toString(),
   );
-  const parsed = JSON.parse(body.toString());
-  const listed: { tag_name: string }[] =
-    channel === "stable" ? [parsed] : parsed;
-  let newest: Release | null = null;
-  for (const { tag_name: tag } of listed) {
-    const version = /^v(\d{4}\.\d{1,2}\.\d{1,4})$/.exec(tag)?.[1];
-    if (
-      version !== undefined &&
-      newer(version, newest?.version ?? installedVersion(host))
-    )
-      newest = { version, tag };
-  }
-  return newest;
+  const offered: { tag_name: string; body: string | null } | undefined = stable
+    ? body
+    : body[0];
+  const version = /^v(\d{4}\.\d{1,2}\.\d{1,4})$/.exec(
+    offered?.tag_name ?? "",
+  )?.[1];
+  if (
+    offered === undefined ||
+    version === undefined ||
+    !newer(version, installedVersion(host))
+  )
+    return null;
+  return { version, tag: offered.tag_name, notes: offered.body ?? "" };
 }
 
 /** Whether calendar version `a` (`YYYY.M.N`) comes after `b`. */
@@ -183,10 +187,16 @@ async function download(
 ): Promise<string> {
   const name = `yourterms-host-${release.version}-linux-x64`;
   const base = `${RELEASES}/download/${release.tag}`;
-  const sums = readSignedSums(
-    await host.get(`${base}/SHA256SUMS`),
-    (await host.get(`${base}/SHA256SUMS.sig`)).toString(),
-  );
+  // Checked for the channel the host is on now: Stable takes only a stable key's signature in the
+  // notes, Latest that or SHA256SUMS.sig, which only Latest downloads.
+  const channel = channelOf(host);
+  const sums = readSignedSums(channel, await host.get(`${base}/SHA256SUMS`), {
+    notes: release.notes,
+    signature:
+      channel === "latest"
+        ? (await host.get(`${base}/SHA256SUMS.sig`)).toString()
+        : undefined,
+  });
   const sum = sums.get(`${name}.tar.gz`);
   if (sum === undefined)
     throw new Error(

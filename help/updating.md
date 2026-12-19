@@ -13,9 +13,9 @@ sudo yourterms-host-update --check   # says whether a newer release is out
 sudo yourterms-host-update           # says what is new, asks, then updates
 ```
 
-It checks that the download is a release YourTerms signed, gives the replies your agents are writing up to a minute to finish, backs up your data to `/var/lib/yourterms-backups`, and installs the new release. If the new release does not start, it puts back the release and the data you had, and says so. Your agents, chats, address setting and model keys stay. The backup holds no vault key, so keep your own copy of `/etc/yourterms/vault.key`, as the installer told you.
+It takes a release only when it is newer than the one you run, and only when YourTerms signed it for your channel: on stable releases, the default, it takes only a release the maintainer promoted and signed; on every release, also each new release with the signature it is published with. If that check fails, it installs nothing. It gives the replies your agents are writing up to a minute to finish, backs up your data to `/var/lib/yourterms-backups`, and installs the new release. If the new release does not start, it puts back the release and the data you had, and says so. Your agents, chats, address setting and model keys stay. The backup holds no vault key, so keep your own copy of `/etc/yourterms/vault.key`, as the installer told you.
 
-- **Every release, not only stable ones:** `echo latest | sudo tee /etc/yourterms/channel`. Deleting that file goes back to stable releases.
+- **Every release, not only stable ones:** `echo latest | sudo tee /etc/yourterms/channel`. Deleting that file goes back to stable releases, which the maintainer promotes once a release has run on the latest channel for a while.
 - **Each night:** `sudo systemctl enable --now yourterms-host-update.timer` updates between 04:00 and 05:00; `sudo systemctl disable --now yourterms-host-update.timer` stops that.
 
 ### Going back after the update command

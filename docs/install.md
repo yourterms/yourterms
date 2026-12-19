@@ -209,7 +209,7 @@ Besides the stops the member page names, the installer stops when `/var/lib/your
 
 ## Updating the agent host
 
-An installed host updates only when its owner asks, or each night once the owner turns that on ([the host](releasing.md#the-host)). It takes the newest release on its channel: Stable, unless `/etc/yourterms/channel` says `latest` ([the channels](releasing.md#where-releases-live-and-the-channels)).
+An installed host updates only when its owner asks, or each night once the owner turns that on ([the host](releasing.md#the-host)). Its channel is Stable, unless `/etc/yourterms/channel` says `latest`, the one place it is set ([the channels](releasing.md#where-releases-live-and-the-channels)). It takes the one release its channel offers, only when that is newer than the version it runs, and checks it with that channel's rule: on Stable only a `stable` key's signature from the release's notes; on Latest that, or a `latest` key's signature in `SHA256SUMS.sig` ([the signed list](releasing.md#the-signed-list)). A release that fails the check is not installed, and the update takes no older release in its place.
 
 ```sh
 sudo yourterms-host-update --check   # says whether a newer release is out
@@ -219,7 +219,7 @@ echo latest | sudo tee /etc/yourterms/channel   # the Latest channel; `stable` o
 
 One update runs at a time: it holds a kernel lock on `/run/lock/yourterms-update` for its whole run, which the kernel drops when it ends however it ends, and another update, such as the timer's, stops at once with `update: another update runs`. The installers it runs take their own lock, `/run/lock/yourterms-install`, which the update never holds, so a by-hand `install.sh` waits only for another install, not for an update; run none during an update. Once it holds its lock, an update checks again which version the host runs, and does nothing when that is already the release it was to install or a newer one. Then it:
 
-1. downloads the release's signed list and stops, changing nothing, unless the list is the release key's and names the release's archive; then downloads the archive and stops the same way unless its SHA-256 is the listed one ([the signed list](releasing.md#the-signed-list));
+1. downloads `SHA256SUMS`, and on Latest `SHA256SUMS.sig`, and stops, changing nothing, unless the list passes its channel's check and names the release's archive; then downloads the archive and stops the same way unless its SHA-256 is the listed one;
 2. stops, changing nothing, unless `/var/lib/yourterms-backups` is on the same file system as `/var/lib/yourterms` and has room for a copy of it once any earlier backup is gone;
 3. stops the host, which [drains](../apps/runner/README.md#lifecycle) first; apps that the new version accepts reconnect once it runs, and one it refuses tells its member to update ([versions](../packages/protocol/README.md#versions));
 4. deletes any earlier backup and copies `/var/lib/yourterms`, the host's data, to `/var/lib/yourterms-backups/<version it ran>`, written under another name first so a backup by that name is whole; the disk holds one copy of the data beside it, also while the update runs. The backup holds no vault key, which stays in `/etc/yourterms/vault.key` ([the vault's key](#the-vaults-key)): the backup's credentials open only with that key, so a backup alone, without your separate copy of the key, cannot restore them;

@@ -1,7 +1,8 @@
 // The installed host's update (update.ts) on a host laid out in a temporary folder: releases built
-// and signed here with a throwaway key, which the test puts in release-key.json in place of the
-// founder's, each with an installer that stands in for install.sh, and for the drain a runner whose
-// stop is the service's, a close with a drain.
+// and signed here with throwaway keys, which the test puts in release-key.json in place of the real
+// ones, each with an installer that stands in for install.sh, and for the drain a runner whose stop
+// is the service's, a close with a drain. The host is on Latest unless a test sets Stable, and a
+// release carries both signatures unless a test leaves one out.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
@@ -22,7 +23,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 // The key file the release check reads, the same module the updater's import reaches.
-import releaseKey from "../../../packages/protocol/src/release-key.json" with {
+import releaseKeys from "../../../packages/protocol/src/release-key.json" with {
   type: "json",
 };
 import { Client, manualClock } from "./fixtures/client.ts";
@@ -32,6 +33,7 @@ import {
   type Host,
   INSTALLED,
   newerRelease,
+  type Release,
   SERVICE,
   update,
 } from "./update.ts";
@@ -43,11 +45,13 @@ let host: Host;
 let served: Map<string, Buffer>;
 /** The URLs the updater asked for. */
 let asked: string[];
+/** The releases published, by version. */
+let offers: Map<string, Release>;
 
 beforeEach(() => {
   // Real paths, as the installers see them, also where the temporary folder is a link.
   root = realpathSync(mkdtempSync(join(tmpdir(), "update-test-")));
-  for (const name of ["release", "stranger"])
+  for (const name of ["latest", "stable", "stranger"])
     execFileSync("ssh-keygen", [
       "-q",
       "-t",
@@ -57,9 +61,12 @@ beforeEach(() => {
       "-f",
       join(root, name),
     ]);
-  releaseKey.publicKey = readFileSync(join(root, "release.pub"), "utf8");
+  const keys = releaseKeys as Record<"latest" | "stable", string[]>;
+  keys.latest = [readFileSync(join(root, "latest.pub"), "utf8")];
+  keys.stable = [readFileSync(join(root, "stable.pub"), "utf8")];
   served = new Map();
   asked = [];
+  offers = new Map();
   host = {
     versions: join(root, "opt"),
     data: realpathSync(home),
@@ -77,6 +84,7 @@ beforeEach(() => {
     state: () => "activating",
     log: () => {},
   };
+  writeFileSync(host.channelFile, "latest\n");
   installed("2027.1.1");
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
@@ -98,8 +106,35 @@ function installed(number: string) {
   symlinkSync(join(host.versions, number), join(host.versions, "current"));
 }
 
-/** Publishes release `number`, whose installer ends with `then`, signed by `signer`. */
-function publish(number: string, then = "exit 0", signer = "release") {
+/** `signer`'s OpenSSH signature of `file` in `namespace`, as ssh-keygen makes it. */
+function sign(file: string, signer: string, namespace: string): string {
+  rmSync(`${file}.sig`, { force: true });
+  execFileSync("ssh-keygen", [
+    "-q",
+    "-Y",
+    "sign",
+    "-f",
+    join(root, signer),
+    "-n",
+    namespace,
+    file,
+  ]);
+  return readFileSync(`${file}.sig`, "utf8");
+}
+
+/**
+ * Publishes release `number`, whose installer ends with `then`, and returns it as GitHub offers it:
+ * `sig` signs SHA256SUMS.sig in the latest namespace, and `notes` the signature in its notes in the
+ * stable namespace, as promotion adds it; null leaves that one out.
+ */
+function publish(
+  number: string,
+  then = "exit 0",
+  {
+    sig = "latest",
+    notes = "stable",
+  }: { sig?: string | null; notes?: string | null } = {},
+): Release {
   const name = `yourterms-host-${number}-linux-x64`;
   const build = join(root, "build");
   version(join(build, name), number, then);
@@ -108,21 +143,34 @@ function publish(number: string, then = "exit 0", signer = "release") {
   const sums = join(build, "SHA256SUMS");
   const digest = createHash("sha256").update(archive).digest("hex");
   writeFileSync(sums, `${digest}  ${name}.tar.gz\n`);
-  execFileSync("ssh-keygen", [
-    "-q",
-    "-Y",
-    "sign",
-    "-f",
-    join(root, signer),
-    "-n",
-    "yourterms-release",
-    sums,
-  ]);
   const base = `https://github.com/yourterms/yourterms/releases/download/v${number}`;
   served.set(`${base}/${name}.tar.gz`, archive);
   served.set(`${base}/SHA256SUMS`, readFileSync(sums));
-  served.set(`${base}/SHA256SUMS.sig`, readFileSync(`${sums}.sig`));
+  served.delete(`${base}/SHA256SUMS.sig`);
+  if (sig !== null)
+    served.set(
+      `${base}/SHA256SUMS.sig`,
+      Buffer.from(sign(sums, sig, "yourterms-latest")),
+    );
+  const stableSignature =
+    notes === null
+      ? ""
+      : `\n### Stable signature\n\n\`\`\`\n${sign(sums, notes, "yourterms-stable").trim()}\n\`\`\`\n`;
   rmSync(build, { recursive: true });
+  const release = {
+    version: number,
+    tag: `v${number}`,
+    notes: `### Fixed\n\n- Messages keep their order.\n${stableSignature}`,
+  };
+  offers.set(number, release);
+  return release;
+}
+
+/** Release `number` as its latest publish offered it. */
+function offer(number: string): Release {
+  const release = offers.get(number);
+  if (release === undefined) throw new Error(`${number} is not published`);
+  return release;
 }
 
 const current = () => realpathSync(join(host.versions, "current"));
@@ -148,11 +196,9 @@ test("an update with a turn in flight lets it finish, backs up the data with it,
     call.finish();
     await closing;
   };
-  publish("2027.1.2");
+  const release = publish("2027.1.2");
 
-  expect(await update(host, { version: "2027.1.2", tag: "v2027.1.2" })).toBe(
-    true,
-  );
+  expect(await update(host, release)).toBe(true);
 
   expect(current()).toBe(join(host.versions, "2027.1.2"));
   expect(existsSync(join(current(), "ran"))).toBe(true);
@@ -190,9 +236,7 @@ test("a new version that does not start is rolled back, with the data as it was 
     `ls -i "${backedUp}" > "${root}/inode"\necho "version 2 data" > "${host.data}/runner.db"\nexit 1`,
   );
 
-  expect(await update(host, { version: "2027.1.2", tag: "v2027.1.2" })).toBe(
-    false,
-  );
+  expect(await update(host, offer("2027.1.2"))).toBe(false);
 
   expect(current()).toBe(join(host.versions, "2027.1.1"));
   expect(existsSync(join(current(), "ran"))).toBe(true);
@@ -215,9 +259,7 @@ test("when the version before does not start either, the update says what system
     `echo "version 2 data" > "${host.data}/runner.db"\nexit 1`,
   );
 
-  await expect(
-    update(host, { version: "2027.1.2", tag: "v2027.1.2" }),
-  ).rejects.toThrow(
+  await expect(update(host, offer("2027.1.2"))).rejects.toThrow(
     `2027.1.1 did not start again either; systemd reports the host as activating. The data as it was before the update is in ${host.data}, the data 2027.1.2 left in ${host.data}.failed`,
   );
   expect(readFileSync(join(host.data, "runner.db"), "utf8")).toBe(
@@ -230,15 +272,11 @@ test("when the version before does not start either, the update says what system
 
 test("a second update keeps one backup, also while it runs and after it fails", async () => {
   publish("2027.1.2");
-  expect(await update(host, { version: "2027.1.2", tag: "v2027.1.2" })).toBe(
-    true,
-  );
+  expect(await update(host, offer("2027.1.2"))).toBe(true);
   // The installer, which runs once the backup is made, lists the backups then.
   publish("2027.1.3", `ls "${host.backups}" > "${root}/during"\nexit 1`);
 
-  expect(await update(host, { version: "2027.1.3", tag: "v2027.1.3" })).toBe(
-    false,
-  );
+  expect(await update(host, offer("2027.1.3"))).toBe(false);
 
   expect(readFileSync(join(root, "during"), "utf8")).toBe("2027.1.2\n");
   // Going back renamed the backup into place as the data.
@@ -248,7 +286,7 @@ test("a second update keeps one backup, also while it runs and after it fails", 
 
 test("an update of a release the host already runs, such as one offered before the timer's update, changes nothing", async () => {
   publish("2027.1.2");
-  const release = { version: "2027.1.2", tag: "v2027.1.2" };
+  const release = offer("2027.1.2");
   expect(await update(host, release)).toBe(true);
   const stops = vi.fn(async () => {});
   host.stop = stops;
@@ -266,7 +304,7 @@ test("an update of a release the host already runs, such as one offered before t
 
 test("only one update runs at a time: a second refuses while the first runs, as does one while another process holds the lock", async () => {
   publish("2027.1.2");
-  const release = { version: "2027.1.2", tag: "v2027.1.2" };
+  const release = offer("2027.1.2");
   // Each stop waits until the other update has refused, so both try while one holds the lock.
   const refused = Promise.withResolvers<void>();
   const stops = vi.fn(() => refused.promise);
@@ -301,7 +339,7 @@ test("only one update runs at a time: a second refuses while the first runs, as 
     { stdio: ["pipe", "pipe", "inherit"] },
   );
   await once(holder.stdout, "data");
-  const next = { version: "2027.1.3", tag: "v2027.1.3" };
+  const next = offer("2027.1.3");
   await expect(update(host, next)).rejects.toThrow("another update runs");
   holder.stdin.end();
   await once(holder, "exit");
@@ -313,7 +351,7 @@ test.skipIf(process.getuid?.() === 0)(
   "a backup cut off halfway leaves no backup, starts the host again as it was, or says what systemd reports when it cannot",
   async () => {
     publish("2027.1.2");
-    const release = { version: "2027.1.2", tag: "v2027.1.2" };
+    const release = offer("2027.1.2");
     writeFileSync(join(host.data, "a"), "readable");
     writeFileSync(join(host.data, "b"), "unreadable");
     chmodSync(join(host.data, "b"), 0);
@@ -347,9 +385,9 @@ test.skipIf(
     host.stop = stops;
     host.backups = mkdtempSync("/dev/shm/update-test-");
     try {
-      await expect(
-        update(host, { version: "2027.1.2", tag: "v2027.1.2" }),
-      ).rejects.toThrow("is on another file system");
+      await expect(update(host, offer("2027.1.2"))).rejects.toThrow(
+        "is on another file system",
+      );
       expect(stops).not.toHaveBeenCalled();
     } finally {
       rmSync(host.backups, { recursive: true, force: true });
@@ -357,16 +395,10 @@ test.skipIf(
   },
 );
 
-test("a download the release key did not vouch for changes nothing", async () => {
+test("a download the signed list does not vouch for changes nothing", async () => {
   const stops = vi.fn(async () => {});
   host.stop = stops;
-  const release = { version: "2027.1.2", tag: "v2027.1.2" };
-  publish("2027.1.2", "exit 0", "stranger");
-  await expect(update(host, release)).rejects.toThrow(
-    "not the release key's signature",
-  );
-
-  publish("2027.1.2");
+  const release = publish("2027.1.2");
   const archive =
     "https://github.com/yourterms/yourterms/releases/download/v2027.1.2/yourterms-host-2027.1.2-linux-x64.tar.gz";
   served.set(
@@ -381,7 +413,7 @@ test("a download the release key did not vouch for changes nothing", async () =>
   publish("2027.1.2");
   const archives = asked.length;
   await expect(
-    update(host, { version: "2027.1.3", tag: "v2027.1.2" }),
+    update(host, { ...offer("2027.1.2"), version: "2027.1.3" }),
   ).rejects.toThrow("names no yourterms-host-2027.1.3-linux-x64.tar.gz");
   expect(asked.slice(archives).map((url) => url.split("/").pop())).toEqual([
     "SHA256SUMS",
@@ -392,30 +424,70 @@ test("a download the release key did not vouch for changes nothing", async () =>
   expect(current()).toBe(join(host.versions, "2027.1.1"));
 });
 
-test("Stable takes GitHub's latest release, Latest the newest published one, and neither an older one", async () => {
+// docs/releasing.md#the-signed-list: Stable takes only a stable key's signature from the notes;
+// Latest that, or a latest key's in SHA256SUMS.sig. The check itself is release.ts's, tested there.
+test("a Stable host refuses a release only the latest key signed, and installs nothing", async () => {
+  writeFileSync(host.channelFile, "stable\n");
+  const stops = vi.fn(async () => {});
+  host.stop = stops;
+  await expect(
+    update(host, publish("2027.1.2", "exit 0", { notes: null })),
+  ).rejects.toThrow("no stable key signed this release's SHA256SUMS");
+  expect(stops).not.toHaveBeenCalled();
+  expect(current()).toBe(join(host.versions, "2027.1.1"));
+});
+
+test("a Stable host takes a release whose notes carry a stable key's signature, with no SHA256SUMS.sig", async () => {
+  writeFileSync(host.channelFile, "stable\n");
+  expect(await update(host, publish("2027.1.2", "exit 0", { sig: null }))).toBe(
+    true,
+  );
+  expect(current()).toBe(join(host.versions, "2027.1.2"));
+});
+
+test("a Latest host takes a release that only SHA256SUMS.sig signs", async () => {
+  expect(
+    await update(host, publish("2027.1.2", "exit 0", { notes: null })),
+  ).toBe(true);
+  expect(current()).toBe(join(host.versions, "2027.1.2"));
+});
+
+test("a Latest host takes a release that only its notes sign, whatever SHA256SUMS.sig holds", async () => {
+  expect(
+    await update(host, publish("2027.1.2", "exit 0", { sig: "stranger" })),
+  ).toBe(true);
+  expect(current()).toBe(join(host.versions, "2027.1.2"));
+});
+
+test("Stable offers GitHub's latest release and Latest the newest published one, each only when newer than the host's", async () => {
   const api = "https://api.github.com/repos/yourterms/yourterms/releases";
-  const list = (...tags: string[]) =>
-    Buffer.from(JSON.stringify(tags.map((tag_name) => ({ tag_name }))));
+  const answer = (tag: string, body: string | null) =>
+    Buffer.from(JSON.stringify({ tag_name: tag, body }));
+  served.set(`${api}/latest`, answer("v2027.1.2", "### Fixed"));
   served.set(
-    `${api}/latest`,
-    Buffer.from(JSON.stringify({ tag_name: "v2027.1.2" })),
+    `${api}?per_page=1`,
+    Buffer.from(`[${answer("v2027.1.10", null)}]`),
   );
-  served.set(
-    `${api}?per_page=30`,
-    list("v2027.1.10", "v2027.1.2", "v2026.12.4"),
-  );
+  writeFileSync(host.channelFile, "stable\n");
   expect(await newerRelease(host)).toEqual({
     version: "2027.1.2",
     tag: "v2027.1.2",
+    notes: "### Fixed",
   });
-
   writeFileSync(host.channelFile, "latest\n");
   expect(await newerRelease(host)).toEqual({
     version: "2027.1.10",
     tag: "v2027.1.10",
+    notes: "",
   });
 
-  served.set(`${api}?per_page=30`, list("v2027.1.1", "v2026.12.4", "nightly"));
+  // The installed version, an older one, and a tag that is no version: none is an update.
+  for (const tag of ["v2027.1.1", "v2026.12.4", "nightly"]) {
+    served.set(`${api}?per_page=1`, Buffer.from(`[${answer(tag, "")}]`));
+    expect(await newerRelease(host)).toBeNull();
+  }
+  rmSync(host.channelFile);
+  served.set(`${api}/latest`, answer("v2027.1.1", ""));
   expect(await newerRelease(host)).toBeNull();
 
   writeFileSync(host.channelFile, "beta\n");
