@@ -6,8 +6,8 @@
 Writes apps/runner/out/yourterms-host-<version>-linux-x64.tar.gz, named from the `version` in
 apps/runner/package.json. It holds the Node.js that .nvmrc pins, checked against nodejs.org's
 signed checksum list; the runner with its production dependencies, installed from the lockfile;
-the agent image's Dockerfile; the host firewall; the systemd unit and the installer beside this
-file. Needs the network, pnpm and gpgv.
+the member docs; the agent image's Dockerfile; the host firewall; the systemd unit and the
+installer beside this file. Needs the network, pnpm and gpgv.
 """
 
 from __future__ import annotations
@@ -32,7 +32,8 @@ ARCH = "linux-x64"
 NODE_KEYS_URL = "https://raw.githubusercontent.com/nodejs/release-keys/55afc97b126f104b8d265b4501f0b945230a33f0/gpg-only-active-keys/pubring.kbx"
 NODE_KEYS_SHA256 = "bb8e51afef919d60bd3731086d61e075a065877a05f0f93cbaf9e8dbe67535ad"
 # What of the repository the runner needs to run: its source and prompts, the protocol it imports,
-# and the workspace files pnpm installs the production dependencies from.
+# the member docs its `help` tool reads, and the workspace files pnpm installs the production
+# dependencies from. Each keeps its place in the repository, so the runner finds them as in a checkout.
 APP_FILES = [
     "package.json",
     "pnpm-workspace.yaml",
@@ -43,8 +44,9 @@ APP_FILES = [
     "apps/runner/agent-image",
     "packages/protocol/package.json",
     "packages/protocol/src",
+    "help",
 ]
-BUNDLE_FILES = [HERE / "install.sh", HERE / "yourterms-host.service", ROOT / "scripts/host-firewall.py"]
+BUNDLE_FILES = [HERE / "install.sh", HERE / "install.py", HERE / "yourterms-host.service", ROOT / "scripts/host-firewall.py"]
 
 
 def sha256(path: Path) -> str:
