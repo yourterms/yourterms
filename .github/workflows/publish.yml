@@ -1,12 +1,12 @@
-# Publishes a release that release.yml built, as a pre-release, once the founder signed its list of
-# sums (docs/releasing.md#making-a-release). His signing command starts it (`just release-sign`).
-# It checks out nothing and runs no npm code: it fetches the gate, scripts/release.py and the
-# version.py it imports, at this workflow's own commit, and runs it with the runner image's Python,
-# gh and ssh-keygen. The gate publishes only when the tag still points to the signed commit, the
-# run built that commit, the signature is the release key's there, and the files are exactly the
-# signed ones.
+# Publishes a release that release.yml built, as a pre-release that Latest installs take
+# (docs/releasing.md#making-a-release). An agent starts it on main once the build passed:
+# `gh workflow run publish.yml --ref main -f tag=v<version>`. The environment `release` admits jobs on
+# main only and holds the automation key, LATEST_KEY; this is the one job on main that names it. It
+# checks out nothing and runs no npm code: it fetches the gate, scripts/release.py, at this
+# workflow's own commit and runs it with the runner image's Python, gh and ssh-keygen. The gate
+# checks the release rules, signs the build's SHA256SUMS and publishes exactly the built files.
 name: publish
-run-name: publish ${{ inputs.tag }} from run ${{ inputs.run }}
+run-name: publish ${{ inputs.tag }}
 
 on:
   workflow_dispatch:
@@ -14,20 +14,14 @@ on:
       tag:
         description: "The release's tag, such as v2027.1.3"
         required: true
-      tag-object:
-        description: "The annotated tag's object, whose message is the notes the founder approved"
-        required: true
-      commit:
-        description: "The commit the tag points to, as the founder signed it"
-        required: true
-      run:
-        description: "The ID of the release workflow's run that built it"
-        required: true
-      signature:
-        description: "SHA256SUMS.sig in base64, on one line"
-        required: true
 
 permissions: {}
+
+# One publish at a time, so each run checks the rules against releases that no other run is making.
+# A run started while one is waiting replaces the waiting one, which then ends as cancelled.
+concurrency:
+  group: publish
+  cancel-in-progress: false
 
 # Bash with pipefail, so a failed command anywhere in a pipeline fails its step.
 defaults:
@@ -38,37 +32,29 @@ jobs:
   publish:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    environment: release
     permissions:
       # To read files and the tag, and create the release.
       contents: write
-      # To read the build run and download its artifacts.
+      # To read the runs and download the build's artifact.
       actions: read
+      # To read release-blocker issues, the merged pull requests and their ci-ok check.
+      issues: read
+      pull-requests: read
+      checks: read
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      # Each file must be exactly the blob at this commit, so an empty or partial download stops.
+      # The file must be exactly the blob at this commit, so an empty or partial download stops.
       - name: Fetch the gate at this workflow's commit
         run: |
-          mkdir "$RUNNER_TEMP/gate"
-          for file in release.py version.py; do
-            blob=$(gh api "repos/$GH_REPO/contents/scripts/$file?ref=$GITHUB_SHA" --jq .sha)
-            gh api -H "Accept: application/vnd.github.raw" "repos/$GH_REPO/contents/scripts/$file?ref=$GITHUB_SHA" > "$RUNNER_TEMP/gate/$file"
-            [ "$(git hash-object "$RUNNER_TEMP/gate/$file")" = "$blob" ] ||
-              { echo "::error::scripts/$file as fetched is not the file at $GITHUB_SHA"; exit 1; }
-          done
-      - name: Check the signed release and publish it
-        id: gate
+          blob=$(gh api "repos/$GH_REPO/contents/scripts/release.py?ref=$GITHUB_SHA" --jq .sha)
+          gh api -H "Accept: application/vnd.github.raw" "repos/$GH_REPO/contents/scripts/release.py?ref=$GITHUB_SHA" > "$RUNNER_TEMP/release.py"
+          [ "$(git hash-object "$RUNNER_TEMP/release.py")" = "$blob" ] ||
+            { echo "::error::scripts/release.py as fetched is not the file at $GITHUB_SHA"; exit 1; }
+      - name: Check the release rules, sign and publish
         env:
           TAG: ${{ inputs.tag }}
-          TAG_OBJECT: ${{ inputs.tag-object }}
-          COMMIT: ${{ inputs.commit }}
-          RUN: ${{ inputs.run }}
-          SIGNATURE: ${{ inputs.signature }}
-        run: python3 "$RUNNER_TEMP/gate/release.py" publish
-      # Only a gate that ran to its end names the release it published.
-      - name: Fail unless the gate published the release
-        env:
-          RELEASE: ${{ steps.gate.outputs.release }}
-        run: |
-          [[ "$RELEASE" =~ ^[0-9]+$ ]] || { echo "::error::the gate ended without publishing a release"; exit 1; }
+          LATEST_KEY: ${{ secrets.LATEST_KEY }}
+        run: python3 "$RUNNER_TEMP/release.py" publish "$TAG"
