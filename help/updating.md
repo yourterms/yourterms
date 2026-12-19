@@ -2,14 +2,14 @@
 
 This page is about updating by hand: installing a newer release over the one you have. New releases appear on the [YourTerms releases page](https://github.com/yourterms/yourterms/releases). Read the release's notes before you update.
 
-Update the agent host and every app to the same release. An app and an agent host of different versions may not connect; the app then says "This app and the agent host are different versions of YourTerms. Update the one that's older so both match."
+You can update the agent host and the apps separately. If one is too old for the other, the app says so: "This app is too old for your agent host. Update the app to connect." or "Your agent host is too old for this app. Update the agent host to connect."
 
 ## The agent host
 
 Before you install, check three things:
 
 1. **The release notes.** If they say the agent host stores its data differently, your agents and chats do not carry over to the new version (below).
-2. **What you want to keep.** In that case the agent host keeps a copy of only its old database, which the app cannot open. Download any file you want to keep from the chats first; for a file an agent has not shared, ask it to share it.
+2. **What you want to keep.** Installing by hand keeps no backup: if your agents and chats do not carry over, the agent host keeps only its old database, which the app cannot open. Download any file you want to keep from the chats first; for a file an agent has not shared, ask it to share it.
 3. **That no agent is working.** The installer restarts the agent host, which stops whatever the agents are doing at that moment.
 
 Then install the newer release exactly as the first time: download it, unpack it and run its installer, as [installing the agent host](installing.md#install-it) shows. Your address setting and model keys stay.

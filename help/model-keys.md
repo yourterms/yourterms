@@ -1,12 +1,12 @@
 # Adding a model key
 
-Your agents think with an AI model from a provider such as Anthropic or OpenAI. YourTerms uses an account with the provider: the owner of the agent host, or an administrator, adds its API key once, and the provider bills that account for what every agent uses. Other members don't add keys. Until a key is added, the app says "No AI model is set up yet. Add a provider's API key in Settings › Models."
+Your agents think with an AI model from a provider such as Anthropic or OpenAI. YourTerms uses an account with the provider: the owner of the agent host, or an administrator, adds its API key once, and the provider bills that account for what every agent uses. For now anyone whose app is connected can add, replace or remove a key, because YourTerms has no roles yet; leave it to the owner. Until a key is added, the app says "No AI model is set up yet. Add a provider’s API key in Settings › Models."
 
 ## Add a key
 
 1. In the YourTerms app, open Settings: click your picture in the bottom-left corner and choose **Settings…**, or press Ctrl+,. Choose **Models**: it lists the providers YourTerms works with.
 2. Get an API key on the website of one of them, and copy it.
-3. Under that provider, paste the key into its **API key** field and choose **Save key**.
+3. Under that provider, paste the key into its **API key** field and choose **Save key**. The agent host checks the key with the provider before it saves it.
 
 The provider then says "Key saved on the agent host", and its models appear under it. With most providers, your first agent, Assistant, appears in the app.
 
@@ -14,7 +14,7 @@ OpenRouter is different: its models all start switched off, so no agent appears 
 
 The key goes to the agent host, which keeps it encrypted and never shows it again, not even to you. It is not stored on your PC, so every app connected to the same agent host uses it.
 
-If the app says "That isn't an API key", copy the key again from the provider: a key has no spaces, line breaks or accented letters.
+If the app says "That isn’t an API key", or that the provider "didn’t accept this key", copy the key again from your account at the provider. If it says the key "couldn’t be checked", try again in a moment.
 
 ## Replace or remove a key
 
