@@ -1,6 +1,6 @@
 # Reviewing pull requests
 
-Every pull request is reviewed by a fresh `pr-reviewer` agent before it merges (the root [`AGENTS.md`](../AGENTS.md#how-work-reaches-main)). The reviewer gets the diff and this page but not the author's reasoning, because an author, human or agent, tends to confirm their own story. The founder merges on the review without re-reading every line, so a missed failure ships, and every finding that is not a real failure costs the founder time and pushes the maker towards needless code.
+Every pull request is reviewed by a fresh `pr-reviewer` agent before it merges (the root [`AGENTS.md`](../AGENTS.md#how-work-reaches-main)). The reviewer gets the diff and this page but not the author's reasoning, because an author, human or agent, tends to confirm their own story. A pull request merges on the review without the founder re-reading every line, so a missed failure ships, and every finding that is not a real failure costs the founder time and pushes the maker towards needless code.
 
 A finding names something this pull request breaks: what fails, when, and the file and line. A review with no findings is a good result. `just check` and CI catch mechanical problems; the must-checks below are what a change can pass CI with and still get wrong.
 
@@ -48,9 +48,10 @@ These cost the founder time without preventing a failure, so a review leaves the
 ## After the review
 
 - The session that dispatched the reviewer filters the findings before they go back to the maker, forwarding only those that show a real wrong outcome, because forwarding every finding makes the maker add clauses and code for edge cases.
+- That session decides which findings are dismissed and lists each dismissal with its reason in its report, because most are routine. A security finding, a question of product behaviour or anything else important goes to the founder instead, who decides; when unsure, ask him.
 - A fix changes a real outcome. A change made only so the reviewer stops pushing back is not a fix, because pushback is the review working.
 - Whoever fixes a finding also searches the repository for the same problem elsewhere and pastes the search (command and result) in the reply, so a fix does not leave its twins behind.
-- The reviewer re-reviews at most once after the fixes. Whatever is still open then goes to the founder, who decides; this keeps reviews from spiralling.
+- The reviewer re-reviews at most once after the fixes. Whatever is still open then is fixed or dismissed as above; this keeps reviews from spiralling.
 - When two passes in a row find problems in the same tangle of rules or code, stop patching and refactor the concept, as [Define each concept once](prompting.md#keep-changes-local) says.
 - When the founder dismisses a finding, the dispatching session proposes a one-line entry for "Do not report" and adds it only once the founder approves.
 
