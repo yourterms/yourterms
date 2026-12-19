@@ -1,0 +1,30 @@
+# The installed YourTerms agent host, put in place by install.sh from its release
+# (docs/releasing.md#the-host).
+[Unit]
+Description=YourTerms agent host
+# The agents' computers must never reach this machine or its networks, so the host runs only
+# while the host firewall's unit is active, as `just up` requires on a development machine.
+Requires=yourterms-agent-firewall.service
+After=yourterms-agent-firewall.service docker.service network-online.target
+Wants=docker.service network-online.target
+
+[Service]
+User=yourterms
+Group=yourterms
+# Docker makes each agent's computer.
+SupplementaryGroups=docker
+Environment=YOURTERMS_STACK=yourterms YOURTERMS_RUNNER_HOME=/var/lib/yourterms/runner
+ExecStart=/opt/yourterms/current/node/bin/node /opt/yourterms/current/app/apps/runner/src/main.ts
+# The user's home, /var/lib/yourterms, is the only place it writes. It cannot see /home or /root,
+# so no development secret store or checkout is within its reach.
+StateDirectory=yourterms
+StateDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
