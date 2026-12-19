@@ -240,6 +240,8 @@ export function createUpdater(options: {
   let settings = readSettings(options.settingsFile);
   let offer: Offer | null = null;
   let checkFailed = false;
+  /** The version Try again consented to, until the check it started has offered it again. */
+  let retry: string | null = null;
   /** The number of the newest check; only its answer applies. */
   let checks = 0;
   let checking = false;
@@ -318,40 +320,60 @@ export function createUpdater(options: {
     };
   }
 
-  /**
-   * What to offer of the release the channel gave: nothing when it is not newer than this app or
-   * its signed list is refused for the channel, so no older release comes back in its place; the
-   * offer already made when it is the same version.
-   */
-  async function verify(
-    release: Release | null,
-    channel: UpdateChannel,
-  ): Promise<{ release: Release; sum: string } | null | "failed"> {
-    if (!release || !isNewer(release.version, options.version)) return null;
-    if (offer?.release.version === release.version) return offer;
-    const sum = await signedInstallerSum(options.fetch, release, channel);
-    if (sum === null || sum === "failed") return sum;
-    return { release, sum };
-  }
+  const installing = () => offer?.download?.state === "installing";
 
+  // Each check works the offer out again (docs/releasing.md#the-signed-list). A list GitHub did not
+  // give changes nothing, since nothing was learned. The release it gives is checked again, the same
+  // version included: a newer version withdraws the offer at once, before its own files are read,
+  // and one whose signed list is refused or cannot be read leaves nothing on offer, with no older
+  // release in its place. Once the installer is handed over, nothing a check finds changes anything.
   async function check(): Promise<void> {
-    if (!options.supported || offer?.download?.state === "installing") return;
+    if (!options.supported || installing()) return;
     const mine = ++checks;
     checking = true;
     changed();
     const channel = settings.channel;
     const release = await readReleases(options.fetch, channel);
-    const verified =
-      release === "failed" ? "failed" : await verify(release, channel);
     if (mine !== checks) return;
+    if (release === "failed" || installing())
+      return settle(release === "failed");
+    await verifyFound(mine, channel, newerThanApp(release));
+  }
+
+  const newerThanApp = (release: Release | null) =>
+    release && isNewer(release.version, options.version) ? release : null;
+
+  /** Checks the signed list of `newer`, the release the check found, and offers what passes. */
+  async function verifyFound(
+    mine: number,
+    channel: UpdateChannel,
+    newer: Release | null,
+  ): Promise<void> {
+    if (newer?.version !== offer?.release.version) replaceOffer(null);
+    const sum =
+      newer && (await signedInstallerSum(options.fetch, newer, channel));
+    if (mine !== checks) return;
+    if (installing()) return settle(false);
+    offerChecked(newer, sum);
+  }
+
+  function settle(failed: boolean): void {
     checking = false;
-    checkFailed = verified === "failed";
-    if (
-      verified !== "failed" &&
-      verified?.release.version !== offer?.release.version
-    )
-      replaceOffer(verified);
+    checkFailed = failed;
     changed();
+  }
+
+  /** Puts on offer what the check verified, or nothing, and goes on as the member chose. */
+  function offerChecked(
+    newer: Release | null,
+    sum: string | null | "failed",
+  ): void {
+    if (!newer || sum === null || sum === "failed") replaceOffer(null);
+    else if (offer?.sum !== sum) replaceOffer({ release: newer, sum });
+    // Try again's consent, given before this check, holds only for the version it still offers.
+    if (offer && offer.release.version === retry) offer.consented = true;
+    retry = null;
+    settle(sum === "failed");
     if (offer && (offer.consented || settings.automatic))
       void fetchOffer(offer);
   }
@@ -480,6 +502,12 @@ export function createUpdater(options: {
     install(version: string): void {
       if (!offer || offer.release.version !== version) {
         changed();
+        return;
+      }
+      // After a failed download, Try again checks the release again first.
+      if (offer.download?.state === "failed") {
+        retry = version;
+        void check();
         return;
       }
       offer.consented = true;

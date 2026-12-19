@@ -665,7 +665,7 @@ const en = {
   "update.unsupported":
     "This copy of YourTerms doesn’t update itself. The app installed on Windows from a release does.",
   "update.checking": "Checking for updates…",
-  "update.current": "YourTerms is up to date.",
+  "update.current": "No update available on this channel.",
   "update.check": "Check for updates",
   "update.available": "YourTerms {version} is available.",
   "update.availableHint":
@@ -688,9 +688,9 @@ const en = {
   "update.channel": "Release channel",
   "update.stable": "Stable",
   "update.stableHint":
-    "The default. Gets a new version once it has run on Latest for a few days, so it’s more reliable.",
+    "The default. Gets selected releases, usually after a few days on Latest, so it’s more reliable.",
   "update.latest": "Latest",
-  "update.latestHint": "Gets every new version as soon as it’s released.",
+  "update.latestHint": "Checks for the newest release, pre-releases included.",
   "update.automatic": "Automatic updates",
   "update.automaticHint":
     "Installs new versions without asking, while you’re away and no agent is working.",

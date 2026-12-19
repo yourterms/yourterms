@@ -156,7 +156,10 @@ export type UpdateChannel = "stable" | "latest";
 
 /** Where the app's own update stands (src/main/updates.ts). */
 export type UpdateStatus =
-  /** No newer release known: none checked yet, or the last check found none. */
+  /**
+   * Nothing on offer: none checked yet, or the last check found no newer release whose signed list
+   * the channel accepts.
+   */
   | { state: "current" }
   /** A newer release on the member's channel, waiting for their consent. */
   | { state: "available"; version: string }

@@ -248,11 +248,11 @@ While a message with files is on its way, its files uploading, Up, Use again and
 
 How the app checks for, downloads and installs a new version, and when it restarts, is in [releasing](../../docs/releasing.md#the-windows-app); this section is what the window shows of it (`window.updates`, [How it is built](#how-it-is-built)).
 
-**The update button** sits at the top bar's trailing end in the agents view (`UpdateButton.tsx`, as VS Code's title bar Update and the badge on Slack's) and opens Settings › Updates. It shows Update available, in the accent, while a new version waits for the member's consent; Updating… while it downloads and is checked; Update ready while a checked download waits to restart, for no agent to be working or, with Automatic updates, for the member to be away; Restarting…; and Update failed in the error colour when a download, its match with the signed list or starting the installer failed. It clears once the update installs or a check finds no newer version on the chosen channel, as after switching from Latest to Stable; a failed check shows only in Settings. Below 640 px of window width, where the search field becomes an icon too, it shows its icon alone, its words staying its accessible name, so it never covers the bar's leading buttons.
+**The update button** sits at the top bar's trailing end in the agents view (`UpdateButton.tsx`, as VS Code's title bar Update and the badge on Slack's) and opens Settings › Updates. It shows Update available, in the accent, while a new version waits for the member's consent; Updating… while it downloads and is checked; Update ready while a checked download waits to restart, for no agent to be working or, with Automatic updates, for the member to be away; Restarting…; and Update failed in the error colour when a download, its match with the signed list or starting the installer failed. It clears once the update installs or a check finds nothing to offer on the chosen channel, as after switching from Latest to Stable; a failed check shows only in Settings. Below 640 px of window width, where the search field becomes an icon too, it shows its icon alone, its words staying its accessible name, so it never covers the bar's leading buttons.
 
 **Settings › Updates** (as Grok Bot's and OpenClaw's) shows YourTerms and its version, then where the update stands, with the one action that moves it on:
 
-- up to date, with Check for updates;
+- no update available on this channel, with Check for updates;
 - a new version, with Update now, the member's consent to that version, saying that the app restarts once the agent host says no agent is working;
 - downloading and checking it against the signed list;
 - ready and waiting for the agent host to say no agent is working, after Update now;
@@ -329,7 +329,7 @@ A failure also shows where its work lives, such as "Failing (N in a row)" on the
 | A sign-in needed, a routine held by it included | Request | Its connection's or routine's owner | Needs you | Yes, with Reconnect |
 | Background work failed | Failure | Whoever started it | Its line in the conversation | Yes |
 | A routine run failed or could not start | Failure | The routine's owner | Failing (N in a row) | One per run; Pause from 3 |
-| A new version of the app, and its update failing | Silent | The member at this app | The top bar's [update button](#updates), until the update installs or a check finds no newer version | None, because it concerns this app on this computer, not a conversation |
+| A new version of the app, and its update failing | Silent | The member at this app | The top bar's [update button](#updates), until the update installs or a check finds nothing to offer | None, because it concerns this app on this computer, not a conversation |
 | A provider's API key saved, replaced or removed (`model/listChanged`) | Silent | – | None | None |
 | Every other silent event | Silent | – | None | None |
 

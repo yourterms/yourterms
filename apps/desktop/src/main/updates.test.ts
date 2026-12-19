@@ -57,7 +57,7 @@ const sha256 = (bytes: string) =>
 /**
  * A release as GitHub's REST API lists it (the fields the updater reads), with its files: the
  * installer, and the list of SHA-256 sums the release skill publishes beside it, which lists
- * `listed`'s sum for the installer. `latest` signs the list in `SHA256SUMS.sig` (`null` for no
+ * `listed`'s sum for the installer, under the installer's name in `listsVersion`. `latest` signs the list in `SHA256SUMS.sig` (`null` for no
  * such file), and `stable`, when set, signs it too, in the notes under `### Stable signature`, as
  * promotion adds it (docs/releasing.md#the-signed-list).
  */
@@ -68,11 +68,12 @@ function release(
     listed = `installer of ${version}`,
     latest = "latest" as string | null,
     stable = null as string | null,
+    listsVersion = version,
   } = {},
 ) {
   const installer = `installer of ${version}`;
   const name = `YourTerms-Setup-${version}-x64.exe`;
-  const sums = `${sha256(listed)}  ${name}\n`;
+  const sums = `${sha256(listed)}  YourTerms-Setup-${listsVersion}-x64.exe\n`;
   const files: Record<string, string> = {
     [name]: installer,
     SHA256SUMS: sums,
@@ -119,6 +120,8 @@ function gitHub(releases: Release[], latest: Release | null) {
     held: new Map<string, Promise<void>>(),
     beforeEnd: new Map<string, () => void>(),
     downloads: [] as string[],
+    /** Every request, lists by `latest` and `list`, files by name, in the order made. */
+    requests: [] as string[],
     /** Holds requests for `name` until the returned function is called. */
     hold(name: string): () => void {
       let go = () => {};
@@ -130,6 +133,7 @@ function gitHub(releases: Release[], latest: Release | null) {
     },
     async fetch(url: string): Promise<Response> {
       const name = lists[url] ?? url.slice(url.lastIndexOf("/") + 1);
+      github.requests.push(name);
       await github.held.get(name);
       if (github.broken.get(name) === "503")
         return new Response("Unavailable", { status: 503 });
@@ -219,7 +223,10 @@ function startUpdater(
     idle = { seconds: 0 },
     folder = join(home, "Updates"),
     settingsFile = join(home, "updates.json"),
-    host = { answers: [] as (boolean | null)[], asked: 0 },
+    host = {
+      answers: [] as (boolean | null | Promise<boolean | null>)[],
+      asked: 0,
+    },
     starts = [] as ("starts" | "fails")[],
   } = {},
 ) {
@@ -325,8 +332,9 @@ test("Latest compares versions as numbers, so October's release is newer than Se
 });
 
 // Each channel takes only what its keys signed (docs/releasing.md#the-signed-list): Stable a
-// stable key's signature in the release's notes, Latest that or a latest key's in SHA256SUMS.sig.
-// What a channel refuses is not offered, and no older release takes its place.
+// stable key's signature in the release's notes, Latest that or a latest key's in SHA256SUMS.sig,
+// for the installer its list names in the release's version. What a channel refuses is not
+// offered, and no older release takes its place, though the app is older than both.
 test.each([
   {
     on: "Stable",
@@ -363,13 +371,22 @@ test.each([
     signs: { latest: "other", stable: "other" },
     offered: false,
   },
+  {
+    on: "Latest",
+    signed:
+      "by a latest key, with a list that names another version's installer",
+    channel: "latest",
+    signs: { latest: "latest", listsVersion: "2027.1.2" },
+    offered: false,
+  },
 ] as const)(
   "on $on, a release signed $signed is offered: $offered",
   async ({ channel, signs, offered }) => {
     choose({ channel });
     const newer = release("2027.3.1", signs);
     const github = gitHub([newer, stable], newer);
-    const { updater, settled } = startUpdater(github, { version: "2027.1.2" });
+    // Older than both, so a release refused is not replaced by the older signed one.
+    const { updater, settled } = startUpdater(github, { version: "2027.1.1" });
     updater.check();
     expect(await settled()).toEqual(
       offered
@@ -430,6 +447,12 @@ test("a new version downloads only after the member's consent, and installs only
     version: "2027.1.2",
     whenAway: false,
   });
+  // After consent only the installer, compared with the list the check read.
+  expect(github.requests).toEqual([
+    "latest",
+    "SHA256SUMS",
+    installerOf("2027.1.2"),
+  ]);
 
   // No answer counts as work.
   vi.advanceTimersByTime(30_000);
@@ -539,6 +562,148 @@ test("a download of a release that a newer one replaced meanwhile installs nothi
   expect(installed).toEqual([]);
   updater.install("2027.2.1");
   await expect.poll(() => installed).toEqual(["installer of 2027.2.1"]);
+});
+
+// Once the installer is handed over, PowerShell waits for the app to quit and then runs that file:
+// a check that finishes meanwhile must not replace the offer or remove its folder.
+test("a check that finishes after the installer was handed over changes nothing, and the installer stays", async () => {
+  choose({ channel: "latest" });
+  const github = gitHub([stable], stable);
+  let answer = (_working: boolean) => {};
+  const host = {
+    answers: [new Promise<boolean | null>((resolve) => (answer = resolve))],
+    asked: 0,
+  };
+  const { updater, installed, settled, status } = startUpdater(github, {
+    host,
+  });
+  updater.check();
+  await settled();
+  updater.install("2027.1.2");
+  await expect.poll(() => host.asked).toBe(1);
+
+  const letGo = github.hold("list");
+  github.releases = [pre, stable];
+  updater.check();
+  answer(false);
+  await expect.poll(() => installed).toEqual(["installer of 2027.1.2"]);
+  letGo();
+  await settled();
+  expect(status()).toEqual({ state: "installing", version: "2027.1.2" });
+  expect(downloaded()).toEqual([installerOf("2027.1.2")]);
+});
+
+// From the moment a check learns of a newer release, the older offer never installs, whatever
+// becomes of the newer one's signed list, and a consent to the older one, given before or after,
+// changes nothing.
+test.each([
+  { channel: "stable", newer: "its list cannot be read", consent: "before" },
+  {
+    channel: "stable",
+    newer: "it lacks the founder's signature",
+    consent: "after",
+  },
+  { channel: "latest", newer: "its list cannot be read", consent: "after" },
+  { channel: "latest", newer: "its signature is cut off", consent: "before" },
+  {
+    channel: "latest",
+    newer: "a key of neither channel signed it",
+    consent: "before",
+  },
+] as const)(
+  "on $channel, once a check finds a newer release and $newer, the older offer installs nothing (consent $consent)",
+  async ({ channel, newer, consent }) => {
+    vi.useFakeTimers({ toFake: ["setInterval"] });
+    choose({ channel });
+    const github = gitHub([stable], stable);
+    // The host works until the check is done (every half minute of the four hours asks it).
+    const host = { answers: Array<boolean | null>(1000).fill(true), asked: 0 };
+    const { updater, installed, settled } = startUpdater(github, { host });
+    await updater.start();
+    expect(await settled()).toEqual({
+      state: "available",
+      version: "2027.1.2",
+    });
+    if (consent === "before") {
+      updater.install("2027.1.2");
+      expect(await settled()).toMatchObject({ state: "waiting" });
+    }
+
+    const signs =
+      newer === "it lacks the founder's signature" ||
+      newer === "a key of neither channel signed it"
+        ? { latest: newer.startsWith("a key") ? "other" : "latest" }
+        : { stable: "stable" };
+    const next = release("2027.3.1", signs);
+    github.releases = [next, stable];
+    github.latest = next;
+    if (newer === "its list cannot be read")
+      github.broken.set("SHA256SUMS", "503");
+    if (newer === "its signature is cut off")
+      github.broken.set("SHA256SUMS.sig", "cut");
+    vi.advanceTimersByTime(4 * 60 * 60 * 1000);
+    await settled();
+    host.answers = [];
+    if (consent === "after") updater.install("2027.1.2");
+    vi.advanceTimersByTime(30_000);
+    await flush();
+    expect(installed).toEqual([]);
+    expect(updater.state().status).not.toMatchObject({ version: "2027.1.2" });
+    await expect.poll(downloaded).toEqual([]);
+  },
+);
+
+// Notes can change after publishing: a Stable release whose founder's signature was removed stops
+// Stable updates, also for a version already on offer or downloaded.
+test("on Stable, a release whose founder's signature left its notes is withdrawn at the next check, its download removed", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval"] });
+  choose({ channel: "stable", automatic: true });
+  const idle = { seconds: 0 };
+  const github = gitHub([stable], stable);
+  const { updater, installed, settled, host } = startUpdater(github, { idle });
+  await updater.start();
+  expect(await settled()).toMatchObject({
+    state: "waiting",
+    version: "2027.1.2",
+  });
+
+  const unsigned = release("2027.1.2");
+  github.releases = [unsigned];
+  github.latest = unsigned;
+  vi.advanceTimersByTime(4 * 60 * 60 * 1000);
+  expect(await settled()).toEqual({ state: "current" });
+  await expect.poll(downloaded).toEqual([]);
+  idle.seconds = 10 * 60;
+  vi.advanceTimersByTime(30_000);
+  updater.install("2027.1.2");
+  await flush();
+  expect(host.asked).toBe(0);
+  expect(installed).toEqual([]);
+});
+
+// A failed download is discarded, and Try again repeats the check of the release before it
+// downloads again: it installs only what that check offers.
+test("Try again after a download that did not match checks the release again first, and installs only what that check offers", async () => {
+  const tampered = release("2027.1.2", {
+    listed: "the installer that was signed",
+    stable: "stable",
+  });
+  const github = gitHub([tampered], tampered);
+  const { updater, installed, settled } = startUpdater(github);
+  updater.check();
+  await settled();
+  updater.install("2027.1.2");
+  expect(await settled()).toMatchObject({ state: "failed", reason: "verify" });
+
+  const next = release("2027.3.1", { stable: "stable" });
+  github.releases = [next, tampered];
+  github.latest = next;
+  const before = github.requests.length;
+  updater.install("2027.1.2");
+  expect(await settled()).toEqual({ state: "available", version: "2027.3.1" });
+  expect(github.requests.slice(before)).toEqual(["latest", "SHA256SUMS"]);
+  await flush();
+  expect(installed).toEqual([]);
 });
 
 // The updater's state is worked out from the channel chosen now, never kept from an earlier one.
