@@ -75,6 +75,12 @@ export const config = {
    * limits); past either a run fails with a notice and is not retried.
    */
   routineCaps: { perRoutine: 200, all: 300 },
+  /**
+   * The oldest app release a host serves: a release raises it after a security fix in the app,
+   * so an older app must update before it connects (docs/releasing.md, Versions). `0.0.0`, below
+   * every release, sets no minimum.
+   */
+  minAppVersion: "0.0.0",
   /** Where a host's `web_search` goes: Exa's hosted MCP endpoint, which needs no key. */
   searchUrl: "https://mcp.exa.ai/mcp",
   /** None: the base prompt names no space or user until spaces exist. */

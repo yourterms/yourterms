@@ -22,17 +22,11 @@ import {
 
 const heading = "Plan for the week";
 const closing = "Closing words";
-/**
- * A reply taller than the window: a heading, a reference link whose definition comes last, raw
- * HTML across a blank line, a paragraph per line, then a closing paragraph whose setext underline
- * makes it a heading as the reply streams.
- */
-const reply = `# ${heading}\n\nSee [the docs][docs] for more.\n\n<pre>\nfirst\n\nsecond\n</pre>\n\n${Array.from(
-  { length: 34 },
-  (_, n) => `Line ${n + 1} of the plan, with a few words.`,
-).join(
-  "\n\n",
-)}\n\n${closing} ${Array.from({ length: 40 }, () => "and more").join(" ")}.\n---\n\n[docs]: https://example.com`;
+const plan = (first: number, last: number) =>
+  Array.from(
+    { length: last - first + 1 },
+    (_, n) => `Line ${first + n} of the plan, with a few words.`,
+  ).join("\n\n");
 
 /** How far the transcript's content reaches below its view. */
 const below = (transcript: Locator) =>
@@ -146,24 +140,6 @@ async function watchStill(
     });
 }
 
-/** Resolves once `locator`'s text has stopped changing for a few frames. */
-function steady(locator: Locator): Promise<void> {
-  return locator.evaluate(
-    (element) =>
-      new Promise<void>((resolve) => {
-        let last = element.textContent;
-        let held = 0;
-        const step = () => {
-          held = element.textContent === last ? held + 1 : 0;
-          last = element.textContent;
-          if (held === 30) resolve();
-          else requestAnimationFrame(step);
-        };
-        requestAnimationFrame(step);
-      }),
-  );
-}
-
 const jumpName = /jump to newest message/i;
 
 // A send goes to the end once, in one frame, and the view, attached there, follows the reply; a
@@ -174,7 +150,7 @@ test("a send attaches the view to the reply, a turn of the wheel up detaches it 
   profile,
 }) => {
   const host = await profile.startHost();
-  profile.model.replies.push({ text: tall("Alpha") }, { text: reply });
+  profile.model.replies.push({ text: tall("Alpha") });
   const window = await profile.launch({ host });
   await window.setViewportSize({ width: 1280, height: 700 });
   const { editor, transcript, stop } = parts(window);
@@ -196,9 +172,7 @@ test("a send attaches the view to the reply, a turn of the wheel up detaches it 
 
   // The words come in bursts, as from a real model, held until the send has landed. The send moves
   // the view once, in one frame.
-  profile.model.msPerWord = 15;
-  profile.model.bursts = true;
-  profile.model.paused = true;
+  const reply = profile.model.stream();
   const placed = await watchStill(window, [
     transcript.getByText("Alpha line 30,"),
   ]);
@@ -230,16 +204,17 @@ test("a send attaches the view to the reply, a turn of the wheel up detaches it 
   await window.setViewportSize({ width: 1280, height: 1150 });
   await settled(transcript);
   expect(await below(transcript)).toBeLessThan(1);
-  profile.model.paused = false;
+  await reply.write(
+    `# ${heading}\n\nSee [the docs][docs] for more.\n\n<pre>\nfirst\n\nsecond\n</pre>\n\n${plan(1, 12)}`,
+  );
   await expect(jump).toBeVisible();
   await window.setViewportSize({ width: 1280, height: 800 });
   await jump.press("Enter");
   await expect(jump).toBeHidden();
 
   // Held partway, the view has followed the reply to its newest words.
-  await expect(transcript).toContainText("Line 12 of the plan");
-  profile.model.paused = true;
-  await steady(transcript.locator("[data-turn]").last());
+  await expect(transcript).toContainText(plan(12, 12));
+  await settled(transcript);
   await expect.poll(() => below(transcript)).toBeLessThan(1);
   await expect(sent).not.toBeInViewport();
   await expect(jump).toBeHidden();
@@ -249,9 +224,7 @@ test("a send attaches the view to the reply, a turn of the wheel up detaches it 
   // view). End attaches it again from there (the code review: the pixel was taken for the app's
   // own, and End did not attach), and the next turn stops it again.
   const atEnd = await transcript.evaluate((element) => element.scrollTop);
-  profile.model.paused = false;
   await window.mouse.wheel(0, -300);
-  profile.model.paused = true;
   await settled(transcript);
   expect(
     atEnd - (await transcript.evaluate((element) => element.scrollTop)),
@@ -259,10 +232,9 @@ test("a send attaches the view to the reply, a turn of the wheel up detaches it 
   await transcript.focus();
   await window.keyboard.press("End");
   await settled(transcript);
-  profile.model.paused = false;
-  await expect(transcript).toContainText("Line 22 of the plan");
-  profile.model.paused = true;
-  await steady(transcript.locator("[data-turn]").last());
+  await reply.write(`\n\n${plan(13, 22)}`);
+  await expect(transcript).toContainText(plan(22, 22));
+  await settled(transcript);
   await expect.poll(() => below(transcript)).toBeLessThan(1);
   await expect(jump).toBeHidden();
 
@@ -297,11 +269,11 @@ test("a send attaches the view to the reply, a turn of the wheel up detaches it 
   const top = await transcript.evaluate((element) => element.scrollTop);
   expect(following - top).toBeLessThanOrEqual(1);
   const stopped = await watchStill(window, [replyHeading]);
-  profile.model.paused = false;
+  await reply.write(`\n\n${plan(23, 34)}\n\n${closing}`);
 
   // A selection from the heading into the closing paragraph holds as that paragraph becomes a
   // heading and the link above it finds its definition at the reply's end.
-  const closingText = transcript.getByText(new RegExp(`^${closing}`));
+  const closingText = transcript.locator("p").filter({ hasText: closing });
   await expect(closingText).toBeAttached();
   // Both ends found as the range is made, as either may be made anew as the reply streams.
   await transcript.evaluate(
@@ -320,6 +292,8 @@ test("a send attaches the view to the reply, a turn of the wheel up detaches it 
     },
     { start: heading, end: closing },
   );
+  await reply.write(" and more.\n---\n\n[docs]: https://example.com");
+  await reply.close();
   await expect(
     transcript.getByRole("heading", { name: new RegExp(`^${closing}`) }),
   ).toBeAttached();
@@ -337,7 +311,7 @@ test("Jump to newest message goes to the newest text of a reply still streaming,
   profile,
 }) => {
   const host = await profile.startHost();
-  profile.model.replies.push({ text: tall("Alpha") }, { text: tall("Gamma") });
+  profile.model.replies.push({ text: tall("Alpha") });
   const window = await profile.launch({ host });
   await window.setViewportSize({ width: 1280, height: 800 });
   const { editor, transcript, stop } = parts(window);
@@ -351,16 +325,14 @@ test("Jump to newest message goes to the newest text of a reply still streaming,
   if (box === null) throw new Error("no transcript");
   const pointer = { x: box.x + 120, y: box.y + box.height / 2 };
   await window.mouse.move(pointer.x, pointer.y);
-  profile.model.msPerWord = 15;
-  profile.model.bursts = true;
-
+  const reply = profile.model.stream();
+  const lines = tall("Gamma").split("\n\n");
   await editor.fill("And the week after");
   await editor.press("Enter");
-  await expect(transcript.getByText("Gamma line 3,")).toBeAttached();
-  profile.model.paused = true;
-  const gamma = transcript.locator("[data-turn]").last();
-  await steady(gamma);
-  const newestLine = gamma.locator("p").last();
+  await reply.write(lines.slice(0, 3).join("\n\n"));
+  const newestLine = transcript.getByText("Gamma line 3, with a few words.");
+  await expect(newestLine).toBeInViewport();
+  await settled(transcript);
   // The turn that stops the view, then one that scrolls as usual.
   await wheelUpUntil(window, -600, async () => !(await inView(newestLine)));
   await settled(transcript);
@@ -378,7 +350,9 @@ test("Jump to newest message goes to the newest text of a reply still streaming,
   await jump.click();
   await expect(newestLine).toBeInViewport();
   await expect(editor).toBeFocused();
-  profile.model.paused = false;
+  await reply.write(`\n\n${lines.slice(3).join("\n\n")}`);
+  await reply.close();
+  await expect(transcript).toContainText("Gamma line 30");
   await expect(stop).toBeHidden();
   await expect.poll(() => below(transcript)).toBeLessThan(1);
   await expect(jump).toBeHidden();
@@ -404,16 +378,10 @@ const longAnswer = (n: number) =>
   ].join("\n\n");
 
 /**
- * The agent Researcher, with a chat shaped like the one in the bug report, sent through the
- * host: 60 short exchanges, the 2nd about okapis and the 58th about zebras, 14 questions with long answers, and 3 short
- * exchanges last. The host's reviews of the chat take scripted replies too, so a question may get
- * the stand-in model's own reply instead, and no test relies on which it got. Resolves a function
- * that starts a thread from another app on the member's message with the text given, which adds
- * its line under the message: a row's late change of size the flow controls.
+ * A chat with rows much taller than their estimated size between the first and last screens.
+ * Starting a thread on the penultimate question adds a line to a row already in view.
  */
-async function researcherWithLongChat(
-  profile: Profile,
-): Promise<(text: string) => Promise<void>> {
+async function researcherWithLongChat(profile: Profile) {
   const client = await profile.hostClient();
   const { agent } = await client.request("agent/create", {
     name: "Researcher",
@@ -422,27 +390,20 @@ async function researcherWithLongChat(
     threadId: agent.chatId,
     afterSeq: null,
   });
-  const sent = new Map<string, string>();
-  const ask = async (text: string, reply: string) => {
+  const ask = (text: string, reply = "Noted.") => {
     profile.model.replies.push({ text: reply });
-    sent.set(text, await sendFrom(client, agent.chatId, text));
+    return sendFrom(client, agent.chatId, text);
   };
-  for (let n = 1; n <= 60; n++)
-    await ask(
-      n === 2
-        ? "Short question 2, about the okapi"
-        : n === 58
-          ? "Short question 58, about the zebra"
-          : `Short question ${n}`,
-      `Noted ${n}.`,
-    );
-  for (let n = 1; n <= 14; n++) await ask(`Long question ${n}`, longAnswer(n));
-  for (let n = 1; n <= 3; n++) await ask(`Final question ${n}`, `Noted.`);
+  await ask("First question");
+  for (let n = 1; n <= 5; n++) await ask(`Long question ${n}`, longAnswer(n));
+  await ask("Final question 1");
+  const parent = await ask("Final question 2");
+  await ask("Final question 3");
   await client.close();
-  return async (text) => {
+  return async () => {
     profile.model.replies.push({ text: "Noted in the thread." });
     const other = await profile.hostClient();
-    await threadFrom(other, agent, sent.get(text) ?? "", "About this one");
+    await threadFrom(other, agent, parent, "About this one");
     await other.close();
   };
 }
@@ -453,7 +414,7 @@ test("a long chat opens at its end and holds it as a row in view grows later, an
   profile,
 }) => {
   const host = await profile.startHost();
-  const threadOn = await researcherWithLongChat(profile);
+  const startThread = await researcherWithLongChat(profile);
   const window = await profile.launch({ host });
   const { transcript } = parts(window);
 
@@ -461,7 +422,9 @@ test("a long chat opens at its end and holds it as a row in view grows later, an
   await expect(transcript).toContainText("Final question 3");
   await settled(transcript);
   expect(await below(transcript)).toBeLessThan(1);
-  await threadOn("Final question 2");
+  const first = transcript.getByText("First question", { exact: true });
+  await expect(first).not.toBeAttached();
+  await startThread();
   await expect(transcript.getByRole("button", { name: /repl/ })).toBeVisible();
   await settled(transcript);
   expect(await below(transcript)).toBeLessThan(1);
@@ -480,7 +443,6 @@ test("a long chat opens at its end and holds it as a row in view grows later, an
   await transcript.hover();
   await window.mouse.wheel(0, -100_000);
   await expect(parts(window).title).toContainText("Assistant");
-  const first = transcript.getByText("Short question 1", { exact: true });
   await agentRow(window, "Researcher").click();
   await expect(first).toBeAttached();
   await settled(transcript);
@@ -513,14 +475,14 @@ test("once a wheel gesture that stopped a reply has ended, the wheel no longer w
   profile,
 }) => {
   const host = await profile.startHost();
-  profile.model.replies.push({ text: tall("Beta") });
-  const window = await profile.launch({ host, msPerWord: 300 });
+  const reply = profile.model.stream();
+  const window = await profile.launch({ host });
   const { editor, transcript, stop } = parts(window);
   await editor.fill("Go on");
   await editor.press("Enter");
   // Held once its first words show, so nothing changes on screen after.
-  await expect(transcript.getByText(/^Beta/)).toBeAttached();
-  profile.model.paused = true;
+  await reply.write("Beta line 1");
+  await expect(transcript.getByText("Beta line 1")).toBeAttached();
   await expect(transcript.getByText("Working…")).toHaveCount(0);
   await expect(stop).toBeVisible();
   await transcript.hover();
@@ -533,6 +495,7 @@ test("once a wheel gesture that stopped a reply has ended, the wheel no longer w
   await transcript.focus();
   await window.keyboard.press("End");
   expect(await turnUp(window)).toEqual({ cancelable: true, prevented: true });
+  await reply.close();
 });
 
 test("↑ and ↓ move focus through every message past the mounted rows, and a selection from the first message into the message box copies every reply between", async ({
@@ -604,35 +567,34 @@ test("a reply's text that the agent moved on from shows whole while the turn sti
   profile,
 }) => {
   const host = await profile.startHost();
-  profile.model.replies.push(
-    {
-      // Its text is a list item alone, which a reply still being written holds back.
-      text: "- The answer is 42.",
-      toolCalls: [
-        {
-          name: "ask_user",
-          arguments: {
-            questions: [
-              {
-                header: "Question",
-                question: "Which day?",
-                options: ["Friday", "Monday"],
-              },
-            ],
-          },
+  profile.model.replies.push({
+    // Its text is a list item alone, which a reply still being written holds back.
+    text: "- The answer is 42.",
+    toolCalls: [
+      {
+        name: "ask_user",
+        arguments: {
+          questions: [
+            {
+              header: "Question",
+              question: "Which day?",
+              options: ["Friday", "Monday"],
+            },
+          ],
         },
-      ],
-    },
-    { text: tall("Then") },
-  );
-  const window = await profile.launch({ host, msPerWord: 20 });
+      },
+    ],
+  });
+  const reply = profile.model.stream();
+  const window = await profile.launch({ host });
   const { editor, transcript, stop } = parts(window);
   await editor.fill("What is the answer?");
   await editor.press("Enter");
+  await reply.write("Then line 1,");
   await expect(transcript.getByText("Then line 1,")).toBeVisible();
-  profile.model.paused = true;
   await expect(stop).toBeVisible();
   await expect(transcript.getByText("The answer is 42.")).toBeVisible();
+  await reply.close();
 });
 
 // Found by review: a thread that got its ID with its first reply kept watching the list it had
@@ -653,22 +615,19 @@ test("a new thread's reply leaves no room under it once its placeholder has give
   profile.model.replies.push({ text: "Noted." });
   await sendFrom(client, agent.chatId, "Plan the move");
   await client.close();
-  profile.model.replies.push(
-    {
-      toolCalls: [
-        {
-          name: "shell",
-          arguments: {
-            command: `until [ -e '${go}' ]; do sleep 0.1; done`,
-            description: "Check the figures",
-          },
+  profile.model.replies.push({
+    toolCalls: [
+      {
+        name: "shell",
+        arguments: {
+          command: `until [ -e '${go}' ]; do sleep 0.1; done`,
+          description: "Check the figures",
         },
-      ],
-    },
-    // Written word by word, with no placeholder under it.
-    { text: "Done: the figures add up, and the movers come on Friday." },
-  );
-  const window = await profile.launch({ host, msPerWord: 30 });
+      },
+    ],
+  });
+  const reply = profile.model.stream();
+  const window = await profile.launch({ host });
   const { chat, pane, paneEditor, paneTranscript } = parts(window);
   await chat
     .getByRole("button", { name: "Reply in thread", exact: true })
@@ -677,9 +636,13 @@ test("a new thread's reply leaves no room under it once its placeholder has give
   await paneEditor.press("Enter");
   await expect(paneTranscript).toContainText("Check the figures");
   writeFileSync(go, "");
+  await reply.write("Done: the figures add up, and the movers come on Friday.");
   const last = paneTranscript.getByText(/Friday\.$/);
   await expect(last).toBeVisible();
-  await expect(pane.getByRole("button", { name: "Stop" })).toBeHidden();
+  const stop = pane.getByRole("button", { name: "Stop" });
+  await expect(stop).toBeVisible();
+  await reply.close();
+  await expect(stop).toBeHidden();
   // A window short enough that the thread scrolls, to its end, where only the end's own padding
   // (35 px) is under the last words, not the placeholder's room besides (64 px with it).
   await window.setViewportSize({ width: 1280, height: 480 });

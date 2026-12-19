@@ -3,7 +3,14 @@
 import * as z from "zod";
 
 /** Raised on every change that an older client or runner could not safely ignore. */
-export const PROTOCOL_VERSION = 51;
+export const PROTOCOL_VERSION = 52;
+
+/**
+ * The oldest protocol version this side still speaks: the app refuses a host older than it, and
+ * the host an app (README, Versions). Until the first release it is `PROTOCOL_VERSION`, because
+ * changes before then need not be additive.
+ */
+export const MIN_PROTOCOL_VERSION: number = PROTOCOL_VERSION;
 
 /** The longest message a user can send, in UTF-16 code units (about 1 MB of text). */
 export const MAX_TEXT_LENGTH = 1_000_000;
@@ -117,9 +124,28 @@ const tokenCount = z.int().nonnegative();
 
 // ---- Runner and models ----
 
+/**
+ * What a client says of itself in `runner/status`: the desktop app sends both on a connection's
+ * first call, and neither on its pings.
+ */
+const runnerStatusParams = z.object({
+  /** The app's release version, `YYYY.M.N`; a checkout's app says `0.0.0`. */
+  appVersion: z
+    .string()
+    .regex(/^\d{1,9}\.\d{1,9}\.\d{1,9}$/)
+    .optional(),
+  protocolVersion: z.int().positive().optional(),
+});
+
 export const runnerStatus = z.object({
   protocolVersion: z.int().positive(),
   runnerVersion: z.string().min(1).max(64),
+  /**
+   * What this host can do that an older host lacks, by name: an app shows such a feature only
+   * when its host lists the name. Plain strings, so an app passes over names newer than itself.
+   * Absent, as from a host of protocol 50 or older, it lists none.
+   */
+  capabilities: z.array(z.string().min(1).max(64)).max(256).optional(),
   /** Stable for the runner's stored state; a new value means every cached ID is void. */
   runnerId: id,
   /** New for every runner process. */
@@ -1441,7 +1467,7 @@ const fileData = z.base64().max(Math.ceil(MAX_FILE_BYTES / 3) * 4);
 
 /** Requests from the client to the runner: the method name, its params and its result. */
 export const clientRequests = {
-  "runner/status": { params: empty, result: runnerStatus },
+  "runner/status": { params: runnerStatusParams, result: runnerStatus },
   /** The language the agent helps the member in; null lets the agent choose. */
   "runner/setLanguage": {
     params: z.object({ language: language.nullable() }),
@@ -2142,8 +2168,9 @@ export const errorCodes = {
   not_waiting: -32010,
   follow_ups_full: -32011,
   primary_agent: -32012,
-  key_refused: -32013,
-  key_unchecked: -32014,
+  app_outdated: -32013,
+  key_refused: -32014,
+  key_unchecked: -32015,
 } as const;
 
 /**

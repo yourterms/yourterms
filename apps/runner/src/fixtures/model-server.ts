@@ -2,9 +2,8 @@
 // a random local port that answers the calls the runner's providers make. By default it streams one
 // fixed reply a word per chunk; a flow that needs reasoning or tool calls queues replies in
 // `replies`, and each call takes the next one. It keeps each call's body in `requests`, for a flow
-// that checks what the runner sent, and its bytes as received in `bodies`. It sends the whole reply
-// at once unless a flow sets a delay per word, which only a flow that acts while the reply is still
-// streaming needs (Stop, a killed runner).
+// that checks what the runner sent, and its bytes as received in `bodies`. Only a flow that acts
+// mid-reply uses `stream` to decide when to send the next words and when to end the reply.
 //
 // For continuation data it streams just enough of each provider's format for the real
 // adapters (config.ts) to read a reply with signed data: Chat Completions for the proxy and others,
@@ -25,6 +24,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import type { AddressInfo } from "node:net";
+import { setTimeout } from "node:timers/promises";
 import { TITLE_PROMPT } from "./scripted-model.ts";
 
 /** The fixed reply, in full; the flows look for its first words and its last sentence. */
@@ -43,6 +43,8 @@ export type ScriptedReply = {
   /** OpenRouter's `reasoning_details` pieces as given, one chunk each, in place of the reasoning's. */
   details?: object[];
   text?: string;
+  /** A Chat Completions reply whose words the flow supplies as it goes. */
+  stream?: ReadableStream<string>;
   /** Calls the runner's tools, such as `{ name: "shell", arguments: { command: "ls", description: "List the files" } }`. */
   toolCalls?: { name: string; arguments: Record<string, unknown> }[];
   /** An HTTP error the provider answers with instead, before any of the reply. */
@@ -52,15 +54,8 @@ export type ScriptedReply = {
 export type ModelServer = {
   /** The base URL the runner takes in YOURTERMS_MODEL_BASE_URL. */
   url: string;
-  /** Milliseconds between words, for the calls that start from now on; 0 sends the reply at once. */
-  msPerWord: number;
-  /**
-   * With `msPerWord`, the words come in bursts of 1 to 9 at uneven gaps, `msPerWord` a word on
-   * average, as a real model's stream reaches the runner.
-   */
-  bursts: boolean;
-  /** While true, a reply streaming with `msPerWord` holds its next words. */
-  paused: boolean;
+  /** Queues a text reply. Each write streams in uneven bursts, then waits for more or close. */
+  stream(): WritableStreamDefaultWriter<string>;
   /** The replies the next calls take, in order; a call with none left gets the fixed reply. */
   replies: ScriptedReply[];
   /** The body of each call so far, as the runner sent it, oldest first. */
@@ -251,11 +246,12 @@ export async function startModelServer(): Promise<ModelServer> {
       ];
     });
 
+  const chunk = (delta: object, finish: string | null = null) => ({
+    choices: [{ index: 0, delta, finish_reason: finish }],
+  });
+
   /** A reply in Chat Completions' streaming format, a word per chunk. */
   const chatCompletions = (body: Body, reply: ScriptedReply): string[] => {
-    const chunk = (delta: object, finish: string | null = null) => ({
-      choices: [{ index: 0, delta, finish_reason: finish }],
-    });
     const calls = reply.toolCalls ?? [];
     const gemini = body.model.startsWith("gemini");
     const reasoning = body.model.includes("/")
@@ -463,6 +459,29 @@ export async function startModelServer(): Promise<ModelServer> {
     return { events: messagesStream(body, reply, checked) };
   };
 
+  async function streamText(
+    response: ServerResponse,
+    stream: ReadableStream<string>,
+  ) {
+    // As a real model's stream reaches the runner, 1 to 9 words at uneven gaps.
+    const sizes = [3, 1, 6, 2, 9, 4, 1, 5, 2, 7];
+    const factors = [0.6, 1.8, 0.8, 0.3, 1.4, 1, 2.6, 0.5, 1.2, 0.7];
+    let burst = 0;
+    for await (const part of stream) {
+      const events = words(part).map((content) => sse(chunk({ content })));
+      for (let next = 0; next < events.length; ) {
+        if (response.destroyed) return;
+        const size = sizes[burst % sizes.length] ?? 1;
+        response.write(events.slice(next, next + size).join(""));
+        next += size;
+        if (next < events.length)
+          await setTimeout(
+            size * 15 * (factors[burst++ % factors.length] ?? 1),
+          );
+      }
+    }
+  }
+
   const server = createServer(async (request, response) => {
     if (answeredOtherThanCall(request, response, model)) return;
     const anthropic = request.url === "/v1/messages";
@@ -478,13 +497,10 @@ export async function startModelServer(): Promise<ModelServer> {
       model.requests.push(body);
       model.keys.push(keyOf(request));
     }
-    const answer = answerOf(
-      body,
-      anthropic,
-      title
-        ? (model.titles.shift() ?? { text: "" })
-        : (model.replies.shift() ?? { text: fixedReply }),
-    );
+    const reply = title
+      ? (model.titles.shift() ?? { text: "" })
+      : (model.replies.shift() ?? { text: fixedReply });
+    const answer = answerOf(body, anthropic, reply);
     if ("status" in answer) {
       response
         .writeHead(answer.status, {
@@ -494,49 +510,20 @@ export async function startModelServer(): Promise<ModelServer> {
         .end(answer.body);
       return;
     }
-    const { events } = answer;
     response.writeHead(200, { "content-type": "text/event-stream" });
-    if (model.msPerWord === 0 || title) {
-      response.end(events.join(""));
-      return;
-    }
-    // Bursts of these many events, each after a gap of its size times msPerWord times the factor.
-    const sizes = [3, 1, 6, 2, 9, 4, 1, 5, 2, 7];
-    const factors = [0.6, 1.8, 0.8, 0.3, 1.4, 1, 2.6, 0.5, 1.2, 0.7];
-    const pace = model.msPerWord;
-    const bursts = model.bursts;
-    let next = 0;
-    let burst = 0;
-    let timer: NodeJS.Timeout;
-    const write = () => {
-      if (model.paused) {
-        timer = setTimeout(write, pace);
-        return;
-      }
-      const size = bursts ? (sizes[burst % sizes.length] ?? 1) : 1;
-      response.write(events.slice(next, next + size).join(""));
-      next += size;
-      if (next >= events.length) {
-        response.end();
-        return;
-      }
-      const gap = bursts
-        ? size * pace * (factors[burst++ % factors.length] ?? 1)
-        : pace;
-      timer = setTimeout(write, gap);
-    };
-    timer = setTimeout(write, pace);
-    // The runner hung up: Stop aborted the call, or the runner was killed.
-    response.on("close", () => clearTimeout(timer));
+    if (reply.stream) await streamText(response, reply.stream);
+    response.end(answer.events.join(""));
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const { port } = server.address() as AddressInfo;
   const model: ModelServer = {
     url: `http://127.0.0.1:${port}/v1`,
-    msPerWord: 0,
-    bursts: false,
-    paused: false,
+    stream() {
+      const { readable, writable } = new TransformStream<string, string>();
+      model.replies.push({ stream: readable });
+      return writable.getWriter();
+    },
     replies: [],
     requests: [],
     refuseKeys: false,

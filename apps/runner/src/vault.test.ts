@@ -144,6 +144,22 @@ describe("vault", () => {
     expect(existsSync(keyPath)).toBe(false);
   });
 
+  // A data folder from before the installed host kept its key elsewhere: the key beside the data
+  // must not be taken in its place, nor a new key made that would not open the vault.
+  test("a vault whose key is beside it, opened with a key file the owner set that is missing, is refused and left as it was", () => {
+    new Vault(dir).close();
+    const besideKey = readFileSync(join(dir, "vault.key"));
+    const before = readFileSync(join(dir, "vault.db"));
+    const keyPath = join(dir, "etc", "vault.key");
+
+    expect(() => new Vault(dir, keyPath)).toThrow(
+      `The vault key file ${keyPath}, which YOURTERMS_VAULT_KEY_FILE names, does not exist.`,
+    );
+    expect(existsSync(keyPath)).toBe(false);
+    expect(readFileSync(join(dir, "vault.key")).equals(besideKey)).toBe(true);
+    expect(readFileSync(join(dir, "vault.db")).equals(before)).toBe(true);
+  });
+
   // A secret handed on by mistake into a log line, an error or a protocol message gives nothing
   // away, and serialising one fails instead of sending it.
   test("a secret prints as [secret] and cannot be serialised", () => {
