@@ -67,14 +67,13 @@ jobs:
           unversioned=$(grep -vF -- "-${TAG#v}-" <<< "$listed" || true)
           [ -z "$unversioned" ] ||
             { echo "::error::files not named with ${TAG#v}: $unversioned"; exit 1; }
-      # The release's notes are its section of help/release-notes.md at the tag: the lines after
-      # its `## <version>` heading, up to the next release's.
+      # The release's notes, the one place the job reads them from: the annotated tag's message.
       - name: Take the release's notes
         run: |
-          gh api -H "Accept: application/vnd.github.raw" "repos/$GH_REPO/contents/help/release-notes.md?ref=$TAG" > "$RUNNER_TEMP/release-notes.md"
-          awk -v heading="## ${TAG#v}" '$0 == heading { take = 1; next } take && /^## / { exit } take' "$RUNNER_TEMP/release-notes.md" > "$RUNNER_TEMP/notes.md"
+          tag=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)
+          gh api "repos/$GH_REPO/git/tags/$tag" --jq .message > "$RUNNER_TEMP/notes.md"
           grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md" ||
-            { echo "::error::help/release-notes.md at $TAG has no notes under ## ${TAG#v}"; exit 1; }
+            { echo "::error::$TAG's message holds no release notes"; exit 1; }
       # A draft first, published once every file is on it, because an immutable release's files
       # cannot change after it is published.
       - name: Publish the release as a pre-release
