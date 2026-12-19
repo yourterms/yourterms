@@ -51,7 +51,7 @@ If the build fails, report the failing step and stop; with the founder's OK, del
 
 ## 5. The founder signs
 
-Ask the founder to run `just release-sign v<version>` in a checkout on the machine that holds the release key, to enter its passphrase, and to give you the publish run's link it prints at the end. That run, named `publish v<version> from run <build ID>`, is this attempt's; check that its name has step 4's build ID, and wait for it with `gh run watch <id> --exit-status`. Without the link, stop rather than pick a run. A failed check there publishes nothing; report it and stop.
+Ask the founder to run `just release-sign v<version>` in a checkout on the machine that holds the release key, to enter its passphrase, and to give you the publish run's link it prints at the end. That run, named `publish v<version> from run <build ID>`, is this attempt's; check that its name has step 4's build ID, and wait for it with `gh run watch <id> --exit-status`. Without the link, stop rather than pick a run. If the run fails, report the gate's message, which says whether a draft or a release may exist and names it; for a release that may be published, check it by that ID (`gh api repos/{owner}/{repo}/releases/<id> --jq .draft`) and tell the founder, and stop.
 
 ## 6. Check the release
 

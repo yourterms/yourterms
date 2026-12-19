@@ -1,7 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterAll, beforeEach, expect, test } from "vitest";
 import { readSignedSums } from "./release.ts";
 import releaseKey from "./release-key.json" with { type: "json" };
@@ -91,8 +98,36 @@ test.each([
     `${sums}${"c".repeat(64)}  YourTerms-Setup-2027.1.3-x64.exe\n`,
   ],
   ["no last newline", sums.trimEnd()],
+  ["lines ending in CRLF", sums.replaceAll("\n", "\r\n")],
+  ["lines ending in CR", sums.replaceAll("\n", "\r")],
 ])("refuses a signed list with %s", (_, list) => {
   expect(() =>
     readSignedSums(Buffer.from(list), sign("release", list)),
   ).toThrow(/SHA256SUMS:/);
+});
+
+// The release gate (scripts/release.py) writes the list the founder signs; what it writes, the
+// updaters must read, so the two agree on the format.
+test("reads the list the release gate collects and the founder signs", () => {
+  const root = join(dir, "checkout");
+  const built = {
+    "YourTerms-Setup-2027.1.3-x64.exe": "apps/desktop/out",
+    "yourterms-host-2027.1.3-linux-x64.tar.gz": "apps/runner/out",
+  };
+  for (const [name, folder] of Object.entries(built)) {
+    mkdirSync(join(root, folder), { recursive: true });
+    writeFileSync(join(root, folder, name), `${name} as built`);
+  }
+  const gate = join(
+    dirname(fileURLToPath(import.meta.url)),
+    "../../../scripts/release.py",
+  );
+  const python = process.platform === "win32" ? "python" : "python3";
+  execFileSync(python, [gate, "collect", "v2027.1.3"], { cwd: root });
+  const list = readFileSync(join(root, "release", "SHA256SUMS"));
+  expect(
+    [...readSignedSums(list, sign("release", list.toString()))].map(
+      ([name]) => name,
+    ),
+  ).toEqual(Object.keys(built));
 });
