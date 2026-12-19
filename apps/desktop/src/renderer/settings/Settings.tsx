@@ -1332,7 +1332,7 @@ function UpdateState({ updates }: { updates: Updates }) {
       {action && (
         <button
           type="button"
-          onClick={action.run}
+          onClick={() => action.run()}
           className={action.primary ? primaryButton : secondaryButton}
         >
           {t(action.label)}
