@@ -37,13 +37,14 @@ export function useMenuCommands(
 
 // The window's own top bar, as Slack's and Claude's on Windows and Linux: 40 px on the rail's
 // ground, draggable, with the menu button (☰) and the list toggle at its leading edge, a debug
-// build's label, and Slack's search field centred in the bar; the system's window controls sit
-// over its trailing end, which its padding keeps clear.
+// build's label, Slack's search field centred in the bar, and the update button at its trailing
+// end; the system's window controls sit over that end, which its padding keeps clear.
 // On macOS the menu stays in the system's menu bar and the traffic lights take the leading 78 px.
 export function TopBar({
   toggle,
   address,
   onSearch,
+  update = null,
 }: {
   /** The list toggle, placed after the menu button; null on the first screen, which has no list. */
   toggle: ReactNode;
@@ -51,6 +52,8 @@ export function TopBar({
   address: string | null;
   /** Opens Search across agents; null on the first screen, before there is a host to search. */
   onSearch: (() => void) | null;
+  /** The app's update button (UpdateButton.tsx), in the agents view. */
+  update?: ReactNode;
 }) {
   return (
     <header
@@ -75,6 +78,20 @@ export function TopBar({
         )}
       </div>
       {onSearch && <SearchField onSearch={onSearch} />}
+      <div className="col-start-3 flex min-w-0 items-center justify-end gap-1">
+        {update}
+        {onSearch && (
+          <span className="min-[640px]:hidden">
+            <IconButton
+              label={t("search.field")}
+              side="bottom"
+              onClick={onSearch}
+            >
+              <SearchIcon />
+            </IconButton>
+          </span>
+        )}
+      </div>
     </header>
   );
 }
@@ -118,28 +135,21 @@ function MenuButton() {
 }
 
 // A button that looks like a field, as Slack's top bar search: it opens Search across agents.
-// Below 640 px of window width it is a search icon button.
+// Below 640 px of window width the bar's trailing end has a search icon button in its place.
 function SearchField({ onSearch }: { onSearch: () => void }) {
   return (
-    <>
-      <button
-        type="button"
-        onClick={onSearch}
-        className="control flex h-7 w-[min(560px,44vw)] items-center gap-2 rounded-md border border-line bg-hover px-2.5 text-fg-3 hover:bg-selected max-[639.98px]:hidden"
-      >
-        <SearchIcon />
-        <span className="min-w-0 flex-1 truncate text-start">
-          {t("search.field")}
-        </span>
-        <span aria-hidden="true" className="flex-none text-small">
-          {t("search.shortcut")}
-        </span>
-      </button>
-      <span className="col-start-3 justify-self-end min-[640px]:hidden">
-        <IconButton label={t("search.field")} side="bottom" onClick={onSearch}>
-          <SearchIcon />
-        </IconButton>
+    <button
+      type="button"
+      onClick={onSearch}
+      className="control flex h-7 w-[min(560px,44vw)] items-center gap-2 rounded-md border border-line bg-hover px-2.5 text-fg-3 hover:bg-selected max-[639.98px]:hidden"
+    >
+      <SearchIcon />
+      <span className="min-w-0 flex-1 truncate text-start">
+        {t("search.field")}
       </span>
-    </>
+      <span aria-hidden="true" className="flex-none text-small">
+        {t("search.shortcut")}
+      </span>
+    </button>
   );
 }

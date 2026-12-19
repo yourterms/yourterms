@@ -81,6 +81,7 @@ export function Shell({
   shortcuts,
   address,
   onSearch,
+  update,
   rail,
   list,
   collapsible,
@@ -94,6 +95,8 @@ export function Shell({
   address: string | null;
   /** Opens Search across agents, from the top bar's search field. */
   onSearch: (nav: Nav) => void;
+  /** The top bar's update button. */
+  update?: ReactNode;
   rail: (nav: Nav) => ReactNode;
   /** The list of the rail's choice. */
   list: (nav: Nav) => ReactNode;
@@ -199,6 +202,7 @@ export function Shell({
         toggle={toggle}
         address={address}
         onSearch={() => onSearch(nav)}
+        update={update}
       />
       <div className="flex min-h-0">
         {!narrow && railPart}

@@ -5,4 +5,4 @@ YourTerms gives you AI agents, each with a chat of its own, that do work for you
 - [Installing YourTerms](installing.md): set up the agent host and the app, and connect them.
 - [Adding a model key](model-keys.md): give your agents an AI model to think with.
 - [An agent's computer](agents-computer.md): what an agent can do on its computer, and what it cannot reach.
-- [Updating YourTerms](updating.md): move the agent host and the app to a newer release.
+- [Updating YourTerms](updating.md): move the agent host and the app to a newer release, and choose how the app updates itself.

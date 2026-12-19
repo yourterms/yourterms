@@ -657,6 +657,46 @@ const en = {
   "appSettings.general": "General",
   "appSettings.agents": "Agents",
   "appSettings.host": "Agent host",
+  "appSettings.updates": "Updates",
+  "update.version": "YourTerms {version}",
+  "update.unsupported":
+    "This copy of YourTerms doesn’t update itself. The app installed on Windows from a release does.",
+  "update.checking": "Checking for updates…",
+  "update.current": "YourTerms is up to date.",
+  "update.check": "Check for updates",
+  "update.available": "YourTerms {version} is available.",
+  "update.availableHint":
+    "To install it, YourTerms restarts once your agent host says no agent is working.",
+  "update.install": "Update now",
+  "update.downloading":
+    "Downloading YourTerms {version} and checking its signature…",
+  "update.waiting":
+    "YourTerms {version} is ready. YourTerms restarts to install it once your agent host says no agent is working.",
+  "update.waitingAway":
+    "YourTerms {version} is ready. It installs while you’re away and no agent is working.",
+  "update.restartNow": "Restart now",
+  "update.installing": "Restarting to install YourTerms {version}…",
+  "update.checkFailed":
+    "Couldn’t check for updates. Check your internet connection and try again.",
+  "update.downloadFailed": "Couldn’t download YourTerms {version}.",
+  "update.installFailed":
+    "Couldn’t start the installer for YourTerms {version}, so YourTerms stayed open.",
+  "update.verifyFailed":
+    "YourTerms {version} isn’t signed by YourTerms, so it wasn’t installed.",
+  "update.channel": "Release channel",
+  "update.stable": "Stable",
+  "update.stableHint":
+    "The default. Gets a new version once it has run on Latest for a few days, so it’s more reliable.",
+  "update.latest": "Latest",
+  "update.latestHint": "Gets every new version as soon as it’s released.",
+  "update.automatic": "Automatic updates",
+  "update.automaticHint":
+    "Installs new versions without asking, while you’re away and no agent is working.",
+  "update.button.available": "Update available",
+  "update.button.downloading": "Updating…",
+  "update.button.waiting": "Update ready",
+  "update.button.installing": "Restarting…",
+  "update.button.failed": "Update failed",
   "appSettings.name": "Your name",
   "appSettings.nameDescription":
     "Up to 64 characters. It names your messages and your picture.",

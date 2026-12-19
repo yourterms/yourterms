@@ -147,6 +147,74 @@ export type AppBuild = {
   restart(): void;
 };
 
+/**
+ * Which releases the app updates to (docs/releasing.md#where-releases-live-and-the-channels):
+ * Stable, the default, only the release GitHub marks latest; Latest every release, pre-releases
+ * included.
+ */
+export type UpdateChannel = "stable" | "latest";
+
+/** Where the app's own update stands (src/main/updates.ts). */
+export type UpdateStatus =
+  /** No newer release known: none checked yet, or the last check found none. */
+  | { state: "current" }
+  /** A newer release on the member's channel, waiting for their consent. */
+  | { state: "available"; version: string }
+  /** Consented to, or automatic: downloading the release and checking its signature. */
+  | { state: "downloading"; version: string }
+  /**
+   * Downloaded and checked; it installs once no agent is working, and when it came by itself
+   * (`whenAway`, automatic updates without the member's consent) once they have also been away
+   * for 10 minutes. With Automatic updates turned off since, it is `available` again, its
+   * download kept, until the member consents.
+   */
+  | { state: "waiting"; version: string; whenAway: boolean }
+  /** The app is closing for the installer, which opens the new version when it ends. */
+  | { state: "installing"; version: string }
+  /**
+   * The last check, download or signature check failed: `check` when the release list could not
+   * be read and no newer version is known, `download` when the release could not be fetched,
+   * `verify` when it is not the one our release key signed, which is never installed, `install`
+   * when the installer could not be started.
+   */
+  | {
+      state: "failed";
+      version: string | null;
+      reason: "check" | "download" | "verify" | "install";
+    };
+
+/** The app's own updates, as the window shows them. */
+export type Updates = {
+  /** This app's version: a release's `YYYY.M.N`, or `0.0.0` from a checkout. */
+  version: string;
+  /** Whether this app updates itself: an installed release on Windows does; a checkout does not. */
+  supported: boolean;
+  channel: UpdateChannel;
+  /** Install a new version without asking first. */
+  automatic: boolean;
+  /** A check of the release list is under way. */
+  checking: boolean;
+  status: UpdateStatus;
+};
+
+/** `window.updates` in the window: the app's own updater, in the main process. */
+export type AppUpdates = {
+  /** Calls `listener` with the updates' state, then on every change. Returns an unsubscribe. */
+  onChange(listener: (updates: Updates) => void): () => void;
+  /** Saves the channel and checks it at once. */
+  setChannel(channel: UpdateChannel): void;
+  /** Saves the choice; turned on, a version already found starts to install. */
+  setAutomatic(on: boolean): void;
+  /** Checks the release list now. */
+  check(): void;
+  /**
+   * The member's consent to `version`, the one the window shows on offer: downloads it, checks it
+   * and installs it once the agent host says no agent is working, without waiting for the member
+   * to be away. A version no longer on offer changes nothing.
+   */
+  install(version: string): void;
+};
+
 /** A command of the application menu that the window carries out. */
 export type MenuCommand = "newMessage" | "newAgent" | "settings" | "toggleList";
 
