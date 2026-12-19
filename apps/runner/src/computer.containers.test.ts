@@ -26,10 +26,14 @@ import {
 import { zip } from "./fixtures/zip.ts";
 import { runnerSocketPath } from "./paths.ts";
 import { type Clock, startRunner } from "./runner.ts";
+import { agentSubnetBlock } from "./subnets.ts";
 
 const stack = process.env.YOURTERMS_TEST_STACK;
 if (!stack) throw new Error("run these tests with `just test-containers`");
-const computers = dockerComputers({ stack });
+const computers = dockerComputers({
+  stack,
+  subnets: agentSubnetBlock(process.env),
+});
 const FIREWALL =
   "blocked until the host firewall is applied (`sudo python3 scripts/host-firewall.py apply`, docs/install.md)";
 

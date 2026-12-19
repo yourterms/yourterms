@@ -46,7 +46,7 @@ APP_FILES = [
     "packages/protocol/src",
     "help",
 ]
-BUNDLE_FILES = [HERE / "install.sh", HERE / "yourterms-host.service", ROOT / "scripts/host-firewall.py"]
+BUNDLE_FILES = [HERE / "install.sh", HERE / "install.py", HERE / "yourterms-host.service", ROOT / "scripts/host-firewall.py"]
 
 
 def sha256(path: Path) -> str:
