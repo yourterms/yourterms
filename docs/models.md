@@ -21,6 +21,7 @@ Use your own harness's subagent tools whenever they can run the route, because n
 
 - **From Claude Code,** a building or research agent, and a review on the Claude route, is a native subagent. Its call takes a model alias such as `opus` or `fable`, not a full model ID, so use the alias only while it resolves to the route's model.
 - **From Codex,** a review on the Codex route is a native child with the route's model and effort. A child inherits its parent's access program, so this holds only when the parent runs on `standard`.
+- **From a tree that uses these conventions from beside this checkout,** an agent that works on or reviews this repository starts from the command line in a checkout of it, which that tree's own recipe does, never as a built-in subagent, because a built-in subagent starts in the parent's folder and would work on, or review, the other repository.
 - **A review on the Codex route from a Claude Code session** goes through Codex's command line, with the [Codex command](harness-compatibility.md#running-an-agent-on-another-harness) run from the repository root and these `<flags>`:
 
 ```sh

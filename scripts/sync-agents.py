@@ -31,7 +31,7 @@ HERE = Path(__file__).resolve().parent.parent
 ROOT = Path(os.environ.get("YOURTERMS_TREE") or HERE).resolve()
 
 # Generated locations this script owns; anything in them without a source is removed.
-OWNED_DIRS = (".claude/skills", ".claude/agents", ".claude/rules", ".codex/agents", ".opencode/agents")
+OWNED_DIRS = (".claude/skills", ".claude/agents", ".claude/rules", ".codex/agents", ".codex/skills", ".opencode/agents")
 CLAUDE_SETTINGS = ".claude/settings.json"
 SHIM = "@AGENTS.md\n"
 INDEX_BEGIN = "<!-- BEGIN GENERATED INDEX -->"
@@ -41,6 +41,11 @@ INDEX_END = "<!-- END GENERATED INDEX -->"
 # harness loads only that tree's own root file.
 SHARED_BEGIN = "<!-- BEGIN SHARED RULES -->"
 SHARED_END = "<!-- END SHARED RULES -->"
+# Such a tree lists here every repository it works on, this checkout among them, one per line:
+# `<name> <folder beside the tree's main checkout> <commit its CI checks against>`. Its setup links
+# each as `.<name>`; the sync brings their agents and skills to the tree and lists their rules and
+# skills in its index.
+LINKED = ".agents/repos.txt"
 CODEX_POLICY = "agents/openai.yaml"
 
 # The developer's personal notes, in the per-machine folder (`$YOURTERMS_HOME`, default `~/.yourterms`):
@@ -285,30 +290,47 @@ def notes_warning() -> str | None:
 
 # A Markdown link to a file: not to a URL and not to a heading of the same file.
 FILE_LINK = re.compile(r"\[([^\]]+)\]\((?![a-z]+:|#)([^)\s]+)\)")
+# What the sync reads from a repository: its AGENTS.md files, agent definitions, rules and skills.
+SOURCE = re.compile(r"(?:.+/)?AGENTS\.md|\.agents/(?:agents|rules)/[^/]+\.md|\.agents/skills/[^/]+/.+")
+RULE = re.compile(r"\.agents/rules/[^/]+\.md")
+AGENT = re.compile(r"\.agents/agents/[^/]+\.md")
+SKILL = re.compile(r"\.agents/skills/([^/]+)/SKILL\.md")
 
 
-def shared_sources() -> list[str]:
-    """This repository's tracked agent definitions and rules: what a tree that uses its conventions
-    gets too. Only their two folders are listed, so the work grows with them, not with the rest of
-    this repository, and an ignored personal file there is never shared."""
-    out = subprocess.run(["git", "ls-files", "-z", "--", ".agents/agents", ".agents/rules"], cwd=HERE,
-                         env=git_env(), capture_output=True, check=True).stdout.decode()
-    return sorted(p for p in out.split("\0") if re.fullmatch(r"\.agents/(agents|rules)/[^/]+\.md", p))
+def git_in(base: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=base, env=git_env(), capture_output=True, check=True).stdout.decode()
 
 
-def shared_files() -> list[str]:
-    """The shared sources when the tree is another repository; none when it is this one."""
-    return [] if ROOT == HERE else shared_sources()
+def repo_sources(base: Path, commit: str | None = None) -> list[str]:
+    """A repository's tracked AGENTS.md files, agent definitions, rules and skills, as tracked now or
+    at `commit`, so an ignored personal file there is never read."""
+    out = git_in(base, "ls-tree", "-r", "-z", "--name-only", commit) if commit else git_in(base, "ls-files", "-z")
+    return sorted(p for p in out.split("\0") if SOURCE.fullmatch(p))
 
 
-def linked_here(body: str, path: str) -> str:
-    """A shared file's body for another tree: links to files of this repository become absolute
-    paths here, in angle brackets so a space in the path keeps the link, because they must resolve
-    from the untracked copies the sync writes there."""
+def text_at(base: Path, path: str, commit: str | None = None) -> str:
+    """A file of a repository, as it is now or at `commit`."""
+    return git_in(base, "show", f"{commit}:{path}") if commit else (base / path).read_text()
+
+
+def linked(root: Path) -> list[tuple[str, Path, str]]:
+    """The repositories a tree lists in LINKED, as (name, its checkout through the link `.<name>`,
+    the commit it pins). None for this repository, which works on no other."""
+    if ROOT == HERE or not (root / LINKED).is_file():
+        return []
+    lines = [line.split() for line in (root / LINKED).read_text().splitlines()]
+    return [(name, (root / f".{name}").resolve(), commit) for name, _, commit in
+            (fields for fields in lines if fields and not fields[0].startswith("#"))]
+
+
+def linked_from(base: Path, body: str, path: str) -> str:
+    """A file of another repository, copied into this tree: links to that repository's files become
+    absolute paths there, in angle brackets so a space in the path keeps the link, because they
+    must resolve from the untracked copies the sync writes here."""
 
     def absolute(m: re.Match) -> str:
         target, _, fragment = m.group(2).partition("#")
-        resolved = ((HERE / path).parent / target).resolve().as_posix()
+        resolved = ((base / path).parent / target).resolve().as_posix()
         return f"[{m.group(1)}](<{resolved}{'#' + fragment if fragment else ''}>)"
 
     return FILE_LINK.sub(absolute, body)
@@ -339,8 +361,17 @@ def build(root: Path, files: list[str]) -> tuple[dict[str, str | bytes], list[st
         ".codex/hooks.json": json.dumps({"hooks": notes_hooks()}, indent=2) + "\n",
         ".opencode/opencode.json": opencode_config(),
     }
-
-    sources = [(root, f) for f in files] + [(HERE, f) for f in shared_files()]
+    # This tree, then each repository it links, read from the checkout the link names: its agents
+    # and skills reach this tree's sessions under their own names.
+    repos = [(root, files)]
+    for name, path, _ in linked(root):
+        if path.is_dir():
+            repos.append((path, repo_sources(path)))
+        else:
+            problems.append(f"{LINKED}: `.{name}` does not lead to a checkout; run `just setup`")
+    # Rules: this tree's, and in another tree also this repository's, whose conventions it uses.
+    rules = [(root, f) for f in files if RULE.fullmatch(f)]
+    rules += [(HERE, f) for f in repo_sources(HERE) if RULE.fullmatch(f)] if ROOT != HERE else []
 
     def load(base: Path, path: str):
         try:
@@ -350,10 +381,10 @@ def build(root: Path, files: list[str]) -> tuple[dict[str, str | bytes], list[st
             return None, ""
         if fields is None:
             problems.append(f"{path}: missing frontmatter")
-        return fields, linked_here(body, path) if base != root else body
+        return fields, linked_from(base, body, path) if base != root else body
 
-    # Rules: Claude Code reads `paths:` natively; other harnesses use the root index.
-    for base, path in [(b, f) for b, f in sources if re.fullmatch(r"\.agents/rules/[^/]+\.md", f)]:
+    # Rules: Claude Code reads `paths:` natively; the root index lists them for every harness.
+    for base, path in rules:
         fields, body = load(base, path)
         if fields is None:
             continue
@@ -366,27 +397,35 @@ def build(root: Path, files: list[str]) -> tuple[dict[str, str | bytes], list[st
             problems.append(f"{path}: the shared conventions already have a rule of this name")
         outputs[out] = frontmatter([("paths", paths)]) + body
 
-    # Skills: Codex and opencode read .agents/skills natively; Claude Code needs a copy.
-    skill_dirs = sorted({f.split("/")[2] for f in files if re.fullmatch(r"\.agents/skills/[^/]+/SKILL\.md", f)})
-    for name in skill_dirs:
-        prefix = f".agents/skills/{name}/"
-        explicit = explicit_only(root / prefix)
-        for path in [f for f in files if f.startswith(prefix)]:
-            rel = path[len(prefix) :]
-            if rel == CODEX_POLICY:
+    # Skills: Codex and opencode read the tree's .agents/skills natively; Claude Code needs a copy.
+    # A linked repository's skills are not in this tree's .agents/skills, so they also go whole to
+    # .codex/skills, which Codex loads as project skills; opencode reads the .claude/skills copy.
+    for base, paths in repos:
+        for name in sorted(m[1] for m in map(SKILL.fullmatch, paths) if m):
+            prefix = f".agents/skills/{name}/"
+            if f".claude/skills/{name}/SKILL.md" in outputs:
+                problems.append(f"{prefix}SKILL.md: the shared conventions already have a skill of this name")
                 continue
-            data = (root / path).read_bytes()
-            if rel == "SKILL.md" and explicit:
-                raw, body = split_frontmatter(data.decode())
-                if raw is None:
-                    problems.append(f"{path}: missing frontmatter")
+            explicit = explicit_only(base / prefix)
+            for path in [p for p in paths if p.startswith(prefix)]:
+                rel, data = path[len(prefix) :], (base / path).read_bytes()
+                if base != root:
+                    if rel.endswith(".md"):
+                        data = linked_from(base, data.decode(), path).encode()
+                    outputs[f".codex/skills/{name}/{rel}"] = data
+                if rel == CODEX_POLICY:
                     continue
-                data = f"---\n{raw}\ndisable-model-invocation: true\n---\n{body}".encode()
-            outputs[f".claude/skills/{name}/{rel}"] = data
+                if rel == "SKILL.md" and explicit:
+                    raw, body = split_frontmatter(data.decode())
+                    if raw is None:
+                        problems.append(f"{path}: missing frontmatter")
+                        continue
+                    data = f"---\n{raw}\ndisable-model-invocation: true\n---\n{body}".encode()
+                outputs[f".claude/skills/{name}/{rel}"] = data
 
     # Agents: one canonical prompt, three native formats. No model or effort here: the
     # dispatcher states them at every dispatch (docs/models.md).
-    for base, path in [(b, f) for b, f in sources if re.fullmatch(r"\.agents/agents/[^/]+\.md", f)]:
+    for base, path in [(base, p) for base, paths in repos for p in paths if AGENT.fullmatch(p)]:
         fields, body = load(base, path)
         if fields is None:
             continue
@@ -404,25 +443,59 @@ def build(root: Path, files: list[str]) -> tuple[dict[str, str | bytes], list[st
     return outputs, problems
 
 
+def index_entries(root: Path, files: list[str]) -> list[tuple[str | None, str, str, str | list[str]]]:
+    """What the root index lists, as (repository, kind, file to read, scope): the repository is a
+    linked one's name, or None for this tree; the kind is "folder" (an AGENTS.md, scoped to its
+    folder), "rule" (scoped to its `paths:` globs) or "skill" (scoped to its description). A file to
+    read is named from the root of a worktree of its repository, except a linked repository's skill,
+    whose copy is here. This tree's files are read as they are, the rules this tree shares and every
+    linked repository's files at the commit the tree pins, so a commit here never picks up a change
+    its CI does not have yet. A script can match a path or a request against this same list."""
+    pins = {path: commit for _, path, commit in linked(root)}
+    entries: list[tuple[str | None, str, str, str | list[str]]] = []
+
+    def fields(base: Path, path: str) -> dict:
+        text = (base / path).read_text() if base == root else text_at(base, path, pins.get(base))
+        try:
+            return parse_frontmatter(text)[0] or {}
+        except ValueError:
+            return {}
+
+    def rules(base: Path, paths: list[str], repo: str | None, shown) -> None:
+        for path in filter(RULE.fullmatch, paths):
+            globs = fields(base, path).get("paths")
+            if isinstance(globs, list) and globs:
+                entries.append((repo, "rule", shown(path), globs))
+
+    repos = [(None, root, files)] + [(name, path, repo_sources(path, commit)) for name, path, commit in linked(root)]
+    for repo, base, paths in repos:
+        entries += [(repo, "folder", p, p[: -len("AGENTS.md")]) for p in paths if p.endswith("/AGENTS.md")]
+        rules(base, paths, repo, lambda p: p)
+        if base == root and ROOT != HERE:
+            # The rules this tree shares, read in their generated copies, which every synced checkout has.
+            rules(HERE, repo_sources(HERE, pins.get(HERE)), None, lambda p: ".claude/rules/" + Path(p).name)
+    for repo, base, paths in repos:
+        for path, m in [(p, SKILL.fullmatch(p)) for p in paths]:
+            description = fields(base, path).get("description") if m else None
+            if isinstance(description, str):
+                entries.append((repo, "skill", path if repo is None else f".claude/skills/{m[1]}/SKILL.md", description))
+    return entries
+
+
 def build_index(root: Path, files: list[str]) -> str:
     lines = [
         INDEX_BEGIN,
         "<!-- Written by `just sync` from the files listed; do not edit by hand. -->",
     ]
-    for path in files:
-        if path.endswith("/AGENTS.md"):
-            lines.append(f"- Read `{path}` before changing files in `{path[: -len('AGENTS.md')]}`.")
-    # A shared rule is read in its generated copy, which every synced checkout of the tree has.
-    rules = [(root, f, f) for f in files] + [(HERE, f, ".claude/rules/" + Path(f).name) for f in shared_files()]
-    for base, path, shown in [r for r in rules if re.fullmatch(r"\.agents/rules/[^/]+\.md", r[1])]:
-        try:
-            fields, _ = parse_frontmatter((base / path).read_text())
-        except ValueError:
-            fields = None
-        paths = (fields or {}).get("paths") or []
-        if isinstance(paths, list) and paths:
-            scope = ", ".join(f"`{p}`" for p in paths)
-            lines.append(f"- Read `{shown}` before changing files matching {scope}.")
+    for repo, kind, path, scope in index_entries(root, files):
+        read = f"In a `{repo}` worktree, read its `{path}`" if repo else f"Read `{path}`"
+        if kind == "folder":
+            lines.append(f"- {read} before changing files in `{scope}`.")
+        elif kind == "rule":
+            lines.append(f"- {read} before changing files matching {', '.join(f'`{p}`' for p in scope)}.")
+        else:
+            of = f" of `{repo}`" if repo else ""
+            lines.append(f"- Use the `{Path(path).parent.name}` skill{of} (`{path}`) for a request it fits: {scope}")
     lines.append(INDEX_END)
     return "\n".join(lines)
 
@@ -431,9 +504,16 @@ def tracked_updates(root: Path, files: list[str]) -> tuple[dict[str, str], list[
     """Root index and CLAUDE.md shims: tracked files the sync keeps current."""
     updates: dict[str, str] = {}
     problems: list[str] = []
-
+    links = linked(root)
+    for name, path, commit in links:
+        if not path.is_dir() or subprocess.run(["git", "cat-file", "-e", f"{commit}^{{commit}}"], cwd=path,
+                                               env=git_env(), capture_output=True).returncode:
+            problems.append(f"{LINKED}: {name} commit {commit} is not in `.{name}`; pull that checkout's main, "
+                            "then run `just sync`")
     agents_md = root / "AGENTS.md"
-    if agents_md.is_file():
+    if problems:
+        pass  # the index and the shared rules need every pinned commit
+    elif agents_md.is_file():
         text = agents_md.read_text()
         start, end = text.find(INDEX_BEGIN), text.find(INDEX_END)
         if start == -1 or end < start:
@@ -442,7 +522,8 @@ def tracked_updates(root: Path, files: list[str]) -> tuple[dict[str, str], list[
             text = text[:start] + build_index(root, files) + text[end + len(INDEX_END) :]
             if ROOT != HERE:
                 start, end = text.find(SHARED_BEGIN), text.find(SHARED_END)
-                shared = shared_rules((HERE / "AGENTS.md").read_text())
+                pin = next((commit for _, path, commit in links if path == HERE), None)
+                shared = shared_rules(text_at(HERE, "AGENTS.md", pin))
                 if start == -1 or end < start:
                     problems.append(f"AGENTS.md: missing {SHARED_BEGIN} ... {SHARED_END} block")
                 elif shared is None:

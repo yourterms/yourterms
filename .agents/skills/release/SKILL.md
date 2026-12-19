@@ -1,6 +1,6 @@
 ---
 name: release
-description: "Makes a YourTerms release with the founder: runs the full tier on main, drafts the member release notes from the merged pull requests, tags the commit with them, waits for the founder to sign, and checks the published pre-release; with `promote <tag>`, promotes a release to Stable on his OK. Use only when explicitly invoked: `/release` in Claude Code, `$release` in Codex; in opencode, when the release skill is asked for by name. Not for building an installer or host archive to try a branch."
+description: "Makes a YourTerms release with the founder: runs the full tier on main, drafts the member release notes from the merged pull requests, tags the commit with them, waits for the founder to sign, and checks the published pre-release; with `promote <tag>`, promotes a release to Stable on his OK. Use only when explicitly invoked: the founder asks for the release skill by name, because a release published by mistake cannot be taken back. Not for building an installer or host archive to try a branch."
 ---
 
 # Release

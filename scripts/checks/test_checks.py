@@ -388,10 +388,22 @@ class ChecksTest(unittest.TestCase):
                 self.assertEqual(result.returncode, code, result.stdout)
                 (self.repo / path).unlink()
 
-    def test_boundary_adds_the_manifest_of_the_private_tree_named(self):
+    def private_tree(self) -> Path:
+        """A made-up private tree beside the repository, and a branch with no commits of its own yet."""
         private = self.repo.parent / "private"
         (private / "scripts").mkdir(parents=True)
         (private / "scripts/boundary.txt").write_text("notes/ dated\napps/site/\ndocs/plan.md\n[words]\nsecretword\n")
+        self.git("commit", "-q", "--allow-empty", "-m", "Start")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        return private
+
+    def git(self, *args: str) -> None:
+        env = {**GIT_ENV, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+        subprocess.run(["git", *args], cwd=self.repo, env=env, check=True, capture_output=True)
+
+    def test_boundary_adds_the_manifest_of_the_private_tree_named(self):
+        private = self.private_tree()
         cases = [  # (a line in docs/a.md, expected exit code with the private tree named)
             ("Use apps/site/index.html.", 1),
             ("Use apps\\site\\index.html.", 1),
@@ -411,6 +423,40 @@ class ChecksTest(unittest.TestCase):
         self.write("scripts/boundary.txt", MANIFEST + "# See apps/site/ for the rest.\n")
         result = self.run_check("boundary.py", private_tree=private)
         self.assertEqual(result.stdout, f"scripts/boundary.txt:{MANIFEST.count(chr(10)) + 1}: names private material: apps/site\n")
+
+    def test_boundary_reads_the_private_tree_from_the_per_machine_folder(self):
+        # Then every check on the machine knows it, those run by agents and reviewers included.
+        private = self.private_tree()
+        self.write("docs/a.md", "A secretword here.\n")
+        self.assertEqual(self.run_check("boundary.py").returncode, 0)
+        (self.home / "config").mkdir(parents=True)
+        (self.home / "config/private-tree").write_text(f"{private}\n")
+        self.assertEqual(self.run_check("boundary.py").stdout, "docs/a.md:1: cites private material: secretword\n")
+
+    def test_boundary_checks_the_branch_commit_messages_with_a_private_tree(self):
+        private = self.private_tree()
+        self.git("commit", "-q", "--allow-empty", "-m", "Fix the toolbar\n\nAs the secretword plan says.")
+        result = self.run_check("boundary.py", private_tree=private)
+        self.assertRegex(result.stdout, r"^commit [0-9a-f]{12}:3: cites private material: secretword\n$")
+        # Without a private tree, as in CI, commit messages are not read.
+        self.assertEqual(self.run_check("boundary.py").returncode, 0)
+        # Commits already on main are not this branch's.
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.assertEqual(self.run_check("boundary.py", private_tree=private).returncode, 0)
+
+    def test_boundary_checks_text_on_stdin(self):
+        private = self.private_tree()
+        self.write("docs/a.md", "A secretword in a file is not this run's.\n")
+        env = {**GIT_ENV, "YOURTERMS_HOME": str(self.home), "YOURTERMS_PRIVATE_TREE": str(private)}
+        env.pop("YOURTERMS_TREE", None)
+        cases = [("Fix the toolbar\n\nNothing private.\n", 0, ""),
+                 ("Fix the toolbar\n\nSee apps/site/ and " + RULING + ".\n", 1,
+                  f"-:3: cites private material: apps/site/\n-:3: cites private material: {RULING}\n")]
+        for text, code, out in cases:
+            with self.subTest(text):
+                result = subprocess.run([sys.executable, str(self.repo / "scripts/checks/boundary.py"), "--text"],
+                                        input=text, capture_output=True, text=True, env=env)
+                self.assertEqual((result.returncode, result.stdout), (code, out))
 
     def test_boundary_fails_any_file_under_a_private_path(self):
         self.write("scripts/boundary.txt", "plans/\ndocs/secret-plan.md\n[words]\nhushword\n[allow]\n")

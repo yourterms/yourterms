@@ -79,16 +79,18 @@ def context_files(place: Path) -> dict[str, list[str]]:
         return [relative(p, place) for p in paths]
 
     # A place that uses this repository's conventions, having no sync script of its own, gets its
-    # agents too; they are named by their path here.
+    # agents and skills too; they are named by their path here.
+    shared = [] if (place / "scripts/sync-agents.py").is_file() else sync.repo_sources(ROOT)
     agents = rel(sorted((place / ".agents/agents").glob("*.md")))
-    if not (place / "scripts/sync-agents.py").is_file():
-        agents += [(ROOT / p).as_posix() for p in sync.shared_sources() if p.startswith(".agents/agents/")]
+    agents += [(ROOT / p).as_posix() for p in shared if sync.AGENT.fullmatch(p)]
+    skills = [(s, rel([s / "SKILL.md"])[0]) for s in skills]
+    skills += [((ROOT / p).parent, (ROOT / p).as_posix()) for p in shared if sync.SKILL.fullmatch(p)]
 
     return {
         "instructions": ["AGENTS.md"],
         "personal notes": [NOTES_SHOWN],
-        "skill": rel(s / "SKILL.md" for s in skills if not sync.explicit_only(s)),
-        "explicit-only skill": rel(s / "SKILL.md" for s in skills if sync.explicit_only(s)),
+        "skill": [shown for s, shown in skills if not sync.explicit_only(s)],
+        "explicit-only skill": [shown for s, shown in skills if sync.explicit_only(s)],
         "agent definition": agents,
     }
 

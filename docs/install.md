@@ -22,7 +22,7 @@ Node.js, pnpm and Rust have one version each, pinned in their standard files, so
 
 Node.js follows the Node.js line that the current stable Electron bundles, so the tools and the desktop app run on the same Node.js.
 
-The agent harnesses (Claude Code, Codex, opencode) are yours: install and update them however you like.
+The agent harnesses (Claude Code, Codex, opencode) are yours: install and update them however you like. opencode needs version 2 or later, which honours the explicit-only switch on the `.claude/skills/` copies; its install script also edits your shell profile unless you pass `--no-modify-path`. It has no model route of its own ([models](models.md)), so give it a provider you already use: a local OpenAI-compatible proxy as a custom provider in your own opencode config, with the proxy's key passed in through `just secret exec`, or its `claude-agent` provider, which runs Claude Code on your existing login.
 
 ## Per-machine folder
 
@@ -34,6 +34,7 @@ mkdir -p "$h/config" "$h/secrets" && chmod 700 "$h" "$h/config" "$h/secrets"
 ```
 
 - `config/personal-terms.txt` (optional): your own identifiers, one per line (name, usernames, machine names); `just check` then fails when a repository file contains one, without printing it. Without the file the check is skipped, as in CI.
+- `config/private-tree` (optional): the path of a repository that keeps private material beside this one; `just check` then also fails on that repository's private paths and words, in files and in the branch's commit messages ([layout](layout.md#per-machine-folder)). Such a repository's own setup writes it.
 - `config/AGENTS.local.md` (optional): your own notes for agents, such as a wrapper to run in place of a harness; which harness loads it how is in [personal notes](harness-compatibility.md#personal-notes).
 - `secrets/`: one file per secret, written by you by hand ([tools/secret](../tools/secret/README.md)).
 

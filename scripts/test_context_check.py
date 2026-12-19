@@ -106,12 +106,20 @@ class Expected(unittest.TestCase):
 class SharedAgents(unittest.TestCase):
     def test_a_place_using_these_conventions_expects_their_agents_too(self):
         own = {".agents/agents/own.md": "---\nname: own\ndescription: Own job.\n---\nprompt\n"}
-        shared = [(cc.ROOT / p).as_posix() for p in cc.sync.shared_sources() if p.startswith(".agents/agents/")]
+        shared = [(cc.ROOT / p).as_posix() for p in cc.sync.repo_sources(cc.ROOT) if cc.sync.AGENT.fullmatch(p)]
         self.assertTrue(shared)
         borrowing = place_with(self, {"AGENTS.md": AGENTS, **own})
         alone = place_with(self, {"AGENTS.md": AGENTS, "scripts/sync-agents.py": "", **own})
         self.assertEqual(cc.context_files(borrowing)["agent definition"], [".agents/agents/own.md", *shared])
         self.assertEqual(cc.context_files(alone)["agent definition"], [".agents/agents/own.md"])
+        # Its skills too, each by its path here, explicit-only ones among those left out.
+        skills = [(cc.ROOT / p) for p in cc.sync.repo_sources(cc.ROOT) if cc.sync.SKILL.fullmatch(p)]
+        files = cc.context_files(borrowing)
+        self.assertTrue(skills)
+        self.assertEqual(sorted(files["skill"] + files["explicit-only skill"]), sorted(p.as_posix() for p in skills))
+        self.assertEqual(files["explicit-only skill"],
+                         [p.as_posix() for p in skills if cc.sync.explicit_only(p.parent)])
+        self.assertEqual(cc.context_files(alone)["skill"], [])
         # A request without a shared agent's description fails.
         problems = cc.compare(borrowing, "claude", cc.request_text([json.dumps({"input": ["Own job."]}).encode()]))
         self.assertTrue(any(p.startswith(shared[0]) for p in problems), problems)
