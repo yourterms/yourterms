@@ -51,6 +51,7 @@ These cost the founder time without preventing a failure, so a review leaves the
 - A fix changes a real outcome. A change made only so the reviewer stops pushing back is not a fix, because pushback is the review working.
 - Whoever fixes a finding also searches the repository for the same problem elsewhere and pastes the search (command and result) in the reply, so a fix does not leave its twins behind.
 - The reviewer re-reviews at most once after the fixes. Whatever is still open then goes to the founder, who decides; this keeps reviews from spiralling.
+- A small pull request gets no re-review: the dispatching session checks the fixes made after a posted verdict itself, because a second pass on small changes almost never finds anything new. Small means a dependency bump, a doc fix or a one-commit port, judged on the head the first verdict named; anything else keeps the re-review above. A head that changed before its verdict was posted still gets a new review, as "Running a review" says.
 - When two passes in a row find problems in the same tangle of rules or code, stop patching and refactor the concept, as [Define each concept once](prompting.md#keep-changes-local) says.
 - When the founder dismisses a finding, the dispatching session proposes a one-line entry for "Do not report" and adds it only once the founder approves.
 

@@ -88,6 +88,7 @@ function fakeRunner(storage = memoryStorage()) {
         runner: {
           protocolVersion: 1,
           runnerVersion: "0.0.0",
+          capabilities: [],
           runnerId,
           processId: "p1",
           modelReady,

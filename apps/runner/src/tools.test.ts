@@ -451,26 +451,32 @@ describe("host tools", () => {
     const { runner, client, agentId } = await startHost(model);
     const { threadId, turnId } = await send(client, agentId, "Print a lot");
 
+    // Leave room for one whole output. The second fills the turn before the write can run.
+    const contents = "a".repeat(30_000);
+    writeFileSync(inComputer(agentId, "/workspace/large.txt"), contents);
     const first = await nextCall();
-    // Each output of 32,000 characters is kept whole, so the turn is full after about 62 of them.
-    for (const _ of Array(70))
-      first.toolCall("shell", {
-        command: "head -c 32000 /dev/zero | tr '\\0' a",
-        description: "Print",
-      });
+    first.reasoning("b".repeat(1_950_000));
+    first.toolCall("read_file", { path: "large.txt" });
+    first.toolCall("read_file", { path: "large.txt" });
+    first.toolCall("write_file", { path: "late.txt", content: "ran" });
     first.finish("tool-calls");
-    const turn = await client.endedTurn(turnId);
-
-    expect(turn).toMatchObject({
-      status: "completed",
-      incomplete: { reason: "output_limit" },
-    });
-    // The calls the turn had no room left for ran no further.
-    expect(toolItems(turn).at(-1)).toMatchObject({ output: "" });
+    await client.turnCompleted(turnId);
     const { snapshot } = await client.request("thread/subscribe", {
       threadId,
       afterSeq: null,
     });
+    const turn = snapshot?.turns[0];
+    expect(turn).toMatchObject({
+      id: turnId,
+      status: "completed",
+      incomplete: { reason: "output_limit" },
+    });
+    expect(turn && toolItems(turn).map((call) => call.output)).toEqual([
+      expect.stringContaining(contents),
+      expect.stringContaining(contents),
+      "",
+    ]);
+    expect(existsSync(inComputer(agentId, "/workspace/late.txt"))).toBe(false);
     expect(JSON.stringify(snapshot).length).toBeLessThan(2_100_000);
     await runner.close();
   });
