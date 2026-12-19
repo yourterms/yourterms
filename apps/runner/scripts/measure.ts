@@ -33,6 +33,7 @@ import { crc32, deflateSync } from "node:zlib";
 import {
   type CatalogueEntry,
   catalogue,
+  leastEffort,
   routeModelId,
 } from "../src/catalogue.ts";
 import { endpointOf } from "../src/config.ts";
@@ -85,10 +86,13 @@ async function send(
     body: JSON.stringify({
       model: routeModelId(model),
       messages,
-      // OpenAI's own API takes the cap only as `max_completion_tokens`; reasoning off keeps a
-      // reply as short as the cap asks (config.ts).
+      // OpenAI's own API takes the cap only as `max_completion_tokens`; the least reasoning keeps
+      // a reply as short as the cap asks (config.ts).
       ...(model.endpoint === "openai"
-        ? { max_completion_tokens: maxTokens, reasoning_effort: "none" }
+        ? {
+            max_completion_tokens: maxTokens,
+            reasoning_effort: leastEffort(model),
+          }
         : { max_tokens: maxTokens }),
       stream: false,
       // The entry's pinned host, as the runner sends it; else the cheapest provider first: the
