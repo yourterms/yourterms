@@ -2,7 +2,7 @@
 
 YourTerms is an AI assistant for small offices. It is made of a desktop app ([`apps/desktop`](apps/desktop/README.md)) where people work with their agents, and an agent host ([`apps/runner`](apps/runner/README.md)) that runs the agents and gives each one an isolated computer of its own. The two speak the protocol in [`packages/protocol`](packages/protocol/README.md).
 
-Until a release appears on this repository's [GitHub Releases](https://github.com/yourterms/yourterms/releases), you build YourTerms from source as below; from the first release on, releases are made as [releasing](docs/releasing.md) describes.
+Until a release appears on this repository's [GitHub Releases](https://github.com/yourterms/yourterms/releases), you build YourTerms from source as below; from the first release on, releases are made as [releasing](docs/releasing.md) describes. How to install and use a release is in the member docs, [help/](help/README.md).
 
 ## Licence
 
