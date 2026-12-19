@@ -49,7 +49,7 @@ export const config = {
   },
   /** The environment variable that names another URL for every endpoint, such as a test server's. */
   baseURLVariable: "YOURTERMS_MODEL_BASE_URL",
-  defaultModelId: "gpt-6.2-sol",
+  defaultModelId: "gpt-6.3-astra",
   /**
    * The small model a thread's title is made with, per route of the agent's model, on the
    * same route and key. OpenRouter has none: its models are the firm's own picks, some pinned to one
@@ -68,6 +68,12 @@ export const config = {
    * limits); past either a run fails with a notice and is not retried.
    */
   routineCaps: { perRoutine: 200, all: 300 },
+  /**
+   * The oldest app release a host serves: a release raises it after a security fix in the app,
+   * so an older app must update before it connects (docs/releasing.md, Versions). `0.0.0`, below
+   * every release, sets no minimum.
+   */
+  minAppVersion: "0.0.0",
   /** Where a host's `web_search` goes: Exa's hosted MCP endpoint, which needs no key. */
   searchUrl: "https://mcp.exa.ai/mcp",
   /** None: the base prompt names no space or user until spaces exist. */
@@ -170,8 +176,8 @@ function requestBody(
     }),
     // Claude's `drop_block`, as on Anthropic's API (forAnthropic): without it the host OpenRouter
     // chose accepted a block whose earlier content changed, and every host checks it once asked
-    // (measured in a live run). `display` keeps the thinking without
-    // text, as when the field is absent. A call asked to think not at all, a thread's title call,
+    // (measured in a live run). `display` keeps the thinking without text, as when the field is
+    // absent. A call asked to think not at all, a thread's title call on a model that takes it,
     // sends no thinking back and keeps the SDK's `reasoning_effort` alone.
     ...(claudeOnOpenRouter(model) &&
       body.reasoning_effort !== "none" && {
@@ -202,9 +208,10 @@ function claudeOnOpenRouter(model: CatalogueEntry): boolean {
  * A body as OpenAI's own Chat Completions takes it from its reasoning models: the output cap as
  * `max_completion_tokens`, because they refuse `max_tokens`, and with tools reasoning off, because
  * they take function tools there only with `reasoning_effort` "none", which GPT-6.2 Sol refuses
- * (all measured, 30 Nov 2026). So a host's turn on this route, which has tools, runs without
- * reasoning, against the rule that every model runs at its default effort, and fails on Sol, until
- * the route moves to the Responses API; a local turn has no tools and runs at the model's default.
+ * (all measured, 30 Nov 2026), as GPT-6.3 Astra does (published). So a host's turn on this route,
+ * which has tools, runs without reasoning, against the rule that every model runs at its default
+ * effort, and fails on Sol and Astra, until the route moves to the Responses API; a local turn has
+ * no tools and runs at the model's default.
  */
 function forOpenAI({
   max_tokens,

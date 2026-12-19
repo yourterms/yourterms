@@ -71,21 +71,21 @@ const TASKS = "/dev/shm/yourterms/tasks";
  * (`tee -p` goes on writing the log once the runner is gone), and one byte more at the input,
  * written nowhere, ends the task, however its log fares.
  *
- * Everything the supervisor waits for reports on one events FIFO, which only it and its helpers
- * hold: the command's end, the reader's, a stop request and the lifetime; so no end is missed
- * however it falls. One path ends the task, for a stop request on the control FIFO, the lifetime
- * and the output limit alike (`terminate`); for a stop it writes "killed", "none" or "failed" to
- * the reply file the request names, which outlives the record, and the first stop that found the
- * task running keeps the reason the request gave. The lifetime covers the whole task: the command's
+ * The supervisor reads the task's PID on its own pipe. A command can finish before its
+ * parent even reports its PID, so the events FIFO queues the reader's end, the command's,
+ * stop requests and the lifetime until the supervisor can handle them. One path ends the task
+ * for a stop request, the lifetime and the output limit alike (`terminate`). For a stop it writes
+ * "killed", "none" or "failed" to the reply file the request names, which outlives the record.
+ * The first stop that found the task running keeps its reason. The lifetime covers the command's
  * shell and every writer of its output. Once both ended, the end goes into the record, as "end
  * <exit code> <log bytes> <overflow> <lifetime> <stopped> <log failed> <seconds it ran> <stop
  * reason or ->", and out without the last two; the runner's answer on standard input says whether
  * the log stays, and no answer, from a runner that is gone, keeps it. The record keeps only its
  * lock and the end, for the next runner to pick up (`PICK_UP`) should this one stop before it
  * recorded the end, until the runner forgets the task (`forgetTask`). The supervisor holds the
- * record's lock while it lives, and nothing it starts keeps it, so the lock tells whether it still
- * answers for the task, with no process ID that another process could reuse. Everything in the
- * record is the computer's word, which its user, root through sudo, can change.
+ * record's lock until the end is ready, and nothing it starts keeps it. It releases the lock
+ * before reporting to the runner, so a new runner never waits for the old one's reply.
+ * Everything in the record is the computer's word, which its user, root through sudo, can change.
  */
 const SUPERVISOR = `exec 3>&2 2>/dev/null
 record=${TASKS}/$2
@@ -145,23 +145,15 @@ reader=$!
 listener=$!
 { sleep "$4" && echo lifetime >&4; } < /dev/null > /dev/null 3>&- 5>&- &
 lifetime=$!
-{
-  setsid setpriv --reuid=box --regid=box --init-groups -- env HOME=/home/box USER=box LOGNAME=box bash -lc "$1" < /dev/null > "$record/out" 2>&1 3>&- 4>&- &
-  echo "task $!" >&4
+read -r task < <(
+  exec 3>&- 5<&-
+  setsid setpriv --reuid=box --regid=box --init-groups -- env HOME=/home/box USER=box LOGNAME=box bash -lc "$1" < /dev/null > "$record/out" 2>&1 4>&- &
+  echo "$!"
   wait "$!"
   echo "session $?" >&4
-} < /dev/null > /dev/null 3>&- 5>&- &
-task= pending= reason=
-until [ -n "$task" ]; do
-  read -r what arg why <&4
-  case "$what" in
-    task) task=$arg ;;
-    stop) pending=$arg pendingwhy=$why ;;
-  esac
-done
+) || exit 1
 echo started >&3
-code= overflow=0 limit=0 stopped=0 grace= session=1 output=1
-[ -n "$pending" ] && terminate "$pending" "$pendingwhy"
+code= overflow=0 limit=0 stopped=0 reason= grace= session=1 output=1
 while [ -n "$session$output" ]; do
   if [ -n "$grace" ]; then
     if ! read -t 1 -r what arg why <&4; then
@@ -195,6 +187,7 @@ kill -KILL "$listener"
 ending="end $code $(stat -c %s -- "$3" || echo 0) $overflow $limit $stopped $([ -e "$record/logfailed" ] && echo 1 || echo 0)"
 echo "$ending $SECONDS \${reason:--}" > "$record/end"
 rm -f -- "$record/out" "$record/control" "$record/events" "$record/logfailed"
+exec 5<&-
 echo "$ending" >&3
 IFS= read -r answer && [ "$answer" = drop ] && rm -f -- "$3"`;
 
@@ -232,7 +225,7 @@ exit 1`;
  * Run as root with a task's ID: follows the task a runner before this one started, through the
  * record its supervisor made (`SUPERVISOR`), and reports as the supervisor does, "started" once it
  * has the task and then its end, as the supervisor recorded it, with how many seconds it ran. The
- * supervisor holds the record's lock while it lives: a lock that is free with no end recorded means
+ * supervisor holds the record's lock until it records the end: a free lock with no end means
  * it is gone, and a record with no lock is not one to follow (none is left, or an older supervisor
  * made it). Only regular files are opened, so a record changed in the computer cannot make it wait
  * before "started". The record and the log stay, until the runner forgets the task.

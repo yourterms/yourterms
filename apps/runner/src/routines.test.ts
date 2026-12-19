@@ -851,7 +851,8 @@ describe("routines", () => {
       { ...invoices, name: "Watched", schedule: "0 9 1 1 *" },
     );
     const agentId = first.agentId;
-    // 50 healthy routines and one whose history refuses every line, all due on Monday at 9:00.
+    // At 9:00 the first batch is two minutes late, so the scheduler records missed runs
+    // without starting 50 other turns. The 51st is due on time, beyond that batch.
     const { client, nextCall } = await relaunched(
       first,
       clock,
@@ -859,8 +860,9 @@ describe("routines", () => {
        INSERT INTO routines (id, agent_id, routine, next_at)
          SELECT 'r' || i, '${agentId}', json_object('id', 'r' || i, 'agentId', '${agentId}',
            'name', 'Routine ' || i, 'instruction', 'List the open invoices.',
-           'when', 'Every Monday at 9:00', 'schedule', '0 9 * * 1', 'timeZone', 'Europe/Brussels',
-           'report', 'every', 'paused', json('false'), 'createdAt', ${NOW}), ${MONDAY} FROM n;
+           'when', 'Every Monday', 'schedule', CASE WHEN i < 50 THEN '58 8 * * 1' ELSE '0 9 * * 1' END,
+           'timeZone', 'Europe/Brussels', 'report', 'every', 'paused', json('false'), 'createdAt', ${NOW}),
+           CASE WHEN i < 50 THEN ${MONDAY - 2 * MINUTE} ELSE ${MONDAY} END FROM n;
        CREATE TRIGGER full_history BEFORE INSERT ON routine_runs WHEN NEW.routine_id = 'r0'
        BEGIN SELECT RAISE(ABORT, 'the disk is full'); END`,
     );
@@ -874,14 +876,17 @@ describe("routines", () => {
     clock.advance(5 * MINUTE - 5_000);
     // The first pass took 50; the second, at once, takes the 51st.
     clock.advance(0);
-    const started = () =>
-      new Set(
-        client.routineRuns
-          .filter(({ at, status }) => at === MONDAY && status === "running")
-          .map(({ routineId }) => routineId),
-      );
-    await client.until(() => (started().size >= 50 ? true : undefined));
-    expect(started().size).toBe(50);
+    expect(
+      await client.until(() =>
+        client.routineRuns.find(({ routineId }) => routineId === "r50"),
+      ),
+    ).toMatchObject({ at: MONDAY, status: "running" });
+    const missed = client.routineRuns
+      .filter(
+        ({ at, status }) => at === MONDAY - 2 * MINUTE && status === "missed",
+      )
+      .map(({ routineId }) => routineId);
+    expect(new Set(missed).size).toBe(49);
     expect(await runsOf(client, "r0")).toEqual([]);
     expect(clock.pending()).toContain(5_000);
     clock.advance(5_000);

@@ -4,6 +4,7 @@ import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
+import { type Notice, thirdPartyNotices } from "./third-party-notices.ts";
 
 // The window loads only its own bundled files, images given as data, such as a connector's icon,
 // which the host keeps so (packages/protocol, "MCP servers"), and, for images only, blob: URLs,
@@ -40,44 +41,23 @@ const pdfjs = path.dirname(
   createRequire(import.meta.url).resolve("pdfjs-dist/package.json"),
 );
 
-// The notices of the third-party code and data the viewer bundles beyond its npm licences' own
-// packages, and of the fonts the window bundles (the SIL Open Font License asks for its
-// notice with every copy), shipped as `third-party-notices.txt` beside the window's page. PDF.js's
-// Liberation fonts (GPL with a font exception) are not bundled at all (src/renderer/viewer/pdf.ts).
-const notices: [title: string, files: string[]][] = [
+// The notices `thirdPartyNotices` cannot find from the files in the output, shipped after the
+// packages it finds (README: Third-party licences): Tailwind, whose generated CSS (its preflight)
+// the style sheet holds, and the third-party code and data PDF.js bundles beyond its own licence,
+// through the `pdfjs-data` modules below. PDF.js's Liberation fonts (GPL with a font exception)
+// are not bundled at all (src/renderer/viewer/pdf.ts).
+const notices: Notice[] = [
   [
-    "Atkinson Hyperlegible Next",
+    "tailwindcss",
     [
-      createRequire(import.meta.url).resolve(
-        "@fontsource/atkinson-hyperlegible-next/LICENSE",
+      path.join(
+        path.dirname(
+          createRequire(import.meta.url).resolve("tailwindcss/package.json"),
+        ),
+        "LICENSE",
       ),
     ],
   ],
-  [
-    "Atkinson Hyperlegible Mono",
-    [
-      createRequire(import.meta.url).resolve(
-        "@fontsource/atkinson-hyperlegible-mono/LICENSE",
-      ),
-    ],
-  ],
-  [
-    "Schibsted Grotesk",
-    [
-      createRequire(import.meta.url).resolve(
-        "@fontsource/schibsted-grotesk/LICENSE",
-      ),
-    ],
-  ],
-  [
-    "Noto Color Emoji",
-    [
-      createRequire(import.meta.url).resolve(
-        "@fontsource/noto-color-emoji/LICENSE",
-      ),
-    ],
-  ],
-  ["PDF.js", [path.join(pdfjs, "LICENSE")]],
   [
     "PDF.js standard fonts (Foxit)",
     [path.join(pdfjs, "standard_fonts/LICENSE_FOXIT")],
@@ -107,24 +87,6 @@ const notices: [title: string, files: string[]][] = [
 
 const pdfjsData = {
   name: "pdfjs-data",
-  generateBundle(this: {
-    emitFile: (file: {
-      type: "asset";
-      fileName: string;
-      source: string;
-    }) => void;
-  }) {
-    this.emitFile({
-      type: "asset",
-      fileName: "third-party-notices.txt",
-      source: notices
-        .map(
-          ([title, files]) =>
-            `${title}\n${"=".repeat(title.length)}\n\n${files.map((file) => readFileSync(file, "utf8")).join("\n\n")}`,
-        )
-        .join("\n\n\n"),
-    });
-  },
   enforce: "pre" as const,
   // The module's ID ends in .js, so no other plugin takes it for a font or a WebAssembly file.
   resolveId: (id: string) =>
@@ -143,6 +105,7 @@ export default defineConfig(({ command }) => ({
     react(),
     tailwindcss(),
     pdfjsData,
+    thirdPartyNotices("third-party-notices.txt", notices),
     {
       name: "content-security-policy",
       transformIndexHtml: () => [
