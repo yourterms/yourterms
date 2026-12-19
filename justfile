@@ -182,6 +182,10 @@ up: pinned-node
     # start installs first when the lockfile changed, so a merge that adds a dependency restarts it.
     exec just with-model-keys node --watch-path=apps/runner/src --watch-path=apps/runner/prompts --watch-path=packages/protocol/src --import ./apps/runner/scripts/install-first.ts apps/runner/src/main.ts
 
+# Build the agent host's release, apps/runner/out/yourterms-host-<version>-linux-x64.tar.gz, with its pinned and checked Node.js (docs/releasing.md#the-host).
+host-release: pinned-node
+    {{ python }} apps/runner/release/build.py
+
 # The destructive reset: remove this worktree's stopped agent host's Docker objects (label yourterms.stack=<stack>) and delete .local/stack/, its chats included. Linux only.
 down:
     #!/usr/bin/env bash
