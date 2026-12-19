@@ -170,8 +170,8 @@ function requestBody(
     }),
     // Claude's `drop_block`, as on Anthropic's API (forAnthropic): without it the host OpenRouter
     // chose accepted a block whose earlier content changed, and every host checks it once asked
-    // (measured in a live run). `display` keeps the thinking without
-    // text, as when the field is absent. A call asked to think not at all, a thread's title call,
+    // (measured in a live run). `display` keeps the thinking without text, as when the field is
+    // absent. A call asked to think not at all, a thread's title call on a model that takes it,
     // sends no thinking back and keeps the SDK's `reasoning_effort` alone.
     ...(claudeOnOpenRouter(model) &&
       body.reasoning_effort !== "none" && {

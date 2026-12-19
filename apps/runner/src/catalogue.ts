@@ -58,6 +58,14 @@ export function routeModelId(entry: CatalogueEntry): string {
 }
 
 /**
+ * The least reasoning a model takes, for a call that wants none: `none`, or `low` for a model that
+ * refuses `none` (`reasoningOff`).
+ */
+export function leastEffort(model: ConfiguredModel | undefined) {
+  return model?.reasoningOff === false ? "low" : "none";
+}
+
+/**
  * Characters per token for chat text and tool output, per family, measured on our route except
  * Qwen's, which comes from counting sample texts with its published tokenizer.
  */
@@ -124,6 +132,9 @@ const proxy = (id: string, displayName: string): CatalogueEntry => ({
  * `host`): its window is that length, or `measured` where the route takes less. OpenRouter refuses
  * a request whose characters ÷ 4 pass the listed length, the reply's room included, before any
  * provider counts it (measured), so the entry also has that character limit (`characterTrigger`).
+ * `reasoningOff` is false where OpenRouter's model list has `reasoning.mandatory`, which means the
+ * model refuses effort `none`
+ * (https://openrouter.ai/docs/guides/best-practices/reasoning-tokens#discovering-per-model-reasoning-options).
  */
 const openRouter = (
   model: string,
@@ -135,7 +146,13 @@ const openRouter = (
     readsImages = true,
     host,
     measured,
-  }: { readsImages?: boolean; host?: string; measured?: number } = {},
+    reasoningOff,
+  }: {
+    readsImages?: boolean;
+    host?: string;
+    measured?: number;
+    reasoningOff?: false;
+  } = {},
 ): CatalogueEntry => ({
   id: host === undefined ? model : `${model}@${host}`,
   displayName,
@@ -158,6 +175,7 @@ const openRouter = (
   // model's are kept by Claude's rule, the only one measured to pass on providers that bind them.
   continuation: /^google\/gemini/.test(model) ? "unbound" : "bound",
   ...(host !== undefined && { host }),
+  ...(reasoningOff !== undefined && { reasoningOff }),
 });
 
 /**
@@ -229,6 +247,7 @@ export const catalogue: CatalogueEntry[] = [
     1_000_000,
     RATIOS.claude,
     IMAGES.claude,
+    { reasoningOff: false },
   ),
   openRouter(
     "anthropic/claude-sonnet-5.5",
@@ -236,6 +255,7 @@ export const catalogue: CatalogueEntry[] = [
     1_000_000,
     RATIOS.claude,
     IMAGES.claude,
+    { reasoningOff: false },
   ),
   openRouter(
     "anthropic/claude-haiku-5.5",
@@ -269,6 +289,7 @@ export const catalogue: CatalogueEntry[] = [
     ),
     // So no agent runs on it: every agent request has tools.
     forAgents: false,
+    reasoningOff: false,
   },
   {
     ...direct(
@@ -281,6 +302,7 @@ export const catalogue: CatalogueEntry[] = [
     ),
     // So no agent runs on it: every agent request has tools.
     forAgents: false,
+    reasoningOff: false,
   },
   // Published maximum input 1,048,576 (Google's models endpoint, `inputTokenLimit`), which is also
   // the window Google and OpenRouter publish: the reply comes on top of it on Google's own API.
@@ -321,6 +343,7 @@ export const catalogue: CatalogueEntry[] = [
     1_048_576,
     RATIOS.gemini,
     IMAGES.unmeasured,
+    { reasoningOff: false },
   ),
   openRouter(
     "google/gemini-3.8-flash",
@@ -328,6 +351,7 @@ export const catalogue: CatalogueEntry[] = [
     1_048_576,
     RATIOS.gemini,
     IMAGES.unmeasured,
+    { reasoningOff: false },
   ),
   // The one zero-retention endpoint (Azure) takes 922,000 input tokens (published), so its window
   // is that and the output cap, below the listed 1,050,000.
@@ -348,7 +372,7 @@ export const catalogue: CatalogueEntry[] = [
     1_050_000,
     RATIOS.openai,
     IMAGES.openai,
-    { measured: 922_000 + OUTPUT_CAP },
+    { measured: 922_000 + OUTPUT_CAP, reasoningOff: false },
   ),
   openRouter(
     "openai/gpt-6.2-sol",
@@ -356,7 +380,7 @@ export const catalogue: CatalogueEntry[] = [
     1_050_000,
     RATIOS.openai,
     IMAGES.openai,
-    { measured: 922_000 + OUTPUT_CAP },
+    { measured: 922_000 + OUTPUT_CAP, reasoningOff: false },
   ),
   openRouter(
     "deepseek/deepseek-v4.1-flash-1017",
@@ -405,7 +429,7 @@ export const catalogue: CatalogueEntry[] = [
     RATIOS.glm,
     IMAGES.unmeasured,
     // Published: text only.
-    { readsImages: false },
+    { readsImages: false, reasoningOff: false },
   ),
   openRouter(
     "z-ai/glm-5.3-flash",
@@ -413,6 +437,7 @@ export const catalogue: CatalogueEntry[] = [
     1_048_576,
     RATIOS.glm,
     IMAGES.unmeasured,
+    { reasoningOff: false },
   ),
   openRouter(
     "mistralai/mistral-large-4-0",
@@ -427,6 +452,7 @@ export const catalogue: CatalogueEntry[] = [
     500_000,
     RATIOS.grok,
     IMAGES.unmeasured,
+    { reasoningOff: false },
   ),
   // Added 30 Nov 2026 from OpenRouter's published figures, none measured on our route yet.
   openRouter(
@@ -476,7 +502,7 @@ export const catalogue: CatalogueEntry[] = [
     131_072,
     RATIOS.openai,
     IMAGES.unmeasured,
-    { readsImages: false },
+    { readsImages: false, reasoningOff: false },
   ),
   // Gemma shares Gemini's tokenizer.
   openRouter(
