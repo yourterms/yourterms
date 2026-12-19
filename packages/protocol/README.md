@@ -16,7 +16,7 @@ import { LineSplitter, clientRequests, decodeMessage, encodeMessage } from "@you
 - **Writing.** `encodeMessage(message)` gives the line to write. `errorResponse(id, code, message)` builds an error from the [error table](#errors).
 - **Types.** Each schema has its inferred type (`Thread`, `Turn`, `ThreadEvent`, …), and `ClientParams<"turn/start">`, `ClientResult<"turn/start">` and their runner counterparts give a method's params and result.
 - **Plain text.** `plainText(markdown)` (`src/plain-text.ts`) is a reply on one line without its Markdown marks, the form a thread's `lastMessage` and an Activity row's `text` take; the app uses it too, for lines that preview a reply.
-- **Release check.** `@yourterms/protocol/release` (`src/release.ts`), separate from the rest because it needs Node, checks a release's signed list of sums with the release key built in, for the app's and the host's updaters ([the signed list](../../docs/releasing.md#the-signed-list)).
+- **Release check.** `@yourterms/protocol/release` (`src/release.ts`), separate from the rest because it needs Node, checks a release's signed list of sums for an update channel with the release keys built in, for the app's and the host's updaters ([the signed list](../../docs/releasing.md#the-signed-list)).
 - **JSON Schema.** After changing `src/protocol.ts`, run `pnpm --filter @yourterms/protocol schema` to rewrite `schema.json`. `just check` fails while `schema.json` is out of date (the package's `typecheck` script compares them).
 - **Version.** `PROTOCOL_VERSION` in `src/protocol.ts` rises with every change that the other side could not safely ignore, and `MIN_PROTOCOL_VERSION` is the oldest version a side still speaks ([Versions](#versions)).
 
