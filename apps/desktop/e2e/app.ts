@@ -15,6 +15,7 @@ import {
   type Locator,
   type Page,
 } from "@playwright/test";
+import type { Item } from "@yourterms/protocol";
 import { config, configuredModels } from "../../runner/src/config.ts";
 import { Client } from "../../runner/src/fixtures/client.ts";
 import {
@@ -26,7 +27,7 @@ import {
   startModelServer,
 } from "../../runner/src/fixtures/model-server.ts";
 import { type Runner, startRunner } from "../../runner/src/runner.ts";
-import type { RunnerBridge } from "../src/preload/bridge.ts";
+import type { MainMessage, RunnerBridge } from "../src/preload/bridge.ts";
 
 /** apps/desktop, whose package.json points Electron at the build in .vite/build. */
 const appFolder = fileURLToPath(new URL("..", import.meta.url));
@@ -58,18 +59,9 @@ export class Profile {
 
   /**
    * Starts the app on the agent host `host` (from `startHost`) and waits for it to be Connected;
-   * with null, the app starts with no address, on its first screen. From now on the model sends
-   * its whole reply at once, or `msPerWord` a word for a flow that must act while the reply still
-   * streams.
+   * with null, the app starts with no address, on its first screen.
    */
-  async launch({
-    msPerWord = 0,
-    host,
-  }: {
-    msPerWord?: number;
-    host: string | null;
-  }): Promise<Page> {
-    this.model.msPerWord = msPerWord;
+  async launch({ host }: { host: string | null }): Promise<Page> {
     if (process.platform === "linux") this.screen ??= await startScreen();
     this.app = await electron.launch({
       executablePath: electronPath,
@@ -314,19 +306,28 @@ export class Profile {
   /**
    * Holds the host's notifications to the window until the function it resolves sends them on in
    * order, so a flow can have what happened meanwhile reach the window at once, as a catch-up does.
+   * With `fromItem`, delivery continues until the first item of that kind starts.
    */
-  async holdEvents(): Promise<() => Promise<void>> {
+  async holdEvents(fromItem?: Item["type"]): Promise<() => Promise<void>> {
     const app = this.app;
     if (app === null) throw new Error("the app is not running");
-    await app.evaluate(({ BrowserWindow }) => {
+    await app.evaluate(({ BrowserWindow }, fromItem) => {
       const [window] = BrowserWindow.getAllWindows();
       if (window === undefined) throw new Error("no window");
       const contents = window.webContents;
       const send = contents.send.bind(contents);
       const held: unknown[][] = [];
       contents.send = (channel: string, ...args: unknown[]) => {
-        const [message] = args as [{ type: string }];
-        if (message.type === "event") held.push([channel, ...args]);
+        const [message] = args as [MainMessage];
+        if (
+          message.type === "event" &&
+          (fromItem === undefined ||
+            held.length > 0 ||
+            (message.event.method === "thread/event" &&
+              message.event.params.event.type === "item/started" &&
+              message.event.params.event.item.type === fromItem))
+        )
+          held.push([channel, ...args]);
         else send(channel, ...args);
       };
       Object.assign(globalThis, {
@@ -336,7 +337,7 @@ export class Profile {
             send(channel as string, ...args);
         },
       });
-    });
+    }, fromItem);
     return () =>
       app.evaluate(() =>
         (
@@ -520,8 +521,14 @@ export async function sendFrom(
     threadId,
     text,
   });
-  const [sent] = (await client.endedTurn(turnId)).items;
-  if (sent === undefined) throw new Error("no message");
+  // The start already carried the message. Taking a fresh snapshot after each send would
+  // read the whole chat again for every turn a flow sets up.
+  await client.turnCompleted(turnId);
+  const started = client.events.findLast(
+    ({ event }) => event.type === "turn/started" && event.turn.id === turnId,
+  )?.event;
+  const sent = started?.type === "turn/started" && started.turn.items[0];
+  if (!sent) throw new Error("no message");
   return sent.id;
 }
 
@@ -552,19 +559,14 @@ export function agentRow(window: Page, name: string): Locator {
     .filter({ hasText: name });
 }
 
-/**
- * Points at the message row `row` until its toolbar shows, and returns the toolbar. The app marks
- * the row under the pointer only as the pointer moves, never as content slides under a pointer at
- * rest, so a move made while the view still settles, as rows are measured after a reply, can land
- * beside the row for good; a member then moves the pointer again, and so does this.
- */
+/** Point once the row takes the pointer, even if reaching it first scrolled the view. */
 export async function toolbarOf(row: Locator): Promise<Locator> {
   const toolbar = row.getByRole("group", { name: "Message actions" });
-  await expect(async () => {
-    await row.page().mouse.move(0, 0);
-    await row.hover();
-    await expect(toolbar).toHaveCSS("opacity", "1", { timeout: 1_000 });
-  }).toPass({ timeout: 10_000 });
+  await row.scrollIntoViewIfNeeded();
+  await settled(parts(row.page()).transcript);
+  await row.page().mouse.move(0, 0);
+  await row.hover();
+  await expect(toolbar).toHaveCSS("opacity", "1");
   return toolbar;
 }
 

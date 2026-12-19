@@ -378,8 +378,10 @@ const en = {
   "host.notFound": "This chat or agent couldn’t be found. Choose another one.",
   "host.textTooLong":
     "This is too long for the AI model to read at once. Put the long part in a file and attach it to a message.",
-  "host.incompatible":
-    "This app and the agent host are different versions of YourTerms. Update the one that’s older so both match.",
+  "host.appOutdated":
+    "This app is too old for your agent host. Update the app to connect.",
+  "host.hostOutdated":
+    "Your agent host is too old for this app. Update the agent host to connect.",
   "host.restarted": "The agent host restarted",
   "hostAddress.title": "Connect to your agent host",
   "hostAddress.description":

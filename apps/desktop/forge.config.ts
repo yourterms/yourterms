@@ -1,6 +1,7 @@
 import { FuseV1Options, FuseVersion } from "@electron/fuses";
 import { FusesPlugin } from "@electron-forge/plugin-fuses";
 import VitePlugin from "@electron-forge/plugin-vite";
+import electronChecksums from "electron/checksums.json" with { type: "json" };
 
 // A debug build (`just desktop-debug`, which sets YOURTERMS_DEBUG_BUILD) is a release under
 // another name, so it installs and keeps its user data beside one; the main process allows it
@@ -15,6 +16,10 @@ export default {
     icon: "icon/icon",
     extraResource: ["icon/png", "icon/icon.ico"],
     ...(debugBuild && { name: "YourTerms Debug" }),
+    // Electron's download is checked against the checksums the lockfile-pinned `electron` package
+    // ships, not against a list fetched from the same release as the download
+    // (docs/releasing.md#the-supply-chain-rule).
+    download: { checksums: electronChecksums },
   },
   plugins: [
     new VitePlugin({

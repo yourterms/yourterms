@@ -1,6 +1,7 @@
 // Memory, skills and the background review driven through the protocol, as the desktop drives a
 // host: a scripted model asks for the calls, on plain-process computers in a temporary folder.
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -21,6 +22,7 @@ import {
   gatedComputers,
   home,
   inComputer,
+  poll,
   reply,
   sendInThread,
   send as sendToChat,
@@ -760,12 +762,30 @@ describe("background review", () => {
     const closing = runner.close();
     last.text("Done.");
     last.finish();
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    release.resolve();
+    // Close disconnected the client, and the runner holds the database's exclusive lock.
+    // Copy the database and its WAL together, synchronously between the runner's writes.
+    const db = join(home, "runner.db");
+    const copy = join(home, "copy.db");
+    try {
+      await poll(() => {
+        copyFileSync(db, copy);
+        copyFileSync(`${db}-wal`, `${copy}-wal`);
+        const saved = new Store(
+          copy,
+          () => {},
+          () => {},
+        );
+        const status = saved.turnHeader(first.turnId)?.turn.status;
+        saved.close();
+        return status === "completed";
+      });
+    } finally {
+      release.resolve();
+    }
     await closing;
 
     const store = new Store(
-      join(home, "runner.db"),
+      db,
       () => {},
       () => {},
     );

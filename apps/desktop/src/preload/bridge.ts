@@ -18,19 +18,23 @@ export type Connection =
   /**
    * The runner stayed away; `reason` is why the last attempt failed. The link keeps trying, next at
    * `retryAt` (ms since the epoch); null while an attempt is under way, or when it does not try
-   * (no address, another protocol version).
+   * (no address, a side outside the other's version window).
    */
   | { state: "unavailable"; reason: UnavailableReason; retryAt: number | null }
-  /** Connected, and the runner's protocol version matches ours. */
+  /** Connected, to a runner inside our protocol window, which accepted this app. */
   | { state: "ready"; runner: RunnerStatus };
 
 export type ConnectionState = Connection["state"];
 
 /**
- * Why the agent host is unavailable: it did not answer, it speaks another protocol version (which
- * retrying cannot fix), or no address is set.
+ * Why the agent host is unavailable: it did not answer, this app or the host is older than the
+ * other accepts (which retrying cannot fix: that side has to update), or no address is set.
  */
-export type UnavailableReason = "noAnswer" | "incompatible" | "noAddress";
+export type UnavailableReason =
+  | "noAnswer"
+  | "appOutdated"
+  | "hostOutdated"
+  | "noAddress";
 
 /** What became of one request. */
 export type RunnerReply<M extends ClientMethod> =
