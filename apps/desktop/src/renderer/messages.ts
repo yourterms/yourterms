@@ -868,7 +868,7 @@ const en = {
   "connections.signInFailed": "Sign-in didn’t finish. Try again.",
   "connections.removeTitle": "Remove {name}?",
   "connections.removeDescription":
-    "The keys and sign-in saved for this connection on the agent host are deleted too.",
+    "Nothing new can use the keys and sign-in saved for this connection, and the agent host tries to delete them.",
   "connections.removeAction": "Remove connection",
   "connections.keep": "Keep connection",
   "connections.changeFailed": "Couldn’t change the connection",

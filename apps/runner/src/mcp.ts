@@ -45,9 +45,11 @@ import type { Computers } from "./computer-types.ts";
 import { isRecord } from "./continuation.ts";
 import {
   atMost,
+  displayUrl,
   InternalAddressError,
   isInternalUrl,
   serverFetch,
+  withoutUserinfo,
 } from "./mcp-fetch.ts";
 import { computerTransport } from "./mcp-stdio.ts";
 import { RequestError } from "./request-error.ts";
@@ -62,6 +64,7 @@ import {
   type Runnable,
   type ToolOutcome,
 } from "./tools.ts";
+import { Secret } from "./vault.ts";
 
 /** How long connecting may take, the transport's start and the handshake included, and listing tools after. */
 const CONNECT_TIMEOUT_MS = 30_000;
@@ -101,6 +104,16 @@ const callSignal = new AsyncLocalStorage<AbortSignal>();
 
 /** The server wants a browser sign-in, which only the member can start. */
 class NeedsSignIn extends Error {}
+
+/** What the member reads when a server's address and credentials are gone from the vault. */
+const LOST =
+  "The host no longer has this connection's address and credentials: remove the connection and add it again.";
+
+/**
+ * The server's row is missing from the vault, as after the vault was moved aside: its record keeps
+ * only the origin, which is not its address, so it neither connects nor signs in.
+ */
+class LostSecrets extends Error {}
 
 /** A browser sign-in in progress, held in memory: a restart ends it. */
 type Attempt = {
@@ -233,7 +246,11 @@ export function mcpServers({
       try {
         // Bounded as connecting is, so calls waiting for the connection never wait long.
         tools = await withinTime(clock, listTools(client));
-        shown = await shownAs(record, client);
+        shown = await shownAs(
+          record,
+          client,
+          store.mcpSecrets(serverId)?.url.reveal() ?? null,
+        );
       } catch (error) {
         await client.close().catch(() => {});
         throw error;
@@ -352,7 +369,9 @@ export function mcpServers({
         },
         lost: null,
       };
-    console.error(`MCP call to ${record.id} failed: ${describe(error)}`);
+    console.error(
+      `MCP call to ${record.id} failed: ${describe(error, record)}`,
+    );
     const status = statusOf(error);
     // The server no longer knows the session, which every call on that connection needs; on a
     // server without sessions a 404 is the request's own. Closing it ends it as the live one, if
@@ -499,7 +518,7 @@ function signIns({
   function mcpFetch(
     record: McpServerRecord,
     url: string,
-    headers: Record<string, string>,
+    headers: Secret<Record<string, string>>,
   ) {
     const base = serverFetch(url, headers);
     const stepUp: typeof globalThis.fetch = async (input, init) => {
@@ -523,9 +542,9 @@ function signIns({
   async function startSignIn(
     record: McpServerRecord & { transport: { type: "http" } },
     attempt: Attempt,
+    url: string,
   ): Promise<URL> {
-    const { url } = record.transport;
-    const fetch = serverFetch(url, store.mcpSecrets(record.id)?.headers ?? {});
+    const fetch = serverFetch(url, headersOf(store, record.id));
     Object.assign(attempt, await challengeOf(url, fetch));
     const scopes = new Set(
       [attempt.scope, wantedScopes.get(record.id)]
@@ -541,7 +560,7 @@ function signIns({
     await auth(
       oauthProvider(store, now, record, attempt, { attempt, capture }),
       {
-        serverUrl: url,
+        serverUrl: withoutUserinfo(url),
         fetchFn: fetch,
         ...(attempt.resourceMetadataUrl && {
           resourceMetadataUrl: attempt.resourceMetadataUrl,
@@ -550,8 +569,7 @@ function signIns({
       },
     );
     if (captured === undefined) throw new Error("no authorization URL");
-    if (captured.protocol !== "https:" && captured.protocol !== "http:")
-      throw new Error("the authorization URL is not http or https");
+    checkBrowserUrl(captured);
     // An internal address that comes from a server is refused, also the one the member's browser
     // opens.
     if (
@@ -561,9 +579,21 @@ function signIns({
       throw new InternalAddressError(
         `${captured.host} is an internal address.`,
       );
-    if (captured.href.length > 8192)
-      throw new Error("the authorization URL is too long");
     return captured;
+  }
+
+  /**
+   * The server's address for a sign-in. Without it the server is connected again, which fails and
+   * so marks it failed with the reason, for the member's list to show, and the sign-in is refused.
+   */
+  async function endpointForSignIn(serverId: string): Promise<string> {
+    try {
+      return endpointOf(store, serverId);
+    } catch (error) {
+      if (!(error instanceof LostSecrets)) throw error;
+      await connect(serverId);
+      throw new RequestError("sign_in_failed", LOST);
+    }
   }
 
   return {
@@ -588,11 +618,13 @@ function signIns({
         );
       attempts.delete(serverId);
       const attempt: Attempt = { state: randomUUID(), redirectUri, oauth: {} };
+      const url = await endpointForSignIn(serverId);
       let authorizationUrl: URL;
       try {
         authorizationUrl = await startSignIn(
           { ...record, transport: record.transport },
           attempt,
+          url,
         );
       } catch (error) {
         throw signInFailed(record, error);
@@ -616,7 +648,7 @@ function signIns({
           "That is not the server's sign-in in progress.",
         );
       attempts.delete(serverId); // used once, whatever the outcome
-      const { url } = record.transport;
+      const url = await endpointForSignIn(serverId);
       // The SDK checks `iss` only against the authorization server's metadata, so a server
       // without metadata would let any `iss` through: it must name the server the sign-in found.
       const found = attempt.oauth.discovery;
@@ -628,10 +660,10 @@ function signIns({
       try {
         // The authorization server is the one the sign-in found, kept in its discovery state.
         await auth(oauthProvider(store, now, record, attempt, { attempt }), {
-          serverUrl: url,
+          serverUrl: withoutUserinfo(url),
           authorizationCode: code,
           ...(iss !== null && { iss }),
-          fetchFn: serverFetch(url, store.mcpSecrets(serverId)?.headers ?? {}),
+          fetchFn: serverFetch(url, headersOf(store, serverId)),
         });
       } catch (error) {
         throw signInFailed(record, error);
@@ -674,11 +706,26 @@ function signsIn(record: McpServerRecord): boolean {
   );
 }
 
-/** The OAuth state the server keeps, read and written through to the store. */
+/** A remote server's address as the member gave it, credentials in it included, for the calls that reach it. */
+function endpointOf(store: Store, serverId: string): string {
+  const url = store.mcpSecrets(serverId)?.url.reveal();
+  if (url === undefined || url === null) throw new LostSecrets();
+  return url;
+}
+
+/** The server's header values, sealed, for its fetch. */
+function headersOf(
+  store: Store,
+  serverId: string,
+): Secret<Record<string, string>> {
+  return store.mcpSecrets(serverId)?.headers ?? new Secret({});
+}
+
+/** The OAuth state the server keeps, read and written through to the vault, for the SDK. */
 function storedOAuth(store: Store, serverId: string): { oauth: McpOAuth } {
   return {
     get oauth() {
-      return store.mcpSecrets(serverId)?.oauth ?? {};
+      return store.mcpSecrets(serverId)?.oauth.reveal() ?? {};
     },
     set oauth(oauth: McpOAuth) {
       store.transaction(() => store.saveMcpOAuth(serverId, oauth));
@@ -725,7 +772,7 @@ function oauthProvider(
       // client's secret goes only on token requests, which go only to the server the sign-in
       // started with (the SDK checks the callback against it, `iss` included) or, to refresh,
       // to the server that issued the tokens, so a server cannot point the secret elsewhere.
-      const secret = store.mcpSecrets(record.id)?.clientSecret ?? null;
+      const secret = store.mcpSecrets(record.id)?.clientSecret.reveal() ?? null;
       return {
         client_id: own,
         ...(secret !== null && { client_secret: secret }),
@@ -787,8 +834,8 @@ async function refresh(
   await auth(
     oauthProvider(store, now, record, storedOAuth(store, record.id), null),
     {
-      serverUrl: url,
-      fetchFn: serverFetch(url, store.mcpSecrets(record.id)?.headers ?? {}),
+      serverUrl: withoutUserinfo(url),
+      fetchFn: serverFetch(url, headersOf(store, record.id)),
     },
   );
 }
@@ -807,7 +854,7 @@ async function refreshIfDue(
     expiresAt - REFRESH_MARGIN_MS > now()
   )
     return;
-  await refresh(store, now, record, record.transport.url);
+  await refresh(store, now, record, endpointOf(store, record.id));
 }
 
 async function open(
@@ -816,7 +863,7 @@ async function open(
   record: McpServerRecord,
 ): Promise<Client> {
   const secrets = store.mcpSecrets(record.id);
-  if (secrets === undefined) throw new Error(`no secrets for ${record.id}`);
+  if (secrets === undefined) throw new LostSecrets();
   const { transport } = record;
   if (transport.type === "stdio")
     return await connectWithin(
@@ -824,13 +871,18 @@ async function open(
       new Client(CLIENT),
       computerTransport(async () => {
         const computer = await computers.forAgent(record.agentId);
-        return computer.spawn(transport.command, transport.args, secrets.env);
+        return computer.spawn(
+          transport.command,
+          transport.args,
+          secrets.env.reveal(),
+        );
       }),
     );
   await refreshIfDue(store, clock.now, record);
-  const url = new URL(transport.url);
+  const endpoint = endpointOf(store, record.id);
+  const url = new URL(endpoint);
   const options = {
-    fetch: mcpFetch(record, transport.url, secrets.headers),
+    fetch: mcpFetch(record, endpoint, secrets.headers),
     // The runner's fetch follows redirects itself, checking each hop (mcp-fetch.ts).
     redirectPolicy: "follow" as const,
     // The bearer token, and a refresh after a 401 that is the runner's own: the SDK's would hand
@@ -839,7 +891,7 @@ async function open(
       authProvider: {
         token: async () =>
           storedOAuth(store, record.id).oauth.tokens?.access_token,
-        onUnauthorized: () => refresh(store, clock.now, record, transport.url),
+        onUnauthorized: () => refresh(store, clock.now, record, endpoint),
       },
     }),
   };
@@ -885,7 +937,9 @@ function failure(
 ): Pick<McpServerRecord, "state" | "error"> {
   if (needsSignIn(error) && signsIn(record))
     return { state: "needs_sign_in", error: null };
-  console.error(`MCP server ${record.id} did not connect: ${describe(error)}`);
+  console.error(
+    `MCP server ${record.id} did not connect: ${describe(error, record)}`,
+  );
   return { state: "failed", error: reasonOf(error, record) };
 }
 
@@ -988,7 +1042,7 @@ function addServer(
       transport.type === "http"
         ? {
             type: "http",
-            url: transport.url,
+            url: displayUrl(transport.url),
             headerNames: Object.keys(transport.headers),
             oauthClientId: transport.oauthClient?.id ?? null,
           }
@@ -1006,16 +1060,37 @@ function addServer(
   };
   store.transaction(() =>
     store.addMcpServer(record, {
-      headers: transport.type === "http" ? transport.headers : {},
-      env: transport.type === "stdio" ? transport.env : {},
-      clientSecret:
+      url: new Secret(transport.type === "http" ? transport.url : null),
+      headers: new Secret(transport.type === "http" ? transport.headers : {}),
+      env: new Secret(transport.type === "stdio" ? transport.env : {}),
+      clientSecret: new Secret(
         transport.type === "http"
           ? (transport.oauthClient?.secret ?? null)
           : null,
-      oauth: {},
+      ),
+      oauth: new Secret({}),
     }),
   );
   return record;
+}
+
+/**
+ * Throws for an authorization URL the member's browser must not open. It carries the resource the
+ * server advertises, which OAuth needs and the member typed; neither may carry a user name or
+ * password.
+ */
+function checkBrowserUrl(url: URL): void {
+  if (url.protocol !== "https:" && url.protocol !== "http:")
+    throw new Error("the authorization URL is not http or https");
+  const resource = URL.parse(url.searchParams.get("resource") ?? "");
+  for (const address of [url, resource])
+    if (
+      address !== null &&
+      (address.username !== "" || address.password !== "")
+    )
+      throw new Error("the authorization URL carries a user name or password");
+  if (url.href.length > 8192)
+    throw new Error("the authorization URL is too long");
 }
 
 /** Header and environment names and values, checked where the member's input enters. */
@@ -1106,11 +1181,14 @@ async function listTools(client: Client): Promise<McpServerRecord["tools"]> {
  * calls. An icon is kept as a `data:` URL: one the server sends so, or for a remote server
  * one fetched from its address without credentials, from its own origin or a public one, as
  * `serverFetch` allows. A local program's icon at an address is not fetched, so the host reaches no
- * address a program in the agent's computer names. An icon kept before is not fetched again.
+ * address a program in the agent's computer names. An icon kept before is not fetched again. A
+ * relative icon address is read against the endpoint the member gave (`endpoint`, from the vault),
+ * as the server means it, not the origin the record keeps.
  */
 async function shownAs(
   record: McpServerRecord,
   client: Client,
+  endpoint: string | null,
 ): Promise<Pick<McpServerRecord, "title" | "icon">> {
   const info = client.getServerVersion();
   return {
@@ -1120,6 +1198,7 @@ async function shownAs(
       (await iconOf(
         info?.icons?.find(({ theme }) => theme !== "dark")?.src,
         record,
+        endpoint,
       )),
   };
 }
@@ -1140,6 +1219,7 @@ const DATA_ICON = /^data:(image\/[a-z+]+);base64,([A-Za-z0-9+/]*={0,2})$/;
 async function iconOf(
   src: string | undefined,
   record: McpServerRecord,
+  endpoint: string | null,
 ): Promise<string | undefined> {
   if (src === undefined) return undefined;
   const data = DATA_ICON.exec(src);
@@ -1151,12 +1231,21 @@ async function iconOf(
   }
   if (record.transport.type !== "http") return undefined;
   try {
-    const url = new URL(src, record.transport.url);
+    // Without the endpoint's credentials, query or fragment, which a relative address would carry.
+    const base = new URL(endpoint ?? record.transport.url);
+    base.username = "";
+    base.password = "";
+    base.search = "";
+    base.hash = "";
+    const url = new URL(src, base);
     if (url.username !== "" || url.password !== "") return undefined;
-    const response = await serverFetch(record.transport.url, {})(url, {
-      redirect: "manual",
-      signal: AbortSignal.timeout(ICON_TIMEOUT_MS),
-    });
+    const response = await serverFetch(record.transport.url, new Secret({}))(
+      url,
+      {
+        redirect: "manual",
+        signal: AbortSignal.timeout(ICON_TIMEOUT_MS),
+      },
+    );
     const type = response.headers.get("content-type")?.split(";")[0]?.trim();
     // Refused before the body is read: a failure, a type not allowed, or a declared size past
     // the limit (code review 2).
@@ -1488,6 +1577,7 @@ function needsSignIn(error: unknown): boolean {
 /** Why a connection failed, in words safe to show: never the server's own text. */
 function reasonOf(error: unknown, record: McpServerRecord): string {
   const errors = chain(error);
+  if (errors.some((e) => e instanceof LostSecrets)) return LOST;
   if (errors.some((e) => e instanceof InternalAddressError))
     return "The server sent the host to an internal address, which the host refuses.";
   const status = statusOf(error);
@@ -1500,7 +1590,9 @@ function reasonOf(error: unknown, record: McpServerRecord): string {
 }
 
 function signInFailed(record: McpServerRecord, error: unknown): RequestError {
-  console.error(`MCP sign-in for ${record.id} failed: ${describe(error)}`);
+  console.error(
+    `MCP sign-in for ${record.id} failed: ${describe(error, record)}`,
+  );
   return new RequestError(
     "sign_in_failed",
     chain(error).some((e) => e instanceof InternalAddressError)
@@ -1509,9 +1601,15 @@ function signInFailed(record: McpServerRecord, error: unknown): RequestError {
   );
 }
 
-/** An error and its causes for the host's log, by class and message. */
-function describe(error: unknown): string {
-  return chain(error)
-    .map((e) => (e instanceof Error ? `${e.name}: ${e.message}` : String(e)))
-    .join(" <- ");
+/**
+ * An error for the host's log: its class, its HTTP status if any and the server's origin, never its
+ * message or causes, which may hold the server's whole address or its words.
+ */
+function describe(error: unknown, record: McpServerRecord): string {
+  const status = statusOf(error);
+  return [
+    error instanceof Error ? error.name : typeof error,
+    ...(status === undefined ? [] : [`HTTP ${status}`]),
+    ...(record.transport.type === "http" ? [record.transport.url] : []),
+  ].join(", ");
 }
