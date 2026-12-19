@@ -1,6 +1,6 @@
 ---
 name: release
-description: "Makes a YourTerms release with the founder: runs the full tier on main, drafts the member release notes, tags the commit with them, waits for the founder to sign, and checks the published pre-release; with `promote <tag>`, promotes a release to Stable on his OK. Use only when explicitly invoked: `/release` in Claude Code, `$release` in Codex; in opencode, when the release skill is asked for by name. Not for building an installer or host archive to try a branch."
+description: "Makes a YourTerms release with the founder: runs the full tier on main, drafts the member release notes from the merged pull requests, tags the commit with them, waits for the founder to sign, and checks the published pre-release; with `promote <tag>`, promotes a release to Stable on his OK. Use only when explicitly invoked: `/release` in Claude Code, `$release` in Codex; in opencode, when the release skill is asked for by name. Not for building an installer or host archive to try a branch."
 ---
 
 # Release
@@ -20,35 +20,43 @@ Check once, and stop and ask the founder if either fails, because both need him:
 
 ## 2. The commit and its full tier
 
-1. `git fetch origin --tags`; the commit to release is `git rev-parse origin/main`, and its version `python3 scripts/version.py next`.
-2. Start the full tier on `main`: `gh workflow run full.yml --ref main`. Its run is the one `gh run list --workflow full.yml --commit <commit> --event workflow_dispatch --json databaseId,status` lists; wait for it with `gh run watch <id> --exit-status`. If it fails, stop and report the failing jobs.
-3. If `main` moved before the run started, so that no run has your commit, start this step again on the new commit.
+Each run this skill waits on is identified by its ID, taken from the action that started it, and checked against the commit; when a run cannot be identified that way, stop rather than pick one from a list, because a list also holds earlier attempts.
+
+1. `git fetch origin --tags`; the version is `python3 scripts/version.py next`.
+2. `gh workflow run full.yml --ref main` prints the link of the run it started; that run's ID is this attempt's full tier. If it prints none, stop and say so.
+3. The commit to release is that run's `headSha` (`gh run view <id> --json headSha,event`, with `event` `workflow_dispatch`), the commit its tests ran on. Wait for it with `gh run watch <id> --exit-status`; if it fails, stop and report the failing jobs.
 
 ## 3. The notes
 
-The notes are written in this one step, into one file, `notes.md` outside the checkout, which step 4 makes the tag's message; the publish job reads them from there.
+The notes are written in this one step, into one file, `notes.md` outside the checkout, which step 4 makes the tag's message, so the release page gets them.
 
-1. The last published release is `gh release list --exclude-drafts --limit 1 --json tagName --jq '.[].tagName'`, pre-releases included; a tag without a published release does not count, because its changes have not reached members. The changes since are `git log --first-parent --format='%s%n%b' <that tag>..<commit>`, or all of `main` up to the commit when nothing was published yet; open a pull request with `gh pr view <number>` where its title does not say what changed for members.
-2. Write them as [release notes](../../../docs/releasing.md#making-a-release) says.
-3. Show the founder the version, the commit, the full tier's run and the notes, change them as he asks, and wait for his OK.
+1. The last published release is `gh release list --exclude-drafts --limit 1 --json tagName --jq '.[].tagName'`, pre-releases included; a tag without a published release does not count, because its changes have not reached members.
+2. The pull requests to cover are GitHub's for each commit since: for every `<sha>` in `git log --first-parent --format=%H <that tag>..<commit>` (all of `main` up to the commit when nothing was published yet), `gh api repos/{owner}/{repo}/commits/<sha>/pulls --jq '.[] | "#\(.number) \(.title)"'`. A commit without a pull request counts as one on its own. Read a pull request with `gh pr view <number>` where its title does not say what changed for members.
+3. Write the notes as [release notes](../../../docs/releasing.md#making-a-release) says.
+4. Show the founder the version, the commit, the full tier's run and the notes, with a checklist below them of every pull request from item 2, each marked with the heading it went under or as internal, so that none is dropped silently. Change them as he asks, and wait for his OK.
 
 ## 4. Tag and build
 
-```sh
-git tag -a --cleanup=verbatim -F <notes.md> v<version> <commit>
-git push origin v<version>
-```
+1. Note the IDs of the `release.yml` runs that already exist for the commit: `gh run list --workflow release.yml --commit <commit> --json databaseId`.
+2. Tag and push, with `--cleanup=verbatim` so that git keeps the `###` headings, which its default cleanup deletes as comments:
 
-`--cleanup=verbatim` keeps the `###` headings, which git's default cleanup deletes as comments. The push starts `release.yml`. Its run is the one `gh run list --workflow release.yml --commit <commit> --event push --json databaseId,headBranch` lists with `headBranch` equal to `v<version>`; if there are several, take the newest and say so. Wait for it with `gh run watch <id> --exit-status`. If it fails, report the failing step and stop; with the founder's OK, delete the tag (`git push origin :refs/tags/v<version>` and `git tag -d v<version>`), fix the cause on `main` through a pull request and start again at step 2. Nothing was published, so the version is free again.
+   ```sh
+   git tag -a --cleanup=verbatim -F <notes.md> v<version> <commit>
+   git push origin v<version>
+   ```
+
+3. This attempt's build is the one run in `gh run list --workflow release.yml --commit <commit> --event push --json databaseId,headBranch` that is not among those IDs and has `headBranch` `v<version>`; if none or more than one, stop. Wait for it with `gh run watch <id> --exit-status`.
+
+If the build fails, report the failing step and stop; with the founder's OK, delete the tag (`git push origin :refs/tags/v<version>` and `git tag -d v<version>`), fix the cause on `main` through a pull request and start again at step 2. Nothing was published, so the version is free again.
 
 ## 5. The founder signs
 
-Ask the founder to run `just release-sign v<version>` in a checkout on the machine that holds the release key, to enter its passphrase, and to tell you when it has finished. It shows the list of sums, signs it and starts `publish.yml`, whose run is named `publish v<version>`: the newest run with that `displayTitle` in `gh run list --workflow publish.yml --json databaseId,displayTitle,createdAt`, started after he signed. Wait for it with `gh run watch <id> --exit-status`. A failed check there publishes nothing; report it and stop.
+Ask the founder to run `just release-sign v<version>` in a checkout on the machine that holds the release key, to enter its passphrase, and to give you the publish run's link it prints at the end. That run, named `publish v<version> from run <build ID>`, is this attempt's; check that its name has step 4's build ID, and wait for it with `gh run watch <id> --exit-status`. Without the link, stop rather than pick a run. A failed check there publishes nothing; report it and stop.
 
 ## 6. Check the release
 
 - `gh release view v<version> --json isPrerelease,isDraft,assets,body`: a published pre-release with the two files, `SHA256SUMS` and `SHA256SUMS.sig`, and the notes from step 3 as its text.
-- `gh api repos/{owner}/{repo}/releases/tags/v<version> --jq .immutable` prints `true`.
+- `gh api repos/{owner}/{repo}/releases/tags/v<version> --jq .immutable` prints `true`, and `git ls-remote origin 'refs/tags/v<version>^{}'` gives `<commit>`.
 - Download it into an empty folder (`gh release download v<version>`) and check the whole release by hand as [the signed list](../../../docs/releasing.md#the-signed-list) says, with the key from `git show <commit>:packages/protocol/src/release-key.json`.
 
 Report the release's link and what was checked.
