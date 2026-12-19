@@ -69,6 +69,21 @@ class ChecksTest(unittest.TestCase):
                 result = self.run_check("links.py")
                 self.assertEqual(result.returncode, code, result.stdout)
 
+    def test_member_pages_link_only_within_help(self):
+        self.write("docs/facts.md", "# Facts\n")
+        self.write("help/README.md", "[use](use.md)\n")
+        cases = [  # (link target from help/use.md, expected exit code)
+            ("README.md", 0),
+            ("./", 0),
+            ("../docs/facts.md", 1),
+            ("https://github.com/example-org/example/blob/main/docs/facts.md", 0),
+        ]
+        for target, code in cases:
+            with self.subTest(target):
+                self.write("help/use.md", f"[link]({target})\n")
+                result = self.run_check("links.py")
+                self.assertEqual(result.returncode, code, result.stdout)
+
     def test_link_fragment_must_match_a_heading_slug_in_the_target(self):
         self.write("docs/facts.md", "# Facts\n## Step 3: the `rule`\n## Notes\n## Notes\n## Notes-1\n```\n## Fenced\n```\n")
         cases = [  # (link from docs/use.md, expected exit code)

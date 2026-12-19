@@ -115,6 +115,7 @@ describe("host tools", () => {
       "delete_routine",
       "describe_tool",
       "edit_file",
+      "help",
       "install_skill",
       "list_routines",
       "memory",
@@ -1515,6 +1516,61 @@ describe("host tools", () => {
     ]);
     await runner.close();
     search.close();
+  });
+
+  // The member docs are the release's own: the page the model gets is the file beside the runner's
+  // source, and the runner's note names the version that runs and where its code is.
+  test("help gives the index and a page of the member docs beside the runner, and no file outside them", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { runner, client, agentId } = await startHost(model);
+    const { turnId } = await send(client, agentId, "How do I install it?");
+    const first = await nextCall();
+    first.toolCall("help", {});
+    first.toolCall("help", { page: "installing.md" });
+    first.toolCall("help", { page: "../README.md" });
+    first.finish("tool-calls");
+    const second = await nextCall();
+    second.finish();
+    const turn = await client.endedTurn(turnId);
+
+    expect(
+      toolItems(turn).map(({ title, status, target }) => ({
+        title,
+        status,
+        target,
+      })),
+    ).toEqual([
+      { title: "Read the help", status: "completed", target: undefined },
+      {
+        title: "Read the help page installing.md",
+        status: "completed",
+        target: "installing.md",
+      },
+      {
+        title: "Read the help page ../README.md",
+        status: "failed",
+        target: "../README.md",
+      },
+    ]);
+    const [index, page, outside] = toolResultsOf(second).map(
+      (part) => (part.output as { value?: string }).value ?? "",
+    );
+    const docs = (name: string) =>
+      readFileSync(new URL(`../../../help/${name}`, import.meta.url), "utf8");
+    // A checkout's version is 0.0.0, a development build: main is the nearest code, never called
+    // the same version.
+    const note =
+      "(YourTerms help of a development build, the one running on this host. Read the pages that cover the question first; only where they leave it unanswered, read the source code of main, which may differ from this build, in your computer (git clone --depth 1 https://github.com/yourterms/yourterms) and say that your answer comes from the code.)";
+    expect(index).toBe(
+      `<outside_content source="help">\n${docs("README.md")}\n</outside_content>\n${note}`,
+    );
+    expect(page).toBe(
+      `<outside_content source="help">\n${docs("installing.md")}\n</outside_content>\n${note}`,
+    );
+    expect(outside).toMatch(
+      /^The help has no page of that name\. Its pages: README\.md, .*installing\.md.*\.$/,
+    );
+    await runner.close();
   });
 
   test("search_chats finds messages of the agent's threads, any word, accents ignored, and no other agent's", async () => {
