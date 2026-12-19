@@ -1,6 +1,16 @@
 // The runner's database through `Store`, on a temporary file: what the views and the live items
 // hold against what the log holds, and what deleting a chat leaves.
-import { existsSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type {
@@ -21,9 +31,15 @@ import { describe, expect, test, vi } from "vitest";
 import { home, useHost } from "./fixtures/host.ts";
 import { scriptedModel } from "./fixtures/scripted-model.ts";
 import { claimDeliveries } from "./requests.ts";
-import { repliersOf, SCHEMA_VERSION } from "./schema.ts";
+import {
+  BASELINE_VERSION,
+  repliersOf,
+  SCHEMA_VERSION,
+  STEPS,
+  withFunctions,
+} from "./schema.ts";
 import { lastMessage, Store } from "./store.ts";
-import { Secret } from "./vault.ts";
+import { Secret, Vault } from "./vault.ts";
 
 const { startHost } = useHost("store-test");
 
@@ -304,6 +320,122 @@ function quietLines(store: Store, count: number): void {
       status: "completed",
       result: "Nothing needed your attention.",
     });
+}
+
+/**
+ * The version fixtures/version-62.sql is at, written here rather than read from
+ * `BASELINE_VERSION`, so raising the baseline fails the tests instead of relabelling the fixture.
+ */
+const FIXTURE_VERSION = 62;
+
+/**
+ * Makes the database a host of `version` left, at the store's path: a member's database at the
+ * baseline (fixtures/version-62.sql) taken through the steps up to `version`, on a connection with
+ * the store's SQL functions, and marked with the version those steps reach.
+ */
+function databaseAt(version: number): void {
+  // Not defensive, so the full-text tables' shadow tables take their rows.
+  const db = new DatabaseSync(join(home, "runner.db"), { defensive: false });
+  withFunctions(db);
+  db.exec(
+    readFileSync(new URL("fixtures/version-62.sql", import.meta.url), "utf8"),
+  );
+  const steps = STEPS.slice(0, version - FIXTURE_VERSION);
+  for (const step of steps) db.exec(step);
+  db.exec(`PRAGMA user_version = ${FIXTURE_VERSION + steps.length}`);
+  db.close();
+}
+
+/**
+ * The SQL text's tokens without its comments and spacing, each quoted string or name whole, so
+ * `ALTER TABLE`'s rewrite of a table's text (the new column after a comma before its closing
+ * parenthesis) reads as the same table written in one statement.
+ */
+function tokensOf(sql: string | null): string[] | undefined {
+  return sql
+    ?.match(
+      /'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|[\w$.]+|\S/g,
+    )
+    ?.filter((token) => !token.startsWith("--") && !token.startsWith("/*"));
+}
+
+/**
+ * The schema of the database at `path`, and its version: every object (table, index, trigger,
+ * view, full-text table) by the tokens of the text that made it, so each of its clauses counts
+ * (types, defaults, collations, generated expressions, keys, CHECK and other constraints, an
+ * index's expressions and WHERE); each ordinary table also by what SQLite reads of it (its kind,
+ * columns and foreign keys), and each index by its columns.
+ */
+function schemaOf(path: string) {
+  const db = new DatabaseSync(path);
+  const all = (sql: string) => db.prepare(sql).all();
+  const objects = (
+    all(
+      "SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY name",
+    ) as {
+      type: string;
+      name: string;
+      tbl_name: string;
+      sql: string | null;
+    }[]
+  ).map(({ type, name, tbl_name, sql }) => {
+    const table = type === "table" && !sql?.startsWith("CREATE VIRTUAL TABLE");
+    return {
+      type,
+      name,
+      on: tbl_name,
+      tokens: tokensOf(sql),
+      ...(table && {
+        kind: all(`SELECT * FROM pragma_table_list('${name}')`),
+        columns: all(`SELECT * FROM pragma_table_xinfo('${name}')`),
+        foreignKeys: all(`SELECT * FROM pragma_foreign_key_list('${name}')`),
+      }),
+      ...(type === "index" && {
+        columns: all(`SELECT * FROM pragma_index_xinfo('${name}')`),
+      }),
+    };
+  });
+  const version = db.prepare("PRAGMA user_version").get();
+  db.close();
+  return { objects, version };
+}
+
+/** Each file's bytes, or null for one that does not exist. */
+function filesAt(paths: string[]): (Buffer | null)[] {
+  return paths.map((path) => (existsSync(path) ? readFileSync(path) : null));
+}
+
+/**
+ * Puts at `path` the database `make` builds, its commits all still in its write-ahead log, as a
+ * host that stopped without closing it leaves it: its file's own header still says version 0.
+ */
+function withPendingLog(path: string, make: (db: DatabaseSync) => void) {
+  const scratch = join(home, "scratch.db");
+  const db = new DatabaseSync(scratch, { defensive: false });
+  db.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
+  make(db);
+  copyFileSync(scratch, path);
+  copyFileSync(`${scratch}-wal`, `${path}-wal`);
+  db.close();
+  rmSync(scratch);
+}
+
+/**
+ * Makes the vault and its key in `home`, then puts in its place a vault a newer host wrote, version
+ * 1, with that commit still in its write-ahead log: at `vault.db`, or at `file` with `vault.db` a
+ * symlink to it.
+ */
+function newerVault(file = "vault.db"): void {
+  new Vault(home).close();
+  rmSync(join(home, "vault.db"));
+  withPendingLog(join(home, file), (db) =>
+    db.exec(`
+      CREATE TABLE credentials (id TEXT PRIMARY KEY, sealed BLOB NOT NULL) STRICT;
+      PRAGMA user_version = 1;
+    `),
+  );
+  if (file !== "vault.db")
+    symlinkSync(join(home, file), join(home, "vault.db"));
 }
 
 /** The store over the database in `home`. */
@@ -1825,27 +1957,67 @@ describe("store", () => {
     db.close();
   });
 
-  test("a database at an older version is moved aside, and a new one opens in its place", () => {
+  // An update must not lose a member's agents and chats: a database any host from the baseline on
+  // left is carried forward by the steps after its version, to the schema a new database gets, so a
+  // change of the schema without its step fails here.
+  test.each(
+    Array.from(
+      { length: SCHEMA_VERSION - FIXTURE_VERSION + 1 },
+      (_, i) => FIXTURE_VERSION + i,
+    ),
+  )(
+    "a database at version %i opens with its agents and chats, on a new database's schema",
+    (version) => {
+      databaseAt(version);
+      const store = open();
+      const [bea, assistant] = store.agents();
+      expect([bea?.name, assistant?.name]).toEqual(["Bea", "Assistant"]);
+      expect(store.latestTurns(assistant?.chatId ?? "").turns).toEqual([
+        expect.objectContaining({
+          status: "completed",
+          items: expect.arrayContaining([
+            expect.objectContaining({ type: "userMessage", text: "Hello." }),
+            expect.objectContaining({ type: "agentMessage", text: "Hi." }),
+          ]),
+        }),
+      ]);
+      expect(
+        store.searchMessages(["hello"], null, null, 10, null).found,
+      ).toMatchObject([{ item: { text: "Hello." } }]);
+      store.close();
+      mkdirSync(join(home, "new"));
+      new Store(
+        join(home, "new", "runner.db"),
+        () => {},
+        () => {},
+      ).close();
+      expect(schemaOf(join(home, "runner.db"))).toEqual(
+        schemaOf(join(home, "new", "runner.db")),
+      );
+    },
+  );
+
+  test("a database older than the baseline is moved aside, and a new one opens in its place", () => {
     const path = join(home, "runner.db");
     const old = new DatabaseSync(path);
     old.exec(`
       PRAGMA journal_mode = WAL;
       CREATE TABLE agents (id TEXT PRIMARY KEY, agent TEXT NOT NULL) STRICT;
       INSERT INTO agents (id, agent) VALUES ('a1', '{}');
-      PRAGMA user_version = ${SCHEMA_VERSION - 1};
+      PRAGMA user_version = ${BASELINE_VERSION - 1};
     `);
     old.close();
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const store = open();
     expect(logged).toHaveBeenCalledExactlyOnceWith(
-      `storage version ${SCHEMA_VERSION - 1} is older than ${SCHEMA_VERSION}: moved to ${path}.bak, its agents and chats not carried over; starting a new database`,
+      `storage version ${BASELINE_VERSION - 1} is older than ${BASELINE_VERSION}, the oldest this host carries forward: moved to ${path}.bak, its agents and chats not carried over; starting a new database`,
     );
     logged.mockRestore();
     expect(store.agents()).toEqual([]);
     store.close();
     const kept = new DatabaseSync(`${path}.bak`);
     expect(kept.prepare("PRAGMA user_version").get()).toEqual({
-      user_version: SCHEMA_VERSION - 1,
+      user_version: BASELINE_VERSION - 1,
     });
     expect(kept.prepare("SELECT id FROM agents").all()).toEqual([{ id: "a1" }]);
     kept.close();
@@ -1854,6 +2026,166 @@ describe("store", () => {
       user_version: SCHEMA_VERSION,
     });
     fresh.close();
+  });
+
+  // A refusal leaves every file as it was, a write-ahead log of commits not yet in the file
+  // included, so going back to the newer host, or to the update's backup, loses nothing: no file is
+  // moved, made or checkpointed before every check that can refuse has passed.
+  test.each([
+    {
+      case: "a newer database",
+      make: () =>
+        withPendingLog(join(home, "runner.db"), (db) =>
+          db.exec(`
+            CREATE TABLE agents (id TEXT PRIMARY KEY, agent TEXT NOT NULL) STRICT;
+            INSERT INTO agents (id, agent) VALUES ('a1', '{}');
+            PRAGMA user_version = ${SCHEMA_VERSION + 1};
+          `),
+        ),
+      refusal: `${join(home, "runner.db")} is at storage version ${SCHEMA_VERSION + 1}, which a newer host wrote; this host knows up to ${SCHEMA_VERSION}. Run that version of the host or a later one; the database is left as it is.`,
+    },
+    {
+      case: "a newer vault",
+      make: () => {
+        withPendingLog(join(home, "runner.db"), (db) =>
+          db.exec(
+            readFileSync(
+              new URL("fixtures/version-62.sql", import.meta.url),
+              "utf8",
+            ),
+          ),
+        );
+        newerVault();
+      },
+      refusal: `${join(home, "vault.db")} is at storage version 1, which a newer host wrote; this host knows up to 0. Run that version of the host or a later one; the vault is left as it is.`,
+    },
+    {
+      case: "an old database, a backup, a newer vault",
+      make: () => {
+        withPendingLog(join(home, "runner.db"), (db) =>
+          db.exec(`PRAGMA user_version = ${BASELINE_VERSION - 1}`),
+        );
+        const backup = new DatabaseSync(join(home, "runner.db.bak"));
+        backup.exec(`PRAGMA user_version = ${BASELINE_VERSION - 2}`);
+        backup.close();
+        newerVault();
+      },
+      refusal: `${join(home, "vault.db")} is at storage version 1, which a newer host wrote; this host knows up to 0. Run that version of the host or a later one; the vault is left as it is.`,
+    },
+    // SQLite keeps the log beside the file a symlink leads to.
+    {
+      case: "a newer database through a symlink",
+      make: () => {
+        withPendingLog(join(home, "data.db"), (db) =>
+          db.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`),
+        );
+        symlinkSync(join(home, "data.db"), join(home, "runner.db"));
+      },
+      refusal: `${join(home, "runner.db")} is at storage version ${SCHEMA_VERSION + 1}, which a newer host wrote`,
+    },
+    {
+      case: "a newer vault through a symlink",
+      make: () => {
+        databaseAt(FIXTURE_VERSION);
+        newerVault("vault-data.db");
+      },
+      refusal: `${join(home, "vault.db")} is at storage version 1, which a newer host wrote`,
+    },
+  ])(
+    "$case is refused, and every file is left byte for byte",
+    ({ make, refusal }) => {
+      make();
+      const files = [
+        "runner.db",
+        "runner.db-wal",
+        "runner.db.bak",
+        "data.db",
+        "data.db-wal",
+        "vault.db",
+        "vault.db-wal",
+        "vault-data.db",
+        "vault-data.db-wal",
+        "vault.key",
+      ].map((name) => join(home, name));
+      const before = filesAt(files);
+      expect(() => open()).toThrow(refusal);
+      expect(filesAt(files)).toEqual(before);
+    },
+  );
+
+  // A log an earlier backup left must not attach to the database moved into its name.
+  test("a database moved aside replaces every file of an earlier backup", () => {
+    const path = join(home, "runner.db");
+    withPendingLog(`${path}.bak`, (db) =>
+      db.exec(`
+        CREATE TABLE old (x INTEGER) STRICT;
+        INSERT INTO old (x) VALUES (60);
+        PRAGMA user_version = 60;
+      `),
+    );
+    const older = new DatabaseSync(path);
+    older.exec(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE old (x INTEGER) STRICT;
+      INSERT INTO old (x) VALUES (61);
+      PRAGMA user_version = 61;
+    `);
+    older.close();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    open().close();
+    vi.restoreAllMocks();
+    const kept = new DatabaseSync(`${path}.bak`);
+    expect(kept.prepare("PRAGMA user_version").get()).toEqual({
+      user_version: 61,
+    });
+    expect(kept.prepare("SELECT x FROM old").all()).toEqual([{ x: 61 }]);
+    kept.close();
+  });
+
+  // Two starts on one home take turns: the second reads nothing, moves nothing and makes no vault
+  // key while the first holds the runner's lock, then waits for it as a restart waits for a runner
+  // that is stopping, and opens the database as the first left it.
+  test("a start waits for one in progress and decides on what it left", async () => {
+    const path = join(home, "runner.db");
+    const older = new DatabaseSync(path);
+    older.exec(`
+      CREATE TABLE agents (id TEXT PRIMARY KEY, agent TEXT NOT NULL) STRICT;
+      PRAGMA user_version = ${BASELINE_VERSION - 1};
+    `);
+    older.close();
+    // The first start, in progress: it holds the lock while it works.
+    const first = new DatabaseSync(join(home, "runner.lock"));
+    first.exec("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;");
+    const second = spawn(
+      process.execPath,
+      [join(import.meta.dirname, "fixtures", "start.ts"), path],
+      { stdio: ["ignore", "pipe", "inherit"] },
+    );
+    let output = "";
+    second.stdout.on("data", (chunk) => {
+      output += chunk;
+    });
+    const exited = once(second, "exit");
+    await vi.waitFor(() => expect(output).toContain("starting"));
+    // Time in which a start that does not wait for the lock would read the version, make a key
+    // and move the database; one that waits does nothing.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(existsSync(join(home, "vault.key"))).toBe(false);
+    expect(existsSync(`${path}.bak`)).toBe(false);
+    // What the first start leaves: the old database moved aside and a member's at version 62.
+    renameSync(path, `${path}.bak`);
+    databaseAt(FIXTURE_VERSION);
+    first.close();
+    const [code] = await exited;
+    expect(code).toBe(0);
+    expect(JSON.parse(output.slice(output.indexOf("{")))).toEqual({
+      agents: ["Bea", "Assistant"],
+    });
+    const kept = new DatabaseSync(`${path}.bak`);
+    expect(kept.prepare("PRAGMA user_version").get()).toEqual({
+      user_version: BASELINE_VERSION - 1,
+    });
+    kept.close();
   });
 
   // Code review of 4 Dec 2026: the repliers walked a thread's whole history when nothing counted.
@@ -2267,22 +2599,6 @@ describe("store", () => {
     store.transaction(() => store.markSent("t"));
     expect(store.longestUnsentAnswer(["t"])).toBe(0);
     store.close();
-  });
-
-  test("a database newer than the runner is refused and left as it was", () => {
-    const path = join(home, "runner.db");
-    const newer = new DatabaseSync(path);
-    newer.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`);
-    newer.close();
-    expect(() => open()).toThrow(
-      `The database has schema version ${SCHEMA_VERSION + 1}; this runner knows ${SCHEMA_VERSION}.`,
-    );
-    const after = new DatabaseSync(path);
-    expect(after.prepare("PRAGMA user_version").get()).toEqual({
-      user_version: SCHEMA_VERSION + 1,
-    });
-    after.close();
-    expect(existsSync(`${path}.bak`)).toBe(false);
   });
 
   // The re-review of 8 Dec: what a routine keeps apart from its 20 lines outlives them. Twenty

@@ -433,8 +433,8 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
       "no model can run yet: add a model provider's key in the app, in Settings › Models",
     );
 
-  // Holding the database lock means no other runner is listening, so a socket file left here is
-  // stale, from a process that was killed.
+  // Holding the runner's lock (`runner.lock`, store.ts) means no other runner is listening, so a
+  // socket file left here is stale, from a process that was killed.
   const socketPath = runnerSocketPath(home);
   if (process.platform !== "win32") rmSync(socketPath, { force: true });
   const servers: Server[] = [];

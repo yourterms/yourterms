@@ -763,9 +763,11 @@ describe("background review", () => {
     last.text("Done.");
     last.finish();
     // Close disconnected the client, and the runner holds the database's exclusive lock.
-    // Copy the database and its WAL together, synchronously between the runner's writes.
+    // Copy the database and its WAL together, synchronously between the runner's writes, into a
+    // folder of its own, since the runner's lock covers its home.
     const db = join(home, "runner.db");
-    const copy = join(home, "copy.db");
+    mkdirSync(join(home, "copy"));
+    const copy = join(home, "copy", "runner.db");
     try {
       await poll(() => {
         copyFileSync(db, copy);
