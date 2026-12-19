@@ -203,8 +203,8 @@ const direct = (
   maxTokens: OUTPUT_CAP,
   ratios: RATIOS[family],
   image: family === "openai" ? IMAGES.openai : IMAGES.unmeasured,
-  // Published: all six take images (OpenAI's model pages, Mistral's `vision` capability, Google's
-  // Gemini as on OpenRouter).
+  // Published: every one takes images (OpenAI's model pages, Mistral's `vision` capability,
+  // Google's Gemini as on OpenRouter).
   readsImages: true,
   // Google's endpoint refuses the field ("Unknown name \"prompt_cache_key\"", measured).
   cacheKey: endpoint !== "google",
@@ -214,6 +214,9 @@ const direct = (
 });
 
 export const catalogue: CatalogueEntry[] = [
+  // GPT-6.3 Astra's published window 1,050,000, maximum input 922,000 and output 128,000, images
+  // in (https://developers.openai.com/api/docs/models/gpt-6.3-astra), as Sol's.
+  proxy("gpt-6.3-astra", "GPT-6.3 Astra"),
   proxy("gpt-6.2-sol", "GPT-6.2 Sol"),
   proxy("gpt-6.1-terra", "GPT-6.1 Terra"),
   proxy("gpt-6-luna", "GPT-6 Luna"),
@@ -244,9 +247,9 @@ export const catalogue: CatalogueEntry[] = [
   anthropic("claude-opus-5-5", "Claude Opus 5.5"),
   anthropic("claude-sonnet-5-5", "Claude Sonnet 5.5"),
   anthropic("claude-haiku-5-5", "Claude Haiku 5.5"),
-  // Published maximum input 922,000, of a published window of 1,050,000. Sol answers only local
-  // turns here: OpenAI's Chat Completions takes function tools only with reasoning off, which Sol
-  // refuses (config.ts).
+  // Published maximum input 922,000, of a published window of 1,050,000. Astra and Sol answer only
+  // local turns here: OpenAI's Chat Completions takes function tools only with reasoning off, which
+  // both refuse (config.ts; https://developers.openai.com/api/docs/guides/reasoning#reasoning-effort).
   direct(
     "openai",
     "gpt-6-luna@openai",
@@ -255,6 +258,18 @@ export const catalogue: CatalogueEntry[] = [
     "openai",
     1_050_000,
   ),
+  {
+    ...direct(
+      "openai",
+      "gpt-6.3-astra@openai",
+      "GPT-6.3 Astra",
+      922_000 + OUTPUT_CAP,
+      "openai",
+      1_050_000,
+    ),
+    // So no agent runs on it: every agent request has tools.
+    forAgents: false,
+  },
   {
     ...direct(
       "openai",
@@ -319,6 +334,17 @@ export const catalogue: CatalogueEntry[] = [
   openRouter(
     "openai/gpt-6-luna",
     "GPT-6 Luna",
+    1_050_000,
+    RATIOS.openai,
+    IMAGES.openai,
+    { measured: 922_000 + OUTPUT_CAP },
+  ),
+  // Its zero-retention endpoints (OpenAI's and Azure) take 922,000 input tokens (published,
+  // https://openrouter.ai/api/v1/models/openai/gpt-6.3-astra/endpoints), so its window is that and
+  // the output cap, below the listed 1,050,000.
+  openRouter(
+    "openai/gpt-6.3-astra",
+    "GPT-6.3 Astra",
     1_050_000,
     RATIOS.openai,
     IMAGES.openai,
