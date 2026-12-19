@@ -33,21 +33,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # A release tags a commit on main that passed the full tier, with an annotated tag, whose
-      # message holds the release notes. The tag's type is read from GitHub, because the
-      # checkout's copy of a pushed tag can be lightweight. Each lookup is assigned on its own
-      # line, so a failed one stops the step.
+      # The gate (scripts/release.py check): the tag is annotated, its commit is this checkout's
+      # and on main, and the full tier passed on it.
       - name: Check the tag
-        run: |
-          type=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.type)
-          [ "$type" = tag ] ||
-            { echo "::error::$TAG is not an annotated tag, which holds the release notes"; exit 1; }
-          commit=$(git rev-parse HEAD)
-          git merge-base --is-ancestor "$commit" origin/main ||
-            { echo "::error::$TAG is not on main"; exit 1; }
-          passed=$(gh run list --workflow full.yml --commit "$commit" --status success --json databaseId --jq length)
-          [ "$passed" -gt 0 ] ||
-            { echo "::error::the full tier has not passed on $commit"; exit 1; }
+        run: python3 scripts/release.py check "$TAG"
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: just@1.59.0
@@ -64,14 +53,8 @@ jobs:
         run: python3 scripts/version.py stamp "${TAG#v}"
       - run: just host-release
       - run: just desktop-installer
-      - name: List the files' sums
-        run: |
-          mkdir release
-          mv apps/runner/out/yourterms-host-*.tar.gz apps/desktop/out/YourTerms-Setup-*.exe release/
-          cd release
-          sha256sum -- * | LC_ALL=C sort -k 2 > ../SHA256SUMS
-          mv ../SHA256SUMS .
-          cat SHA256SUMS
+      - name: Collect the release's files and list their sums
+        run: python3 scripts/release.py collect "$TAG"
       # The list alone, for the founder's signing command, and the whole release, for publish.yml.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
