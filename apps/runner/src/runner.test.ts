@@ -1682,6 +1682,30 @@ describe("model calls", () => {
     logged.mockRestore();
   });
 
+  // Google's Gemini API answers a call with a wrong key with a 400, its error in an array, as it did
+  // on 19 Dec 2026, which once showed as "returned an error"; another 400 still does.
+  test.each([
+    {
+      name: "Google's 400 for a wrong key",
+      body: '[{ "error": { "code": 400, "message": "Please pass a valid API key", "status": "INVALID_ARGUMENT" } } ]',
+      code: "provider_auth_failed",
+    },
+    {
+      name: "a 400 that does not name the key",
+      body: '[{ "error": { "code": 400, "message": "Request contains an invalid argument.", "status": "INVALID_ARGUMENT" } } ]',
+      code: "provider_error",
+    },
+  ])("$name fails the turn with $code", async ({ body, code }) => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { client, nextCall, turnId } = await chat();
+    (await nextCall()).refuse(failure(400, body));
+    expect(await client.endedTurn(turnId)).toMatchObject({
+      status: "failed",
+      error: { code },
+    });
+    logged.mockRestore();
+  });
+
   // A rate limit whose body names a quota code outside its own error, or only in words, is a rate
   // limit: it is asked again and the turn goes on.
   test.each([

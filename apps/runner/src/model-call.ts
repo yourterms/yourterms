@@ -279,6 +279,35 @@ export function outOfCredit(error: APICallError): boolean {
   return code === "credit_balance_exhausted" || code === "insufficient_quota";
 }
 
+/**
+ * Whether the provider's answer says it does not accept the key: 401 or 403, as OpenRouter,
+ * Anthropic, OpenAI and Mistral answer a wrong key, or a 400 whose own error message names the API
+ * key, as Google's Gemini API answers one, on its model list and on a call alike ("Please pass a
+ * valid API key", INVALID_ARGUMENT, asked on 19 Dec 2026). Google's troubleshooting page counts 400
+ * among the answers to an invalid key: "Do not retry on client errors (like 400, 402, or 403) as
+ * they indicate issues like invalid API keys" (https://ai.google.dev/gemini-api/docs/troubleshooting).
+ * Any other 400 is a request the provider could not take, not a refused key.
+ */
+export function keyRefused(
+  status: number | undefined,
+  body: string | undefined,
+): boolean {
+  if (status === 401 || status === 403) return true;
+  return status === 400 && /\bAPI key\b/i.test(errorMessage(body));
+}
+
+/** The `error.message` of a JSON error body, which Google's calls wrap in an array; "" for any other body. */
+function errorMessage(body: string | undefined): string {
+  try {
+    const parsed = JSON.parse(body ?? "");
+    const message = (Array.isArray(parsed) ? parsed[0] : parsed)?.error
+      ?.message;
+    return typeof message === "string" ? message : "";
+  } catch {
+    return "";
+  }
+}
+
 /** The `error.code` of a provider's JSON error body; undefined for any other body. */
 function errorCode(body: string | undefined): unknown {
   try {

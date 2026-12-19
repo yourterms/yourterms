@@ -18,6 +18,7 @@ import {
   providerOf,
   routeModelId,
 } from "./catalogue.ts";
+import { keyRefused } from "./model-call.ts";
 import type { Models } from "./runner.ts";
 import { Secret } from "./vault.ts";
 
@@ -130,8 +131,9 @@ const noRedirect: typeof fetch = (input, init) =>
 
 /**
  * Asks the endpoint for its model list with `key`, which costs nothing and sends no prompt:
- * `accepted`, `refused` when it answers 401 or 403, or `unchecked` when it cannot be reached in 10
- * seconds or answers anything else. OpenRouter's own list needs no key, so its user's list, which
+ * `accepted`, `refused` when its answer says the key is not accepted (`keyRefused`: 401 or 403, or
+ * Google's 400 that names the key), or `unchecked` when it cannot be reached in 10 seconds or
+ * answers anything else. OpenRouter's own list needs no key, so its user's list, which
  * does, is asked instead.
  */
 export async function checkKey(
@@ -149,9 +151,11 @@ export async function checkKey(
       `${endpointOf(endpoint, env).baseURL}${path}`,
       { headers, signal: AbortSignal.timeout(10_000) },
     );
-    await response.body?.cancel();
-    if (response.ok) return "accepted";
-    return response.status === 401 || response.status === 403
+    if (response.ok) {
+      await response.body?.cancel();
+      return "accepted";
+    }
+    return keyRefused(response.status, await response.text())
       ? "refused"
       : "unchecked";
   } catch {

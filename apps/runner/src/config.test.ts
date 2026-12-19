@@ -8,7 +8,7 @@ import { streamText, type ToolSet, tool } from "ai";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { z } from "zod";
 import { catalogue } from "./catalogue.ts";
-import { configuredModels } from "./config.ts";
+import { checkKey, configuredModels } from "./config.ts";
 import { type ModelServer, startModelServer } from "./fixtures/model-server.ts";
 import { hostTools, sdkTools } from "./tools.ts";
 import { Secret } from "./vault.ts";
@@ -476,6 +476,65 @@ test("a request to Google's Gemini API carries no cache key, a field it refuses"
   expect(body).toMatchObject({ model: "gemini-3.8-flash" });
   expect(body).not.toHaveProperty("prompt_cache_key");
 });
+
+// Each provider's answer to a wrong key on the model list `checkKey` asks for, as the real
+// endpoints gave it on 19 Dec 2026: Google's is a 400, which was once taken for a key that could
+// not be checked.
+test.each([
+  {
+    endpoint: "openrouter",
+    status: 401,
+    body: '{"error":{"message":"Unauthorized","code":401}}',
+  },
+  {
+    endpoint: "anthropic",
+    status: 401,
+    body: '{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"},"request_id":"req_011CiBLKnt44RVj6FcA15Xdc"}',
+  },
+  {
+    endpoint: "openai",
+    status: 401,
+    body: '{ "error": { "message": "Incorrect API key provided: sk-test-************************0000. You can find your API key at https://platform.openai.com/account/api-keys.", "type": "invalid_request_error", "param": null, "code": "invalid_api_key" } }',
+  },
+  {
+    endpoint: "google",
+    status: 400,
+    body: '{ "error": { "code": 400, "message": "Please pass a valid API key", "status": "INVALID_ARGUMENT" } }',
+  },
+  { endpoint: "mistral", status: 401, body: '{"detail":"Invalid API Key"}' },
+] as const)(
+  "$endpoint's answer to a wrong key, $status, is a refused key",
+  async ({ endpoint, status, body }) => {
+    expect(await checkKeyAnswered(endpoint, status, body)).toBe("refused");
+  },
+);
+
+test("a 400 that does not name the key is a key that could not be checked", async () => {
+  const body =
+    '{ "error": { "code": 400, "message": "Request contains an invalid argument.", "status": "INVALID_ARGUMENT" } }';
+  expect(await checkKeyAnswered("google", 400, body)).toBe("unchecked");
+});
+
+/** What `checkKey` makes of a model list answered with `status` and `body`. */
+async function checkKeyAnswered(
+  endpoint: Parameters<typeof checkKey>[0],
+  status: number,
+  body: string,
+) {
+  const provider = createServer((_, response) =>
+    response
+      .writeHead(status, { "content-type": "application/json" })
+      .end(body),
+  );
+  provider.listen(0, "127.0.0.1");
+  await once(provider, "listening");
+  const { port } = provider.address() as AddressInfo;
+  const checked = await checkKey(endpoint, new Secret("k"), {
+    YOURTERMS_MODEL_BASE_URL: `http://127.0.0.1:${port}/v1`,
+  });
+  provider.close();
+  return checked;
+}
 
 // Google's endpoint keeps only the last system message and drops the others without an error, as a
 // code word in the first of two system messages showed: the model answered that it had none.
