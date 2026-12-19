@@ -197,6 +197,16 @@ def place_release(here: Path, opt: Path, version: str) -> Path:
     return dest
 
 
+def put_unit(shipped: Path, unit: Path) -> None:
+    """Writes the unit beside its place and renames it there, so a write that fails, such as on a
+    full disk, leaves the unit as it was rather than cut off, which every later install would take
+    for the owner's edit and leave in place."""
+    new = unit.with_name(f".{unit.name}.new")
+    shutil.copyfile(shipped, new)
+    new.chmod(0o644)
+    new.rename(unit)
+
+
 def point(link: Path, target: Path) -> None:
     """Makes `link` a symbolic link to `target` in one rename, so it never is missing meanwhile."""
     new = link.with_name(f".{link.name}.new")
@@ -295,8 +305,7 @@ def install(script: Path, root: Path, clock: Clock, sleep: Sleep) -> None:
         run("chown", "root:root", str(machine.opt))
         machine.opt.chmod(0o755)
         for name in ours:
-            shutil.copy(dest / name, machine.units / name)
-            (machine.units / name).chmod(0o644)
+            put_unit(dest / name, machine.units / name)
         machine.update.parent.mkdir(parents=True, exist_ok=True)
         point(machine.update, machine.opt / "current/app/apps/runner/src/update.ts")
         tailnet = (output("tailscale", "ip", "-4") or "").split("\n")[0] or None
