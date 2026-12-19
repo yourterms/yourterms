@@ -60,6 +60,8 @@ The agent host needs Linux on x64 with systemd and Python 3, and three things th
 
    Check the firewall before your agents start work: `sudo nft list table inet yourterms_agents` shows the table, with rules that drop what the agents' networks (`ytb-*`) send to the machine and to private addresses. If it says the table does not exist, run the installer again.
 
+   Keep a copy of the vault's key, `/etc/yourterms/vault.key` (`sudo cat` shows it), somewhere other than the agent host's data in `/var/lib/yourterms` and its backups, such as your password manager. The agent host encrypts saved model keys and connections with it, so a backup of the data cannot bring them back without that copy, and a backup that holds the key gives them away to whoever gets it.
+
 3. Let your devices reach it. The agent host first listens only on its own machine. Put the machine on a Tailscale network ([Tailscale's quickstart](https://tailscale.com/docs/how-to/quickstart)) that holds only your devices and those of the people who use YourTerms with you; each of them joins it on their PC, as [the app's steps](#the-app-on-windows) say. Pick the machine's Tailscale address (`tailscale ip -4`). This release asks for no sign-in and does not encrypt the connection itself (Tailscale encrypts it between your devices), so any device that reaches the address can read every chat, give your agents work and change your model keys. Then run `sudo systemctl edit yourterms-host`, add these two lines with that address, save, and run `sudo systemctl restart yourterms-host`:
 
    ```ini

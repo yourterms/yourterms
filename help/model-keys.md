@@ -12,7 +12,7 @@ The provider then says "Key saved on the agent host", and its models appear unde
 
 OpenRouter is different: its models all start switched off, so no agent appears yet. Choose **Show all … models** under it, or search its models, and switch on the one your agents should use. Then make your first agent with **New agent**.
 
-The key goes to the agent host, which keeps it encrypted and never shows it again, not even to you. It is not stored on your PC, so every app connected to the same agent host uses it.
+The key goes to the agent host, which keeps it encrypted and never shows it again, not even to you. It is not stored on your PC, so every app connected to the same agent host uses it. A backup of the agent host can bring the key back only with the copy of the vault's key the owner keeps, as [installing the agent host](installing.md#install-it) says.
 
 If the app says "That isn’t an API key", or that the provider "didn’t accept this key", copy the key again from your account at the provider. If it says the key "couldn’t be checked", try again in a moment.
 
