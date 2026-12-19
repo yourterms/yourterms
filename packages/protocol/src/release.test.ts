@@ -106,6 +106,13 @@ test.each<[string, Channel, () => Release]>([
       notes: `-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n${byMaintainer()}`,
     }),
   ],
+  [
+    "an unfinished block before the good one does not hide it",
+    "stable",
+    () => ({
+      notes: `-----BEGIN SSH SIGNATURE-----\nAAAA\n${byMaintainer()}`,
+    }),
+  ],
 ])("%s", (_, channel, release) => {
   expect(readSignedSums(channel, bytes, release()).size).toBe(2);
 });

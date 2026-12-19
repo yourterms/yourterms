@@ -32,9 +32,11 @@ export function readSignedSums(
   sums: Uint8Array,
   release: { notes: string; signature?: string },
 ): Map<string, string> {
+  // Each block from its BEGIN line to the next END line with no BEGIN between, so an unfinished
+  // block before a whole one does not swallow it.
   const blocks =
     release.notes.match(
-      /-----BEGIN SSH SIGNATURE-----[\s\S]*?-----END SSH SIGNATURE-----/g,
+      /-----BEGIN SSH SIGNATURE-----(?:(?!-----BEGIN SSH SIGNATURE-----)[\s\S])*?-----END SSH SIGNATURE-----/g,
     ) ?? [];
   const signed =
     blocks.some((block) => signedByChannel(sums, block, "stable")) ||

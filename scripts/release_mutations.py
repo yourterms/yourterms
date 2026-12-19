@@ -24,8 +24,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 FILES = ["release.py", "test_release.py"]
-# Query parameters that choose a page size, not what GitHub answers about.
-NOT_FILTERS = {"per_page"}
+# Query parameters that choose a page, not what GitHub answers about.
+NOT_FILTERS = {"per_page", "page"}
+# A mutant whose tests run longer than this, as in a loop that never ends, counts as caught.
+TIMEOUT = 120
 
 
 def raises(source: str) -> list[tuple[str, str]]:
@@ -56,7 +58,10 @@ def failing_tests(mutated: str) -> list[str]:
         for file in FILES:
             shutil.copy(HERE / file, Path(scratch) / file)
         (Path(scratch) / "release.py").write_text(mutated)
-        run = subprocess.run([sys.executable, "-m", "unittest", "test_release"], cwd=scratch, capture_output=True, text=True)
+        try:
+            run = subprocess.run([sys.executable, "-m", "unittest", "test_release"], cwd=scratch, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=TIMEOUT)
+        except subprocess.TimeoutExpired:
+            return ["timed out"]
     # "FAIL: test_refuses (test_release.Publish.test_refuses) [case]" names Publish.test_refuses.
     failed = re.findall(r"^(?:FAIL|ERROR): \S+ \(test_release\.(\w+\.\w+)\)", run.stderr, re.MULTILINE)
     return sorted(set(failed))

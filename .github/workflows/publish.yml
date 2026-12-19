@@ -1,7 +1,7 @@
 # Publishes a release that release.yml built, as a pre-release that Latest installs take
 # (docs/releasing.md#making-a-release). An agent starts it on main once the build passed:
-# `gh workflow run publish.yml --ref main -f tag=v<version>`. The environment `release` admits only
-# main and holds the automation key, LATEST_KEY, so only this file as it is on main can sign. It
+# `gh workflow run publish.yml --ref main -f tag=v<version>`. The environment `release` admits jobs on
+# main only and holds the automation key, LATEST_KEY; this is the one job on main that names it. It
 # checks out nothing and runs no npm code: it fetches the gate, scripts/release.py, at this
 # workflow's own commit and runs it with the runner image's Python, gh and ssh-keygen. The gate
 # checks the release rules, signs the build's SHA256SUMS and publishes exactly the built files.
@@ -16,6 +16,12 @@ on:
         required: true
 
 permissions: {}
+
+# One publish at a time, so each run checks the rules against releases that no other run is making.
+# A run started while one is waiting replaces the waiting one, which then ends as cancelled.
+concurrency:
+  group: publish
+  cancel-in-progress: false
 
 # Bash with pipefail, so a failed command anywhere in a pipeline fails its step.
 defaults:

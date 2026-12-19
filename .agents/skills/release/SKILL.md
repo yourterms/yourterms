@@ -5,50 +5,50 @@ description: "Runs YourTerms' releases on GitHub as an agent: cuts and publishes
 
 # Release
 
-Outcome, by the task you were given:
+Outcome, by the task the developer gave you:
 
-- **Cut** (the default): release `v<version>` published as a pre-release on the public repository's GitHub Releases, checked as [step 7](#7-check-the-release) says, and its link reported.
+- **Cut** (the default): release `v<version>` published as a pre-release on the public repository's GitHub Releases, checked as [Check the release](#7-check-the-release) says, and its link reported.
 - **Block** or **unblock**: a `release-blocker` raised on an issue, or lifted ([Holds](#holds)).
-- **Regression in `v<version>`**: an open `regression` issue that names it, and its page marked once a fix is out ([A bad release](#a-bad-release)).
-- **Propose `v<version>`**: an open issue that proposes it for Stable with the evidence, or a report of the condition it fails ([Propose for Stable](#propose-for-stable)).
+- **Regression in `v<version>`**: an open `regression` issue that names it, with a hold first when it is severe; fixing it, cutting the fix and marking the page follow only when the developer asked for them too ([A bad release](#a-bad-release)).
+- **Propose `v<version>`**: an open issue that proposes it for Stable with its evidence, or a report of what rules it out or is missing ([Propose for Stable](#propose-for-stable)).
 
-The rules, their reasons and what the founder decides are in [Making a release](../../../docs/releasing.md#making-a-release) and [Promotion to Stable](../../../docs/releasing.md#promotion-to-stable); this skill is how an agent carries them out. A Latest release needs no one's approval: the gate, `scripts/release.py`, decides. Latest installs take it without anyone checking it again, and a version tag or published release never changes, so a wrong release reaches members and stays until the next one.
+The rules, their reasons and what the founder decides are in [Making a release](../../../docs/releasing.md#making-a-release) and [Promotion to Stable](../../../docs/releasing.md#promotion-to-stable); this skill is how an agent carries them out. The developer's request for a cut is the approval to publish it; no one signs a Latest release, because the gate, `scripts/release.py`, checks the rules. Latest installs take it without anyone checking it again, and a published release's files and tag never change, so a wrong release reaches members and stays until the next one.
 
-Stop and report, naming the step and quoting the gate's or GitHub's message, when a command here fails or refuses, when you cannot tell which run is yours, or when the task would also change the release rules, the gate, the release workflows or the GitHub settings, because those reach `main` through their own pull request before a release relies on them. Moving or deleting a tag, deleting or republishing a release and promoting to Stable are not yours to do. A stop with its reason is a valid result.
+Where a step says how to recover from a failure, do that; otherwise stop and report, naming the step and quoting the gate's or GitHub's message. Stop too when you cannot tell which run is yours, or when the task would also change the release rules, the gate, the release workflows or the GitHub settings, because those reach `main` through their own pull request before a release relies on them. A tag pushed to the repository is never moved or deleted, a published release is never deleted or republished (its notes may be edited where a step says so), and promotion to Stable is the founder's. A stop with its reason is a valid result.
 
 ## Setup
 
-Work in a clone or worktree whose `origin` is the public repository, with `gh` signed in to credentials that have the [permissions an agent needs](../../../docs/releasing.md#an-agents-credentials). Set `export GH_REPO=<owner>/<name>` from `git remote get-url --push origin`, so every `gh` command and the gate act on that repository.
-
-Before the first release, check once and stop, telling the developer what the founder must set up, if any fails:
-
-- `git show origin/main:packages/protocol/src/release-key.json` lists at least one key under `latest`.
-- `gh api repos/$GH_REPO/immutable-releases --jq .enabled` prints `true`; if the call is refused (403 or 404), ask the developer to confirm the setting instead of reporting it off.
-- `gh label list --search release` shows `release-blocker` and `gh label list --search regression` shows `regression`, and `before-update` exists; create a missing one with `gh label create <name> --description "<what it means, from the release rules>"`.
+1. In the clone you were given, `git fetch origin --tags`. The repository is `origin`'s: `export GH_REPO=<owner>/<name>` from `git remote get-url --push origin`, so every `gh` command and the gate act on it. `gh` is signed in as the developer.
+2. Run the release commands from `main` as reviewed, not from a branch: `git worktree add --detach <new folder> origin/main` and work there, so the gate, `REQUIRED_TESTS` and the version script are `main`'s.
+3. Before the first release, check once and stop, telling the developer what the founder must set up, if any fails:
+   - `git show origin/main:packages/protocol/src/release-key.json` lists at least one key under `latest`.
+   - `gh api repos/$GH_REPO/immutable-releases --jq .enabled` prints `true`; if the call is refused (403 or 404), ask the developer to confirm the setting instead of reporting it off.
+   - `gh label list --limit 200` shows `release-blocker`, `regression` and `before-update`; create a missing one with `gh label create <name> --description "<its meaning from the release rules>"`.
 
 ## Cut a Latest release
 
 ### 1. The commit and its tests
 
-1. `git fetch origin --tags`; the version is `python3 scripts/version.py next`.
+1. The version is `python3 scripts/version.py next`.
 2. For each workflow in `REQUIRED_TESTS` in `scripts/release.py`: `gh workflow run <workflow> --ref main` prints its run's link; without one, stop. The commit to release is the first run's `gh run view <id> --json headSha --jq .headSha`; every other run's `headSha` must be the same, or start this step again. Wait with `gh run watch <id> --exit-status`; if one fails, report its failing jobs and stop.
 3. `git fetch origin`, then `git merge-base --is-ancestor <commit> origin/main` must succeed.
 
 ### 2. The notes
 
-1. The last published release is `gh release list --exclude-drafts --limit 1 --json tagName --jq '.[].tagName'`.
-2. Its pull requests: for each `<sha>` in `git log --first-parent --format=%H <last tag>..<commit>` (all of `main` before the first release, its first commit excluded), `gh api repos/$GH_REPO/commits/<sha>/pulls --jq '.[] | "#\(.number) \(.title) \([.labels[].name])"'`; read one with `gh pr view <number>` where its title does not say what changed for members.
-3. Write `notes.md`, outside the checkout, as [release notes](../../../docs/releasing.md#release-notes) says. If every pull request is internal, stop: there is nothing to release yet.
-4. `python3 scripts/release.py ready <commit> notes.md`. A refusal about the notes is yours to fix; on any other, stop.
+1. Choose a file outside the checkout for the notes and keep its absolute path: `NOTES=<path>`.
+2. The newest published release is `gh release list --exclude-drafts --limit 1 --json tagName --jq '.[].tagName'`.
+3. Its pull requests: for each `<sha>` in `git log --first-parent --format=%H <that tag>..<commit>` (all of `main` before the first release, its first commit excluded), `gh api repos/$GH_REPO/commits/<sha>/pulls --jq '.[] | "#\(.number) \(.title) \([.labels[].name])"'`; read one with `gh pr view <number>` where its title does not say what changed for members.
+4. Write `"$NOTES"` as [release notes](../../../docs/releasing.md#release-notes) says. If every pull request is internal, stop: there is nothing to release yet.
+5. `python3 scripts/release.py ready v<version> <commit> "$NOTES"`. A refusal about the notes is yours to fix, then run it again; on any other, stop.
 
 ### 3. Tag
 
 ```sh
-git tag -a --cleanup=verbatim -F notes.md v<version> <commit>
+git tag -a --cleanup=verbatim -F "$NOTES" v<version> <commit>
 git push origin v<version>
 ```
 
-`--cleanup=verbatim` keeps the `###` headings, which git's default cleanup deletes as comments. If the push is refused because the tag exists, another agent took the version: `git tag -d v<version>`, then take the next version from step 1.1 and tag again.
+`--cleanup=verbatim` keeps the `###` headings, which git's default cleanup deletes as comments. If the push is refused because the tag exists, another agent took the version: delete your local, unpushed tag (`git tag -d v<version>`), `git fetch origin --tags`, take the next version, run `ready` with it and tag again.
 
 ### 4. Build
 
@@ -56,17 +56,18 @@ The build is the one run in `gh run list --workflow release.yml --branch v<versi
 
 ### 5. Publish
 
-`gh workflow run publish.yml --ref main -f tag=v<version>` prints the publish run's link, named `publish v<version>`; without one, stop. Wait with `gh run watch <id> --exit-status`.
+`gh workflow run publish.yml --ref main -f tag=v<version>` prints the publish run's link, named `publish v<version>`; without one, stop. Wait with `gh run watch <id> --exit-status`. One publish runs at a time, so it may wait for another first.
 
 ### 6. If publishing failed
 
-Read `gh run view <id> --log-failed`. The gate's message says whether a draft or a published release may exist and names it; report it with what `gh release view v<version> --json isDraft,isPrerelease` shows, or that no release exists. If the job failed before the gate ran or without its message, report what the log shows and that the state is unknown. Then stop; another attempt takes the next version once the cause is fixed.
+Read `gh run view <id> --log-failed`. The gate's message says whether a draft or a published release may exist and names it; report it with what `gh release view v<version> --json isDraft,isPrerelease` shows, or that no release exists. If the job failed before the gate ran, was cancelled, or ended without the gate's message, report what the log shows and that the state is unknown. Then stop; another attempt takes the next version once the cause is fixed.
 
 ### 7. Check the release
 
-- `gh release view v<version> --json isDraft,isPrerelease,assets,body`: a published pre-release whose assets are exactly `YourTerms-Setup-<version>-x64.exe`, `yourterms-host-<version>-linux-x64.tar.gz`, `SHA256SUMS` and `SHA256SUMS.sig`, and whose text is `notes.md`.
+- `python3 -c 'import sys; sys.path.insert(0, "scripts"); import release; print(sorted([*release.release_files("<version>"), *release.LISTS]))'` gives the release's file names, as the gate defines them.
+- `gh release view v<version> --json isDraft,isPrerelease,assets,body`: a published pre-release whose assets are exactly those names and whose text is the notes in `"$NOTES"`.
 - `gh api repos/$GH_REPO/releases/tags/v<version> --jq .immutable` prints `true`, and `git ls-remote origin 'refs/tags/v<version>^{}'` gives `<commit>`.
-- `gh release download v<version> --dir <empty folder>`, then check it there as [the signed list](../../../docs/releasing.md#the-signed-list) says, with the `latest` key from `git show <commit>:packages/protocol/src/release-key.json`: a good signature, `SHA256SUMS` naming exactly the two files, and `OK` for each.
+- `gh release download v<version> --dir <empty folder>`, then check it there as [the signed list](../../../docs/releasing.md#the-signed-list) says, with the `latest` key from `git show <commit>:packages/protocol/src/release-key.json`: a good signature, `SHA256SUMS` naming exactly the release's files other than the two lists, and `OK` for each.
 
 On any difference, report it and stop. Otherwise report the release's link and what was checked.
 
@@ -77,13 +78,13 @@ On any difference, report it and stop. Otherwise report the release's link and w
 
 ## A bad release
 
-1. `gh issue create --label regression --title "v<version>: <what broke>" --body "<how it shows>"`, with the version in the title as `v<version>`, because the promotion command finds regressions by it.
-2. Fix it forward: a pull request that reverts the change or fixes it, then a new cut.
-3. Once a release fixes it, mark the bad one's page: `gh release view v<version> --json body --jq .body > notes.md`, put `> Known problem: <what>. Fixed in v<fix>.` above the rest, leaving the rest as it is, and `gh release edit v<version> --notes-file notes.md`. Then `gh issue close <number> --comment "Fixed in v<fix>"`.
-4. If it destroys data, leaks a secret or carries malicious code, also raise a `release-blocker` and tell the developer, because deleting a release is the founder's decision.
+1. If it is severe, so that it loses data, opens a security hole, or leaves an install that cannot start, raise a `release-blocker` for it first ([Holds](#holds)) and tell the developer, because releases stop until it is understood and deleting a release is the founder's decision.
+2. `gh issue create --label regression --title "v<version>: <what broke>" --body "<how it shows>"`, with the version in the title as `v<version>`, because the promotion command finds regressions by it. This ends a request to file it.
+3. When the developer asked for the fix too: a pull request that reverts the change or fixes it, then, once it is merged, lift the hold and cut a release. Keep the regression open meanwhile.
+4. Once a release fixes it, mark the bad one's page: `gh release view v<version> --json body --jq .body > "$NOTES"`, put `> Known problem: <what>. Fixed in v<fix>.` above the rest, leaving the rest as it is, and `gh release edit v<version> --notes-file "$NOTES"`. Then `gh issue close <number> --comment "Fixed in v<fix>"`.
 
 ## Propose for Stable
 
-1. `gh release view v<version> --json isDraft,isPrerelease,publishedAt` shows a published pre-release, and the last Stable release is `gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[].tagName'`.
-2. Check each condition in [Promotion to Stable](../../../docs/releasing.md#promotion-to-stable): the days since `publishedAt`; `gh issue list --label regression --state open --json number,title,body` names neither this version nor a release published after the last Stable one; and how the founder's install and the update from the last Stable release show it ran. If the days or a regression rule it out, report why and stop.
-3. `gh issue create --title "Promote v<version> to Stable" --body-file proposal.md`, where `proposal.md` gives each condition with its evidence (for the two that are not mechanical, what was seen, for the founder to judge), the commit, `gh release download v<version> -p SHA256SUMS -O -`, and the command he runs: `just release-promote v<version>`. Close an older open proposal it replaces with a comment linking the new one. Report the issue's link.
+1. `gh release view v<version> --json isDraft,isPrerelease,publishedAt` shows a published pre-release. The Stable release is `gh api repos/$GH_REPO/releases/latest --jq .tag_name`; a 404 means there is none yet.
+2. Check the conditions in [Promotion to Stable](../../../docs/releasing.md#promotion-to-stable), reading every open regression with `gh issue list --label regression --state open --limit 1000 --json number,title,body`. If the days or a regression rule it out, report why and stop. If what shows the founder's install ran it is missing, or, once a Stable release exists, what shows the update from it, report what is missing and stop.
+3. `gh issue create --title "Promote v<version> to Stable" --body-file <proposal>`, where the proposal gives each condition with its evidence (for the two that are not mechanical, what was seen, for the founder to judge), the commit, `gh release download v<version> -p SHA256SUMS -O -`, and the command he runs: `just release-promote v<version>`. Close an older open proposal it replaces with a comment linking the new one. Report the issue's link.
