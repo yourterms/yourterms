@@ -174,6 +174,19 @@ test("a new version that does not start is rolled back, with the data as it was 
   expect(stops).toHaveBeenCalledTimes(2);
 });
 
+test("a backup that fails starts the host again as it was, and stops the update", async () => {
+  publish("2027.1.2");
+  writeFileSync(host.backups, "not a folder");
+
+  await expect(
+    update(host, { version: "2027.1.2", tag: "v2027.1.2" }),
+  ).rejects.toThrow();
+
+  expect(current()).toBe(join(host.versions, "2027.1.1"));
+  expect(existsSync(join(current(), "ran"))).toBe(true);
+  expect(existsSync(join(host.versions, "2027.1.2"))).toBe(false);
+});
+
 test("a download the release key did not vouch for changes nothing", async () => {
   const stops = vi.fn(async () => {});
   host.stop = stops;

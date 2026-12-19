@@ -107,7 +107,8 @@ function newer(a: string, b: string): boolean {
 /**
  * Puts `release` in place of the installed version; returns true once it runs, and false once the
  * version before runs again on the data as it was. Throws before it changes anything when the
- * download fails its check, and when going back fails too, naming the backup.
+ * download fails its check, after starting the host again when the backup fails, and when going
+ * back fails too, naming the backup.
  */
 export async function update(host: Host, release: Release): Promise<boolean> {
   const name = `yourterms-host-${release.version}-linux-x64`;
@@ -136,9 +137,15 @@ export async function update(host: Host, release: Release): Promise<boolean> {
     await host.stop();
     // Named by the version that wrote it, which is the version an update goes back to.
     const backup = join(host.backups, was);
-    mkdirSync(host.backups, { recursive: true, mode: 0o700 });
-    rmSync(backup, { recursive: true, force: true });
-    execFileSync("cp", ["-a", host.data, backup]);
+    try {
+      mkdirSync(host.backups, { recursive: true, mode: 0o700 });
+      rmSync(backup, { recursive: true, force: true });
+      execFileSync("cp", ["-a", host.data, backup]);
+    } catch (error) {
+      // Such as a full disk: the host runs on as it was, and the update stops.
+      installer(previous);
+      throw error;
+    }
     host.log(`update: backed up the host's data to ${backup}`);
 
     if (installer(join(unpacked, name))) {
