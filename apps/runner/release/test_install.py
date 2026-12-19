@@ -113,12 +113,17 @@ class FakeClock:
         self.now += seconds
 
 
+# The units a release ships, named here rather than taken from the installer, so one it fails to lay
+# down shows.
+UNITS = ("yourterms-host.service", "yourterms-host-update.service", "yourterms-host-update.timer")
+
+
 def release(folder: Path, version: str) -> Path:
     (folder / "app").mkdir(parents=True)
     (folder / "VERSION").write_text(f"{version}\n")
     (folder / "app/main.ts").write_text(f"version {version}\n")
     (folder / "install.py").write_text("")
-    for unit in (install.SERVICE, *install.UPDATE_UNITS):
+    for unit in UNITS:
         (folder / unit).write_text(f"[Service]\nExecStart=/opt/yourterms/current/node {version}\n")
     return folder
 
@@ -264,7 +269,7 @@ class Install(unittest.TestCase):
     def test_lays_down_the_updates_units_and_command_and_turns_neither_on(self):
         units = self.root / "etc/systemd/system"
         self.install(self.unpacked("1"))
-        for unit in install.UPDATE_UNITS:
+        for unit in UNITS:
             self.assertEqual((units / unit).read_text(), (self.opt / "1" / unit).read_text())
         update = self.root / "usr/local/sbin/yourterms-host-update"
         self.assertEqual(os.readlink(update), str(self.opt / "current/app/apps/runner/src/update.ts"))
@@ -285,7 +290,7 @@ class Install(unittest.TestCase):
         # A write cut off by a full disk once left a short unit, which every later install took for
         # the owner's edit, so neither the next install nor going back replaced it.
         copy = shutil.copyfile
-        for unit in (install.SERVICE, *install.UPDATE_UNITS):
+        for unit in UNITS:
             with self.subTest(unit):
                 live = self.root / "etc/systemd/system" / unit
                 self.install(self.unpacked(f"{unit}-1"))
