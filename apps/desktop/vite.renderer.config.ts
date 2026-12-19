@@ -1,9 +1,10 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
+import { type Notice, thirdPartyNotices } from "./third-party-notices.ts";
 
 // The window loads only its own bundled files, images given as data, such as a connector's icon,
 // which the host keeps so (packages/protocol, "MCP servers"), and, for images only, blob: URLs,
@@ -40,16 +41,12 @@ const pdfjs = path.dirname(
   createRequire(import.meta.url).resolve("pdfjs-dist/package.json"),
 );
 
-// The notices Vite's licence list (`build.license`, below) cannot see, shipped as
-// `third-party-notices.txt` beside the window's page (README: Third-party licences). Vite lists
-// the packages whose modules the bundle holds; this adds the packages whose files the bundle holds
-// as assets, such as the fonts the window's CSS imports (the SIL Open Font License asks for its
-// notice with every copy), found from the bundle itself so the way a style sheet names a file does
-// not matter. Then, kept here by hand, what no package file shows: Tailwind, whose generated CSS
-// (its preflight) the style sheet holds, and the third-party code and data PDF.js bundles beyond
-// its own licence, through the `pdfjs-data` modules below. PDF.js's Liberation fonts (GPL with a
-// font exception) are not bundled at all (src/renderer/viewer/pdf.ts).
-const notices: [title: string, files: string[]][] = [
+// The notices `thirdPartyNotices` cannot find from the files in the output, shipped after the
+// packages it finds (README: Third-party licences): Tailwind, whose generated CSS (its preflight)
+// the style sheet holds, and the third-party code and data PDF.js bundles beyond its own licence,
+// through the `pdfjs-data` modules below. PDF.js's Liberation fonts (GPL with a font exception)
+// are not bundled at all (src/renderer/viewer/pdf.ts).
+const notices: Notice[] = [
   [
     "tailwindcss",
     [
@@ -88,63 +85,8 @@ const notices: [title: string, files: string[]][] = [
   ],
 ];
 
-/** The packages, by name and folder, that the bundle's asset files come from, given their source paths. */
-function assetPackages(sources: string[]): Map<string, string> {
-  const packages = new Map<string, string>();
-  for (const source of sources) {
-    const match = /^(.*\bnode_modules\/((?:@[^/]+\/)?[^/]+))\//.exec(source);
-    if (match) packages.set(match[2] as string, match[1] as string);
-  }
-  return packages;
-}
-
-/** A package's licence file, by the names Vite's licence list also reads; the build fails without one. */
-function licenceFile(folder: string): string {
-  const file = readdirSync(folder).find((name) =>
-    /^(licen[cs]e|copying)/i.test(name),
-  );
-  if (!file) throw new Error(`${folder} has no licence file to ship`);
-  return path.join(folder, file);
-}
-
 const pdfjsData = {
   name: "pdfjs-data",
-  generateBundle(
-    this: {
-      emitFile: (file: {
-        type: "asset";
-        fileName: string;
-        source: string;
-      }) => void;
-    },
-    _options: unknown,
-    bundle: Record<
-      string,
-      { type: string; originalFileNames: readonly string[] }
-    >,
-  ) {
-    const assets = Object.values(bundle).flatMap((file) =>
-      file.type === "asset" ? file.originalFileNames : [],
-    );
-    this.emitFile({
-      type: "asset",
-      fileName: "third-party-notices.txt",
-      source: [
-        ...[...assetPackages(assets)]
-          .sort(([a], [b]) => a.localeCompare(b))
-          .map(([name, folder]): [string, string[]] => [
-            name,
-            [licenceFile(path.resolve(import.meta.dirname, folder))],
-          ]),
-        ...notices,
-      ]
-        .map(
-          ([title, files]) =>
-            `${title}\n${"=".repeat(title.length)}\n\n${files.map((file) => readFileSync(file, "utf8")).join("\n\n")}`,
-        )
-        .join("\n\n\n"),
-    });
-  },
   enforce: "pre" as const,
   // The module's ID ends in .js, so no other plugin takes it for a font or a WebAssembly file.
   resolveId: (id: string) =>
@@ -163,6 +105,7 @@ export default defineConfig(({ command }) => ({
     react(),
     tailwindcss(),
     pdfjsData,
+    thirdPartyNotices("third-party-notices.txt", notices),
     {
       name: "content-security-policy",
       transformIndexHtml: () => [
@@ -190,8 +133,5 @@ export default defineConfig(({ command }) => ({
   build: {
     // Bundled fonts and images stay files, never data: URLs; the policy's data: is for connector icons.
     assetsInlineLimit: 0,
-    // The name, version and licence text of every npm package whose code the bundle holds, found
-    // from the bundled modules at each build, beside the window's page (README: Third-party licences).
-    license: { fileName: "third-party-licenses.md" },
   },
 }));

@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
+import { thirdPartyNotices } from "./third-party-notices.ts";
 
 // The main process and preload builds: Forge's Vite plugin supplies their settings
 // (CommonJS output in .vite/build, Electron and Node built-ins left external), and passes the
@@ -18,10 +19,12 @@ export default defineConfig((env) => {
         process.env.YOURTERMS_DEBUG_BUILD || null,
       ),
     },
-    plugins: [buildStamp()],
-    // The npm packages the build bundles, with their licence texts (README: Third-party
-    // licences), named by its target, because both builds write to the same folder.
-    build: { license: { fileName: `third-party-licenses-${target}.md` } },
+    // The licences of the packages the build bundles (README: Third-party licences), named by its
+    // target, because both builds write to the same folder.
+    plugins: [
+      buildStamp(),
+      thirdPartyNotices(`third-party-notices-${target}.txt`),
+    ],
   };
 });
 
