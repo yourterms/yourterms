@@ -26,6 +26,22 @@ nft list table inet yourterms_agents >/dev/null 2>&1 || python3 "$here/host-fire
 # The host's own user, without a login, whose home holds the host's data.
 id yourterms >/dev/null 2>&1 ||
     useradd --system --user-group --home-dir /var/lib/yourterms --no-create-home --shell /usr/sbin/nologin yourterms
+# The vault's key, outside the data folder, so a copy or backup of /var/lib/yourterms never holds
+# it: made once, root's and readable by the host's group, and never replaced, because the vault
+# opens only with the key it was made with. The host only reads it (YOURTERMS_VAULT_KEY_FILE).
+key=/etc/yourterms/vault.key
+if [ ! -e "$key" ]; then
+    [ ! -e /var/lib/yourterms/runner/vault.db ] ||
+        fail "/var/lib/yourterms/runner/vault.db exists but $key does not: put back the key it was made with" when-the-host-refuses-the-vault
+    mkdir -p /etc/yourterms
+    (umask 077 && python3 -c 'import base64, os; print(base64.b64encode(os.urandom(32)).decode())' >"$key.new")
+    chown root:yourterms "$key.new"
+    chmod 0640 "$key.new"
+    # Synced before and after it is renamed into place, so a power loss leaves the whole key or none.
+    sync "$key.new"
+    mv "$key.new" "$key"
+    sync /etc/yourterms
+fi
 docker build -t yourterms-agent:yourterms --label yourterms.stack=yourterms "$here/app/apps/runner/agent-image"
 
 # Each version in a folder of its own, root's, and `current` points at the one the service runs.
