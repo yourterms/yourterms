@@ -1,6 +1,6 @@
 // The runner's database through `Store`, on a temporary file: what the views and the live items
 // hold against what the log holds, and what deleting a chat leaves.
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type {
@@ -21,7 +21,12 @@ import { describe, expect, test, vi } from "vitest";
 import { home, useHost } from "./fixtures/host.ts";
 import { scriptedModel } from "./fixtures/scripted-model.ts";
 import { claimDeliveries } from "./requests.ts";
-import { repliersOf, SCHEMA_VERSION } from "./schema.ts";
+import {
+  BASELINE_VERSION,
+  repliersOf,
+  SCHEMA_VERSION,
+  STEPS,
+} from "./schema.ts";
 import { lastMessage, Store } from "./store.ts";
 import { Secret } from "./vault.ts";
 
@@ -304,6 +309,45 @@ function quietLines(store: Store, count: number): void {
       status: "completed",
       result: "Nothing needed your attention.",
     });
+}
+
+/**
+ * Makes the database a host of `version` left, at the store's path: a member's database at the
+ * baseline (fixtures/version-62.sql) taken through the steps up to `version`.
+ */
+function databaseAt(version: number): void {
+  // Not defensive, so the full-text tables' shadow tables take their rows.
+  const db = new DatabaseSync(join(home, "runner.db"), { defensive: false });
+  db.exec(
+    readFileSync(new URL("fixtures/version-62.sql", import.meta.url), "utf8"),
+  );
+  for (const step of STEPS.slice(0, version - BASELINE_VERSION)) db.exec(step);
+  db.exec(`PRAGMA user_version = ${version}`);
+  db.close();
+}
+
+/**
+ * The tables, indexes and version of the database at `path`, each statement without its comments
+ * and with its spacing evened out, since a step's `ALTER TABLE` writes its columns on the line it
+ * adds them to.
+ */
+function schemaOf(path: string) {
+  const db = new DatabaseSync(path);
+  const statements = (
+    db
+      .prepare("SELECT type, name, sql FROM sqlite_schema ORDER BY name")
+      .all() as { type: string; name: string; sql: string | null }[]
+  ).map(({ type, name, sql }) => ({
+    type,
+    name,
+    sql: sql
+      ?.replace(/--[^\n]*/g, "")
+      .replace(/\s+/g, " ")
+      .replace(/ ?([(),]) ?/g, "$1"),
+  }));
+  const version = db.prepare("PRAGMA user_version").get();
+  db.close();
+  return { statements, version };
 }
 
 /** The store over the database in `home`. */
@@ -1825,27 +1869,67 @@ describe("store", () => {
     db.close();
   });
 
-  test("a database at an older version is moved aside, and a new one opens in its place", () => {
+  // An update must not lose a member's agents and chats: a database any host from the baseline on
+  // left is carried forward by the steps after its version, to the schema a new database gets, so a
+  // change of the schema without its step fails here.
+  test.each(
+    Array.from(
+      { length: SCHEMA_VERSION - BASELINE_VERSION + 1 },
+      (_, i) => BASELINE_VERSION + i,
+    ),
+  )(
+    "a database at version %i opens with its agents and chats, on a new database's schema",
+    (version) => {
+      databaseAt(version);
+      const store = open();
+      const [bea, assistant] = store.agents();
+      expect([bea?.name, assistant?.name]).toEqual(["Bea", "Assistant"]);
+      expect(store.latestTurns(assistant?.chatId ?? "").turns).toEqual([
+        expect.objectContaining({
+          status: "completed",
+          items: expect.arrayContaining([
+            expect.objectContaining({ type: "userMessage", text: "Hello." }),
+            expect.objectContaining({ type: "agentMessage", text: "Hi." }),
+          ]),
+        }),
+      ]);
+      expect(
+        store.searchMessages(["hello"], null, null, 10, null).found,
+      ).toMatchObject([{ item: { text: "Hello." } }]);
+      store.close();
+      mkdirSync(join(home, "new"));
+      new Store(
+        join(home, "new", "runner.db"),
+        () => {},
+        () => {},
+      ).close();
+      expect(schemaOf(join(home, "runner.db"))).toEqual(
+        schemaOf(join(home, "new", "runner.db")),
+      );
+    },
+  );
+
+  test("a database older than the baseline is moved aside, and a new one opens in its place", () => {
     const path = join(home, "runner.db");
     const old = new DatabaseSync(path);
     old.exec(`
       PRAGMA journal_mode = WAL;
       CREATE TABLE agents (id TEXT PRIMARY KEY, agent TEXT NOT NULL) STRICT;
       INSERT INTO agents (id, agent) VALUES ('a1', '{}');
-      PRAGMA user_version = ${SCHEMA_VERSION - 1};
+      PRAGMA user_version = ${BASELINE_VERSION - 1};
     `);
     old.close();
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const store = open();
     expect(logged).toHaveBeenCalledExactlyOnceWith(
-      `storage version ${SCHEMA_VERSION - 1} is older than ${SCHEMA_VERSION}: moved to ${path}.bak, its agents and chats not carried over; starting a new database`,
+      `storage version ${BASELINE_VERSION - 1} is older than ${BASELINE_VERSION}, the oldest this host carries forward: moved to ${path}.bak, its agents and chats not carried over; starting a new database`,
     );
     logged.mockRestore();
     expect(store.agents()).toEqual([]);
     store.close();
     const kept = new DatabaseSync(`${path}.bak`);
     expect(kept.prepare("PRAGMA user_version").get()).toEqual({
-      user_version: SCHEMA_VERSION - 1,
+      user_version: BASELINE_VERSION - 1,
     });
     expect(kept.prepare("SELECT id FROM agents").all()).toEqual([{ id: "a1" }]);
     kept.close();
@@ -2269,20 +2353,30 @@ describe("store", () => {
     store.close();
   });
 
-  test("a database newer than the runner is refused and left as it was", () => {
+  // Going back to an older host never loses or opens the newer one's data: the owner puts the
+  // newer host back, or the update's backup with the older one.
+  test("a database newer than the runner is refused and left as it was, the vault not opened", () => {
     const path = join(home, "runner.db");
     const newer = new DatabaseSync(path);
-    newer.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`);
+    newer.exec(`
+      CREATE TABLE agents (id TEXT PRIMARY KEY, agent TEXT NOT NULL) STRICT;
+      INSERT INTO agents (id, agent) VALUES ('a1', '{}');
+      PRAGMA user_version = ${SCHEMA_VERSION + 1};
+    `);
     newer.close();
     expect(() => open()).toThrow(
-      `The database has schema version ${SCHEMA_VERSION + 1}; this runner knows ${SCHEMA_VERSION}.`,
+      `${path} is at storage version ${SCHEMA_VERSION + 1}, which a newer host wrote; this host knows up to ${SCHEMA_VERSION}. Run that version of the host or a later one; the database is left as it is.`,
     );
     const after = new DatabaseSync(path);
     expect(after.prepare("PRAGMA user_version").get()).toEqual({
       user_version: SCHEMA_VERSION + 1,
     });
+    expect(after.prepare("SELECT id FROM agents").all()).toEqual([
+      { id: "a1" },
+    ]);
     after.close();
     expect(existsSync(`${path}.bak`)).toBe(false);
+    expect(existsSync(join(home, "vault.db"))).toBe(false);
   });
 
   // The re-review of 8 Dec: what a routine keeps apart from its 20 lines outlives them. Twenty

@@ -1,11 +1,24 @@
 // The runner's database schema: the tables and indexes a new database is made with (`SCHEMA`), at
-// version `SCHEMA_VERSION`. The store (store.ts) opens the database and reads and writes it.
+// version `SCHEMA_VERSION`, and the storage steps that bring a member's database from the baseline
+// on to it (`STEPS`). The store (store.ts) opens the database and reads and writes it.
 
 /**
- * The schema's version. A database at an older version is moved aside and a new one takes its
- * place (`Store`'s constructor); one at a newer version is refused.
+ * The oldest version a host carries forward: the schema of the first releases, which members'
+ * databases start at. A database older than it, which only a development machine holds, is moved
+ * aside (`Store`'s constructor). Never changed, nor its fixture (fixtures/version-62.sql).
  */
-export const SCHEMA_VERSION = 62;
+export const BASELINE_VERSION = 62;
+
+/**
+ * The storage steps, in order: `STEPS[i]` takes a database from version `BASELINE_VERSION + i` to
+ * the next, in the transaction that takes it to `SCHEMA_VERSION`, and `SCHEMA` makes the same
+ * change for a new database. A change of the schema is a new step at the end, with its test on the
+ * database the version before it left (the README's Storage); a step is never changed once merged.
+ */
+export const STEPS: string[] = [];
+
+/** The schema's version, one more than the baseline for each step. */
+export const SCHEMA_VERSION = BASELINE_VERSION + STEPS.length;
 
 /**
  * A thread's `repliers` as JSON text for the thread whose ID the SQL `thread` gives, by the rule

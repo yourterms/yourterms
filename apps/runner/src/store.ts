@@ -53,7 +53,14 @@ import {
 import type { JSONValue, ProviderMetadata, SystemModelMessage } from "ai";
 import type { Compaction } from "./compaction.ts";
 import type { ContinuationRule, Usage } from "./counting.ts";
-import { repliersOf, SCHEMA, SCHEMA_VERSION, unreadFromOf } from "./schema.ts";
+import {
+  BASELINE_VERSION,
+  repliersOf,
+  SCHEMA,
+  SCHEMA_VERSION,
+  STEPS,
+  unreadFromOf,
+} from "./schema.ts";
 import type { Used } from "./state.ts";
 import { Secret, Vault } from "./vault.ts";
 
@@ -809,10 +816,12 @@ export class Store {
    * Opens the database and takes its lock; `onEvent` hears each event after it is stored,
    * `onDelta` each delta `stream` adds to an open item, and `onActivity` each Activity row an event
    * made, after the transaction's events. A new database gets the schema. One at an older
-   * version is moved aside to `<path>.bak`, with its WAL files, and a new one takes its place: its
-   * agents and chats are not carried over. One at a newer version is refused. The vault opens
-   * beside it with the key file the owner set (`vaultKey`), or its generated one, and a key that is
-   * missing or does not open it is refused.
+   * version gets the storage steps after its own, all in one transaction, so a step that fails
+   * leaves it as it was. One older than the baseline, which only a development machine holds, is
+   * moved aside to `<path>.bak`, with its WAL files, and a new one takes its place: its agents and
+   * chats are not carried over. One at a newer version is refused before the vault opens and left
+   * as it is. The vault opens beside it with the key file the owner set (`vaultKey`), or its
+   * generated one, and a key that is missing or does not open it is refused.
    */
   constructor(
     path: string,
@@ -834,13 +843,19 @@ export class Store {
     let { user_version: version } = this.#db
       .prepare("PRAGMA user_version")
       .get() as { user_version: number };
-    if (version > 0 && version < SCHEMA_VERSION) {
+    if (version > SCHEMA_VERSION) {
+      this.#db.close();
+      throw new Error(
+        `${path} is at storage version ${version}, which a newer host wrote; this host knows up to ${SCHEMA_VERSION}. Run that version of the host or a later one; the database is left as it is.`,
+      );
+    }
+    if (version > 0 && version < BASELINE_VERSION) {
       this.#db.close();
       for (const suffix of ["", "-wal", "-shm"])
         if (existsSync(path + suffix))
           renameSync(path + suffix, `${path}.bak${suffix}`);
       console.error(
-        `storage version ${version} is older than ${SCHEMA_VERSION}: moved to ${path}.bak, its agents and chats not carried over; starting a new database`,
+        `storage version ${version} is older than ${BASELINE_VERSION}, the oldest this host carries forward: moved to ${path}.bak, its agents and chats not carried over; starting a new database`,
       );
       this.#db = lock(path);
       version = 0;
@@ -856,10 +871,6 @@ export class Store {
       throw error;
     }
     try {
-      if (version > SCHEMA_VERSION)
-        throw new Error(
-          `The database has schema version ${version}; this runner knows ${SCHEMA_VERSION}.`,
-        );
       if (version === 0)
         this.transaction(() => {
           this.#db.exec(SCHEMA);
@@ -868,8 +879,18 @@ export class Store {
             .run(randomUUID());
           this.#db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
         });
+      else if (version < SCHEMA_VERSION) {
+        console.error(
+          `storage version ${version}: taking it through the storage steps to ${SCHEMA_VERSION}`,
+        );
+        this.transaction(() => {
+          for (const step of STEPS.slice(version - BASELINE_VERSION))
+            this.#db.exec(step);
+          this.#db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+        });
+      }
     } catch (error) {
-      // The creation rolled back; the lock goes with the connection.
+      // The creation or the steps rolled back; the lock goes with the connection.
       this.#vault.close();
       this.#db.close();
       throw error;
