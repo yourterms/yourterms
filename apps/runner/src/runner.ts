@@ -10,7 +10,13 @@ import {
   type Socket,
 } from "node:net";
 import { join } from "node:path";
-import type { Agent, Item, Response, Thread } from "@yourterms/protocol";
+import type {
+  Agent,
+  Item,
+  ModelProvider,
+  Response,
+  Thread,
+} from "@yourterms/protocol";
 import type { LanguageModel } from "ai";
 import { agentMethods } from "./agent-methods.ts";
 import { agentLife } from "./agents.ts";
@@ -55,12 +61,20 @@ import {
   threadRemoval,
 } from "./thread-methods.ts";
 import { routineRuns, turnStarts, turnWakes } from "./turns.ts";
+import type { Secret } from "./vault.ts";
 /** The models a runner offers, and how to reach each one. */
 export type Models = {
   list: ConfiguredModel[];
   defaultModelId: string | null;
   /** Whether a turn can run now, such as whether the provider's key is set. */
   ready: boolean;
+  /** The providers whose key the owner sets in the app, each with where its key is from now. */
+  providers: ModelProvider[];
+  /** Whether the provider accepts `key`, asked before it is saved (`checkKey` in config.ts). */
+  checkKey: (
+    provider: string,
+    key: Secret<string>,
+  ) => Promise<"accepted" | "refused" | "unchecked">;
   /** The model `id`, its requests carrying the chat `chatId`'s cache key where it takes one. */
   languageModel: (id: string, chatId: string) => Exclude<LanguageModel, string>;
 };
@@ -100,7 +114,10 @@ const FIRST_AGENT_NAME = "Assistant";
 export type RunnerOptions = {
   /** The runner's home: its database and, on macOS and Linux, its socket. */
   home: string;
-  models: Models;
+  /** The models, given the key saved in the app for a provider (`Store.modelKey`). */
+  models: (
+    savedKey: (provider: string) => Secret<string> | undefined,
+  ) => Models;
   /** Values for the prompts' slots. */
   promptSlots: Record<string, string>;
   /** How long the runner waits with no client attached and no turn running before it stops; null never stops. */
@@ -109,6 +126,8 @@ export type RunnerOptions = {
   /** The runner machine's locale, which the environment layer tells the model as possibly not the user's. */
   locale?: string;
   host: HostOptions;
+  /** The vault's key file the owner set; without one the runner keeps a generated key in its home. */
+  vaultKey?: string;
 };
 
 export type Runner = {
@@ -162,7 +181,7 @@ export type Parts = {
 export type Lookups = ReturnType<typeof lookups>;
 
 export async function startRunner(options: RunnerOptions): Promise<Runner> {
-  const { home, models, idleTimeoutMs, host } = options;
+  const { home, idleTimeoutMs, host } = options;
   const clock = options.clock ?? systemClock;
   const locale =
     options.locale ?? Intl.DateTimeFormat().resolvedOptions().locale;
@@ -197,7 +216,9 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
         method: "activity/updated",
         params: { [change]: row, unread: store.unreadActivity() },
       }),
+    options.vaultKey,
   );
+  const models = options.models((provider) => store.modelKey(provider));
   const runnerId = store.runnerId();
   const core: Core = {
     store,
@@ -314,8 +335,8 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
   // ---- The protocol's methods ----
 
   // Only the methods of agents, memory and skills wait, on the agent's computer, as does an answer
-  // long enough to be saved as a file there, and the MCP methods that connect to a server; every
-  // other method is answered in one step.
+  // long enough to be saved as a file there, a model key that makes the host's first agent, and the
+  // MCP methods that connect to a server; every other method is answered in one step.
   const handlers: Handlers = {
     ...agentMethods({
       ...core,
@@ -325,6 +346,7 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
       notifyAll,
       runnerId,
       processId,
+      firstAgent: () => prepareHost(store, agents, rules.newAgentModel),
     }),
     ...threadMethods({
       ...core,
@@ -406,6 +428,10 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
     store.close();
     throw error;
   }
+  if (!models.ready)
+    console.log(
+      "no model can run yet: add a model provider's key in the app, in Settings › Models",
+    );
 
   // Holding the database lock means no other runner is listening, so a socket file left here is
   // stale, from a process that was killed.
@@ -571,18 +597,17 @@ function lookups({
 /**
  * A host without an agent that is not archived gets its first, or does not start; archived agents
  * stay as they are. Without a model `agent/create` would give it, as with no model key set or
- * none switched on, the host starts without one, and its next start with such a model makes it.
+ * none switched on, the host starts without one, and the first key saved in the app
+ * (`provider/setKey`) or its next start with such a model makes it.
  */
 async function prepareHost(
   store: Store,
   agents: Parts["agents"],
   newAgentModel: () => string | undefined,
 ) {
+  if (store.hasActiveAgent()) return;
   const modelId = newAgentModel();
-  if (
-    modelId !== undefined &&
-    store.agents().every((agent) => agent.archived)
-  ) {
+  if (modelId !== undefined) {
     await agents
       .createAgent({ name: FIRST_AGENT_NAME, modelId })
       .catch((error: unknown) => {

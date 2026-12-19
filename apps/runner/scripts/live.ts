@@ -18,7 +18,7 @@
 // root:
 //
 //   just secret exec --env CLIPROXY_API_KEY=cliproxy/api_key -- \
-//     node apps/runner/scripts/live.ts [--model gpt-6.2-sol] [--case <name>] [--repeat 1] \
+//     node apps/runner/scripts/live.ts [--model gpt-6.3-astra] [--case <name>] [--repeat 1] \
 //     [--max-calls 400]
 //
 // Only the proxy's models run here: another route's key is never read. `--max-calls` caps the model calls of the whole run (turns, summaries
@@ -582,7 +582,7 @@ async function open(w: World) {
   const time = movableClock();
   const runner = await startRunner({
     home,
-    models,
+    models: () => models,
     promptSlots: config.promptSlots,
     idleTimeoutMs: null,
     locale: "en-GB",

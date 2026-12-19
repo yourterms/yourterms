@@ -6,20 +6,27 @@ import {
   createOpenAICompatible,
   type MetadataExtractor,
 } from "@ai-sdk/openai-compatible";
+import type { ModelProvider } from "@yourterms/protocol";
 import {
   type JSONValue,
   type LanguageModelMiddleware,
   wrapLanguageModel,
 } from "ai";
-import { type CatalogueEntry, catalogue, routeModelId } from "./catalogue.ts";
+import {
+  type CatalogueEntry,
+  catalogue,
+  providerOf,
+  routeModelId,
+} from "./catalogue.ts";
 import type { Models } from "./runner.ts";
+import { Secret } from "./vault.ts";
 
 export const config = {
   /**
-   * The endpoints a model's entry names, each with the environment variable that holds its key; a
-   * key is never read from a file. The proxy is CLIProxyAPI on the development machine, which
-   * speaks OpenAI's formats, as OpenRouter, OpenAI, Google's Gemini API and Mistral do;
-   * Anthropic's is its own Messages API.
+   * The endpoints a model's entry names, each with the environment variable a development
+   * checkout's `just up` passes its key in; a saved key comes from the vault instead. The proxy is
+   * CLIProxyAPI on the development machine, which speaks OpenAI's formats, as OpenRouter, OpenAI,
+   * Google's Gemini API and Mistral do; Anthropic's is its own Messages API.
    */
   endpoints: {
     proxy: {
@@ -49,7 +56,7 @@ export const config = {
   },
   /** The environment variable that names another URL for every endpoint, such as a test server's. */
   baseURLVariable: "YOURTERMS_MODEL_BASE_URL",
-  defaultModelId: "gpt-6.2-sol",
+  defaultModelId: "gpt-6.3-astra",
   /**
    * The small model a thread's title is made with, per route of the agent's model, on the
    * same route and key. OpenRouter has none: its models are the firm's own picks, some pinned to one
@@ -68,15 +75,23 @@ export const config = {
    * limits); past either a run fails with a notice and is not retried.
    */
   routineCaps: { perRoutine: 200, all: 300 },
+  /**
+   * The oldest app release a host serves: a release raises it after a security fix in the app,
+   * so an older app must update before it connects (docs/releasing.md, Versions). `0.0.0`, below
+   * every release, sets no minimum.
+   */
+  minAppVersion: "0.0.0",
   /** Where a host's `web_search` goes: Exa's hosted MCP endpoint, which needs no key. */
   searchUrl: "https://mcp.exa.ai/mcp",
   /** None: the base prompt names no space or user until spaces exist. */
   promptSlots: {},
 };
 
+type Endpoint = CatalogueEntry["endpoint"];
+
 /** The URL and key of an endpoint in `env`; the key is undefined when it is not set. */
 export function endpointOf(
-  endpoint: CatalogueEntry["endpoint"],
+  endpoint: Endpoint,
   env: NodeJS.ProcessEnv,
 ): { baseURL: string; apiKey: string | undefined } {
   const { baseURL, apiKeyVariable } = config.endpoints[endpoint];
@@ -87,37 +102,165 @@ export function endpointOf(
 }
 
 /**
- * The catalogue's models whose endpoint has its key in `env`, each reached with that key, so any
- * one key is enough and none means no model can run. The default is `config.defaultModelId` when
- * its route has a key, else the first model offered, the catalogue listing each route's main model
- * first. A request carries the chat's ID as `prompt_cache_key` where the entry says so,
+ * The endpoints whose key the owner sets in the app (`provider/setKey`): every one but the proxy,
+ * which runs on a development machine only.
+ */
+export const appKeyEndpoints = (
+  Object.keys(config.endpoints) as Endpoint[]
+).filter((endpoint) => endpoint !== "proxy");
+
+/** The key saved in the app for an endpoint, from the host's vault (`Store.modelKey`). */
+export type SavedKey = (endpoint: Endpoint) => Secret<string> | undefined;
+
+/**
+ * The endpoint's key and where it is from: the one saved in the app before the environment's, so
+ * a key the owner enters takes effect also on a development checkout, whose `just up` passes its
+ * keys in the environment. An installed host is started with none there.
+ */
+function keyOf(
+  endpoint: Endpoint,
+  saved: SavedKey,
+  env: NodeJS.ProcessEnv,
+): { key: Secret<string>; source: "saved" | "environment" } | undefined {
+  const own = saved(endpoint);
+  if (own !== undefined) return { key: own, source: "saved" };
+  const { apiKey } = endpointOf(endpoint, env);
+  return apiKey === undefined
+    ? undefined
+    : { key: new Secret(apiKey), source: "environment" };
+}
+
+/** `fetch` that refuses a redirect, which would carry the key's header to another address. */
+const noRedirect: typeof fetch = (input, init) =>
+  fetch(input, { ...init, redirect: "error" });
+
+/**
+ * Asks the endpoint for its model list with `key`, which costs nothing and sends no prompt:
+ * `accepted`, `refused` when it answers 401 or 403, or Google's 400 for a wrong key
+ * (`googleRefused`), or `unchecked` when it cannot be reached in 10 seconds or answers anything
+ * else. The status decides before any body is read, and only Google's 400 has its body read.
+ * OpenRouter's own list needs no key, so its user's list, which does, is asked instead.
+ */
+export async function checkKey(
+  endpoint: Endpoint,
+  key: Secret<string>,
+  env: NodeJS.ProcessEnv,
+): Promise<"accepted" | "refused" | "unchecked"> {
+  const path = endpoint === "openrouter" ? "/models/user" : "/models";
+  const headers: Record<string, string> =
+    endpoint === "anthropic"
+      ? { "x-api-key": key.reveal(), "anthropic-version": "2023-06-01" }
+      : { authorization: `Bearer ${key.reveal()}` };
+  try {
+    const response = await noRedirect(
+      `${endpointOf(endpoint, env).baseURL}${path}`,
+      { headers, signal: AbortSignal.timeout(10_000) },
+    );
+    if (endpoint === "google" && response.status === 400)
+      return (await googleRefused(response)) ? "refused" : "unchecked";
+    await response.body?.cancel();
+    if (response.ok) return "accepted";
+    return response.status === 401 || response.status === 403
+      ? "refused"
+      : "unchecked";
+  } catch {
+    return "unchecked";
+  }
+}
+
+/** The most of an error body `googleRefused` reads; Google's answer to a wrong key is 100 bytes. */
+export const ERROR_BODY_LIMIT = 16_384;
+
+/**
+ * Whether Google's 400 to the model list refuses the key. Its Gemini API answers a wrong key with
+ * 400 and the status `INVALID_ARGUMENT` (asked on 19 Dec 2026), which Google's error model defines
+ * as "Client specified an invalid argument" (https://cloud.google.com/apis/design/errors); the list
+ * is asked with no argument but the key, so that status can only be about the key. Its answer
+ * carries no reason field to read instead. At most `ERROR_BODY_LIMIT` bytes are read, within the
+ * check's time limit; a longer body is not that answer.
+ */
+async function googleRefused(response: Response): Promise<boolean> {
+  const reader = response.body?.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  while (reader !== undefined && size <= ERROR_BODY_LIMIT) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    size += value.byteLength;
+  }
+  await reader?.cancel();
+  if (size > ERROR_BODY_LIMIT) return false;
+  try {
+    const body = JSON.parse(new TextDecoder().decode(Buffer.concat(chunks)));
+    return body?.error?.status === "INVALID_ARGUMENT";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The catalogue's models whose endpoint has a key (`keyOf`), each reached with that key, so any
+ * one key is enough and none means no model can run. The keys are looked up on each read, so a
+ * key saved or removed in the app takes effect at once. The default is `config.defaultModelId`
+ * when its route has a key, else the first model offered, the catalogue listing each route's main
+ * model first. A request carries the chat's ID as `prompt_cache_key` where the entry says so,
  * and cache breakpoints where it says the provider caches only with them. On Google's endpoint and
  * OpenRouter the replies' continuation fields the adapter drops are kept (`messageFields`).
  */
-export function configuredModels(env: NodeJS.ProcessEnv): Models {
-  const list = catalogue.filter(
-    (model) => endpointOf(model.endpoint, env).apiKey !== undefined,
-  );
+export function configuredModels(
+  env: NodeJS.ProcessEnv,
+  /** The keys saved in the app, which a host has and a script that measures models has not. */
+  saved: SavedKey = () => undefined,
+): Models {
+  // Where a key is revealed besides `checkKey`: to the provider's SDK as the model is made for a
+  // call, whose requests follow no redirect, so the key goes to the provider's address alone.
+  const reach = (endpoint: Endpoint) => ({
+    baseURL: endpointOf(endpoint, env).baseURL,
+    apiKey: keyOf(endpoint, saved, env)?.key.reveal(),
+    fetch: noRedirect,
+  });
+  const list = () => {
+    const keyed = new Set(
+      (Object.keys(config.endpoints) as Endpoint[]).filter(
+        (endpoint) => keyOf(endpoint, saved, env) !== undefined,
+      ),
+    );
+    return catalogue.filter(({ endpoint }) => keyed.has(endpoint));
+  };
   return {
-    list,
-    defaultModelId: list.some(({ id }) => id === config.defaultModelId)
-      ? config.defaultModelId
-      : (list[0]?.id ?? null),
-    ready: list.length > 0,
+    get list() {
+      return list();
+    },
+    get defaultModelId() {
+      const offered = list();
+      return offered.some(({ id }) => id === config.defaultModelId)
+        ? config.defaultModelId
+        : (offered[0]?.id ?? null);
+    },
+    get ready() {
+      return list().length > 0;
+    },
+    get providers(): ModelProvider[] {
+      return appKeyEndpoints.map((endpoint) => ({
+        ...providerOf(endpoint),
+        key: keyOf(endpoint, saved, env)?.source ?? null,
+        environmentKey: endpointOf(endpoint, env).apiKey !== undefined,
+      }));
+    },
+    checkKey: (provider, key) => checkKey(provider as Endpoint, key, env),
     languageModel: (id, chatId) => {
-      const model = list.find((entry) => entry.id === id);
+      const model = list().find((entry) => entry.id === id);
       if (model === undefined) throw new Error(`no model ${id}`);
       if (model.endpoint === "anthropic")
         return wrapLanguageModel({
-          model: createAnthropic(endpointOf("anthropic", env)).languageModel(
-            id,
-          ),
+          model: createAnthropic(reach("anthropic")).languageModel(id),
           middleware: forAnthropic,
         });
       const extractor = messageFields[model.endpoint];
       return createOpenAICompatible({
         name: model.endpoint,
-        ...endpointOf(model.endpoint, env),
+        ...reach(model.endpoint),
         // Each reply's usage, which counting starts from (counting.ts).
         includeUsage: true,
         transformRequestBody: (body: Record<string, unknown>) =>
@@ -170,8 +313,8 @@ function requestBody(
     }),
     // Claude's `drop_block`, as on Anthropic's API (forAnthropic): without it the host OpenRouter
     // chose accepted a block whose earlier content changed, and every host checks it once asked
-    // (measured in a live run). `display` keeps the thinking without
-    // text, as when the field is absent. A call asked to think not at all, a thread's title call,
+    // (measured in a live run). `display` keeps the thinking without text, as when the field is
+    // absent. A call asked to think not at all, a thread's title call on a model that takes it,
     // sends no thinking back and keeps the SDK's `reasoning_effort` alone.
     ...(claudeOnOpenRouter(model) &&
       body.reasoning_effort !== "none" && {
@@ -202,9 +345,10 @@ function claudeOnOpenRouter(model: CatalogueEntry): boolean {
  * A body as OpenAI's own Chat Completions takes it from its reasoning models: the output cap as
  * `max_completion_tokens`, because they refuse `max_tokens`, and with tools reasoning off, because
  * they take function tools there only with `reasoning_effort` "none", which GPT-6.2 Sol refuses
- * (all measured, 30 Nov 2026). So a host's turn on this route, which has tools, runs without
- * reasoning, against the rule that every model runs at its default effort, and fails on Sol, until
- * the route moves to the Responses API; a local turn has no tools and runs at the model's default.
+ * (all measured, 30 Nov 2026), as GPT-6.3 Astra does (published). So a host's turn on this route,
+ * which has tools, runs without reasoning, against the rule that every model runs at its default
+ * effort, and fails on Sol and Astra, until the route moves to the Responses API; a local turn has
+ * no tools and runs at the model's default.
  */
 function forOpenAI({
   max_tokens,

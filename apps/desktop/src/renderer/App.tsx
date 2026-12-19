@@ -355,6 +355,8 @@ function AgentsView({
     modelsVerified: state.modelsVerified,
     onUpdateAgent: store.updateAgent,
     onSetModelsShown: store.setModelsShown,
+    providers: state.providers,
+    onSetModelKey: store.setModelKey,
     connection,
     address,
     onSaveAddress,
@@ -919,16 +921,21 @@ function useNewMessage({
     "primary" | "chosen" | "none" | null
   >(null);
   const [choosing, setChoosing] = useState(false);
-  // New message starts on the primary agent and focuses the message box: at once, and from the
-  // drawer once it has closed.
+  // Each opening of New message focuses the message box once React has drawn it, with a thread
+  // pane over the chat closed: before the member can move on to the To: field, also when it was
+  // already open on the primary agent.
+  const [opened, setOpened] = useState(0);
+  useLayoutEffect(() => {
+    if (opened > 0) editor.current?.focus();
+  }, [opened, editor]);
+
   const newMessage = useStable((nav?: Nav) => {
     const first = primaryAgent(agents, rows);
     if (first) show(first.id);
     setComposing("primary");
     setChoosing(false);
-    const focus = () => editor.current?.focus();
-    nav?.dismiss(focus);
-    requestAnimationFrame(focus);
+    setOpened((count) => count + 1);
+    nav?.dismiss(() => editor.current?.focus());
   });
 
   // The chat's draft, or New message's own while it has no recipient.

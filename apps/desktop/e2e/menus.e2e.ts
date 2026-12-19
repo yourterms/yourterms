@@ -1,7 +1,7 @@
 // The menus the main process pops up: a message's own menu by right-click and by Shift+F10, the
 // window's Copy on selected text, and its Cut, Copy, Paste and Select all on a text field.
 import type { Page } from "@playwright/test";
-import { expect, parts, test, toolbarOf } from "./app.ts";
+import { expect, parts, settled, test, toolbarOf } from "./app.ts";
 
 /** The open menu's items, as their text. */
 function items(window: Page) {
@@ -39,6 +39,7 @@ test("a message of the member's opens its More actions on right-click and Shift+
 
   // Right-click on the message: its More actions, Use again with its key, Forward message… and
   // Delete message… in red.
+  await settled(transcript);
   await message("Book the movers").click({ button: "right" });
   await expect(items(window)).toHaveText([
     "Use again↑",

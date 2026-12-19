@@ -551,7 +551,7 @@ async function open(
   );
   const runner = await startRunner({
     home,
-    models: { ...models, list },
+    models: () => ({ ...models, list }),
     promptSlots: config.promptSlots,
     idleTimeoutMs: null,
     clock,

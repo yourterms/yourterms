@@ -44,7 +44,7 @@ const PROVIDER_NAMES: Record<CatalogueEntry["endpoint"], string> = {
 };
 
 /** The provider `model/list` names for an endpoint: its ID is the endpoint's. */
-const providerOf = (endpoint: CatalogueEntry["endpoint"]) => ({
+export const providerOf = (endpoint: CatalogueEntry["endpoint"]) => ({
   id: endpoint,
   name: PROVIDER_NAMES[endpoint],
 });
@@ -55,6 +55,14 @@ const providerOf = (endpoint: CatalogueEntry["endpoint"]) => ({
  */
 export function routeModelId(entry: CatalogueEntry): string {
   return entry.id.split("@")[0] as string;
+}
+
+/**
+ * The least reasoning a model takes, for a call that wants none: `none`, or `low` for a model that
+ * refuses `none` (`reasoningOff`).
+ */
+export function leastEffort(model: ConfiguredModel | undefined) {
+  return model?.reasoningOff === false ? "low" : "none";
 }
 
 /**
@@ -124,6 +132,9 @@ const proxy = (id: string, displayName: string): CatalogueEntry => ({
  * `host`): its window is that length, or `measured` where the route takes less. OpenRouter refuses
  * a request whose characters ÷ 4 pass the listed length, the reply's room included, before any
  * provider counts it (measured), so the entry also has that character limit (`characterTrigger`).
+ * `reasoningOff` is false where OpenRouter's model list has `reasoning.mandatory`, which means the
+ * model refuses effort `none`
+ * (https://openrouter.ai/docs/guides/best-practices/reasoning-tokens#discovering-per-model-reasoning-options).
  */
 const openRouter = (
   model: string,
@@ -135,7 +146,13 @@ const openRouter = (
     readsImages = true,
     host,
     measured,
-  }: { readsImages?: boolean; host?: string; measured?: number } = {},
+    reasoningOff,
+  }: {
+    readsImages?: boolean;
+    host?: string;
+    measured?: number;
+    reasoningOff?: false;
+  } = {},
 ): CatalogueEntry => ({
   id: host === undefined ? model : `${model}@${host}`,
   displayName,
@@ -158,6 +175,7 @@ const openRouter = (
   // model's are kept by Claude's rule, the only one measured to pass on providers that bind them.
   continuation: /^google\/gemini/.test(model) ? "unbound" : "bound",
   ...(host !== undefined && { host }),
+  ...(reasoningOff !== undefined && { reasoningOff }),
 });
 
 /**
@@ -203,8 +221,8 @@ const direct = (
   maxTokens: OUTPUT_CAP,
   ratios: RATIOS[family],
   image: family === "openai" ? IMAGES.openai : IMAGES.unmeasured,
-  // Published: all six take images (OpenAI's model pages, Mistral's `vision` capability, Google's
-  // Gemini as on OpenRouter).
+  // Published: every one takes images (OpenAI's model pages, Mistral's `vision` capability,
+  // Google's Gemini as on OpenRouter).
   readsImages: true,
   // Google's endpoint refuses the field ("Unknown name \"prompt_cache_key\"", measured).
   cacheKey: endpoint !== "google",
@@ -214,6 +232,9 @@ const direct = (
 });
 
 export const catalogue: CatalogueEntry[] = [
+  // GPT-6.3 Astra's published window 1,050,000, maximum input 922,000 and output 128,000, images
+  // in (https://developers.openai.com/api/docs/models/gpt-6.3-astra), as Sol's.
+  proxy("gpt-6.3-astra", "GPT-6.3 Astra"),
   proxy("gpt-6.2-sol", "GPT-6.2 Sol"),
   proxy("gpt-6.1-terra", "GPT-6.1 Terra"),
   proxy("gpt-6-luna", "GPT-6 Luna"),
@@ -226,6 +247,7 @@ export const catalogue: CatalogueEntry[] = [
     1_000_000,
     RATIOS.claude,
     IMAGES.claude,
+    { reasoningOff: false },
   ),
   openRouter(
     "anthropic/claude-sonnet-5.5",
@@ -233,6 +255,7 @@ export const catalogue: CatalogueEntry[] = [
     1_000_000,
     RATIOS.claude,
     IMAGES.claude,
+    { reasoningOff: false },
   ),
   openRouter(
     "anthropic/claude-haiku-5.5",
@@ -244,9 +267,9 @@ export const catalogue: CatalogueEntry[] = [
   anthropic("claude-opus-5-5", "Claude Opus 5.5"),
   anthropic("claude-sonnet-5-5", "Claude Sonnet 5.5"),
   anthropic("claude-haiku-5-5", "Claude Haiku 5.5"),
-  // Published maximum input 922,000, of a published window of 1,050,000. Sol answers only local
-  // turns here: OpenAI's Chat Completions takes function tools only with reasoning off, which Sol
-  // refuses (config.ts).
+  // Published maximum input 922,000, of a published window of 1,050,000. Astra and Sol answer only
+  // local turns here: OpenAI's Chat Completions takes function tools only with reasoning off, which
+  // both refuse (config.ts; https://developers.openai.com/api/docs/guides/reasoning#reasoning-effort).
   direct(
     "openai",
     "gpt-6-luna@openai",
@@ -258,6 +281,19 @@ export const catalogue: CatalogueEntry[] = [
   {
     ...direct(
       "openai",
+      "gpt-6.3-astra@openai",
+      "GPT-6.3 Astra",
+      922_000 + OUTPUT_CAP,
+      "openai",
+      1_050_000,
+    ),
+    // So no agent runs on it: every agent request has tools.
+    forAgents: false,
+    reasoningOff: false,
+  },
+  {
+    ...direct(
+      "openai",
       "gpt-6.2-sol@openai",
       "GPT-6.2 Sol",
       922_000 + OUTPUT_CAP,
@@ -266,6 +302,7 @@ export const catalogue: CatalogueEntry[] = [
     ),
     // So no agent runs on it: every agent request has tools.
     forAgents: false,
+    reasoningOff: false,
   },
   // Published maximum input 1,048,576 (Google's models endpoint, `inputTokenLimit`), which is also
   // the window Google and OpenRouter publish: the reply comes on top of it on Google's own API.
@@ -306,6 +343,7 @@ export const catalogue: CatalogueEntry[] = [
     1_048_576,
     RATIOS.gemini,
     IMAGES.unmeasured,
+    { reasoningOff: false },
   ),
   openRouter(
     "google/gemini-3.8-flash",
@@ -313,6 +351,7 @@ export const catalogue: CatalogueEntry[] = [
     1_048_576,
     RATIOS.gemini,
     IMAGES.unmeasured,
+    { reasoningOff: false },
   ),
   // The one zero-retention endpoint (Azure) takes 922,000 input tokens (published), so its window
   // is that and the output cap, below the listed 1,050,000.
@@ -324,13 +363,24 @@ export const catalogue: CatalogueEntry[] = [
     IMAGES.openai,
     { measured: 922_000 + OUTPUT_CAP },
   ),
+  // Its zero-retention endpoints (OpenAI's and Azure) take 922,000 input tokens (published,
+  // https://openrouter.ai/api/v1/models/openai/gpt-6.3-astra/endpoints), so its window is that and
+  // the output cap, below the listed 1,050,000.
+  openRouter(
+    "openai/gpt-6.3-astra",
+    "GPT-6.3 Astra",
+    1_050_000,
+    RATIOS.openai,
+    IMAGES.openai,
+    { measured: 922_000 + OUTPUT_CAP, reasoningOff: false },
+  ),
   openRouter(
     "openai/gpt-6.2-sol",
     "GPT-6.2 Sol",
     1_050_000,
     RATIOS.openai,
     IMAGES.openai,
-    { measured: 922_000 + OUTPUT_CAP },
+    { measured: 922_000 + OUTPUT_CAP, reasoningOff: false },
   ),
   openRouter(
     "deepseek/deepseek-v4.1-flash-1017",
@@ -379,7 +429,7 @@ export const catalogue: CatalogueEntry[] = [
     RATIOS.glm,
     IMAGES.unmeasured,
     // Published: text only.
-    { readsImages: false },
+    { readsImages: false, reasoningOff: false },
   ),
   openRouter(
     "z-ai/glm-5.3-flash",
@@ -387,6 +437,7 @@ export const catalogue: CatalogueEntry[] = [
     1_048_576,
     RATIOS.glm,
     IMAGES.unmeasured,
+    { reasoningOff: false },
   ),
   openRouter(
     "mistralai/mistral-large-4-0",
@@ -401,6 +452,7 @@ export const catalogue: CatalogueEntry[] = [
     500_000,
     RATIOS.grok,
     IMAGES.unmeasured,
+    { reasoningOff: false },
   ),
   // Added 30 Nov 2026 from OpenRouter's published figures, none measured on our route yet.
   openRouter(
@@ -450,7 +502,7 @@ export const catalogue: CatalogueEntry[] = [
     131_072,
     RATIOS.openai,
     IMAGES.unmeasured,
-    { readsImages: false },
+    { readsImages: false, reasoningOff: false },
   ),
   // Gemma shares Gemini's tokenizer.
   openRouter(

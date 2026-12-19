@@ -110,6 +110,8 @@ test("a reply cut off at its output cap is no title, even when its words would b
     list: [],
     defaultModelId: null,
     ready: true,
+    providers: [],
+    checkKey: async () => "accepted",
     languageModel: () => cut,
   };
   const { title } = await makeTitle({
@@ -131,6 +133,8 @@ test("a title is made with the small model of the agent's route, else with the a
     list: catalogue,
     defaultModelId: null,
     ready: true,
+    providers: [],
+    checkKey: async () => "accepted",
     languageModel: () => {
       throw new Error("no calls");
     },
@@ -150,4 +154,66 @@ test("a title is made with the small model of the agent's route, else with the a
   // A route whose small model the runner does not offer, as without its key.
   const own = testModel("own", "Own", 100_000);
   expect(titleModelOf(own, models)).toBe("own");
+});
+
+// A model that refuses reasoning effort `none` (OpenRouter's `reasoning.mandatory`, OpenAI's model
+// pages) fails a title call that asks for it, as Claude Opus on OpenRouter did; it is asked for
+// `low` instead, the agent's own model on OpenRouter making the title.
+test.each([
+  ["openai/gpt-6.3-astra", "low"],
+  ["openai/gpt-6.2-sol", "low"],
+  ["anthropic/claude-opus-5.5", "low"],
+  ["openai/gpt-6-luna", "none"],
+  ["gpt-6-luna", "none"],
+  ["claude-haiku-5-5", "none"],
+] as const)("a title on %s asks for reasoning %s", async (modelId, effort) => {
+  const asked: unknown[] = [];
+  const titled = new MockLanguageModelV4({
+    doStream: async (options) => {
+      asked.push(options.reasoning);
+      return {
+        stream: simulateReadableStream({
+          chunks: [
+            { type: "stream-start", warnings: [] },
+            { type: "text-start", id: "t" },
+            { type: "text-delta", id: "t", delta: "Brouwer BV VAT return" },
+            { type: "text-end", id: "t" },
+            {
+              type: "finish",
+              finishReason: { unified: "stop", raw: "stop" },
+              usage: {
+                inputTokens: {
+                  total: 10,
+                  noCache: 10,
+                  cacheRead: 0,
+                  cacheWrite: 0,
+                },
+                outputTokens: { total: 4, text: 4, reasoning: 0 },
+              },
+            },
+          ],
+        }),
+      };
+    },
+  });
+  const models: Models = {
+    list: catalogue,
+    defaultModelId: null,
+    ready: true,
+    providers: [],
+    checkKey: async () => "accepted",
+    languageModel: () => titled,
+  };
+  await makeTitle({
+    models,
+    modelId,
+    prompt: "Name it.",
+    repliedTo: null,
+    message: "Check the Brouwer BV VAT return",
+    cacheKey: "thread",
+    clock: manualClock().clock,
+    fresh: () => true,
+    signal: new AbortController().signal,
+  });
+  expect(asked).toEqual([effort]);
 });

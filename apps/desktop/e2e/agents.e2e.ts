@@ -73,6 +73,8 @@ test("an agent works on an attached file, shares the result, and is deleted with
     name: "Running a command Read the notes",
     exact: true,
   });
+  await expect(run).toBeVisible();
+  await settled(transcript);
   await run.click();
   await expect(
     transcript.getByRole("button", { name: "Thought process" }),
@@ -81,6 +83,7 @@ test("an agent works on an attached file, shares the result, and is deleted with
     .getByRole("button", { name: /Read the notes/ })
     .nth(1);
   await expect(call).toContainText("Running");
+  await settled(transcript);
   await call.click();
   await expect(call).toHaveAttribute("aria-expanded", "true");
   await expect(transcript.getByText(notes.trim())).toBeVisible();
@@ -107,6 +110,7 @@ test("an agent works on an attached file, shares the result, and is deleted with
   await expect(transcript.getByText(notes.trim())).toBeVisible();
   const saved = join(profile.root, "summary-downloaded.txt");
   await profile.answerDownload(saved);
+  await settled(transcript);
   await transcript
     .getByRole("button", { name: "Download summary.txt" })
     .click();
@@ -155,6 +159,47 @@ test("an agent works on an attached file, shares the result, and is deleted with
   // Its computer went with it; the first agent's stays, and its chat shows.
   await expect.poll(() => readdirSync(profile.computers).length).toBe(1);
   await expect(title).toHaveText("Assistant");
+});
+
+// An installed host starts with no model key and the owner adds one in the app: the host then makes
+// its first agent, whose replies are made with that key, and once the key is removed no model can
+// run.
+test("a key added in Settings › Models makes the first agent, whose calls carry that key, and removing it leaves no model", async ({
+  profile,
+}) => {
+  const host = await profile.startHost({ modelKey: false });
+  profile.model.replies.push({ text: "Hello from Claude." });
+  const window = await profile.launch({ host });
+  const { chat, editor, transcript } = parts(window);
+  const noModel = "No AI model is set up yet.";
+  await expect(chat).toContainText(noModel);
+
+  await window.keyboard.press("Control+,");
+  const settings = window.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("tab", { name: "Models" }).click();
+  const anthropic = settings.getByRole("region", { name: "Anthropic" });
+  await anthropic.getByLabel("Anthropic API key").fill("sk-ant-e2e");
+  await anthropic.getByRole("button", { name: "Save key" }).click();
+  await expect(anthropic).toContainText("Key saved on the agent host");
+  await expect(anthropic.getByRole("table")).toBeVisible();
+  await window.keyboard.press("Escape");
+
+  await expect(agentRow(window, "Assistant")).toBeVisible();
+  await agentRow(window, "Assistant").click();
+  await editor.fill("Hello");
+  await editor.press("Enter");
+  await expect(transcript).toContainText("Hello from Claude.");
+  expect(profile.model.keys).toEqual(["sk-ant-e2e"]);
+
+  await window.keyboard.press("Control+,");
+  await anthropic
+    .getByRole("button", { name: "Remove the Anthropic key" })
+    .click();
+  await window.getByRole("button", { name: "Remove key" }).click();
+  await expect(anthropic.getByLabel("Anthropic API key")).toBeVisible();
+  await expect(anthropic.getByRole("table")).toHaveCount(0);
+  await window.keyboard.press("Escape");
+  await expect(chat).toContainText(noModel);
 });
 
 // A host restart under `just up` once flashed Reconnecting… in the chat. A short loss stays out of
@@ -213,6 +258,7 @@ test("New message holds Send while a recipient is typed, Backspace removes the c
 
   await window.getByRole("button", { name: /New message/ }).click();
   await expect(to).toContainText("Assistant");
+  await expect(editor).toBeFocused();
   await editor.fill("A draft for Assistant");
   await find.fill("Res");
   await expect(send).toHaveAttribute("aria-disabled", "true");
@@ -225,7 +271,7 @@ test("New message holds Send while a recipient is typed, Backspace removes the c
 
   // Backspace in the empty field selects the chip and a second removes it: no agent's chat shows.
   await find.press("Backspace");
-  await find.press("Backspace");
+  await window.keyboard.press("Backspace");
   await expect(
     to.getByRole("button", { name: "Remove Researcher" }),
   ).toHaveCount(0);
@@ -250,9 +296,8 @@ test("a command that moves to the background stays the same row, open and focuse
         {
           name: "shell",
           arguments: {
-            command: "echo exporting; for i in $(seq 600); do sleep 0.1; done",
+            command: "echo exporting; exec tail -f /dev/null",
             description: "Export the ledger",
-            // The shortest move the runner allows that leaves time to open the row before it.
             wait_seconds: 2,
           },
         },
@@ -268,15 +313,19 @@ test("a command that moves to the background stays the same row, open and focuse
   );
   const window = await profile.launch({ host });
   const { editor, transcript } = parts(window);
+  // Let the window see the move only once the member has opened the foreground call.
+  const release = await profile.holdEvents("task");
   await editor.fill("Export the ledger");
   await editor.press("Enter");
   // The run's line, while the command runs in the foreground, then the command's row in it.
   const job = transcript.getByRole("button", { name: /Export the ledger/ });
-  await job.first().click();
+  await job.first().press("Enter");
+  await job.nth(1).press("Enter");
   const row = job.last();
-  await row.click();
   await expect(row).toHaveAttribute("aria-expanded", "true");
   await expect(row).not.toContainText("in the background");
+  await expect(row).toBeFocused();
+  await release();
   await expect(transcript).toContainText("Paragraph 40 of the report.");
   await expect(row).toContainText("Running in the background");
   await expect(row).toHaveAttribute("aria-expanded", "true");
@@ -288,6 +337,7 @@ test("a command that moves to the background stays the same row, open and focuse
     .getByRole("button", { name: /^Worked for/, expanded: true })
     .press("Enter");
   await expect(job).toHaveCount(0);
+  await settled(transcript);
   await transcript.hover();
   await window.mouse.wheel(0, 100_000);
   await expect(

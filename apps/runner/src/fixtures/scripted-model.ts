@@ -42,6 +42,8 @@ export function scriptedModels(
     list,
     defaultModelId: list[0]?.id ?? "scripted",
     ready: true,
+    providers: [],
+    checkKey: async () => "accepted",
     languageModel: () => model,
   };
 }

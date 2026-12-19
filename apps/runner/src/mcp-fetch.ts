@@ -11,6 +11,7 @@ import { request as httpsRequest } from "node:https";
 import { BlockList, isIP, type LookupFunction } from "node:net";
 import { Readable } from "node:stream";
 import { MAX_LINE_BYTES } from "@yourterms/protocol";
+import type { Secret } from "./vault.ts";
 
 /**
  * The most bytes one MCP message from a server may take over HTTP; past it the message fails, so a
@@ -102,6 +103,22 @@ export async function atMost(
   return Buffer.concat(chunks);
 }
 
+/**
+ * A server's address as it is shown and stored outside the vault: its origin alone, because the
+ * user name, password, path and query may each carry a key.
+ */
+export function displayUrl(url: string): string {
+  return new URL(url).origin;
+}
+
+/** The address without its user name and password, for OAuth discovery, whose URLs reach the browser. */
+export function withoutUserinfo(url: string): string {
+  const bare = new URL(url);
+  bare.username = "";
+  bare.password = "";
+  return bare.href;
+}
+
 /** One request of a fetch, redirects included. */
 type Hop = {
   url: URL;
@@ -117,7 +134,7 @@ type Hop = {
  */
 export function serverFetch(
   serverUrl: string,
-  headers: Record<string, string>,
+  headers: Secret<Record<string, string>>,
 ): typeof fetch {
   const origin = new URL(serverUrl).origin;
   return async (input, init = {}) => {
@@ -140,9 +157,9 @@ export function serverFetch(
 }
 
 /** The hop with the member's headers added where it has none of the same name. */
-function withHeaders(hop: Hop, headers: Record<string, string>): Hop {
+function withHeaders(hop: Hop, headers: Secret<Record<string, string>>): Hop {
   const sent = new Headers(hop.headers);
-  for (const [name, value] of Object.entries(headers))
+  for (const [name, value] of Object.entries(headers.reveal()))
     if (!sent.has(name)) sent.set(name, value);
   return { ...hop, headers: sent };
 }

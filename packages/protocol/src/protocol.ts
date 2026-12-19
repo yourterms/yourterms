@@ -3,7 +3,14 @@
 import * as z from "zod";
 
 /** Raised on every change that an older client or runner could not safely ignore. */
-export const PROTOCOL_VERSION = 50;
+export const PROTOCOL_VERSION = 52;
+
+/**
+ * The oldest protocol version this side still speaks: the app refuses a host older than it, and
+ * the host an app (README, Versions). Until the first release it is `PROTOCOL_VERSION`, because
+ * changes before then need not be additive.
+ */
+export const MIN_PROTOCOL_VERSION: number = PROTOCOL_VERSION;
 
 /** The longest message a user can send, in UTF-16 code units (about 1 MB of text). */
 export const MAX_TEXT_LENGTH = 1_000_000;
@@ -117,9 +124,28 @@ const tokenCount = z.int().nonnegative();
 
 // ---- Runner and models ----
 
+/**
+ * What a client says of itself in `runner/status`: the desktop app sends both on a connection's
+ * first call, and neither on its pings.
+ */
+const runnerStatusParams = z.object({
+  /** The app's release version, `YYYY.M.N`; a checkout's app says `0.0.0`. */
+  appVersion: z
+    .string()
+    .regex(/^\d{1,9}\.\d{1,9}\.\d{1,9}$/)
+    .optional(),
+  protocolVersion: z.int().positive().optional(),
+});
+
 export const runnerStatus = z.object({
   protocolVersion: z.int().positive(),
   runnerVersion: z.string().min(1).max(64),
+  /**
+   * What this host can do that an older host lacks, by name: an app shows such a feature only
+   * when its host lists the name. Plain strings, so an app passes over names newer than itself.
+   * Absent, as from a host of protocol 50 or older, it lists none.
+   */
+  capabilities: z.array(z.string().min(1).max(64)).max(256).optional(),
   /** Stable for the runner's stored state; a new value means every cached ID is void. */
   runnerId: id,
   /** New for every runner process. */
@@ -174,6 +200,29 @@ export const model = z.object({
 
 /** The most models one `model/setShown` switches. */
 const MAX_SHOWN_MODELS = 1000;
+
+/**
+ * A model provider whose API key the owner sets in the app (`provider/setKey`). `key` is the
+ * source of the key its calls use: `saved`, set in the app and kept in the host's vault;
+ * `environment`, the host's environment, as a development checkout's `just up` passes it; null,
+ * none, so its models are not offered. `environmentKey` says whether the environment has a key
+ * for it, which its calls use once no key is saved.
+ */
+export const modelProvider = z.object({
+  id: z.string().min(1).max(64),
+  name: z.string().min(1).max(200),
+  key: z.enum(["saved", "environment"]).nullable(),
+  environmentKey: z.boolean(),
+});
+
+/** The longest API key `provider/setKey` takes, in characters. */
+export const MAX_API_KEY_LENGTH = 4096;
+
+/** An API key as the app sends it: printable ASCII without spaces, as every provider's keys are. */
+const apiKey = z
+  .string()
+  .max(MAX_API_KEY_LENGTH)
+  .regex(/^[\x21-\x7e]+$/);
 
 // ---- Agents and files ----
 
@@ -1418,7 +1467,7 @@ const fileData = z.base64().max(Math.ceil(MAX_FILE_BYTES / 3) * 4);
 
 /** Requests from the client to the runner: the method name, its params and its result. */
 export const clientRequests = {
-  "runner/status": { params: empty, result: runnerStatus },
+  "runner/status": { params: runnerStatusParams, result: runnerStatus },
   /** The language the agent helps the member in; null lets the agent choose. */
   "runner/setLanguage": {
     params: z.object({ language: language.nullable() }),
@@ -1426,7 +1475,23 @@ export const clientRequests = {
   },
   "model/list": {
     params: empty,
-    result: z.object({ models: z.array(model), defaultModelId: id.nullable() }),
+    result: z.object({
+      models: z.array(model),
+      defaultModelId: id.nullable(),
+      providers: z.array(modelProvider),
+    }),
+  },
+  /**
+   * Saves the provider's API key in the host's vault in place of the one before, or removes it
+   * with null. Every connection hears the models, default, providers and `modelReady` as they are
+   * now as `model/listChanged`, before the answer.
+   */
+  "provider/setKey": {
+    params: z.object({
+      providerId: z.string().min(1).max(64),
+      key: apiKey.nullable(),
+    }),
+    result: empty,
   },
   /**
    * Switches the models on or off for the host's model pickers; answers with them as they are now.
@@ -2035,6 +2100,16 @@ export const runnerNotifications = {
   "agent/updated": z.object({ agent }),
   /** Models were switched on or off (`model/setShown`), each as it is now; sent to every connection. */
   "model/updated": z.object({ models: z.array(model) }),
+  /**
+   * A provider's key was saved or removed (`provider/setKey`): what `model/list` answers now, and
+   * whether a model can take a turn; sent to every connection.
+   */
+  "model/listChanged": z.object({
+    models: z.array(model),
+    defaultModelId: id.nullable(),
+    providers: z.array(modelProvider),
+    modelReady: z.boolean(),
+  }),
   /** An agent was deleted with its threads; sent to every connection. */
   "agent/deleted": z.object({ agentId: id }),
   /**
@@ -2093,6 +2168,9 @@ export const errorCodes = {
   not_waiting: -32010,
   follow_ups_full: -32011,
   primary_agent: -32012,
+  app_outdated: -32013,
+  key_refused: -32014,
+  key_unchecked: -32015,
 } as const;
 
 /**
@@ -2152,6 +2230,7 @@ function forwardPayload({
 export type RunnerStatus = z.infer<typeof runnerStatus>;
 export type Language = z.infer<typeof language>;
 export type Model = z.infer<typeof model>;
+export type ModelProvider = z.infer<typeof modelProvider>;
 export type Agent = z.infer<typeof agent>;
 export type AgentColor = z.infer<typeof agentColor>;
 export type AgentFile = z.infer<typeof file>;

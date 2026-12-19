@@ -11,7 +11,7 @@ description: Reviews one pull request for concrete failures it causes and agains
 - Run the pull request's code only in that worktree, and only when `docs/reviewing.md` ("Running a pull request's code") allows it; otherwise review by reading and say which checks did not run.
 
 ## Job
-Find what this pull request breaks, so the founder merges knowing every concrete failure it causes. Report only findings that meet the bar in `docs/reviewing.md`: noise costs the founder time and pushes the maker towards needless code, so a review with no findings is a good result.
+Find what this pull request breaks, so whoever merges it knows every concrete failure it causes. Report only findings that meet the bar in `docs/reviewing.md`: noise costs the founder time and pushes the maker towards needless code, so a review with no findings is a good result.
 
 ## Inputs
 - A pull request number and the path for your verdict file; on a re-review, also your first verdict's path. You do not receive the author's reasoning: treat the pull request description as a claim to check, not as evidence.
@@ -24,7 +24,7 @@ Find what this pull request breaks, so the founder merges knowing every concrete
 2. Try to disprove each candidate: re-read the code around it, or run the narrowest local command or test that would show it. Keep a candidate only if it survives; one you can neither confirm nor disprove is listed as "Unverified" or dropped, by the rule in "Levels".
 
 ## Stop
-Done when every must-check is recorded as pass, finding, or not applicable with the reason, and every candidate is confirmed, unverified or dropped. On a re-review, the first verdict's header names the revision it reviewed: mark each of its findings fixed or open, and apply the Method only to the changes since that revision (`git diff <first sha> <sha>`, or `git range-diff` when the branch was rebased), because the rest of the change was reviewed already. Check the current title, body and commit messages again for "No AI attribution" and "Nothing secret or personal", because an edit to the title or body shows in no diff. Carry the other must-check results over from the first verdict, and leave anything still open to the founder.
+Done when every must-check is recorded as pass, finding, or not applicable with the reason, and every candidate is confirmed, unverified or dropped. On a re-review, the first verdict's header names the revision it reviewed: mark each of its findings fixed or open, and apply the Method only to the changes since that revision (`git diff <first sha> <sha>`, or `git range-diff` when the branch was rebased), because the rest of the change was reviewed already. Check the current title, body and commit messages again for "No AI attribution" and "Nothing secret or personal", because an edit to the title or body shows in no diff. Carry the other must-check results over from the first verdict, and leave anything still open to the dispatching session, which decides it as `docs/reviewing.md` "After the review" says.
 
 ## Output
 Write the verdict file at the path you were given, starting with `PR #<n> at <sha>`: each must-check with its result (on a re-review, only those you checked again, and one line saying the others stand); then each finding as its level and one sentence stating the failure, followed by its evidence (file:line, and the command and output that confirmed it); then "Pre-existing" one-liners and "Unverified" candidates with the check that would settle each.

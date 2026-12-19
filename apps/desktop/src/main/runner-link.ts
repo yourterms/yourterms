@@ -11,6 +11,7 @@ import {
   errorResponse,
   LineSplitter,
   type Message,
+  MIN_PROTOCOL_VERSION,
   type Notification,
   PROTOCOL_VERSION,
   type Request,
@@ -63,6 +64,8 @@ const HANDSHAKE_TIMEOUT_MS = 10_000;
 const PING_MS = 10_000;
 
 export function createRunnerLink(handlers: {
+  /** This app's release version, `0.0.0` in a checkout, which the host checks. */
+  appVersion: string;
   /**
    * Where to connect, asked before each attempt; null when there is nowhere to connect yet (no
    * host address).
@@ -74,7 +77,7 @@ export function createRunnerLink(handlers: {
   /** What the window is told; it stays Ready through a quiet loss. */
   let connection: Connection = { state: "starting" };
   let socket: net.Socket | null = null;
-  /** The socket answered `runner/status` with our protocol version. */
+  /** The socket answered `runner/status`, inside our protocol window. */
   let live = false;
   let pending = new Map<number, Waiting>();
   /** Requests from the window while a quiet loss lasts, sent once the runner is back. */
@@ -88,7 +91,8 @@ export function createRunnerLink(handlers: {
   let quietTimer: NodeJS.Timeout | undefined;
   let pingTimer: NodeJS.Timeout | undefined;
   let lastReason: UnavailableReason = "noAnswer";
-  let incompatible = false;
+  /** Why the last attempt's runner is outside the window, which retrying cannot fix. */
+  let outdated: Outdated | null = null;
 
   function setConnection(next: Connection): void {
     connection = next;
@@ -99,7 +103,7 @@ export function createRunnerLink(handlers: {
   function begin(): void {
     setConnection({ state: "starting" });
     retries = 0;
-    incompatible = false;
+    outdated = null;
     clearTimeout(retryTimer);
     clearTimeout(quietTimer);
     quietTimer = setTimeout(unavailable, QUIET_MS);
@@ -171,13 +175,13 @@ export function createRunnerLink(handlers: {
       quietTimer = setTimeout(unavailable, QUIET_MS);
       connect();
     } else {
-      failed(incompatible ? "incompatible" : "noAnswer");
+      failed(outdated ?? "noAnswer");
     }
   }
 
   function failed(reason: UnavailableReason): void {
     lastReason = reason;
-    if (reason === "incompatible") {
+    if (reason === "appOutdated" || reason === "hostOutdated") {
       unavailable(reason);
       return;
     }
@@ -191,22 +195,34 @@ export function createRunnerLink(handlers: {
   }
 
   function handshake(current: net.Socket, deadline: NodeJS.Timeout): void {
-    send("runner/status", {}, (reply) => {
+    const app = {
+      appVersion: handlers.appVersion,
+      protocolVersion: PROTOCOL_VERSION,
+    };
+    send("runner/status", app, (reply) => {
       clearTimeout(deadline);
-      if (reply.outcome !== "result") {
+      // The protocol says to send nothing else to a runner outside the window, and retrying
+      // cannot help: the older side has to update.
+      if (
+        reply.outcome === "error" &&
+        reply.error.code === errorCodes.app_outdated
+      ) {
+        console.error(`runner: refuses this app (${reply.error.message})`);
+        outdated = "appOutdated";
+      } else if (
+        reply.outcome === "result" &&
+        reply.result.protocolVersion < MIN_PROTOCOL_VERSION
+      ) {
+        console.error(
+          `runner: protocol ${reply.result.protocolVersion}, this app speaks ${MIN_PROTOCOL_VERSION} to ${PROTOCOL_VERSION}`,
+        );
+        outdated = "hostOutdated";
+      }
+      if (reply.outcome !== "result" || outdated !== null) {
         current.destroy();
         return;
       }
       const runner = reply.result;
-      if (runner.protocolVersion !== PROTOCOL_VERSION) {
-        // The protocol says to send nothing else to such a runner, and retrying cannot help.
-        console.error(
-          `runner: protocol ${runner.protocolVersion}, this app speaks ${PROTOCOL_VERSION}`,
-        );
-        incompatible = true;
-        current.destroy();
-        return;
-      }
       live = true;
       retries = 0;
       lastReason = "noAnswer";
@@ -288,7 +304,20 @@ export function createRunnerLink(handlers: {
       return;
     }
     // The params passed the method's schema; TypeScript cannot tie `method` to its params' type.
-    handlers.onEvent({ method, params: params.data } as RunnerNotification);
+    const notification = { method, params: params.data } as RunnerNotification;
+    // A key saved or removed changes whether a model can run: a window that opens or reloads later
+    // starts from the status as it is now; the open windows take it from the notification.
+    if (
+      notification.method === "model/listChanged" &&
+      connection.state === "ready"
+    ) {
+      const { modelReady } = notification.params;
+      connection = {
+        ...connection,
+        runner: { ...connection.runner, modelReady },
+      };
+    }
+    handlers.onEvent(notification);
   }
 
   function receiveResponse(message: Response): void {
@@ -387,7 +416,7 @@ export function createRunnerLink(handlers: {
     reconnect(): void {
       if (connection.state !== "unavailable") return;
       retries = 0;
-      incompatible = false;
+      outdated = null;
       connect();
     },
 
@@ -410,6 +439,8 @@ export function createRunnerLink(handlers: {
     },
   };
 }
+
+type Outdated = Extract<UnavailableReason, "appOutdated" | "hostOutdated">;
 
 /** Carries a submission ID, which makes a repeat safe (protocol: Submissions and retries). */
 function isSubmission(params: unknown): boolean {
