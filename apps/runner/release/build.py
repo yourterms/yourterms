@@ -6,7 +6,7 @@
 Writes apps/runner/out/yourterms-host-<version>-linux-x64.tar.gz, named from the `version` in
 apps/runner/package.json. It holds the Node.js that .nvmrc pins, checked against nodejs.org's
 signed checksum list; the runner with its production dependencies, installed from the lockfile;
-the agent image's Dockerfile; the host firewall; the systemd unit and the installer beside this
+the agent image's Dockerfile; the host firewall; the systemd units and the installer beside this
 file. Needs the network, pnpm and gpgv.
 """
 
@@ -44,7 +44,13 @@ APP_FILES = [
     "packages/protocol/package.json",
     "packages/protocol/src",
 ]
-BUNDLE_FILES = [HERE / "install.sh", HERE / "yourterms-host.service", ROOT / "scripts/host-firewall.py"]
+BUNDLE_FILES = [
+    HERE / "install.sh",
+    HERE / "yourterms-host.service",
+    HERE / "yourterms-host-update.service",
+    HERE / "yourterms-host-update.timer",
+    ROOT / "scripts/host-firewall.py",
+]
 
 
 def sha256(path: Path) -> str:

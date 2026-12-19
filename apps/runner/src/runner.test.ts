@@ -1147,6 +1147,59 @@ describe("runner", () => {
     ]);
   });
 
+  test("a drain lets a running turn finish, and stops one still running when it ends", async () => {
+    const time = manualClock();
+    const { model, nextCall } = scriptedModel();
+    const runner = await start(model, time);
+    const client = await Client.connect(runner.socketPath);
+    const finishing = await client.request(
+      "turn/start",
+      await firstMessage(client),
+    );
+    const call = await nextCall();
+    call.text("Partial");
+    const closing = runner.close(45_000);
+    await vi.waitFor(() => expect(time.pending()).toContain(45_000));
+    call.text(" and the rest");
+    call.finish();
+    await closing;
+
+    const again = await start(model, time);
+    const other = await Client.connect(again.socketPath);
+    const cut = await other.request("turn/start", await firstMessage(other));
+    (await nextCall()).text("Partial");
+    const stopping = again.close(45_000);
+    await vi.waitFor(() => expect(time.pending()).toContain(45_000));
+    time.advance(45_000);
+    await stopping;
+
+    const last = await start(scriptedModel().model);
+    const after = await Client.connect(last.socketPath);
+    const { snapshot } = await after.request("thread/subscribe", {
+      threadId: cut.threadId,
+      afterSeq: null,
+    });
+    expect(snapshot?.turns).toMatchObject([
+      {
+        id: finishing.turnId,
+        status: "completed",
+        items: [
+          { type: "userMessage" },
+          { type: "agentMessage", text: "Partial and the rest" },
+        ],
+      },
+      {
+        id: cut.turnId,
+        status: "interrupted",
+        reason: "process_lost",
+        items: [
+          { type: "userMessage" },
+          { type: "agentMessage", text: "Partial" },
+        ],
+      },
+    ]);
+  });
+
   test("stops 60 seconds after the last client leaves, but never while a turn runs", async () => {
     const { model, nextCall } = scriptedModel();
     const time = manualClock();

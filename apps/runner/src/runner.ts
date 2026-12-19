@@ -16,6 +16,7 @@ import { agentMethods } from "./agent-methods.ts";
 import { agentLife } from "./agents.ts";
 import {
   backgroundReviews,
+  drain,
   meterCounting,
   threadNaming,
   type Work,
@@ -118,10 +119,11 @@ export type Runner = {
   /** Settles once the runner has stopped, after `close` or the idle timeout. */
   closed: Promise<void>;
   /**
-   * Stops: running work is stopped as Stop stops it, and a running turn ends `interrupted` with the
+   * Stops: no request is taken any more, running work gets `drainMs` (0 by default) to finish, and
+   * what still runs then is stopped as Stop stops it, a running turn ending `interrupted` with the
    * text streamed so far, before the database closes.
    */
-  close: () => Promise<void>;
+  close: (drainMs?: number) => Promise<void>;
 };
 
 /**
@@ -428,7 +430,10 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
   }
 
   const closed = Promise.withResolvers<void>();
-  function close(): Promise<void> {
+  let endDrain = () => {};
+  function close(drainMs = 0): Promise<void> {
+    // A close without a drain, such as Ctrl-C during one, ends the drain at once.
+    if (drainMs === 0) endDrain();
     closing ??= (async () => {
       stayAwake();
       pauses.close();
@@ -440,10 +445,16 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
         ),
       );
       // No request arrives any more. Those already accepted finish first, such as a deletion
-      // between removing a computer and its database write; then running work stops, a turn
-      // keeping what streamed but ending as a lost process's does, since no member stopped it.
-      // The store closes once nothing writes to it.
+      // between removing a computer and its database write; then running work gets `drainMs` to
+      // end on its own, starting nothing new, since every start checks `closing`; then what still
+      // runs stops, a turn keeping what streamed but ending as a lost process's does, since no
+      // member stopped it. The store closes once nothing writes to it.
       await Promise.all(accepted);
+      if (drainMs > 0) {
+        const { done, end } = drain(running, clock, drainMs);
+        endDrain = end;
+        await done;
+      }
       const stopping = [...running.values()];
       for (const work of stopping) work.controller.abort(SHUTDOWN);
       await Promise.all(stopping.map((work) => work.ended));

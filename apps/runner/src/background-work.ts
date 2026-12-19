@@ -14,7 +14,7 @@ import { changeLines } from "./loop.ts";
 import { failureOf, patient, RETRIES, StaleRequest } from "./model-call.ts";
 import type { ModelRules } from "./model-rules.ts";
 import { reviewDue, runReview } from "./review.ts";
-import type { Core, Lookups } from "./runner.ts";
+import type { Clock, Core, Lookups } from "./runner.ts";
 import { skillFilesBlock } from "./skills.ts";
 import {
   GREETING,
@@ -37,6 +37,23 @@ export type Work = {
   /** Settles once the work has ended and written all it writes. */
   ended: Promise<void>;
 };
+
+/**
+ * Waits until the work in `running` now has ended or `ms` has passed on `clock`, as a drain does;
+ * `end` stops the wait at once.
+ */
+export function drain(running: Map<string, Work>, clock: Clock, ms: number) {
+  let end = () => {};
+  const done = new Promise<void>((resolve) => {
+    const cancel = clock.setTimeout(resolve, ms);
+    end = () => {
+      cancel();
+      resolve();
+    };
+    void Promise.all([...running.values()].map(({ ended }) => ended)).then(end);
+  });
+  return { done, end };
+}
 
 /**
  * Where running work is kept: a turn by its ID, a review, a summary or a title call by its thread's,

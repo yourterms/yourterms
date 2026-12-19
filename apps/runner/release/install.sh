@@ -29,12 +29,16 @@ id yourterms >/dev/null 2>&1 ||
 docker build -t yourterms-agent:yourterms --label yourterms.stack=yourterms "$here/app/apps/runner/agent-image"
 
 # Each version in a folder of its own, root's, and `current` points at the one the service runs.
+# An update that goes back runs the previous version's installer from that folder.
 dest=/opt/yourterms/$version
-rm -rf "$dest"
-mkdir -p /opt/yourterms
-cp -R "$here" "$dest"
+if [ "$here" != "$dest" ]; then
+    rm -rf "$dest"
+    mkdir -p /opt/yourterms
+    cp -R "$here" "$dest"
+fi
 ln -sfn "$dest" /opt/yourterms/current
-cp "$dest/yourterms-host.service" /etc/systemd/system/yourterms-host.service
+cp "$dest/yourterms-host.service" "$dest/yourterms-host-update.service" "$dest/yourterms-host-update.timer" /etc/systemd/system/
+ln -sfn /opt/yourterms/current/app/apps/runner/src/update.ts /usr/local/sbin/yourterms-host-update
 systemctl daemon-reload
 systemctl enable yourterms-host.service
 systemctl restart yourterms-host.service

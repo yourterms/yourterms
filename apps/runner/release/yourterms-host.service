@@ -25,6 +25,10 @@ PrivateTmp=yes
 NoNewPrivileges=yes
 Restart=on-failure
 RestartSec=5
+# A stop, by an update, the owner or a shutdown, drains: the host lets running work finish for up
+# to a minute before it stops the rest (src/main.ts), within the 90 seconds systemd waits.
+KillSignal=SIGQUIT
+TimeoutStopSec=90
 
 [Install]
 WantedBy=multi-user.target
