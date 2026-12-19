@@ -3,22 +3,20 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
 import releaseKey from "./release-key.json" with { type: "json" };
 
-/** The founder's public release key, an OpenSSH `ssh-ed25519` line; empty until the key exists. */
-export const RELEASE_PUBLIC_KEY: string = releaseKey.publicKey;
-/** The namespace the release key signs in, so a signature it makes for anything else never passes. */
-export const RELEASE_SIGNATURE_NAMESPACE = "yourterms-release";
+// The namespace the release key signs in (`ssh-keygen -Y sign -n`), so a signature the key makes
+// for anything else never passes.
+const NAMESPACE = "yourterms-release";
 
 /**
  * Returns the SHA-256 (lowercase hex) of each file named in `sums`, the bytes of a release's
- * SHA256SUMS, once `signature`, the text of its SHA256SUMS.sig, shows that `publicKey` signed
- * those bytes. Throws when it does not, or when `sums` is not a list of sums.
+ * SHA256SUMS, once `signature`, the text of its SHA256SUMS.sig, shows that the release key in
+ * release-key.json signed those bytes. Throws when it does not, or when `sums` is not a list of sums.
  */
 export function readSignedSums(
   sums: Uint8Array,
   signature: string,
-  publicKey: string = RELEASE_PUBLIC_KEY,
 ): Map<string, string> {
-  if (!signedBy(sums, signature, publicKey)) {
+  if (!signedBy(sums, signature, releaseKey.publicKey)) {
     throw new Error(
       "SHA256SUMS.sig is not the release key's signature of SHA256SUMS",
     );
@@ -66,7 +64,7 @@ function signedBy(
     version !== 1 ||
     signer.string().toString("latin1") !== "ssh-ed25519" ||
     !signer.string().equals(key) ||
-    namespace.toString("latin1") !== RELEASE_SIGNATURE_NAMESPACE ||
+    namespace.toString("latin1") !== NAMESPACE ||
     hash.toString("latin1") !== "sha512" ||
     signatureBlob.string().toString("latin1") !== "ssh-ed25519"
   ) {

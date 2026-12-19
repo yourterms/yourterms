@@ -11,6 +11,11 @@ on:
 permissions:
   contents: read
 
+# Bash with pipefail, so a failed command anywhere in a pipeline fails its step.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -28,17 +33,20 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # A release tags a commit on main that passed the full tier, with its notes in the tag's
-      # message, so the tag is annotated. The tag's type is read from GitHub, because the
-      # checkout's copy of a pushed tag can be lightweight.
+      # A release tags a commit on main that passed the full tier, with an annotated tag, whose
+      # message holds the release notes. The tag's type is read from GitHub, because the
+      # checkout's copy of a pushed tag can be lightweight. Each lookup is assigned on its own
+      # line, so a failed one stops the step.
       - name: Check the tag
         run: |
-          [ "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.type)" = tag ] ||
+          type=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.type)
+          [ "$type" = tag ] ||
             { echo "::error::$TAG is not an annotated tag, which holds the release notes"; exit 1; }
           commit=$(git rev-parse HEAD)
           git merge-base --is-ancestor "$commit" origin/main ||
             { echo "::error::$TAG is not on main"; exit 1; }
-          [ "$(gh run list --workflow full.yml --commit "$commit" --status success --json databaseId --jq length)" != 0 ] ||
+          passed=$(gh run list --workflow full.yml --commit "$commit" --status success --json databaseId --jq length)
+          [ "$passed" -gt 0 ] ||
             { echo "::error::the full tier has not passed on $commit"; exit 1; }
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:

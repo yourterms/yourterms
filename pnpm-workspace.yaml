@@ -53,6 +53,11 @@ savePrefix: ""
 hoistPattern:
   - "*"
 
+# Electron Forge's native rebuild takes node-gyp 13, whose tar 8 fixes the tar advisories that
+# tar 7 under node-gyp 12 still has; remove once @electron/rebuild's own range allows node-gyp 13.
+overrides:
+  "@electron/rebuild>node-gyp": 13.2.0
+
 # A new release must be 7 days old before pnpm installs it, so a compromised or broken
 # version has time to be caught and pulled first.
 minimumReleaseAge: 10080

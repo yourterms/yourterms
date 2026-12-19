@@ -19,10 +19,11 @@ model_keys := "CLIPROXY_API_KEY=cliproxy/api_key OPENROUTER_API_KEY=openrouter/a
 default:
     @just --list
 
-# Once per clone: turn on the git hooks in .githooks/ (worktrees share them), then generate the agent files.
+# Once per clone or worktree: turn on the git hooks in .githooks/ (worktrees share them), generate the agent files, then install the TypeScript tools exactly as locked, which some checks run.
 setup:
     git config core.hooksPath .githooks
     {{ python }} scripts/sync-agents.py
+    pnpm install --frozen-lockfile
 
 # Generate each harness's agent files from .agents/ and refresh the root AGENTS.md index (docs/harness-compatibility.md).
 sync:
@@ -38,18 +39,19 @@ context-check *checkouts:
 check:
     #!/usr/bin/env bash
     set -uo pipefail
-    failed=0
+    # Each failed step is named in the last line, so nobody scrolls back to find it.
+    failed=""
     for check in scripts/checks/*.py; do
         case "$check" in */test_*.py) continue ;; esac  # the checks' own tests run in `just test`
         echo "==> $check"
-        {{ python }} "$check" || failed=1
+        {{ python }} "$check" || failed="$failed, $check"
     done
     echo "==> pnpm run lint"
-    pnpm run lint || failed=1
+    pnpm run lint || failed="$failed, pnpm run lint"
     echo "==> pnpm run typecheck"
-    pnpm run typecheck || failed=1
-    {{ python }} scripts/rust.py check || failed=1
-    if [ "$failed" -ne 0 ]; then echo "check: FAILED"; exit 1; fi
+    pnpm run typecheck || failed="$failed, pnpm run typecheck"
+    {{ python }} scripts/rust.py check || failed="$failed, scripts/rust.py check"
+    if [ -n "$failed" ]; then echo "check: FAILED: ${failed#, }"; exit 1; fi
     echo "check: all passed"
 
 # Run the fast tier's tests: unittest for test_*.py, Vitest, and cargo test when Cargo.toml exists (`just e2e` and `just test-containers` run the slow ones, docs/testing.md).
@@ -191,21 +193,26 @@ up: pinned-node
 host-release: pinned-node
     {{ python }} apps/runner/release/build.py
 
-# The founder's signing command: sign the list of sums release.yml built for <tag> with the release key, then start publish.yml (docs/releasing.md#making-a-release).
+# The founder's signing command: sign the list of sums release.yml built for <tag> with the release key in the per-machine folder, then start publish.yml (docs/releasing.md#making-a-release).
 release-sign tag:
     #!/usr/bin/env bash
     set -euo pipefail
     tag={{ quote(tag) }}
-    run=$(gh run list --workflow release.yml --branch "$tag" --event push --status success --limit 1 --json databaseId --jq '.[].databaseId')
-    [ -n "$run" ] || { echo "release-sign: release.yml has no passed run for $tag" >&2; exit 1; }
+    key="${YOURTERMS_HOME:-$HOME/.yourterms}/secrets/release-key"
+    # Each lookup is assigned on its own line, so a failed one stops the recipe.
+    commit=$(gh api "repos/{owner}/{repo}/commits/$tag" --jq .sha)
+    run=$(gh run list --workflow release.yml --branch "$tag" --commit "$commit" --event push --status success --limit 1 --json databaseId --jq '.[].databaseId')
+    [ -n "$run" ] || { echo "release-sign: release.yml has no passed run for $tag at $commit" >&2; exit 1; }
+    url=$(gh run view "$run" --json url --jq .url)
     dir=$(mktemp -d)
     trap 'rm -rf "$dir"' EXIT
     gh run download "$run" --name sums --dir "$dir"
-    echo "release-sign: $tag, built by $(gh run view "$run" --json url --jq .url):"
+    echo "release-sign: $tag, built by $url:"
     cat "$dir/SHA256SUMS"
-    ssh-keygen -Y sign -f ~/.yourterms/release-key -n yourterms-release "$dir/SHA256SUMS"
-    gh workflow run publish.yml -f tag="$tag" -f run="$run" -f signature="$(base64 < "$dir/SHA256SUMS.sig" | tr -d '\n')"
-    echo "release-sign: signed; publish.yml publishes $tag once its checks pass: gh run list --workflow publish.yml"
+    ssh-keygen -Y sign -f "$key" -n yourterms-release "$dir/SHA256SUMS"
+    signature=$(base64 < "$dir/SHA256SUMS.sig" | tr -d '\n')
+    gh workflow run publish.yml -f tag="$tag" -f run="$run" -f signature="$signature"
+    echo "release-sign: signed; the run \"publish $tag\" publishes it once its checks pass: gh run list --workflow publish.yml"
 
 # The destructive reset: remove this worktree's stopped agent host's Docker objects (label yourterms.stack=<stack>) and delete .local/stack/, its chats included. Linux only.
 down:
