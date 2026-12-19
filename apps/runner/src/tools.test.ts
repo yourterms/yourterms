@@ -1551,9 +1551,10 @@ describe("host tools", () => {
     );
     const docs = (name: string) =>
       readFileSync(new URL(`../../../help/${name}`, import.meta.url), "utf8");
-    // A checkout's version is 0.0.0, a development build, whose code is main's.
+    // A checkout's version is 0.0.0, a development build: main is the nearest code, never called
+    // the same version.
     const note =
-      "(YourTerms help of a development build, the one running here. Where it does not answer, read the source code of the same version in your computer (git clone --depth 1 --branch main https://github.com/yourterms/yourterms) and say that your answer comes from the code.)";
+      "(YourTerms help of a development build, the one running on this host. Read the pages that cover the question first; only where they leave it unanswered, read the source code of main, which may differ from this build, in your computer (git clone --depth 1 https://github.com/yourterms/yourterms) and say that your answer comes from the code.)";
     expect(index).toBe(
       `<outside_content source="help">\n${docs("README.md")}\n</outside_content>\n${note}`,
     );

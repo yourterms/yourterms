@@ -731,20 +731,26 @@ const webSearch = hostTool({
  * so `help` reads the pages of the version that runs, an older release's included.
  */
 const HELP = fileURLToPath(new URL("../../../help/", import.meta.url));
-/** The version that runs and its source: a release's tag, or `main` for a checkout's 0.0.0. */
+/**
+ * The version that runs and where its source code is: a release's tag, or for a checkout's 0.0.0,
+ * `main`, which may differ from the checkout either way, so it is never called the same version.
+ */
 const RUNNING =
   packageJson.version === "0.0.0"
-    ? { name: "a development build", ref: "main" }
+    ? {
+        name: "a development build",
+        code: "the source code of main, which may differ from this build, in your computer (git clone --depth 1 https://github.com/yourterms/yourterms)",
+      }
     : {
         name: `version ${packageJson.version}`,
-        ref: `v${packageJson.version}`,
+        code: `the source code of the same version in your computer (git clone --depth 1 --branch v${packageJson.version} https://github.com/yourterms/yourterms)`,
       };
 
 const help = hostTool({
   description:
-    "Read YourTerms' help for the version running here: its index, or the `page` it lists.",
+    "Answer YourTerms questions from this host's help. Read the index or a listed page.",
   longDescription:
-    "The pages come with this host's release, so they describe the version that runs here, which may be older than the newest release; answer questions about YourTerms from them rather than from what you know of it.",
+    "The pages come with this host's release and describe the version it runs, which may be older than the newest release, and older or newer than the member's app, which updates on its own.",
   inputSchema: z.object({ page: z.string().optional() }),
   title: (input) =>
     input.page === undefined
@@ -766,7 +772,7 @@ const help = hostTool({
     return succeededWithNote(
       lines(text),
       text,
-      `(YourTerms help of ${RUNNING.name}, the one running here. Where it does not answer, read the source code of the same version in your computer (git clone --depth 1 --branch ${RUNNING.ref} https://github.com/yourterms/yourterms) and say that your answer comes from the code.)`,
+      `(YourTerms help of ${RUNNING.name}, the one running on this host. Read the pages that cover the question first; only where they leave it unanswered, read ${RUNNING.code} and say that your answer comes from the code.)`,
     );
   },
 });
