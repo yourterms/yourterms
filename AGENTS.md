@@ -45,7 +45,7 @@ We want the simplest, most elegant solution for each task, because every extra l
 - **Doing more than asked:** extra features, "while I'm here" refactors, future-proofing for needs nobody has stated.
 - **Abstraction too early:** interfaces, factories, wrappers or generic helpers with a single use. Repeat a few lines until a second real use exists.
 - **Options nobody asked for:** flags, settings, modes, extension points, plugin systems.
-- **Defensive code for cases that can't happen:** try/catch around code that can't throw, fallbacks that hide a failure, re-validating what the types already guarantee. Let real failures surface. Untrusted data (safety rules above) is checked where it enters; our own code is trusted inside.
+- **Defensive code for cases that can't happen:** try/catch around code that can't throw, fallbacks that hide a failure, re-validating what the types already guarantee. Let real failures surface: a check that fails because of the environment is reported as such; never change git config, hooks or the environment to make it pass. Untrusted data (safety rules above) is checked where it enters; our own code is trusted inside.
 - **New parts without a reason:** a new package, layer, file or dependency without a one-line reason in the pull request. Prefer the platform and what the repository already uses.
 - **Keeping the old next to the new:** compatibility shims, deprecated paths and "legacy" modes for code only we call. Change it and delete the old.
 - **Clever over clear:** fewer lines and fewer concepts win only when they read just as plainly. Elegant means a reader understands it on first sight.

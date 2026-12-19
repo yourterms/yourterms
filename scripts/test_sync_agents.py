@@ -306,7 +306,7 @@ class SharedConventions(unittest.TestCase):
         self.pin_to(self.commit(self.here))
         index = sync.build_index(sync.repositories(self.tree, [])[0])
         self.assertIn("- In a `shared` worktree, read its `.agents/rules/py.md` before changing files matching `*.py`.\n", index)
-        self.assertIn("- Use the `own` skill of `shared` (`.claude/skills/own/SKILL.md`) for a request it fits: Does its own thing.\n", index)
+        self.assertIn("- Use the `own` skill (`.claude/skills/own/SKILL.md`) for a request it fits: Does its own thing.\n", index)
 
     def test_this_repository_writes_no_codex_skills_and_leaves_a_developers_own_there(self):
         # Codex reads .agents/skills here already and would list a second copy twice; a skill a
@@ -349,7 +349,7 @@ class SharedConventions(unittest.TestCase):
             "<!-- Written by `just sync` from the files listed; do not edit by hand. -->\n"
             "- Read `.claude/rules/py.md` before changing files matching `*.py`.\n"
             "- In a `shared` worktree, read its `.agents/rules/py.md` before changing files matching `*.py`.\n"
-            "- Use the `own` skill of `shared` (`.claude/skills/own/SKILL.md`) for a request it fits: Does its own thing.\n"
+            "- Use the `own` skill (`.claude/skills/own/SKILL.md`) for a request it fits: Does its own thing.\n"
             f"{sync.INDEX_END}\n"))
 
     def test_a_pinned_commit_the_checkout_lacks_is_a_problem_and_changes_nothing(self):
@@ -378,7 +378,7 @@ class SharedConventions(unittest.TestCase):
         index = sync.build_index(sync.repositories(self.tree, [])[0])
         self.assertIn("- In a `other` worktree, read its `apps/AGENTS.md` before changing files in `apps/`.\n", index)
         self.assertIn("- In a `other` worktree, read its `.agents/rules/ts.md` before changing files matching `apps/**`.\n", index)
-        self.assertIn("- Use the `ship` skill of `other` (`.claude/skills/ship/SKILL.md`) for a request it fits: Ships.\n", index)
+        self.assertIn("- Use the `ship` skill (`.claude/skills/ship/SKILL.md`) for a request it fits: Ships.\n", index)
 
     def test_shared_rules_without_their_markers_are_a_problem(self):
         self.write(self.here, "AGENTS.md", f"# Shared\n\n## Safety\n\nRules.\n\n## Index\n\n{sync.INDEX_BEGIN}\n{sync.INDEX_END}\n")
@@ -467,6 +467,17 @@ class TrackedUpdates(unittest.TestCase):
         updates, problems = tracked(self.root, files)
         self.assertNotIn("AGENTS.md", updates)
         self.assertIn("missing", problems[0])
+
+
+class GitEnv(unittest.TestCase):
+    def test_git_settings_passed_through_the_environment_stay_out(self):
+        # A harness or CI that sets core.hooksPath this way would otherwise reach every test repository.
+        passed = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": "/x",
+                  "GIT_CONFIG_PARAMETERS": "'core.hooksPath'='/x'", "GIT_DIR": "/x"}
+        with mock.patch.dict(os.environ, {**passed, "GIT_AUTHOR_NAME": "kept"}):
+            env = sync.git_env(GIT_CONFIG_NOSYSTEM="1")
+        self.assertEqual([k for k in passed if k in env], [])
+        self.assertEqual((env["GIT_AUTHOR_NAME"], env["GIT_CONFIG_NOSYSTEM"]), ("kept", "1"))
 
 
 class WriteAtomically(unittest.TestCase):

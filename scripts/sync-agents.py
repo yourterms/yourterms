@@ -89,9 +89,14 @@ GIT_LOCATION = (
 
 
 def git_env(**extra: str) -> dict[str, str]:
-    """This environment without git's location variables, for every git or `just` command a
-    script or test starts on a checkout it names, plus `extra`."""
-    return {**{k: v for k, v in os.environ.items() if k not in GIT_LOCATION}, **extra}
+    """This environment without git's location variables and without git settings passed through the
+    environment (`GIT_CONFIG_COUNT` and its keys, `GIT_CONFIG_PARAMETERS` from `git -c`), which would
+    reach every repository the command touches, for every git or `just` command a script or test
+    starts on a checkout it names, plus `extra`."""
+    return {**{k: v for k, v in os.environ.items()
+               if k not in GIT_LOCATION and not k.startswith(("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_",
+                                                              "GIT_CONFIG_VALUE_", "GIT_CONFIG_PARAMETERS"))},
+            **extra}
 
 
 def repo_files(root: Path = ROOT) -> list[str]:
@@ -530,8 +535,9 @@ def build_index(repos: list[Repo]) -> str:
         elif kind == "rule":
             lines.append(f"- {read} before changing files matching {', '.join(f'`{p}`' for p in scope)}.")
         else:
-            of = f" of `{repo}`" if repo else ""
-            lines.append(f"- Use the `{Path(path).parent.name}` skill{of} (`{path}`) for a request it fits: {scope}")
+            # The path is in this tree, whichever repository the skill comes from; naming that
+            # repository here read as "in its worktree".
+            lines.append(f"- Use the `{Path(path).parent.name}` skill (`{path}`) for a request it fits: {scope}")
     lines.append(INDEX_END)
     return "\n".join(lines)
 
