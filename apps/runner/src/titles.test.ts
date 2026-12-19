@@ -110,6 +110,8 @@ test("a reply cut off at its output cap is no title, even when its words would b
     list: [],
     defaultModelId: null,
     ready: true,
+    providers: [],
+    checkKey: async () => "accepted",
     languageModel: () => cut,
   };
   const { title } = await makeTitle({
@@ -131,6 +133,8 @@ test("a title is made with the small model of the agent's route, else with the a
     list: catalogue,
     defaultModelId: null,
     ready: true,
+    providers: [],
+    checkKey: async () => "accepted",
     languageModel: () => {
       throw new Error("no calls");
     },
@@ -196,6 +200,8 @@ test.each([
     list: catalogue,
     defaultModelId: null,
     ready: true,
+    providers: [],
+    checkKey: async () => "accepted",
     languageModel: () => titled,
   };
   await makeTitle({

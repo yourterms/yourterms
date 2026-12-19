@@ -197,6 +197,32 @@ test("a connector call's server name takes only what a server's name takes", () 
   expect(call("Team notes")).toBe(false);
 });
 
+// The key goes into an HTTP header of every model call, so a line break or space pasted with it
+// is refused where it enters, not when the provider's library sends it.
+test.each([
+  { given: "a provider's key", key: "sk-ant-api03-Ab_9-xyz", accepted: true },
+  { given: "null, which removes the key", key: null, accepted: true },
+  { given: "an empty key", key: "", accepted: false },
+  { given: "a key with a space", key: "sk ant", accepted: false },
+  {
+    given: "a key with a line break",
+    key: "sk-ant\nX-Other: 1",
+    accepted: false,
+  },
+  {
+    given: "a key with a letter outside ASCII",
+    key: "sk-ünt",
+    accepted: false,
+  },
+])("provider/setKey with $given: accepted $accepted", ({ key, accepted }) => {
+  expect(
+    clientRequests["provider/setKey"].params.safeParse({
+      providerId: "anthropic",
+      key,
+    }).success,
+  ).toBe(accepted);
+});
+
 describe("turn/interrupt params", () => {
   const accepts = (params: object) =>
     clientRequests["turn/interrupt"].params.safeParse(params).success;

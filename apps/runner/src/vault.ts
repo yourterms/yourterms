@@ -1,11 +1,13 @@
-// The credentials vault: the host's secrets in a file of their own, `vault.db` beside `runner.db`,
-// so a copy of the chats' database gives away no connected account. Each row is encrypted with
+// The credentials vault: the host's secrets, its connectors' credentials and its model providers'
+// API keys, in a file of their own, `vault.db` beside `runner.db`, so a copy of the chats'
+// database gives away no connected account or model key. Each row is encrypted with
 // AES-256-GCM under one key for the whole host, read from a file: the host generates that file in
 // its home unless the owner names another, so any key tool (systemd-creds, a Docker or Kubernetes
 // secret, a secrets manager, a TPM tool) can supply it. What the vault gives back is sealed: a
 // `Secret` can be handed on, but printing it shows `[secret]`, serialising it throws, and only
 // `reveal()` reads it, at the call that gives it to a library (an HTTP header, the OAuth client, a
-// local program's environment), so a bug cannot put one in a log line or a message.
+// local program's environment, a model provider's SDK), so a bug cannot put one in a log line or a
+// message.
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import {
   closeSync,
@@ -53,8 +55,8 @@ const KEY_BYTES = 32;
 const NONCE_BYTES = 12;
 const TAG_BYTES = 16;
 /**
- * The row, beside the callers' (MCP server IDs, which are UUIDs), that holds its own ID encrypted,
- * so a wrong key is found on opening, not on first use.
+ * The row, beside the callers' (MCP server IDs, which are UUIDs, and `model-key:<provider>`), that
+ * holds its own ID encrypted, so a wrong key is found on opening, not on first use.
  */
 const CHECK = "check";
 

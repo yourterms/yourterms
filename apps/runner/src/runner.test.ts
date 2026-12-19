@@ -2,8 +2,8 @@
 // scripted model. Every message the runner sends is checked against the protocol's schemas.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, readdirSync, statSync } from "node:fs";
-import { connect } from "node:net";
+import { chmodSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { type AddressInfo, connect, createServer } from "node:net";
 import { join } from "node:path";
 import {
   encodeMessage,
@@ -23,6 +23,7 @@ import { config, configuredModels } from "./config.ts";
 import { Client, manualClock, NOW } from "./fixtures/client.ts";
 import { home, useHost } from "./fixtures/host.ts";
 import { localComputers } from "./fixtures/local-computers.ts";
+import { startModelServer } from "./fixtures/model-server.ts";
 import { scriptedModel, testModel } from "./fixtures/scripted-model.ts";
 import { runnerSocketPath } from "./paths.ts";
 import { loadPrompts, NO_TOOL_RESULT } from "./prompt.ts";
@@ -1435,6 +1436,150 @@ test("a host with no model key listens without an agent, makes its first at a st
   });
 });
 
+// An installed host starts with no key and gets its first from the owner in the app: every
+// window then offers the route's models at once, the host makes its first agent as a start with a
+// key would, the key stays in the vault alone and across a restart, and removing it takes the
+// models away.
+test("a key saved in the app offers its route's models to every connection, makes the first agent, is kept only in the vault, and its removal takes the models away", async () => {
+  const key = "sk-saved-in-the-app";
+  const provider = await startModelServer();
+  const launch = () =>
+    runners.launch((savedKey) =>
+      configuredModels({ YOURTERMS_MODEL_BASE_URL: provider.url }, savedKey),
+    );
+  const first = await launch();
+  const owner = await Client.connect(first.socketPath);
+  const other = await Client.connect(first.socketPath);
+  expect((await owner.request("model/list", {})).providers).toEqual(
+    ["openrouter", "anthropic", "openai", "google", "mistral"].map((id) =>
+      expect.objectContaining({ id, key: null, environmentKey: false }),
+    ),
+  );
+  await expect(
+    owner.request("provider/setKey", { providerId: "proxy", key }),
+  ).rejects.toMatchObject({ code: errorCodes.invalid_params });
+
+  await owner.request("provider/setKey", { providerId: "openai", key });
+  // The provider was asked about exactly the key sent, before it was saved.
+  expect(provider.listKeys).toEqual([key]);
+  expect(other.modelLists).toMatchObject([
+    {
+      modelReady: true,
+      defaultModelId: "gpt-6-luna@openai",
+      providers: expect.arrayContaining([
+        { id: "openai", name: "OpenAI", key: "saved", environmentKey: false },
+      ]),
+    },
+  ]);
+  expect(other.modelLists[0]?.models.length).toBeGreaterThan(0);
+  expect((await owner.request("agent/list", {})).agents).toMatchObject([
+    { name: "Assistant", modelId: "gpt-6-luna@openai", primary: true },
+  ]);
+  // Nothing the host keeps in plain text or sent either client holds the key.
+  const kept = readdirSync(home)
+    .filter((name) => name.includes(".db"))
+    .map((name) => readFileSync(join(home, name), "latin1"));
+  expect(
+    [...kept, ...owner.received, ...other.received].filter((text) =>
+      text.includes(key),
+    ),
+  ).toEqual([]);
+  await owner.close();
+  await other.close();
+  await first.close();
+
+  const again = await launch();
+  const client = await Client.connect(again.socketPath);
+  expect((await client.request("runner/status", {})).modelReady).toBe(true);
+  await client.request("provider/setKey", { providerId: "openai", key: null });
+  expect((await client.request("runner/status", {})).modelReady).toBe(false);
+  expect(await client.request("model/list", {})).toMatchObject({
+    models: [],
+    defaultModelId: null,
+  });
+  await provider.close();
+});
+
+// A key is saved only once its provider accepted it: one it refuses, or one it could not be asked
+// about, leaves the provider without a key and tells why.
+async function refusedSave(url: string, code: number) {
+  const runner = await runners.launch((savedKey) =>
+    configuredModels({ YOURTERMS_MODEL_BASE_URL: url }, savedKey),
+  );
+  const client = await Client.connect(runner.socketPath);
+  await expect(
+    client.request("provider/setKey", { providerId: "openai", key: "k" }),
+  ).rejects.toMatchObject({ code });
+  expect((await client.request("model/list", {})).providers).toContainEqual(
+    expect.objectContaining({ id: "openai", key: null }),
+  );
+  expect(client.modelLists).toEqual([]);
+}
+
+test("a key its provider refuses is not saved", async () => {
+  const provider = await startModelServer();
+  provider.refuseKeys = true;
+  await refusedSave(provider.url, errorCodes.key_refused);
+  expect(provider.listKeys).toEqual(["k"]);
+  await provider.close();
+});
+
+test("a key its provider cannot be asked about is not saved", async () => {
+  // A loopback port that was just listened on and closed, so the connection is refused.
+  const closed = createServer();
+  closed.listen(0, "127.0.0.1");
+  await once(closed, "listening");
+  const { port } = closed.address() as AddressInfo;
+  closed.close();
+  await once(closed, "close");
+  await refusedSave(`http://127.0.0.1:${port}/v1`, errorCodes.key_unchecked);
+});
+
+// A replacement waits on its provider's check; a removal sent after it must not be undone by it.
+test("key changes apply in the order they were sent, the provider's check included", async () => {
+  const provider = await startModelServer();
+  const runner = await runners.launch((savedKey) =>
+    configuredModels({ YOURTERMS_MODEL_BASE_URL: provider.url }, savedKey),
+  );
+  const client = await Client.connect(runner.socketPath);
+  await Promise.all([
+    client.request("provider/setKey", { providerId: "openai", key: "k" }),
+    client.request("provider/setKey", { providerId: "openai", key: null }),
+  ]);
+  expect((await client.request("model/list", {})).providers).toContainEqual(
+    expect.objectContaining({ id: "openai", key: null }),
+  );
+  await provider.close();
+});
+
+// A save that went through stays one: when the first agent's computer cannot be made, the key is
+// kept and its models offered, and the failure is logged as a start's is.
+test("a key saved while the first agent's computer cannot be made is still saved, and the failure is logged", async () => {
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  const provider = await startModelServer();
+  const runner = await runners.launch(
+    (savedKey) =>
+      configuredModels({ YOURTERMS_MODEL_BASE_URL: provider.url }, savedKey),
+    {
+      computers: {
+        ...localComputers(join(home, "computers")),
+        forAgent: () => Promise.reject(new Error("no computer")),
+      },
+    },
+  );
+  const client = await Client.connect(runner.socketPath);
+  await client.request("provider/setKey", { providerId: "openai", key: "k" });
+  expect((await client.request("model/list", {})).providers).toContainEqual(
+    expect.objectContaining({ id: "openai", key: "saved" }),
+  );
+  expect((await client.request("agent/list", {})).agents).toEqual([]);
+  expect(String(logged.mock.calls.at(-1)?.[0])).toContain(
+    "could not create the first agent's computer",
+  );
+  logged.mockRestore();
+  await provider.close();
+});
+
 // The default can be a route's model that starts switched off, as OpenRouter's do: an agent made
 // without a model then takes the first model switched on that can run one, whichever keys are set.
 test("a new agent without a model takes the first model switched on that can run an agent when the default is off", async () => {
@@ -1570,6 +1715,25 @@ describe("model calls", () => {
         message:
           "The model provider's account is out of credit. Add credit there, then try again.",
       },
+    });
+    logged.mockRestore();
+  });
+
+  // Google's 400 to a call with a wrong key, as it answered on 19 Dec 2026, carries only
+  // INVALID_ARGUMENT, which every invalid argument shares, and words about a key decide nothing, so
+  // it stays a provider error; `checkKey` refuses that key before it is saved.
+  test("Google's 400 for a wrong key on a call fails the turn as a provider error", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { client, nextCall, turnId } = await chat();
+    (await nextCall()).refuse(
+      failure(
+        400,
+        '[{ "error": { "code": 400, "message": "Please pass a valid API key", "status": "INVALID_ARGUMENT" } } ]',
+      ),
+    );
+    expect(await client.endedTurn(turnId)).toMatchObject({
+      status: "failed",
+      error: { code: "provider_error" },
     });
     logged.mockRestore();
   });

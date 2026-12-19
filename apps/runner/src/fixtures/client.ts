@@ -85,6 +85,8 @@ export class Client {
   readonly agents: Agent[] = [];
   /** Every `model/updated`'s models, in order. */
   readonly models: Model[][] = [];
+  /** Every `model/listChanged`, in order. */
+  readonly modelLists: RunnerNotificationParams<"model/listChanged">[] = [];
   /** Every `agent/deleted`, in order. */
   readonly deletedAgents: string[] = [];
   /** Every `thread/deleted`, in order. */
@@ -151,6 +153,10 @@ export class Client {
         message.params,
       );
       this.models.push(models);
+    } else if (message.method === "model/listChanged") {
+      this.modelLists.push(
+        runnerNotifications["model/listChanged"].parse(message.params),
+      );
     } else if (message.method === "agent/deleted") {
       const { agentId } = runnerNotifications["agent/deleted"].parse(
         message.params,
