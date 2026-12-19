@@ -46,8 +46,8 @@ NOTES = "### Fixed\n\n- Messages keep their order (#2).\n\n<!-- internal: #3 -->
 OWNER_NOTES = "### Before you update\n\n- Update the app first (#2).\n\n" + NOTES
 
 
-def git(cwd, *args):
-    return REAL_RUN(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+def git(cwd, *args, env=None):
+    return REAL_RUN(["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout.strip()
 
 
 class GitHub:
@@ -101,13 +101,14 @@ class GitHub:
             return {"latestRelease": latest and {"tagName": latest["tag_name"]}}
         # A commit's history as git log lists it, newest first, a page at a time.
         log = [line.split() for line in git(self.checkout, "log", "--format=%H %P", fields["oid"]).split("\n")]
+        s["history_requests"] = s.get("history_requests", 0) + 1
         size, start = s.get("history_page", 100), int(fields.get("after", 0))
         nodes = [
             {"oid": sha, "parents": {"nodes": [{"oid": parent} for parent in parents[:1]]}, "associatedPullRequests": {"nodes": [p for p in s["pulls"] if sha in (p["mergeCommit"]["oid"], p["commits"]["nodes"][0]["commit"]["oid"])]}}
             for sha, *parents in log[start : start + size]
         ]
         more = start + size < len(log)
-        return {"object": {"history": {"pageInfo": {"hasNextPage": more, "endCursor": str(start + size) if more else None}, "nodes": nodes}}}
+        return {"object": {"history": {"pageInfo": {"hasNextPage": more, "endCursor": str(min(start + size, len(log)))}, "nodes": nodes}}}
 
     def by_tag(self, tag):
         return next((r for r in self.state["releases"].values() if r["tag_name"] == tag), None)
@@ -133,12 +134,12 @@ class GitHub:
         if at[:2] == ["actions", "workflows"]:
             filters = [("event", "event"), ("branch", "head_branch"), ("head_sha", "head_sha"), ("status", "conclusion")]
             runs = [r for r in s["runs"] if r["path"] == at[2] and all(r[field] == query[name] for name, field in filters if name in query)]
-            runs = [r for r in runs if "created" not in query or r["created_at"] < query["created"].removeprefix("<")]
             return {"total_count": len(runs), "workflow_runs": runs[: int(query.get("per_page", 30))]}
         if at == ["issues"]:
             wanted = query.get("state", "open")
             issues = [i for i in s["issues"] if wanted in ("all", i["state"]) and all(n in i["labels"] for n in query.get("labels", "").split(",") if n)]
-            return issues[: int(query.get("per_page", 30))]
+            size, page = int(query.get("per_page", 30)), int(query.get("page", 1))
+            return issues[(page - 1) * size : page * size]
         if at[0] == "compare":
             base, head = (git(self.checkout, "rev-parse", ref) for ref in at[1].split("..."))
             if base == head:
@@ -158,6 +159,8 @@ class GitHub:
             return sorted(s["releases"].values(), key=lambda r: -r["id"])[(page - 1) * size : page * size]
         if at[:2] == ["releases", "tags"]:
             return self.by_tag(at[2])
+        if at[0] == "releases" and method == "DELETE":
+            return "" if s["releases"].pop(at[1], None) else None
         if at[0] == "releases":
             found = s["releases"].get(at[1])
             if found and method == "PATCH":
@@ -189,22 +192,29 @@ class Gate(unittest.TestCase):
         repo = cls.checkout = cls.dir / "checkout"
         repo.mkdir()
         identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        # A second apart, so the history lists each pull request's commit between two merges.
+        seconds = iter(range(10, 60))
+
+        def at():
+            date = f"2027-01-01T00:00:{next(seconds)}Z"
+            return {**os.environ, "GIT_AUTHOR_DATE": date, "GIT_COMMITTER_DATE": date}
+
         git(repo, "init", "-q", "-b", "main")
-        git(repo, *identity, "commit", "-q", "--allow-empty", "-m", "YourTerms")
+        git(repo, *identity, "commit", "-q", "--allow-empty", "-m", "YourTerms", env=at())
         cls.merges, cls.heads = {}, {}
         for number, path in [(1, "apps/runner/a.ts"), (2, "apps/runner/a.ts"), (3, "docs/a.md")]:
             git(repo, "checkout", "-q", "-b", f"pr{number}")
             (repo / path).parent.mkdir(parents=True, exist_ok=True)
             (repo / path).write_text(f"pull request {number}\n")
             git(repo, "add", path)
-            git(repo, *identity, "commit", "-q", "-m", f"change {number}")
+            git(repo, *identity, "commit", "-q", "-m", f"change {number}", env=at())
             cls.heads[number] = git(repo, "rev-parse", "HEAD")
             git(repo, "checkout", "-q", "main")
-            git(repo, *identity, "merge", "-q", "--no-ff", f"pr{number}", "-m", f"Merge #{number}")
+            git(repo, *identity, "merge", "-q", "--no-ff", f"pr{number}", "-m", f"Merge #{number}", env=at())
             cls.merges[number] = git(repo, "rev-parse", "HEAD")
         cls.commit = cls.merges[3]
         git(repo, "checkout", "-q", "-b", "side")
-        git(repo, *identity, "commit", "-q", "--allow-empty", "-m", "not on main")
+        git(repo, *identity, "commit", "-q", "--allow-empty", "-m", "not on main", env=at())
         cls.side = git(repo, "rev-parse", "HEAD")
         git(repo, "checkout", "-q", "main")
         # The build: the files where the build writes them, collected into release/.
@@ -223,8 +233,9 @@ class Gate(unittest.TestCase):
         self.enterContext(contextlib.chdir(self.checkout))
         self.enterContext(mock.patch.dict(os.environ, {"GH_REPO": REPO, "HOME": str(self.home), "LATEST_KEY": (self.dir / "latest").read_text()}))
 
-        def run(id, path, event, branch, sha, conclusion, created="2026-11-30T10:00:00Z"):
-            return {"id": id, "path": path, "event": event, "head_branch": branch, "head_sha": sha, "conclusion": conclusion, "created_at": created, "html_url": f"https://github.com/{REPO}/actions/runs/{id}"}
+        def run(id, path, event, branch, sha, conclusion):
+            # Created, then last updated as it finished, the day before the release is published.
+            return {"id": id, "path": path, "event": event, "head_branch": branch, "head_sha": sha, "conclusion": conclusion, "created_at": "2026-11-30T10:00:00Z", "updated_at": "2026-11-30T10:20:00Z", "html_url": f"https://github.com/{REPO}/actions/runs/{id}"}
 
         def pull(number):
             # ci-ok passed on its last commit; dependency-review is skipped on a push.
@@ -307,12 +318,16 @@ class Rules(Gate):
         cases = [
             ("as set up", self.github, NOTES),
             ("with Windows line endings and a Before you update", self.owner_step(), OWNER_NOTES.replace("\n", "\r\n")),
-            ("a history GitHub gives two commits at a time", self.changed(history_page=2), NOTES),
             ("past a hundred newer drafts", self.changed(releases={**self.github["releases"], **{str(i): {"id": i, "tag_name": f"v2027.1.{i}", "draft": True} for i in range(100, 200)}}), NOTES),
         ]
         for name, github, notes in cases:
             with self.subTest(name):
                 self.assertEqual(self.ready(github, notes), (0, ""))
+
+    def test_reads_the_history_a_page_at_a_time_only_as_far_as_the_last_release(self):
+        # One commit a page: #3's merge, #3's own commit, then #2's merge; #1's, the last release's, is not read.
+        self.assertEqual(self.ready(self.changed(history_page=1)), (0, ""))
+        self.assertEqual(self.state["history_requests"], 3)
 
     def test_refuses_a_commit_the_rules_do_not_allow(self):
         untested = self.changed(runs=[r for r in self.github["runs"] if r["id"] != 30])
@@ -328,16 +343,32 @@ class Rules(Gate):
         higher = copy.deepcopy(self.github)
         higher["releases"]["6"] = {"id": 6, "tag_name": "v2027.1.4", "draft": False, "prerelease": True, "assets": [], "body": ""}
         higher["refs"]["v2027.1.4"] = higher["refs"]["v2027.1.2"]
+        # The same, listed after a newer release with a lower version.
+        hidden = copy.deepcopy(higher)
+        hidden["releases"]["4"] = hidden["releases"].pop("6") | {"id": 4}
+        not_merged, other_base, by_head = (copy.deepcopy(self.github) for _ in range(3))
+        not_merged["pulls"][2]["merged"] = False
+        other_base["pulls"][2]["baseRefName"] = "release"
+        # #3 associated with its merge only as its last commit, merged as another commit.
+        by_head["pulls"][2]["commits"]["nodes"][0]["commit"]["oid"] = self.commit
+        by_head["pulls"][2]["mergeCommit"]["oid"] = self.side
+        unrun = copy.deepcopy(self.github)
+        unrun["pulls"][1]["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = None
         cases = [
             ("the required tests did not pass on it", untested, None, TAG, "full.yml has not passed"),
             ("an open release-blocker", blocked, None, TAG, "labelled release-blocker"),
             ("a commit not on main", side, self.side, TAG, "is not on main"),
             ("a commit pushed without a pull request", direct, None, TAG, "came through no merged pull request"),
             ("a pull request whose ci-ok failed", unchecked, None, TAG, "#2 did not pass ci-ok"),
+            ("a pull request with no checks", unrun, None, TAG, "#2 did not pass ci-ok"),
             ("only docs changed since the last release", docs_only, None, TAG, "nothing under apps/"),
-            ("the last release's own commit", docs_only, self.merges[2], TAG, "does not come after the newest published release"),
-            ("a version below one already published", higher, None, TAG, "is not above the newest published release, v2027.1.4"),
+            ("the last release's own commit", docs_only, self.merges[2], TAG, "does not come after the highest published release"),
+            ("a version below one already published", higher, None, TAG, "is not above the highest published release, v2027.1.4"),
+            ("a version below one published before a lower one", hidden, None, TAG, "is not above the highest published release, v2027.1.4"),
             ("the published version again", self.github, None, "v2027.1.2", "is not above"),
+            ("a pull request closed without merging", not_merged, None, TAG, "came through no merged pull request"),
+            ("a pull request merged into another branch", other_base, None, TAG, "came through no merged pull request"),
+            ("a pull request merged as another commit", by_head, None, TAG, "came through no merged pull request"),
             ("a short commit", None, self.commit[:12], TAG, "is not a full commit SHA"),
         ]
         for name, github, commit, tag, reason in cases:
@@ -352,8 +383,11 @@ class Rules(Gate):
             ("Before you update in a comment", self.owner_step(), NOTES + "<!--\n### Before you update\n- Update the app.\n-->\n", "### Before you update section"),
             ("Before you update after an unclosed comment", self.owner_step(), NOTES + "<!--\n### Before you update\n- Update the app.\n", "### Before you update section"),
             ("an empty Before you update", self.owner_step(), "### Before you update\n\n" + NOTES, "### Before you update section"),
+            ("a Before you update with only a link definition", self.owner_step(), "### Before you update\n\n[help]: https://example.invalid\n\n" + NOTES, "### Before you update section"),
+            ("a Before you update with only a rule and a tag", self.owner_step(), "### Before you update\n\n---\n<br>\n\n" + NOTES, "### Before you update section"),
             ("Before you update without an owner step", self.github, OWNER_NOTES, "### Before you update section"),
             ("headings with nothing under them", self.github, "### Fixed\n\n<!-- internal: #2 #3 -->\n", "hold nothing for members"),
+            ("text only above the headings", self.github, "Order (#2).\n\n### Fixed\n\n<!-- internal: #3 -->\n", "hold nothing for members"),
         ]
         for name, github, notes, reason in cases:
             with self.subTest(name):
@@ -391,15 +425,29 @@ class Publish(Gate):
     def test_checks_the_rules_again_once_the_draft_is_ready(self):
         hold = [{"number": 12, "title": "Freeze", "state": "open", "labels": ["release-blocker"], "body": ""}]
         newer = [{"id": 8, "tag_name": "v2027.1.4", "draft": False, "prerelease": True}]
+        extra = [{"name": "extra.txt", "digest": "sha256:" + "0" * 64}]
         cases = [
             ("a hold raised meanwhile", [{"match": "labels=release-blocker", "call": 1, "out": json.dumps(hold)}], "labelled release-blocker"),
-            ("a higher version published meanwhile", [{"match": "releases?per_page", "call": 1, "out": json.dumps(newer)}], "is not above the newest published release"),
+            ("a release published meanwhile", [{"match": "releases?per_page=100&page=1", "call": 1, "out": json.dumps(newer)}], "a release was published since"),
+            ("a file added to the draft meanwhile", [{"match": "api repos/example/yourterms/releases/7", "call": 0, "out": json.dumps({"assets": extra})}], "the draft holds"),
         ]
         for name, faults, reason in cases:
             with self.subTest(name):
                 result = self.publish(self.changed(faults=faults))
                 self.assert_refused(result, reason)
-                self.assertIn("draft release 7 stays unpublished", result[1])
+                self.assertIn("draft release 7 stays unpublished and unsigned", result[1])
+                self.assertNotIn("SHA256SUMS.sig", [asset["name"] for asset in self.state["releases"]["7"]["assets"]])
+
+    def test_deletes_the_draft_when_its_signature_does_not_check_there(self):
+        wrong = [{"match": "api repos/example/yourterms/releases/7", "call": 1, "out": json.dumps({"assets": []})}]
+        cases = [
+            ("deleted", wrong, "draft release 7 was deleted with its signature", False),
+            ("not deleted", [*wrong, {"match": "-X DELETE", "code": 1, "out": "HTTP 500"}], "may carry the signature and could not be deleted", True),
+        ]
+        for name, faults, reason, left in cases:
+            with self.subTest(name):
+                self.assert_refused(self.publish(self.changed(faults=faults)), reason)
+                self.assertEqual("7" in self.state["releases"], left)
                 self.assertFalse(self.published())
 
     def test_refuses_files_other_than_the_built_ones(self):
@@ -438,9 +486,12 @@ class Publish(Gate):
     def test_refuses_to_sign_with_a_key_the_updaters_do_not_take(self):
         no_keys = copy.deepcopy(self.github)
         no_keys["contents"] = {f"{self.commit}:packages/protocol/src/release-key.json": json.dumps({"latest": [], "stable": [self.keys["stable"]]})}
+        not_a_key = copy.deepcopy(self.github)
+        not_a_key["contents"] = {f"{self.commit}:packages/protocol/src/release-key.json": json.dumps({"latest": [self.keys["latest"], "ssh-rsa AAAA"], "stable": []})}
         cases = [
             ("another key than release-key.json's", None, {"LATEST_KEY": (self.dir / "other").read_text()}, "is not a latest key's signature"),
             ("release-key.json with no latest key", no_keys, None, "holds no latest keys"),
+            ("release-key.json with a line that is not an Ed25519 key", not_a_key, None, "holds no latest keys"),
             ("no automation key", None, {"LATEST_KEY": ""}, "LATEST_KEY, the automation key, is not set"),
             ("a key ssh-keygen cannot read", None, {"LATEST_KEY": "not a key"}, "signing with LATEST_KEY failed"),
         ]
@@ -456,6 +507,7 @@ class Publish(Gate):
         bad_notes["tags"][OBJECT]["message"] = "### Fixed\n\n- Order (#3).\n"
         cases = [
             ("a tag that is not a release's", self.github, "v2027.1", "is not a release tag"),
+            ("a version without its v", self.github, "x2027.1.3", "is not a release tag"),
             ("two passed builds of the tag's commit", two, TAG, "found 2"),
             ("no passed build of the tag's commit", none, TAG, "found 0"),
             ("notes that miss a pull request", bad_notes, TAG, "do not account for #2"),
@@ -475,6 +527,7 @@ class Publish(Gate):
             ("a short tag object", [], {"type": "tag", "sha": OBJECT[:7]}, "is not an annotated tag"),
             ("a tag object of another tag", [{"match": f"git/tags/{OBJECT}", "out": json.dumps({"tag": "v2027.1.2", "object": {"type": "commit", "sha": self.commit}})}], None, "does not point to a commit"),
             ("a tag object of a tree", [{"match": f"git/tags/{OBJECT}", "out": json.dumps({"tag": TAG, "object": {"type": "tree", "sha": self.commit}})}], None, "does not point to a commit"),
+            ("a tag object of a short commit", [{"match": f"git/tags/{OBJECT}", "out": json.dumps({"tag": TAG, "object": {"type": "commit", "sha": self.commit[:7]}})}], None, "does not point to a commit"),
             ("no build to download", [{"match": "run download", "code": 1, "out": "gone"}], None, "gh run download 42 failed"),
             ("no release ID", [{"match": "-X POST repos/", "out": json.dumps({"id": None})}], None, "not a release ID"),
         ]
@@ -485,6 +538,11 @@ class Publish(Gate):
                     github["refs"][TAG] = [ref_answer]
                 self.assert_refused(self.publish(github), reason)
                 self.assertFalse(self.published())
+
+    def test_says_how_to_use_it_when_called_wrong(self):
+        for argv in [("publish",), ("publish", TAG, "extra"), ("sign", TAG)]:
+            with self.subTest(argv):
+                self.assertEqual(self.gate(*argv)[0], 2)
 
     def test_refuses_another_repository_name(self):
         self.assert_refused(self.publish(env={"GH_REPO": "example/yourterms/../other"}), "is not a repository")
@@ -588,6 +646,28 @@ class Promote(Gate):
                 self.assert_refused(self.promote(github, typed), reason)
                 self.assertTrue(self.state["releases"]["7"]["prerelease"])
 
+    def test_counts_regressions_from_the_stable_release_to_it_on_every_page(self):
+        # Stable is v2027.1.1, v2027.1.2 is a Latest release before the candidate, and v2027.1.4 is
+        # a later release out of pre-release that GitHub does not mark latest.
+        github = copy.deepcopy(self.github)
+        github["releases"]["3"] = {"id": 3, "tag_name": "v2027.1.1", "draft": False, "prerelease": False, "latest": True, "assets": [], "body": ""}
+        github["releases"]["5"].update(prerelease=True, latest=False)
+        github["releases"]["8"] = {"id": 8, "tag_name": "v2027.1.4", "draft": False, "prerelease": False, "latest": False, "assets": [], "body": ""}
+        unrelated = [{"number": 100 + i, "title": "Slow start", "state": "open", "labels": ["regression"], "body": "In v2026.12.9"} for i in range(100)]
+
+        def regression(version):
+            return {"number": 99, "title": f"Regression in {version}", "state": "open", "labels": ["regression"], "body": ""}
+
+        cases = [
+            ("a Latest release between Stable and it", [regression("v2027.1.2")], "#99 Regression in v2027.1.2"),
+            ("it, past a full page of others", [*unrelated, regression(TAG)], f"#99 Regression in {TAG}"),
+            ("the Stable release, which it replaces", [regression("v2027.1.1")], "not confirmed"),
+            ("a later release", [regression("v2027.1.4")], "not confirmed"),
+        ]
+        for name, issues, reason in cases:
+            with self.subTest(name):
+                self.assert_refused(self.promote(github | {"issues": issues}, typed="no"), reason)
+
     def test_refuses_without_the_stable_key_in_the_agent_or_its_approval(self):
         cases = [
             ("another key in the agent", ("other",), "holds none of release-key.json's stable keys"),
@@ -612,15 +692,15 @@ class Promote(Gate):
         github = copy.deepcopy(self.github)
         github["issues"].append({"number": 15, "title": "Regression in v2027.1.4", "state": "open", "labels": ["regression"], "body": ""})
         github["runs"] += [
-            {**github["runs"][0], "id": 50, "path": "windows.yml", "created_at": "2026-12-02T10:00:00Z"},  # after publishing
+            {**github["runs"][0], "id": 50, "path": "windows.yml", "updated_at": "2026-12-01T10:05:00Z"},  # created before publishing, finished after
             {**github["runs"][0], "id": 51, "path": "windows.yml", "head_sha": self.merges[2]},  # another commit
             {**github["runs"][0], "id": 52, "path": "windows.yml", "conclusion": "failure"},
         ]
         with mock.patch.object(release, "REQUIRED_TESTS", ["full.yml", "windows.yml"]):
             self.assertEqual(self.promote(github), (0, ""))
         shown = self.stdout.getvalue()
-        self.assertIn(f"full.yml: passed on it before it was published, https://github.com/{REPO}/actions/runs/30", shown)
-        self.assertIn("windows.yml: no passed run on it before it was published", shown)
+        self.assertIn(f"full.yml: passed on it, finished 2026-11-30T10:20:00Z before it was published, https://github.com/{REPO}/actions/runs/30", shown)
+        self.assertIn("windows.yml: no passed run on it finished before it was published", shown)
 
 
 if __name__ == "__main__":

@@ -26,7 +26,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import urllib.parse
 from pathlib import Path
 
 # A release version, YYYY.M.N, without leading zeros, so it is also valid semver (version.py).
@@ -89,8 +88,8 @@ def api(*args: str):
         raise Refused(f"gh api {args[-1]} gave no JSON: {answer[:200]!r}") from None
 
 
-def download(*args: str) -> None:
-    """A gh command that writes files and prints nothing; a failure refuses."""
+def quiet(*args: str) -> None:
+    """A gh command that prints nothing, such as a download; a failure refuses."""
     result = subprocess.run(["gh", *args], capture_output=True, text=True)
     if result.returncode != 0:
         raise Refused(f"gh {' '.join(args[:3])} failed: {result.stderr.strip()}")
@@ -144,7 +143,7 @@ def keys(repo: str, commit: str, channel: str) -> list[str]:
     which is what that release's own app and host build in."""
     raw = gh("api", "-H", "Accept: application/vnd.github.raw", f"repos/{repo}/contents/packages/protocol/src/release-key.json?ref={commit}")
     listed = json.loads(raw).get(channel)
-    if not listed or not all(isinstance(key, str) and re.match(r"ssh-ed25519 [A-Za-z0-9+/]+=* ?", key) for key in listed):
+    if not listed or not all(re.match(r"ssh-ed25519 [A-Za-z0-9+/]+=*( |$)", str(key)) for key in listed):
         raise Refused(f"release-key.json at {commit} holds no {channel} keys: {listed!r}")
     return [" ".join(key.split()[:2]) for key in listed]
 
@@ -166,16 +165,25 @@ def verify(data: Path, signature: Path, channel: str, signers: list[str]) -> Non
         raise Refused(f"{signature.name} is not a {channel} key's signature of {data.name}")
 
 
-def newest_release(repo: str) -> str | None:
-    """The tag of the newest published release, None before the first. GitHub lists releases
-    newest first, drafts included, so it reads pages until it meets a published one."""
-    page = 1
+def numbers(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
+
+
+def highest_release(repo: str) -> str | None:
+    """The tag of the published release with the highest version, None before the first. It reads
+    every page of releases, a hundred at a time, keeping only the tags of published ones."""
+    tags, page = [], 1
     while releases := api(f"repos/{repo}/releases?per_page=100&page={page}"):
-        for release in releases:
-            if release.get("draft") is False:
-                return release.get("tag_name")
+        tags += [release.get("tag_name") for release in releases if release.get("draft") is False]
         page += 1
-    return None
+    return max(tags, key=lambda tag: numbers(version_of(tag)), default=None)
+
+
+def open_holds(repo: str) -> None:
+    # GitHub lists open issues unless asked for others.
+    holds = api(f"repos/{repo}/issues?labels=release-blocker&per_page=1")
+    if holds != []:
+        raise Refused(f"an open issue is labelled release-blocker: {str(holds)[:300]}")
 
 
 # Each commit of a history, newest first, with its first parent and the pull requests GitHub
@@ -187,14 +195,14 @@ query($owner: String!, $name: String!, $oid: GitObjectID!, $after: String) {
     object(oid: $oid) {
       ... on Commit {
         history(first: 100, after: $after) {
-          pageInfo { hasNextPage endCursor }
+          pageInfo { endCursor }
           nodes {
             oid
             parents(first: 1) { nodes { oid } }
             associatedPullRequests(first: 5) {
               nodes {
                 number merged baseRefName mergeCommit { oid }
-                labels(first: 50) { nodes { name } }
+                labels(first: 100) { nodes { name } }
                 commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { ... on CheckRun { name conclusion } } } } } } }
               }
             }
@@ -206,39 +214,59 @@ query($owner: String!, $name: String!, $oid: GitObjectID!, $after: String) {
 }"""
 
 
+def summary(node: dict) -> tuple[str | None, list[dict]]:
+    """What the rules keep of one commit in the history: its first parent, and of each pull request
+    GitHub associates with it, the merge, whether it is labelled before-update and its ci-ok results."""
+    parents = node["parents"]["nodes"]
+    pulls = []
+    for pull in node["associatedPullRequests"]["nodes"]:
+        rollup = pull["commits"]["nodes"][0]["commit"]["statusCheckRollup"] or {"contexts": {"nodes": []}}
+        pulls.append({
+            "number": pull["number"], "merged": pull["merged"], "base": pull["baseRefName"], "merge": (pull["mergeCommit"] or {}).get("oid"),
+            "before_update": "before-update" in [label["name"] for label in pull["labels"]["nodes"]],
+            "checks": [check.get("conclusion") for check in rollup["contexts"]["nodes"] if check.get("name") == REQUIRED_CHECK],
+        })  # fmt: skip
+    return (parents[0]["oid"] if parents else None), pulls
+
+
 def merged_pulls(repo: str, commit: str, base: str | None) -> list[dict]:
     """The pull request merged into main as each first-parent commit from `commit` back to `base`,
     or back to the repository's first commit, which no pull request made, before the first
-    release; each must have passed REQUIRED_CHECK on its last commit."""
+    release; each must have passed REQUIRED_CHECK on its last commit. It reads the history a page
+    at a time and keeps only each commit's summary, until the walk has passed it."""
     owner, name = repo.split("/")
-    seen, after, more, pulls, sha = {}, [], True, [], commit
+    # A parent is always further down its child's history, so each wanted commit comes on a later page.
+    seen, after, pulls, sha = {}, [], [], commit
     while sha != base:
-        while sha not in seen and more:
+        while sha not in seen:
             history = api("graphql", "-f", f"query={HISTORY}", "-F", f"owner={owner}", "-F", f"name={name}", "-f", f"oid={commit}", *after)
             history = history["data"]["repository"]["object"]["history"]
-            seen.update((node["oid"], node) for node in history["nodes"])
-            more, after = history["pageInfo"]["hasNextPage"], ["-f", f"after={history['pageInfo']['endCursor']}"]
-        node = seen[sha]
-        parents = node["parents"]["nodes"]
-        if not parents:
+            seen.update((node["oid"], summary(node)) for node in history["nodes"])
+            after = ["-f", f"after={history['pageInfo']['endCursor']}"]
+        parent, associated = seen.pop(sha)
+        if parent is None:
             break
-        for pull in node["associatedPullRequests"]["nodes"]:
-            if pull["merged"] and pull["baseRefName"] == "main" and (pull["mergeCommit"] or {}).get("oid") == sha:
+        for pull in associated:
+            if pull["merged"] and pull["base"] == "main" and pull["merge"] == sha:
                 break
         else:
             raise Refused(f"{sha} on main came through no merged pull request")
-        last = pull["commits"]["nodes"][0]["commit"]["statusCheckRollup"] or {"contexts": {"nodes": []}}
-        runs = [check.get("conclusion") for check in last["contexts"]["nodes"] if check.get("name") == REQUIRED_CHECK]
-        if not runs or any(run != "SUCCESS" for run in runs):
+        if not pull["checks"] or any(check != "SUCCESS" for check in pull["checks"]):
             raise Refused(f"#{pull['number']} did not pass {REQUIRED_CHECK} on its last commit")
         pulls.append(pull)
-        sha = parents[0]["oid"]
+        sha = parent
     return pulls
+
+
+def visible(line: str) -> bool:
+    """Whether a Markdown line shows text: not a link definition, and with a letter or digit outside
+    HTML tags."""
+    return not re.match(r" {0,3}\[[^\]]+\]:", line) and re.search(r"\w", re.sub(r"<[^>]*>", "", line)) is not None
 
 
 def read_notes(notes: str) -> tuple[set[int], dict[str, list[str]]]:
     """The pull requests the notes name as #<number>, internal ones included, and what members see:
-    each ### heading with the lines under it that hold text. GitHub hides an HTML comment, and an
+    each ### heading with the lines under it that show text. GitHub hides an HTML comment, and an
     unclosed one hides the rest."""
     text = notes.replace("\r\n", "\n").replace("\r", "\n")
     named = {int(number) for number in re.findall(r"#([0-9]+)(?![0-9])", text)}
@@ -247,34 +275,30 @@ def read_notes(notes: str) -> tuple[set[int], dict[str, list[str]]]:
         if line.startswith("### "):
             heading = line[4:].strip()
             sections.setdefault(heading, [])
-        elif line.strip() and heading:
+        elif heading and visible(line):
             sections[heading].append(line)
     return named, sections
 
 
-def rules(repo: str, version: str, commit: str, notes: str) -> list[int]:
+def rules(repo: str, version: str, commit: str, notes: str) -> str | None:
     """The release rules a Latest release must meet (docs/releasing.md#the-release-rules), read
-    from GitHub as it is now; returns the pull requests it releases."""
+    from GitHub as it is now; returns the release they were checked against."""
     for workflow in REQUIRED_TESTS:
-        passed = api(f"repos/{repo}/actions/workflows/{workflow}/runs?head_sha={commit}&status=success&per_page=1").get("total_count")
-        if not isinstance(passed, int) or passed < 1:
+        if api(f"repos/{repo}/actions/workflows/{workflow}/runs?head_sha={commit}&status=success&per_page=1").get("total_count", 0) < 1:
             raise Refused(f"{workflow} has not passed on {commit}")
-    # GitHub lists open issues unless asked for others.
-    blockers = api(f"repos/{repo}/issues?labels=release-blocker&per_page=1")
-    if blockers != []:
-        raise Refused(f"an open issue is labelled release-blocker: {str(blockers)[:300]}")
+    open_holds(repo)
     if api(f"repos/{repo}/compare/{commit}...main?per_page=1").get("status") not in ("ahead", "identical"):
         raise Refused(f"{commit} is not on main")
 
-    last = newest_release(repo)
+    last = highest_release(repo)
     base = None
     if last:
         if numbers(version) <= numbers(version_of(last)):
-            raise Refused(f"v{version} is not above the newest published release, {last}")
+            raise Refused(f"v{version} is not above the highest published release, {last}")
         base = resolve_tag(repo, last)[1]
         since = api(f"repos/{repo}/compare/{base}...{commit}?per_page=1")
         if since.get("status") != "ahead":
-            raise Refused(f"{commit} does not come after the newest published release, {last}")
+            raise Refused(f"{commit} does not come after the highest published release, {last}")
         # GitHub lists at most 300 files; past that a change under SHIPPED may be missed, which refuses.
         if not any(file.get("filename", "").startswith(SHIPPED) for file in since.get("files", [])):
             raise Refused(f"nothing under {', '.join(SHIPPED)} changed since {last}")
@@ -284,19 +308,19 @@ def rules(repo: str, version: str, commit: str, notes: str) -> list[int]:
     missing = [f"#{pull['number']}" for pull in pulls if pull["number"] not in named]
     if missing:
         raise Refused(f"the notes do not account for {', '.join(missing)} (docs/releasing.md#release-notes)")
-    act = [f"#{pull['number']}" for pull in pulls if "before-update" in [label["name"] for label in pull["labels"]["nodes"]]]
+    act = [f"#{pull['number']}" for pull in pulls if pull["before_update"]]
     if (act and not sections.get("Before you update")) or (not act and "Before you update" in sections):
         raise Refused(f"the notes need a ### Before you update section with text exactly when a pull request is labelled before-update: {act or 'none is'}")
     if not any(sections.values()):
         raise Refused("the notes hold nothing for members under a ### heading")
-    return [pull["number"] for pull in pulls]
+    print(f"release: v{version} at {commit} meets the release rules; its notes account for {', '.join(f'#{pull['number']}' for pull in pulls) or 'no pull request'}")
+    return last
 
 
 def ready(tag: str, commit: str, notes_file: str) -> None:
     if not SHA.fullmatch(commit):
         raise Refused(f"{commit!r} is not a full commit SHA")
-    pulls = rules(repository(), version_of(tag), commit, Path(notes_file).read_text(encoding="utf-8"))
-    print(f"release: {tag} at {commit} meets the release rules; its notes account for {', '.join(f'#{n}' for n in pulls) or 'no pull request'}")
+    rules(repository(), version_of(tag), commit, Path(notes_file).read_text(encoding="utf-8"))
 
 
 def collect(tag: str) -> None:
@@ -315,10 +339,9 @@ def build_run(repo: str, tag: str, commit: str) -> str:
     """The one passed release.yml run pushed for `tag` at `commit`. A version tag never moves, so a
     second one would be a second build of the same tag, which nothing makes."""
     found = api(f"repos/{repo}/actions/workflows/release.yml/runs?event=push&branch={tag}&head_sha={commit}&status=success&per_page=1")
-    runs = found.get("workflow_runs", [])
-    if found.get("total_count") != 1 or len(runs) != 1:
+    if found.get("total_count") != 1:
         raise Refused(f"want one passed release.yml run for {tag} at {commit}, found {found.get('total_count')}")
-    return str(runs[0]["id"])
+    return str(found["workflow_runs"][0]["id"])
 
 
 def sign_latest(sums: Path) -> None:
@@ -335,16 +358,22 @@ def sign_latest(sums: Path) -> None:
         raise Refused(f"signing with LATEST_KEY failed: {signed.stderr.strip()}")
 
 
+def draft_holds(repo: str, release: str, want: list[str]) -> None:
+    attached = sorted(f"{asset.get('name')} {asset.get('digest')}" for asset in api(f"repos/{repo}/releases/{release}").get("assets", []))
+    if attached != want:
+        raise Refused(f"the draft holds {attached}, not exactly {want}")
+
+
 def publish(tag: str) -> None:
     version = version_of(tag)
     repo = repository()
     tag_object, commit, notes = resolve_tag(repo, tag)
-    rules(repo, version, commit, notes)
+    last = rules(repo, version, commit, notes)
     run = build_run(repo, tag, commit)
 
     with tempfile.TemporaryDirectory() as temporary:
         folder = Path(temporary) / "release"
-        download("run", "download", run, "--name", "release", "--dir", str(folder))
+        quiet("run", "download", run, "--name", "release", "--dir", str(folder))
         sums = read_sums(folder / "SHA256SUMS", version)
         present = sorted(path.name for path in folder.iterdir())
         if present != sorted([*release_files(version), "SHA256SUMS"]):
@@ -352,9 +381,18 @@ def publish(tag: str) -> None:
         for name, expected in sums.items():
             if sha256(folder / name) != expected:
                 raise Refused(f"{name} does not match its sum")
+        # Signed here, and put on the draft only once every check has passed, so a draft the gate
+        # refused never carries a signature that Latest installs take.
         sign_latest(folder / "SHA256SUMS")
         verify(folder / "SHA256SUMS", folder / "SHA256SUMS.sig", "latest", keys(repo, commit, "latest"))
-        want = sorted([*(f"{name} sha256:{digest}" for name, digest in sums.items()), *(f"{name} sha256:{sha256(folder / name)}" for name in LISTS)])
+        unsigned = sorted([*(f"{name} sha256:{digest}" for name, digest in sums.items()), f"SHA256SUMS sha256:{sha256(folder / 'SHA256SUMS')}"])
+        signed = sorted([*unsigned, f"SHA256SUMS.sig sha256:{sha256(folder / 'SHA256SUMS.sig')}"])
+
+        def upload(name: str) -> None:
+            api(
+                "-X", "POST", f"https://uploads.github.com/repos/{repo}/releases/{release}/assets?name={name}",
+                "-H", "Content-Type: application/octet-stream", "--input", str(folder / name),
+            )  # fmt: skip
 
         # A draft first, by its ID, published once every file is on it and checked there, because
         # an immutable release's files cannot change after it is published.
@@ -365,21 +403,27 @@ def publish(tag: str) -> None:
         if not release.isdigit():
             raise Refused(f"not a release ID: {release!r}")
         try:
-            for name in sorted([*release_files(version), *LISTS]):
-                api(
-                    "-X", "POST", f"https://uploads.github.com/repos/{repo}/releases/{release}/assets?name={name}",
-                    "-H", "Content-Type: application/octet-stream", "--input", str(folder / name),
-                )  # fmt: skip
-            attached = sorted(f"{asset.get('name')} {asset.get('digest')}" for asset in api(f"repos/{repo}/releases/{release}").get("assets", []))
-            if attached != want:
-                raise Refused(f"the draft holds {attached}, not exactly {want}")
+            for name in sorted([*release_files(version), "SHA256SUMS"]):
+                upload(name)
+            # The last reads before signing, of what can still change, the quickest last: a release
+            # published since the rules read them, the tag, a hold and the draft's files.
+            if highest_release(repo) != last:
+                raise Refused(f"a release was published since the rules were checked against {last}")
             if resolve_tag(repo, tag)[:2] != (tag_object, commit):
                 raise Refused(f"{tag} moved after it was checked")
-            # Again, as GitHub is now: a hold or a release can have come since the first check.
-            # publish.yml runs one publish at a time, so nothing else publishes until this one ends.
-            rules(repo, version, commit, notes)
+            open_holds(repo)
+            draft_holds(repo, release, unsigned)
         except Refused as refused:
-            raise Refused(f"{refused}; draft release {release} stays unpublished: gh api repos/{repo}/releases/{release}") from None
+            raise Refused(f"{refused}; draft release {release} stays unpublished and unsigned: gh api repos/{repo}/releases/{release}") from None
+        try:
+            upload("SHA256SUMS.sig")
+            draft_holds(repo, release, signed)
+        except Refused as refused:
+            try:
+                quiet("api", "-X", "DELETE", f"repos/{repo}/releases/{release}")
+            except Refused:
+                raise Refused(f"{refused}; draft release {release} may carry the signature and could not be deleted: delete it with gh api -X DELETE repos/{repo}/releases/{release}") from None
+            raise Refused(f"{refused}; draft release {release} was deleted with its signature") from None
 
     # From the publish request on, the release may be public whatever fails, so a failure says so.
     try:
@@ -389,10 +433,6 @@ def publish(tag: str) -> None:
     except Refused as refused:
         raise Refused(f"{refused}; release {release} may be published: check it with gh api repos/{repo}/releases/{release}") from None
     print(f"publish: {tag} published at {commit} as pre-release {release}")
-
-
-def numbers(version: str) -> tuple[int, ...]:
-    return tuple(int(part) for part in version.split("."))
 
 
 def stable_release(repo: str) -> str | None:
@@ -406,14 +446,15 @@ def stable_release(repo: str) -> str | None:
 
 def regressions(repo: str, version: str, stable: str | None) -> list[str]:
     """Open issues labelled regression that name `version`, or a Latest release between the Stable
-    one and it. Open regressions are few, so all their pages are read."""
+    one and it. It reads every page of them, a hundred at a time, keeping only those that block."""
     floor = numbers(version_of(stable)) if stable else (0,)
-    found = []
-    for page in api("--paginate", "--slurp", f"repos/{repo}/issues?labels=regression&per_page=100"):
-        for issue in page:
+    found, page = [], 1
+    while issues := api(f"repos/{repo}/issues?labels=regression&per_page=100&page={page}"):
+        for issue in issues:
             named = re.findall(r"v([0-9]{4}\.[0-9]{1,2}\.[0-9]+)", f"{issue.get('title')} {issue.get('body')}")
             if any(numbers(each) == numbers(version) or floor < numbers(each) < numbers(version) for each in named):
                 found.append(f"#{issue.get('number')} {issue.get('title')}")
+        page += 1
     return found
 
 
@@ -465,7 +506,7 @@ def promote(tag: str) -> None:
 
     with tempfile.TemporaryDirectory() as temporary:
         folder = Path(temporary)
-        download("release", "download", tag, "-R", repo, "-p", "SHA256SUMS", "-p", "SHA256SUMS.sig", "-D", str(folder))
+        quiet("release", "download", tag, "-R", repo, "-p", "SHA256SUMS", "-p", "SHA256SUMS.sig", "-D", str(folder))
         sums = read_sums(folder / "SHA256SUMS", version)
         verify(folder / "SHA256SUMS", folder / "SHA256SUMS.sig", "latest", keys(repo, commit, "latest"))
         attached = sorted(f"{asset.get('name')} {asset.get('digest')}" for asset in release.get("assets", []))
@@ -480,11 +521,12 @@ def promote(tag: str) -> None:
         print(f"Promote {tag} to Stable: commit {commit}, after {stable or 'no Stable release yet'}")
         print(f"On Latest since {published:%Y-%m-%d %H:%M} UTC: {days:.1f} days (a proposal needs 3)")
         print(f"No open regression issue names it or a release since {stable or 'the first'}.")
-        # What GitHub holds, not what the gate that published it required, which may have been less.
+        # What GitHub holds, not what the gate that published it required, which may have been less:
+        # a passed run that finished, as its last update shows, before the release was published.
         for workflow in REQUIRED_TESTS:
-            before = urllib.parse.quote(f"<{published_at}")
-            passed = api(f"repos/{repo}/actions/workflows/{workflow}/runs?head_sha={commit}&status=success&created={before}&per_page=1").get("workflow_runs", [])
-            print(f"{workflow}: " + (f"passed on it before it was published, {passed[0].get('html_url')}" if passed else "no passed run on it before it was published"))
+            runs = api(f"repos/{repo}/actions/workflows/{workflow}/runs?head_sha={commit}&status=success&per_page=100").get("workflow_runs", [])
+            done = [run for run in runs if run.get("updated_at", "") < published_at]
+            print(f"{workflow}: " + (f"passed on it, finished {done[0].get('updated_at')} before it was published, {done[0].get('html_url')}" if done else "no passed run on it finished before it was published"))
         print(f"The automation key signed its files' sums, and GitHub holds exactly these:\n{(folder / 'SHA256SUMS').read_text()}")
         for proposal in proposals:
             print(f"Proposal {proposal.get('html_url')}:\n{plain(proposal.get('body'))}\n")
@@ -506,8 +548,9 @@ def promote(tag: str) -> None:
 
 def main(argv: list[str]) -> int:
     commands = {"ready": (ready, 5), "collect": (collect, 3), "publish": (publish, 3), "promote": (promote, 3)}
+    # An unknown command has no count that argv can have.
     command, count = commands.get(argv[1] if len(argv) > 1 else "", (None, 0))
-    if command is None or len(argv) != count:
+    if len(argv) != count:
         print("usage: release.py ready <tag> <commit> <notes.md> | collect <tag> | publish <tag> | promote <tag>", file=sys.stderr)
         return 2
     try:

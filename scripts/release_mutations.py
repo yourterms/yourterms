@@ -5,9 +5,14 @@ removal fails no test is a gap, and the script then exits 1. The full tier runs 
 
   python3 scripts/release_mutations.py
 
-The checks are found, not listed, so a change to release.py needs no change here: each
-`raise Refused(...)`, replaced by `pass`, and each filter in a GitHub query (`?name=` or `&name=`),
-renamed so that GitHub, which ignores a filter it does not know, no longer applies it.
+The checks are found, not listed, so a change to release.py needs no change here:
+
+- each `raise Refused(...)`, replaced by `pass`;
+- each filter or page in a GitHub query (`?name=` or `&name=`), renamed so that GitHub, which
+  ignores a parameter it does not know, no longer applies it;
+- each part of an `and` in a condition (of an `if`, a `while`, a filter or an `any`/`all`), made
+  true, and of an `or` there, made false, so each part is needed;
+- each `while` loop, ended after its first pass, as a reader that stops at its first page would.
 """
 
 from __future__ import annotations
@@ -24,10 +29,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 FILES = ["release.py", "test_release.py"]
-# Query parameters that choose a page, not what GitHub answers about.
-NOT_FILTERS = {"per_page", "page"}
+# Query parameters that choose a page size, not what GitHub answers about.
+NOT_FILTERS = {"per_page"}
 # A mutant whose tests run longer than this, as in a loop that never ends, counts as caught.
-TIMEOUT = 120
+TIMEOUT = 20
 
 
 def raises(source: str) -> list[tuple[str, str]]:
@@ -53,6 +58,35 @@ def filters(source: str) -> list[tuple[str, str]]:
     return found
 
 
+def logic(source: str) -> list[tuple[str, str]]:
+    """Each part of an `and` made true, each part of an `or` made false, and each `while` loop ended
+    after one pass."""
+    nodes = list(ast.walk(ast.parse(source)))
+    conditions = [node.test for node in nodes if isinstance(node, (ast.If, ast.While, ast.IfExp))]
+    conditions += [test for node in nodes if isinstance(node, ast.comprehension) for test in node.ifs]
+    conditions += [node.args[0] for node in nodes if isinstance(node, ast.Call) and getattr(node.func, "id", "") in ("any", "all") and node.args]
+    in_condition = {id(inner) for condition in conditions for inner in ast.walk(condition)}
+    places = []
+    for index, node in enumerate(nodes):
+        if isinstance(node, ast.BoolOp) and id(node) in in_condition:
+            places += [(index, position) for position in range(len(node.values))]
+        if isinstance(node, ast.While):
+            places.append((index, None))
+    found = []
+    for index, position in places:
+        tree = ast.parse(source)
+        node = list(ast.walk(tree))[index]
+        if position is None:
+            node.body.append(ast.Break())
+            name = f"line {node.lineno}: while loop ended after one pass"
+        else:
+            part = node.values[position]
+            node.values[position] = ast.Constant(isinstance(node.op, ast.And))
+            name = f"line {part.lineno}: {ast.get_source_segment(source, part)[:50]} made {isinstance(node.op, ast.And)}"
+        found.append((name, ast.unparse(ast.fix_missing_locations(tree))))
+    return found
+
+
 def failing_tests(mutated: str) -> list[str]:
     with tempfile.TemporaryDirectory() as scratch:
         for file in FILES:
@@ -72,7 +106,7 @@ def main() -> int:
     if failing_tests(source):
         print("release_mutations: test_release.py fails on release.py as it is; fix that first", file=sys.stderr)
         return 1
-    cases = [*raises(source), *filters(source)]
+    cases = [*raises(source), *filters(source), *logic(source)]
     with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
         results = list(pool.map(lambda case: failing_tests(case[1]), cases))
     print("| Check removed | Failing tests |\n|---|---|")
