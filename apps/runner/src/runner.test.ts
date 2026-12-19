@@ -1711,29 +1711,25 @@ describe("host", () => {
             options.onOutput("started\n");
             return {
               started: Promise.resolve(),
-              ended: stopped.promise.then(
-                () =>
-                  new Promise((resolve) =>
-                    setTimeout(() => {
-                      options.onOutput("late\n");
-                      options.keepLog();
-                      resolve({
-                        type: "exited",
-                        exitCode: null,
-                        bytes: 13,
-                        overflow: false,
-                        limit: false,
-                        stopped: true,
-                        logFailed: false,
-                      });
-                    }, 20),
-                  ),
-              ),
+              ended: stopped.promise.then(() => {
+                options.onOutput("late\n");
+                options.keepLog();
+                return {
+                  type: "exited",
+                  exitCode: null,
+                  bytes: 13,
+                  overflow: false,
+                  limit: false,
+                  stopped: true,
+                  logFailed: false,
+                };
+              }),
               release: () => {},
             };
           },
           stopTask: async () => {
-            stopped.resolve();
+            // Stop answers before the last output and the command's end arrive.
+            setImmediate(stopped.resolve);
             return true;
           },
         };
