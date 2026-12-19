@@ -1,6 +1,6 @@
 # Updating YourTerms
 
-This page is about updating by hand: installing a newer release over the one you have. New releases appear on the [YourTerms releases page](https://github.com/yourterms/yourterms/releases).
+You update the agent host by hand, installing a newer release over the one you have. The app on Windows updates itself once you agree, or you update it by hand too. New releases appear on the [YourTerms releases page](https://github.com/yourterms/yourterms/releases).
 
 You can update the agent host and the apps separately. If one is too old for the other, the app says so: "This app is too old for your agent host. Update the app to connect." or "Your agent host is too old for this app. Update the agent host to connect."
 
@@ -20,4 +20,13 @@ Then install the newer release exactly as the first time: download it, unpack it
 
 ## The app on Windows
 
-Close YourTerms and run the newer release's installer, as [installing the app](installing.md#the-app-on-windows) shows. It replaces the app and keeps your app data. If YourTerms is still open, the installer stops and asks you to close it and run the installer again.
+When a newer version is out, **Update available** shows at the top right of the window. It opens **Settings › Updates**, where **Update now** downloads that version, checks that YourTerms signed it, and installs it. To install, YourTerms closes and opens again on the new version by itself, but only once your agent host says no agent is working, so no reply is cut off. Your app data stays.
+
+Settings › Updates also has:
+
+- **Release channel:** **Stable**, the default, gets a new version once it has run on Latest for a few days, so it is more reliable. **Latest** gets every new version as soon as it is released.
+- **Automatic updates:** off until you turn it on. When it is on, new versions install without asking, but only after you have been away from the computer for 10 minutes and no agent is working.
+
+If an update fails, Settings › Updates says why, with **Try again**. If, after an update, the installer opens instead of YourTerms, it could not finish: close anything that might use YourTerms' files and run it again.
+
+**By hand:** close YourTerms and run the newer release's installer, as [installing the app](installing.md#the-app-on-windows) shows. It replaces the app and keeps your app data. If YourTerms is still open, the installer stops and asks you to close it and run the installer again.
