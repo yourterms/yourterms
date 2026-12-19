@@ -52,12 +52,12 @@ It locks the window down. Every renderer is sandboxed with context isolation and
 
 ### Third-party licences
 
-Every build writes the licences of the third-party code and fonts it bundles into the app's `app.asar`, because MIT, Apache and the SIL Open Font License ask for their notice with every copy, so nobody keeps a list by hand:
+The app ships the licences of the third-party code and fonts it bundles, because MIT, Apache and the SIL Open Font License ask for their notice with every copy. The production build writes them beside its output, and Forge puts them in the app's `app.asar` when it packages the app, the debug build included; `just desktop`'s development server writes none. Two kinds of file:
 
-- `.vite/renderer/main_window/third-party-licenses.md`, `.vite/build/third-party-licenses-main.md` and `-preload.md`: the name, version, licence and licence text of each npm package whose modules the window, the main process or the preload bundles, from Vite's `build.license`, so it follows the versions the lockfile installed.
-- `.vite/renderer/main_window/third-party-notices.txt`: what that list cannot see. The packages the window's CSS imports (Tailwind and the `@fontsource` fonts, which reach the bundle through Tailwind's CSS, not as modules), found in its CSS at each build, and the code and data PDF.js bundles beyond its own licence (its Foxit fonts and its JBIG2, OpenJPEG and qcms decoders), listed beside the `pdfjs-data` plugin that bundles them and writes the file ([vite.renderer.config.ts](vite.renderer.config.ts)).
+- `.vite/renderer/main_window/third-party-licenses.md`, `.vite/build/third-party-licenses-main.md` and `-preload.md`, from Vite's `build.license`: each npm package whose modules the window, the main process or the preload bundles, by name and version (so it follows the versions the lockfile installed), with its licence identifier when its `package.json` declares one and its licence text when Vite finds a licence file in it.
+- `.vite/renderer/main_window/third-party-notices.txt`, written by the `pdfjs-data` plugin in [vite.renderer.config.ts](vite.renderer.config.ts): first each package the bundle holds files of as assets rather than modules, found from the bundle at each build, such as the `@fontsource` fonts the window's CSS imports, however the CSS names them; a package with no licence file there fails the build. Then the `notices` list in that file, kept by hand for what no bundled package file shows: Tailwind, whose generated CSS the style sheet holds, and the code and data PDF.js bundles beyond its own licence. A change that bundles such a part adds its entry there.
 
-A package the window's CSS imports that has no `LICENSE` file fails the build; Vite lists a bundled package without one by its name and licence alone. Electron's own licences, Chromium's included, sit beside the app's binary as `LICENSE` and `LICENSES.chromium.html`, put there by Forge's packager.
+Electron's own licences, Chromium's included, sit beside the app's binary as `LICENSE` and `LICENSES.chromium.html`, put there by Forge's packager.
 
 ## The runner link
 
@@ -430,7 +430,7 @@ A sent or shared file opens in a quick look over the whole window, as Slack's (`
 | Markdown | Rendered with the chat's safe renderer, never as source; Find (Ctrl+F) and Copy text, which copies it as written |
 | Anything else (Office files, email, audio, video, archives, HEIC photos) | The same viewer, with the type's icon, the name, its type and size, "No preview for this type of file yet", Download and Open with your default app, or Show in folder for a program |
 
-**Third-party notices.** The licences of PDF.js and of what it bundles beyond its own (its Foxit fonts, the JBIG2, OpenJPEG and qcms decoders) ship with the app ([third-party licences](#third-party-licences)).
+**Third-party notices.** The licences of PDF.js and of what it bundles ship with the app ([third-party licences](#third-party-licences)).
 
 Find matches in any case at the text's own offsets, a character whose lower case is longer (`İ`) compared as it is.
 
