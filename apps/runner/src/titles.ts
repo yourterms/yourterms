@@ -1,10 +1,12 @@
 // Thread titles, as Hermes makes them: a thread on a message shows the first line of its first
-// message at once (`titleOf`), then one call to its provider's small model, thinking off, names it
-// from that message. Only a placeholder, that first line or "Greeting", is replaced, on the
-// member's next two messages at most; a made title stays, and the member's rename always wins.
+// message at once (`titleOf`), then one call to its provider's small model, or the agent's own,
+// with the least thinking it takes (`leastEffort`), names it from that message. Only a
+// placeholder, that first line or "Greeting", is replaced, on the member's next two messages at
+// most; a made title stays, and the member's rename always wins.
 // How it ships is in the runner's README, "Thread titles".
 import type { Language } from "@yourterms/protocol";
 import { streamText } from "ai";
+import { leastEffort } from "./catalogue.ts";
 import { config } from "./config.ts";
 import type { ConfiguredModel } from "./counting.ts";
 import { patient } from "./model-call.ts";
@@ -133,7 +135,7 @@ export function titleFrom(
 
 /**
  * Asks `modelId` for a thread's title from the member's `message`, after the message the thread
- * replies to (`repliedTo`) when it is given (`titleInput`), with the prompt `prompt`, thinking off;
+ * replies to (`repliedTo`) when it is given (`titleInput`), with the prompt `prompt`, the least thinking the model takes (`leastEffort`);
  * resolves the model's reply, why it finished and the title, null when the reply is none
  * (`titleFrom`, which also refuses either message's own words) or was cut off before its end.
  * `fresh` is asked before each attempt, so a source deleted meanwhile ends the call unsent
@@ -169,7 +171,7 @@ export async function makeTitle({
     maxRetries: 0,
     instructions: prompt,
     prompt: titleInput(repliedTo, message),
-    reasoning: "none",
+    reasoning: leastEffort(models.list.find(({ id }) => id === modelId)),
     // Room for a model that reasons despite being asked not to, as Hermes's.
     maxOutputTokens: 512,
     abortSignal: signal,

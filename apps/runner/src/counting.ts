@@ -47,6 +47,14 @@ export type ConfiguredModel = Omit<
   /** False where its route refuses an agent's requests (`model/list`'s `forAgents`). */
   forAgents?: false;
   /**
+   * False where the model refuses reasoning effort `none`, as its route publishes: OpenAI's model
+   * pages for its own API, `reasoning.mandatory` in OpenRouter's model list. Set on those two
+   * routes, the ones where a request asks an agent's model for `none` (a title on OpenRouter,
+   * `scripts/measure.ts` on OpenAI's). Such a call asks it for `low`, the least each of them takes
+   * (`leastEffort` in catalogue.ts).
+   */
+  reasoningOff?: false;
+  /**
    * Behind OpenRouter: the characters its own size check lets through before any provider sees
    * the request, the listed context length × 4 less the output cap × 4 for the reply's room
    * (`characterTrigger`). Absent on routes without such a check.

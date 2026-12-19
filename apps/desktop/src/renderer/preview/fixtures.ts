@@ -17,7 +17,7 @@ const minutes = (n: number) => now - n * 60_000;
 export const models: Model[] = [
   {
     id: "m-default",
-    displayName: "GPT-6.2 Sol",
+    displayName: "GPT-6.3 Astra",
     contextWindow: 1_050_000,
     contextLimit: 895_972,
     provider: { id: "proxy", name: "ChatGPT subscription" },
