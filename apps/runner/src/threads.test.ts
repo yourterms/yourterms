@@ -1898,6 +1898,37 @@ describe("thread titles", () => {
     expect(await titleNow(client, threadId)).toBe("Greeting");
   });
 
+  // A steer that joined its turn while the host drained once started another title call, new work
+  // the drain promises not to start.
+  test("a steer that joins its turn while the host drains starts no title call", async () => {
+    const { model, nextCall, titles } = scriptedModel();
+    titles.push("Greeting", "Brouwer BV VAT return");
+    const started = await start(model);
+    const { client, runner } = started;
+    const { threadId, turnId } = await threadOn(
+      started,
+      nextCall,
+      ["Plan the week.", "Here is the plan."],
+      "Hi!",
+    );
+    await titled(client, threadId, "Greeting");
+    const call = await nextCall();
+    await client.request("turn/start", {
+      submissionId: crypto.randomUUID(),
+      threadId,
+      turnId,
+      text: "Check the Brouwer BV VAT return",
+    });
+    const closing = runner.close(60_000);
+    call.toolCall("read_chat_item", { id: "none" });
+    call.finish("tool-calls");
+    const steered = await nextCall();
+    steered.text("Checked.");
+    steered.finish("stop");
+    await closing;
+    expect(titleCalls(model)).toHaveLength(1);
+  });
+
   // A steer once moved the last message but not the latest activity, and deleting it left its reply
   // counted.
   test("a steer is the thread's newest message, its latest activity and one more reply, also when the agent then ends without a reply, and deleting it takes them back", async () => {

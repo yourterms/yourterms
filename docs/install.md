@@ -1,6 +1,6 @@
 # Install
 
-What a machine needs to work in this repository, how to set up a clone, how to install the agent host from a release, and how to change a tool's version. Supported systems are macOS, Linux and Windows, where `just` runs in Git Bash ([Windows](#windows)). The agent host and its commands (`just up`, `just down`) need Linux; a laptop runs the desktop app against the host on the Linux machine ([a laptop on the agent host](#a-laptop-on-the-agent-host)).
+What a machine needs to work in this repository, how to set up a clone, how to install and update the agent host from a release, and how to change a tool's version. Supported systems are macOS, Linux and Windows, where `just` runs in Git Bash ([Windows](#windows)). The agent host and its commands (`just up`, `just down`) need Linux; a laptop runs the desktop app against the host on the Linux machine ([a laptop on the agent host](#a-laptop-on-the-agent-host)).
 
 ## Tools
 
@@ -18,6 +18,7 @@ Node.js, pnpm and Rust have one version each, pinned in their standard files, so
 | NSIS (`makensis`) | Ubuntu's | `sudo apt install nsis`; only building the [Windows installer](releasing.md#the-windows-app) (`just desktop-installer`, on Linux) needs it |
 | GitHub CLI (`gh`) | any recent | your system's package manager or [its releases](https://github.com/cli/cli/releases) |
 | GnuPG (`gpg`, `gpgv`) | any recent | Ubuntu ships it; elsewhere your system's package manager. [Docker and gVisor](#docker-and-gvisor) installs `gpg` and uses it for gVisor's signing key; building the [host release](releasing.md#the-host) (`just host-release`) checks Node.js's signature with `gpgv`; that build's tests make their keys with `gpg` and are skipped unless both are there |
+| OpenSSH's `ssh-keygen` | any recent | comes with Linux, macOS and Git for Windows; `just test` uses it to check a release's [signed list](releasing.md#the-signed-list) with throwaway keys, and [the founder's signing command](releasing.md#making-a-release) signs with it |
 
 Node.js follows the Node.js line that the current stable Electron bundles, so the tools and the desktop app run on the same Node.js.
 
@@ -195,12 +196,12 @@ tar xzf yourterms-host-<version>-linux-x64.tar.gz
 sudo ./yourterms-host-<version>-linux-x64/install.sh
 ```
 
-It stops, naming the step, while Docker does not answer or lacks gVisor or an address pool, or nftables is missing, and when the host does not answer on its socket within 30 seconds of starting. Otherwise it ends with `install: the YourTerms agent host <version> runs as yourterms-host.service`.
+It stops, naming the step, while Docker does not answer or lacks gVisor or an address pool, or nftables is missing, and when the started host has not answered `runner/status` on its socket after 30 tries a second apart, each waiting up to 5 seconds for the answer, so between 30 seconds and about 3 minutes: its startup check. Otherwise it ends with `install: the YourTerms agent host <version> runs as yourterms-host.service`.
 
 **It cannot run an agent yet.** The host reads no model key from the secret store or a file: the owner is to enter providers and their keys in the app, which keeps them in the host's vault ([the host](releasing.md#the-host)), and the app cannot do that yet. So the installed host starts with no model, its log says `no model can run`, and it makes no agent ([configuration](../apps/runner/README.md#configuration)).
 
-- **What it changes:** the host firewall, as [its step](#host-firewall) says, unless its rules are already loaded; the system user `yourterms`, which has no login; the agent image `yourterms-agent:yourterms`, which it builds; the release in `/opt/yourterms/<version>`, owned by root, with the link `/opt/yourterms/current` to the version that runs; and the unit `/etc/systemd/system/yourterms-host.service` (`apps/runner/release/yourterms-host.service`), enabled and started. The unit runs `current` as `yourterms`, with its home and data in `/var/lib/yourterms` and its Docker objects under the stack name `yourterms`. It grants the service the `docker` group, to make the agents' computers, which amounts to root on the machine. It lets the service write only in `/var/lib/yourterms` and a `/tmp` and `/var/tmp` of its own, hides `/home`, `/root` and `/run/user` from it, and puts no model key in its environment. It requires the firewall's unit: it starts only with it and stops when it stops. That unit stays active once it has loaded the rules, so a step that removes the rules without stopping it, such as the one [the firewall's step](#host-firewall) warns of, leaves the host running unprotected until the rules are applied again.
-- **Another release:** run its `install.sh` the same way; it puts that version in place and restarts the host. The data stays when the new version knows the database's schema. A new version with a newer schema moves the database aside to `runner.db.bak` and starts a new one, without the agents and chats ([storage](../apps/runner/README.md#storage)), and one with an older schema refuses to start.
+- **What it changes:** the host firewall, as [its step](#host-firewall) says, unless its rules are already loaded; the system user `yourterms`, which has no login; the agent image `yourterms-agent:yourterms`, which it builds; the release in `/opt/yourterms/<version>`, owned by root, with the link `/opt/yourterms/current` to the version that runs; the unit `/etc/systemd/system/yourterms-host.service` (`apps/runner/release/yourterms-host.service`), enabled and started; and, for [updates](#updating-the-agent-host), the command `/usr/local/sbin/yourterms-host-update`, a link into `current`, and the units `yourterms-host-update.service` and `yourterms-host-update.timer` beside the host's, neither enabled. The unit runs `current` as `yourterms`, with its home and data in `/var/lib/yourterms` and its Docker objects under the stack name `yourterms`. It grants the service the `docker` group, to make the agents' computers, which amounts to root on the machine. It lets the service write only in `/var/lib/yourterms` and a `/tmp` and `/var/tmp` of its own, hides `/home`, `/root` and `/run/user` from it, and puts no model key in its environment. It requires the firewall's unit: it starts only with it and stops when it stops. That unit stays active once it has loaded the rules, so a step that removes the rules without stopping it, such as the one [the firewall's step](#host-firewall) warns of, leaves the host running unprotected until the rules are applied again.
+- **Another release:** [update](#updating-the-agent-host), which checks the release's signature and goes back when the new version does not start. Its `install.sh` run the same way also puts that version in place and restarts the host, without those steps. Either way, the data stays when the new version knows the database's schema. A new version with a newer schema moves the database aside to `runner.db.bak` and starts a new one, without the agents and chats ([storage](../apps/runner/README.md#storage)), and one with an older schema refuses to start.
 - **Its address:** the host listens on loopback, on a port its first start picks and keeps; `journalctl -u yourterms-host` shows its line `host listening on <address>:<port>, …`. To reach it from another device, choose an address as [its address](#its-address) says and give it to the service: `sudo systemctl edit yourterms-host`, add the two lines below, then `sudo systemctl restart yourterms-host`. That saves them in `/etc/systemd/system/yourterms-host.service.d/override.conf`.
 
   ```ini
@@ -209,7 +210,48 @@ It stops, naming the step, while Docker does not answer or lacks gVisor or an ad
   ```
 
 - **Check:** `systemctl is-active yourterms-host` prints `active`, and the journal shows `host listening on …`: the host runs and takes connections from the app. Its log's `no model can run` is expected, as above.
-- **Undo:** `sudo python3 /opt/yourterms/current/host-firewall.py remove` unless a development host on the machine still needs the firewall, then `sudo systemctl disable --now yourterms-host`, `sudo rm -rf /etc/systemd/system/yourterms-host.service /etc/systemd/system/yourterms-host.service.d`, which also removes the address setting and any other drop-in of the service being removed, `sudo systemctl daemon-reload` and `sudo rm -rf /opt/yourterms`. The data, chats included, stays in `/var/lib/yourterms` until you delete it and the user (`sudo userdel yourterms`); the agents' computers are the Docker objects labelled `yourterms.stack=yourterms`.
+- **Undo:** `sudo python3 /opt/yourterms/current/host-firewall.py remove` unless a development host on the machine still needs the firewall, then `sudo systemctl disable --now yourterms-host yourterms-host-update.timer`, `sudo rm -rf /etc/systemd/system/yourterms-host.service /etc/systemd/system/yourterms-host.service.d /etc/systemd/system/yourterms-host-update.service /etc/systemd/system/yourterms-host-update.timer /usr/local/sbin/yourterms-host-update /etc/yourterms/channel`, which also removes the address setting, any other drop-in of the service being removed and the update channel, `sudo rmdir --ignore-fail-on-non-empty /etc/yourterms`, which keeps the firewall's rules there while a development host still needs them, `sudo systemctl daemon-reload` and `sudo rm -rf /opt/yourterms`. The data, chats included, stays in `/var/lib/yourterms`, and an update's backup of it in `/var/lib/yourterms-backups`, until you delete them and the user (`sudo userdel yourterms`); the agents' computers are the Docker objects labelled `yourterms.stack=yourterms`.
+
+## Updating the agent host
+
+An installed host updates only when its owner asks, or each night once the owner turns that on ([the host](releasing.md#the-host)). It takes the newest release on its channel: Stable, unless `/etc/yourterms/channel` says `latest` ([the channels](releasing.md#where-releases-live-and-the-channels)).
+
+```sh
+sudo yourterms-host-update --check   # says whether a newer release is out
+sudo yourterms-host-update           # says what is out, asks, then updates
+echo latest | sudo tee /etc/yourterms/channel   # the Latest channel; `stable` or deleting the file goes back to Stable
+```
+
+One update runs at a time: while one runs, another, such as the timer's, stops at once with `update: another update runs`. Once it holds that lock, an update checks again which version the host runs, and does nothing when that is already the release it was to install or a newer one. Then it:
+
+1. downloads the release's signed list and stops, changing nothing, unless the list is the release key's and names the release's archive; then downloads the archive and stops the same way unless its SHA-256 is the listed one ([the signed list](releasing.md#the-signed-list));
+2. stops the host, which [drains](../apps/runner/README.md#lifecycle) first; apps that the new version accepts reconnect once it runs, and one it refuses tells its member to update ([versions](../packages/protocol/README.md#versions));
+3. deletes any earlier backup, then copies `/var/lib/yourterms`, the host's data, to `/var/lib/yourterms-backups/<version it ran>`, so the disk holds one copy of the data beside it, also while the update runs; an update needs the free space for that copy;
+4. runs the new version's `install.sh`, which puts it in place and starts it, ending with its [startup check](#installing-the-agent-host);
+5. when that installer fails, stops the host, puts the backup in place of the data and runs the previous version's `install.sh`.
+
+Afterwards it keeps the version that runs and the version its backup was made on, and deletes the other versions. The agents' computers, their files included, are Docker objects that an update does not touch. How it ends:
+
+- `update: the host runs <new version>`, exit status 0: the update worked.
+- `update: the host runs <previous version> again, on the data as it was`, exit status 1: the new version did not start, and the host runs as it did before the update.
+- `update: the backup failed, so nothing was updated; the host runs <previous version> again: …`, exit status 1, such as on a full disk.
+- `update: … did not start again …: the host is stopped …`, exit status 1: no version started. The message says where the data is; `journalctl -u yourterms-host` and the installer's output above it say why, often an [installer check](#installing-the-agent-host) that every version needs, such as Docker answering.
+
+- **Nightly:** `sudo systemctl enable --now yourterms-host-update.timer` runs `yourterms-host-update --yes` each night between 04:00 and 05:00; `journalctl -u yourterms-host-update` shows what it did. `sudo systemctl disable --now yourterms-host-update.timer` turns it off.
+- **Check:** after an update, `sudo yourterms-host-update --check` says `update: no release on the <channel> channel is newer than <version>, which this host runs`.
+- **Undo:** go back to the version before and to the data as it was before the update. An older host needs that data when the update changed the database's schema, because it refuses a newer database ([another release](#installing-the-agent-host)); the chats since the update are then set aside. The backup is named by the version before:
+
+  ```sh
+  sudo ls /var/lib/yourterms-backups   # the version before, such as 2027.1.3
+  v=2027.1.3                           # that name
+  sudo test -x "/opt/yourterms/$v/install.sh" && sudo test -d "/var/lib/yourterms-backups/$v" && echo ready
+  sudo systemctl stop yourterms-host
+  sudo mv /var/lib/yourterms /var/lib/yourterms.after-update
+  sudo cp -a "/var/lib/yourterms-backups/$v" /var/lib/yourterms
+  sudo "/opt/yourterms/$v/install.sh"
+  ```
+
+  Run the last four only once the third has printed `ready`. Once the installer ends with `runs as yourterms-host.service`, `sudo rm -rf /var/lib/yourterms.after-update` deletes the data the new version had; until then, moving it back to `/var/lib/yourterms` returns to it. When the update did not change the schema, `sudo "/opt/yourterms/$v/install.sh"` alone goes back to the version before and keeps the chats since.
 
 ## A laptop on the agent host
 

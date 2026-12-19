@@ -25,6 +25,14 @@ PrivateTmp=yes
 NoNewPrivileges=yes
 Restart=on-failure
 RestartSec=5
+# A stop, by an update, the owner or a shutdown, drains: SIGQUIT lets running work finish for up
+# to a minute before the host stops the rest (src/main.ts), within the 90 seconds systemd waits.
+# It goes to the host alone: the Docker clients of the commands its agents run would die of it at
+# once, and with them the commands the drain waits for. What remains once the host has ended is
+# killed then.
+KillSignal=SIGQUIT
+KillMode=mixed
+TimeoutStopSec=90
 
 [Install]
 WantedBy=multi-user.target

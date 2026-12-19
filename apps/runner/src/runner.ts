@@ -72,6 +72,35 @@ export type Clock = {
   setTimeout: (callback: () => void, ms: number) => () => void;
 };
 
+/**
+ * A drain: waits until the requests `accepted` and the work `running` now have ended, or `ms` has
+ * passed on `clock`; `end` stops the wait at once, and with `ms` 0 it waits for nothing. Nothing new
+ * starts meanwhile, because every start checks `closing`, and routines start no run but still stop
+ * one at its hour (`routines.drain`).
+ */
+function drain(
+  accepted: Set<Promise<unknown>>,
+  running: Map<string, Work>,
+  clock: Clock,
+  ms: number,
+) {
+  const work = [
+    ...accepted,
+    ...[...running.values()].map(({ ended }) => ended),
+  ];
+  let end = () => {};
+  const done = new Promise<void>((resolve) => {
+    if (ms <= 0) return resolve();
+    const cancel = clock.setTimeout(resolve, ms);
+    end = () => {
+      cancel();
+      resolve();
+    };
+    void Promise.allSettled(work).then(end);
+  });
+  return { done, end };
+}
+
 export const systemClock: Clock = {
   now: () => Date.now(),
   setTimeout: (callback, ms) => {
@@ -118,10 +147,11 @@ export type Runner = {
   /** Settles once the runner has stopped, after `close` or the idle timeout. */
   closed: Promise<void>;
   /**
-   * Stops: running work is stopped as Stop stops it, and a running turn ends `interrupted` with the
+   * Stops: no request is taken any more, running work gets `drainMs` (0 by default) to finish, and
+   * what still runs then is stopped as Stop stops it, a running turn ending `interrupted` with the
    * text streamed so far, before the database closes.
    */
-  close: () => Promise<void>;
+  close: (drainMs?: number) => Promise<void>;
 };
 
 /**
@@ -428,21 +458,29 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
   }
 
   const closed = Promise.withResolvers<void>();
-  function close(): Promise<void> {
+  let endDrain = () => {};
+  function close(drainMs = 0): Promise<void> {
+    // A close without a drain, such as Ctrl-C during one, ends the drain at once.
+    if (drainMs === 0) endDrain();
     closing ??= (async () => {
+      // Counted from here, so the service's stop timeout bounds it (`drain`).
+      const drained = drain(accepted, running, clock, drainMs);
+      endDrain = drained.end;
       stayAwake();
       pauses.close();
-      routines.close();
+      routines.drain();
       for (const connection of connections) connection.socket.destroy();
       await Promise.all(
         servers.map(
           (server) => new Promise((resolve) => server.close(resolve)),
         ),
       );
-      // No request arrives any more. Those already accepted finish first, such as a deletion
-      // between removing a computer and its database write; then running work stops, a turn
-      // keeping what streamed but ending as a lost process's does, since no member stopped it.
-      // The store closes once nothing writes to it.
+      await drained.done;
+      routines.close();
+      // What still runs stops, a turn keeping what streamed but ending as a lost process's does.
+      // Accepted requests finish, such as a deletion between removing a computer and its database
+      // write, and work one of them started stops too; then the store closes.
+      for (const work of running.values()) work.controller.abort(SHUTDOWN);
       await Promise.all(accepted);
       const stopping = [...running.values()];
       for (const work of stopping) work.controller.abort(SHUTDOWN);

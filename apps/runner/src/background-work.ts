@@ -64,6 +64,7 @@ export function backgroundReviews({
   prompts,
   host,
   running,
+  closing,
   stayAwake,
   sleepWhenIdle,
   modelOf,
@@ -77,6 +78,7 @@ export function backgroundReviews({
   | "prompts"
   | "host"
   | "running"
+  | "closing"
   | "stayAwake"
   | "sleepWhenIdle"
 > &
@@ -96,7 +98,8 @@ export function backgroundReviews({
       turn?.status !== "completed" ||
       thread?.activeTurnId !== null ||
       running.has(workKey("review", threadId)) ||
-      !models.ready
+      !models.ready ||
+      closing()
     )
       return;
     const model = modelOf(turn.modelId);
@@ -231,7 +234,7 @@ export function threadNaming({
   ): void {
     const thread = store.thread(threadId);
     const model = modelOf(thread?.modelId);
-    if (thread === undefined || model === undefined) return;
+    if (thread === undefined || model === undefined || closing()) return;
     // A member's message read deletes; the agent's never does.
     const sources = [
       message.id,
@@ -285,7 +288,7 @@ export function threadNaming({
         running.delete(workKey("title", threadId));
         const next = waitingTitles.get(threadId);
         waitingTitles.delete(threadId);
-        if (next !== undefined && !work.controller.signal.aborted && !closing())
+        if (next !== undefined && !work.controller.signal.aborted)
           askTitle(threadId, next);
         sleepWhenIdle();
         ended.resolve();

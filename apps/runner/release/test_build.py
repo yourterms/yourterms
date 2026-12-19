@@ -98,5 +98,14 @@ class CheckNoBuilderPaths(unittest.TestCase):
         self.check('const WORKSPACE = "/build/workspace";\n')
 
 
+class ServiceStop(unittest.TestCase):
+    """A stop of the service drains the host, which only the host itself hears (src/main.ts)."""
+
+    def test_signals_the_host_alone_to_drain_within_the_stop_timeout(self):
+        lines = (HERE / "yourterms-host.service").read_text().splitlines()
+        for line in ["KillSignal=SIGQUIT", "KillMode=mixed", "TimeoutStopSec=90"]:
+            self.assertIn(line, lines)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -644,6 +644,31 @@ describe("routines", () => {
     });
   });
 
+  // Closing the host for a drain once also cancelled the timer that stops a run at its hour, so a
+  // run that reached its hour while the host drained could end completed after it.
+  test("a run that reaches its hour while the host drains is stopped at it, failed saying so", async () => {
+    const first = await start();
+    const { client, agentId, clock, nextCall, runner } = first;
+    const routine = await saveRoutine(client, agentId, nextCall, {
+      ...invoices,
+      schedule: "*/5 * * * *",
+    });
+    clock.advance(5 * MINUTE);
+    const call = await nextCall();
+    await keepWorking(call, clock, 11);
+    const closing = runner.close(10 * MINUTE);
+    await poll(() => clock.pending().includes(10 * MINUTE));
+    await keepWorking(call, clock, 1);
+    await closing;
+
+    const again = await relaunched(first, clock, "");
+    const runs = await runsOf(again.client, routine.id);
+    expect(runs.find(({ at }) => at === NOW + 5 * MINUTE)).toMatchObject({
+      status: "failed",
+      result: "Stopped after an hour, the most a run may take.",
+    });
+  });
+
   // The runner's own stop at a run's hour was once recorded as the member's Stop, so an empty Send
   // in the run's thread told the model the user had stopped it. A command the hour's stop could
   // not confirm stopped keeps its warning that it may still run, though no member stopped it.
