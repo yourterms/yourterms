@@ -16,6 +16,8 @@ The signing key stays on the founder's machine, protected by a passphrase only h
 
 The host, the apps and their docs share one calendar version, `YYYY.M.N`, where N counts the month's releases: `2027.1.3` is the third release of January 2027. Members see at once how recent their version is (OpenClaw's scheme). The protocol between app and host keeps its own number. From the first release, app and host update independently: each reports its version and the protocol range it speaks, they accept each other up to a set age, the host says what it can do and the app hides what an older host lacks, protocol changes are additive, and a release can raise the minimum app version after a security fix. A checkout's app and runner are stricter: they require the same protocol number ([version](../packages/protocol/README.md#using-the-package)).
 
+A release's tag, `v` and its version (`v2027.1.3`), is the one source of its version, because a release tags a commit already on `main`, and a version kept in a tracked file would need a pull request of its own for every release. `python3 scripts/version.py next` gives the next version from the clone's tags, so fetch them first (`git fetch --tags`) or it may repeat a version already published, and the release build runs `python3 scripts/version.py stamp <version>` before it builds anything, which writes the version into each app's `package.json`. Every artifact takes its version from there: the desktop app reports it through Electron's `app.getVersion()` and its Windows file properties, which Electron Forge fills from it, the Windows installer carries it, and the host reports it as `runnerVersion` in `runner/status`. A checkout's apps say `0.0.0`, which no release carries.
+
 ## Making a release
 
 Agents make releases with the founder's approval, through a release skill, so that everyone does it the same way:
@@ -39,6 +41,8 @@ The two channels are GitHub's own release flags. A new release is published as a
 
 Electron Forge packages the app. NSIS, from Ubuntu's signed package archive, builds a per-user installer on Linux. The app's own updater checks for a release, asks the user (unless they turned on automatic updates), downloads it, checks the signed SHA-256 list and runs the next installer: Signal's pattern. No `electron-winstaller`, npm package or prebuilt binary takes part in installing, because every option needs our own updater anyway, which leaves the installer script as the only part we add. The trade-off: an update cut off halfway, by a shutdown for example, can need the installer run again.
 
+**The installer** is one file, `YourTerms-Setup-<version>-x64.exe`, named from the `version` in `apps/desktop/package.json`. `just desktop-installer` builds it into `apps/desktop/out/` on Linux, and the full tier builds it too and keeps it as an artifact of its run ([tiers](testing.md#tiers-and-time-limits)). Forge packages the app for Windows on x64, with Electron's download checked as [the supply-chain rule](#the-supply-chain-rule) says, and `makensis` wraps that folder with [installer.nsi](../apps/desktop/installer.nsi). It installs for the user who runs it, with no administrator ([installing it](install.md#installing-on-windows)), always into `%LOCALAPPDATA%\Programs\YourTerms`, whose earlier contents it replaces whole. With `/S`, as the updater is to run it, it installs silently and opens nothing. A file it cannot replace, as while the app runs, stops it with exit code 2 before it registers the new version, and the uninstaller stops the same way before it removes the app's entry, so Settings > Apps keeps the entry it had, and running either again once the app is closed finishes.
+
 The first releases ship unsigned. Windows shows its warning for an unrecognised app on download, and a PC with Smart App Control on blocks the app, updates included. Code signing comes later, probably with Microsoft's Artifact Signing; updates rely on [our own signature](#the-supply-chain-rule), not on Windows signing, so they work the same before and after.
 
 ## The host
@@ -50,6 +54,10 @@ An installed host is a release, not a checkout: it runs as its own service, unde
 3. backs up,
 4. switches to the new version,
 5. checks that the host started correctly, and falls back to the previous version if it did not.
+
+**The release** is one archive, `yourterms-host-<version>-linux-x64.tar.gz`, named from the `version` in `apps/runner/package.json`, which `just host-release` builds into `apps/runner/out/` (`apps/runner/release/build.py`). It holds the runner's tracked source and prompts, without tests, with its production dependencies, installed from the lockfile; the agent image's Dockerfile; the [host firewall](install.md#host-firewall); the service and its installer; and the Node.js that `.nvmrc` pins, the one the runner is tested on. The build takes Node.js from nodejs.org and stops unless its SHA-256 is in that release's `SHASUMS256.txt.asc` under a good signature from Node.js's active release keys. It reads the sum only from the signed text, and takes the keys from [nodejs/release-keys](https://github.com/nodejs/release-keys) at a pinned commit, checked against a pinned SHA-256 ([changing it](install.md#changing-a-version)). The build stops too when a file in it names the builder's home or checkout, such as the state files pnpm writes, which it leaves out. It is built for Linux on x64 only.
+
+**Installed,** each version keeps a folder of its own beside the one before, so an update can go back to it; what the installer puts where, and what the service may reach, is in [install](install.md#installing-the-agent-host).
 
 ## Member docs
 
