@@ -79,7 +79,9 @@ def failing_tests(mutated: str) -> list[str]:
             shutil.copy(HERE / file, Path(scratch) / file)
         (Path(scratch) / "release.py").write_text(mutated)
         run = subprocess.run([sys.executable, "-m", "unittest", "test_release"], cwd=scratch, capture_output=True, text=True)
-    return sorted({re.sub(r" \(.*", "", line.split(": ", 1)[1]) for line in run.stderr.splitlines() if line.startswith(("FAIL: ", "ERROR: "))})
+    # "FAIL: test_refuses (test_release.Sign.test_refuses) [case]" names Sign.test_refuses.
+    failed = re.findall(r"^(?:FAIL|ERROR): \S+ \(test_release\.(\w+\.\w+)\)", run.stderr, re.MULTILINE)
+    return sorted(set(failed))
 
 
 def main() -> int:
