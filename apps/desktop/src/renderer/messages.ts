@@ -671,8 +671,7 @@ const en = {
   "update.availableHint":
     "To install it, YourTerms restarts once your agent host says no agent is working.",
   "update.install": "Update now",
-  "update.downloading":
-    "Downloading YourTerms {version} and checking its signature…",
+  "update.downloading": "Downloading YourTerms {version} and checking it…",
   "update.waiting":
     "YourTerms {version} is ready. YourTerms restarts to install it once your agent host says no agent is working.",
   "update.waitingAway":
@@ -685,7 +684,7 @@ const en = {
   "update.installFailed":
     "Couldn’t start the installer for YourTerms {version}, so YourTerms stayed open.",
   "update.verifyFailed":
-    "YourTerms {version} isn’t signed by YourTerms, so it wasn’t installed.",
+    "The download of YourTerms {version} didn’t match what YourTerms signed, so it wasn’t installed.",
   "update.channel": "Release channel",
   "update.stable": "Stable",
   "update.stableHint":

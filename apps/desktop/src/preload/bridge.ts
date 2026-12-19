@@ -160,7 +160,7 @@ export type UpdateStatus =
   | { state: "current" }
   /** A newer release on the member's channel, waiting for their consent. */
   | { state: "available"; version: string }
-  /** Consented to, or automatic: downloading the release and checking its signature. */
+  /** Consented to, or automatic: downloading the installer and checking it against the signed list. */
   | { state: "downloading"; version: string }
   /**
    * Downloaded and checked; it installs once no agent is working, and when it came by itself
@@ -172,10 +172,10 @@ export type UpdateStatus =
   /** The app is closing for the installer, which opens the new version when it ends. */
   | { state: "installing"; version: string }
   /**
-   * The last check, download or signature check failed: `check` when the release list could not
-   * be read and no newer version is known, `download` when the release could not be fetched,
-   * `verify` when it is not the one our release key signed, which is never installed, `install`
-   * when the installer could not be started.
+   * The last check or download failed: `check` when the release list or its signed list could not
+   * be read and no newer version is known, `download` when the installer could not be fetched,
+   * `verify` when it does not match the signed list, so it is never installed, `install` when the
+   * installer could not be started. A release whose signed list its channel refuses is not offered.
    */
   | {
       state: "failed";

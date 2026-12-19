@@ -1,8 +1,8 @@
 // The app's own updater (docs/releasing.md#the-windows-app), Signal's pattern: it reads the
-// release list on GitHub Releases for the member's channel, announces a newer version, and only
-// with the member's consent, or by itself if they turned on automatic updates, downloads it, checks
-// it against the release's SHA-256 list signed with our release key, and hands the installer over,
-// never while an agent is working. Free of Electron, so it runs under test: main.ts passes the
+// release list on GitHub Releases for the member's channel, announces a newer version whose SHA-256
+// list a key of that channel signed, and only with the member's consent, or by itself if they
+// turned on automatic updates, downloads its installer, checks it against that list, and hands it
+// over, never while an agent is working. Free of Electron, so it runs under test: main.ts passes the
 // fetch, the folders and what installing does.
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -28,8 +28,8 @@ const AWAY_S = 10 * 60;
  */
 const TRY_INSTALL_MS = 30_000;
 
-/** A release as the updater uses it: its version and its files' download URLs by name. */
-type Release = { version: string; files: Map<string, string> };
+/** A release as the updater uses it: its version, its notes and its files' download URLs by name. */
+type Release = { version: string; notes: string; files: Map<string, string> };
 
 /** The installer a release carries for this app (docs/releasing.md#the-windows-app). */
 export const installerName = (version: string) =>
@@ -58,7 +58,7 @@ export function isNewer(a: string, b: string): boolean {
 /** A release from GitHub's release JSON, or null for a draft or a tag that is not a version. */
 function readRelease(json: unknown): Release | null {
   if (typeof json !== "object" || json === null) return null;
-  const { tag_name, draft, assets } = json as Record<string, unknown>;
+  const { tag_name, draft, assets, body } = json as Record<string, unknown>;
   if (draft !== false || typeof tag_name !== "string") return null;
   const version = tag_name.replace(/^v/, "");
   if (!versionParts(version) || !Array.isArray(assets)) return null;
@@ -71,7 +71,7 @@ function readRelease(json: unknown): Release | null {
     if (typeof name === "string" && typeof url === "string")
       files.set(name, url);
   }
-  return { version, files };
+  return { version, notes: typeof body === "string" ? body : "", files };
 }
 
 /**
@@ -116,6 +116,51 @@ async function readReleases(
   }
 }
 
+/**
+ * The SHA-256 that `release`'s signed list gives its installer, once `readSignedSums` accepted the
+ * list for `channel` (docs/releasing.md#the-signed-list): its `SHA256SUMS` with the release's notes,
+ * and on Latest its `SHA256SUMS.sig`. Null when it refuses the list or the list names no installer,
+ * so the release is not offered; "failed" when GitHub did not answer.
+ */
+async function signedInstallerSum(
+  fetch: (url: string, init?: RequestInit) => Promise<Response>,
+  release: Release,
+  channel: UpdateChannel,
+): Promise<string | null | "failed"> {
+  const get = async (file: string) => {
+    const url = release.files.get(file);
+    if (!url) return null;
+    const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+    if (!response.ok) throw new Error(`${file}: HTTP ${response.status}`);
+    return response;
+  };
+  let sums: Uint8Array | null;
+  let signature: string | undefined;
+  try {
+    const list = await get("SHA256SUMS");
+    sums = list && new Uint8Array(await list.arrayBuffer());
+    if (channel === "latest")
+      signature = await (await get("SHA256SUMS.sig"))?.text();
+  } catch (error) {
+    console.error("updates: could not read the signed list", error);
+    return "failed";
+  }
+  if (!sums) return null;
+  try {
+    const signed = readSignedSums(channel, sums, {
+      notes: release.notes,
+      signature,
+    });
+    return signed.get(installerName(release.version)) ?? null;
+  } catch (error) {
+    console.error(
+      `updates: ${release.version} is refused on ${channel}`,
+      error,
+    );
+    return null;
+  }
+}
+
 type Settings = { channel: UpdateChannel; automatic: boolean };
 
 /** The member's choices, saved in `file`: Stable and asking first until they choose otherwise. */
@@ -156,6 +201,8 @@ type Download =
  */
 type Offer = {
   release: Release;
+  /** The installer's SHA-256 from the release's signed list, as checked for the channel. */
+  sum: string;
   consented: boolean;
   download: Download | null;
   abort: AbortController;
@@ -255,13 +302,15 @@ export function createUpdater(options: {
   }
 
   /** Puts `release` on offer in place of the current offer, or nothing when null. */
-  function replaceOffer(release: Release | null): void {
+  function replaceOffer(
+    verified: { release: Release; sum: string } | null,
+  ): void {
     if (offer) {
       offer.abort.abort();
       void remove(offer.folder);
     }
-    offer = release && {
-      release,
+    offer = verified && {
+      ...verified,
       consented: false,
       download: null,
       abort: new AbortController(),
@@ -269,11 +318,20 @@ export function createUpdater(options: {
     };
   }
 
-  /** Offers `release` when it is newer than this app and not on offer yet; nothing when it is not. */
-  function offerNewer(release: Release | null): void {
-    const newer =
-      release && isNewer(release.version, options.version) ? release : null;
-    if (newer?.version !== offer?.release.version) replaceOffer(newer);
+  /**
+   * What to offer of the release the channel gave: nothing when it is not newer than this app or
+   * its signed list is refused for the channel, so no older release comes back in its place; the
+   * offer already made when it is the same version.
+   */
+  async function verify(
+    release: Release | null,
+    channel: UpdateChannel,
+  ): Promise<{ release: Release; sum: string } | null | "failed"> {
+    if (!release || !isNewer(release.version, options.version)) return null;
+    if (offer?.release.version === release.version) return offer;
+    const sum = await signedInstallerSum(options.fetch, release, channel);
+    if (sum === null || sum === "failed") return sum;
+    return { release, sum };
   }
 
   async function check(): Promise<void> {
@@ -281,11 +339,18 @@ export function createUpdater(options: {
     const mine = ++checks;
     checking = true;
     changed();
-    const release = await readReleases(options.fetch, settings.channel);
+    const channel = settings.channel;
+    const release = await readReleases(options.fetch, channel);
+    const verified =
+      release === "failed" ? "failed" : await verify(release, channel);
     if (mine !== checks) return;
     checking = false;
-    checkFailed = release === "failed";
-    if (release !== "failed") offerNewer(release);
+    checkFailed = verified === "failed";
+    if (
+      verified !== "failed" &&
+      verified?.release.version !== offer?.release.version
+    )
+      replaceOffer(verified);
     changed();
     if (offer && (offer.consented || settings.automatic))
       void fetchOffer(offer);
@@ -324,34 +389,18 @@ export function createUpdater(options: {
    */
   async function fetchChecked({
     release,
+    sum,
     abort,
     folder,
   }: Offer): Promise<string> {
     const name = installerName(release.version);
-    const get = async (file: string) => {
-      const url = release.files.get(file);
-      if (!url) throw new UpdateFailure(file === name ? "download" : "verify");
-      const response = await options.fetch(url, { signal: abort.signal });
-      if (!response.ok || !response.body) throw new UpdateFailure("download");
-      return response;
-    };
-    let expected: string | undefined;
-    const [sums, signature] = await Promise.all([
-      get("SHA256SUMS").then(
-        async (r) => new Uint8Array(await r.arrayBuffer()),
-      ),
-      get("SHA256SUMS.sig").then((r) => r.text()),
-    ]);
-    try {
-      expected = readSignedSums(sums, signature).get(name);
-    } catch (error) {
-      console.error("updates: the signed list does not check", error);
-    }
-    if (!expected) throw new UpdateFailure("verify");
+    const url = release.files.get(name);
+    if (!url) throw new UpdateFailure("download");
+    const response = await options.fetch(url, { signal: abort.signal });
+    if (!response.ok || !response.body) throw new UpdateFailure("download");
 
     await mkdir(folder, { recursive: true });
     const partial = path.join(folder, `${name}.part`);
-    const response = await get(name);
     const hash = createHash("sha256");
     const out = await open(partial, "w");
     try {
@@ -362,7 +411,7 @@ export function createUpdater(options: {
     } finally {
       await out.close();
     }
-    if (hash.digest("hex") !== expected) throw new UpdateFailure("verify");
+    if (hash.digest("hex") !== sum) throw new UpdateFailure("verify");
     const file = path.join(folder, name);
     await rename(partial, file);
     return file;

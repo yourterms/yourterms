@@ -13,13 +13,14 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, expect, test, vi } from "vitest";
-import releaseKey from "../../../../packages/protocol/src/release-key.json" with {
+import releaseKeys from "../../../../packages/protocol/src/release-key.json" with {
   type: "json",
 };
 import type { Updates } from "../preload/bridge.ts";
 import { createUpdater, isRelease } from "./updates.ts";
 
-// Throwaway release keys, made and used by OpenSSH's ssh-keygen as the release is signed.
+// Throwaway release keys, made and used by OpenSSH's ssh-keygen as a release is signed: the
+// automation's for Latest, the founder's for Stable, and a key of neither.
 const keys = mkdtempSync(join(tmpdir(), "updates-keys-"));
 afterAll(() => rmSync(keys, { recursive: true }));
 
@@ -29,7 +30,7 @@ function newKey(name: string): string {
   return readFileSync(`${file}.pub`, "utf8");
 }
 
-function sign(key: string, sums: string): string {
+function sign(key: string, sums: string, namespace: string): string {
   const file = join(keys, "SHA256SUMS");
   writeFileSync(file, sums);
   rmSync(`${file}.sig`, { force: true });
@@ -40,13 +41,14 @@ function sign(key: string, sums: string): string {
     "-f",
     join(keys, key),
     "-n",
-    "yourterms-release",
+    namespace,
     file,
   ]);
   return readFileSync(`${file}.sig`, "utf8");
 }
 
-const theKey = newKey("release");
+const latestKey = newKey("latest");
+const stableKey = newKey("stable");
 newKey("other");
 
 const sha256 = (bytes: string) =>
@@ -54,15 +56,18 @@ const sha256 = (bytes: string) =>
 
 /**
  * A release as GitHub's REST API lists it (the fields the updater reads), with its files: the
- * installer, and the signed list of SHA-256 sums the release skill publishes beside it, which lists
- * `listed`'s sum for the installer and is signed by `signer`.
+ * installer, and the list of SHA-256 sums the release skill publishes beside it, which lists
+ * `listed`'s sum for the installer. `latest` signs the list in `SHA256SUMS.sig` (`null` for no
+ * such file), and `stable`, when set, signs it too, in the notes under `### Stable signature`, as
+ * promotion adds it (docs/releasing.md#the-signed-list).
  */
 function release(
   version: string,
   {
     prerelease = false,
     listed = `installer of ${version}`,
-    signer = "release",
+    latest = "latest" as string | null,
+    stable = null as string | null,
   } = {},
 ) {
   const installer = `installer of ${version}`;
@@ -71,14 +76,18 @@ function release(
   const files: Record<string, string> = {
     [name]: installer,
     SHA256SUMS: sums,
-    "SHA256SUMS.sig": sign(signer, sums),
+    ...(latest && { "SHA256SUMS.sig": sign(latest, sums, "yourterms-latest") }),
   };
+  const notes = stable
+    ? `What's new.\n\n### Stable signature\n\n\`\`\`\n${sign(stable, sums, "yourterms-stable")}\`\`\`\n`
+    : "What's new.";
   const base = `https://github.com/yourterms/yourterms/releases/download/v${version}`;
   return {
     json: {
       tag_name: `v${version}`,
       draft: false,
       prerelease,
+      body: notes,
       assets: Object.keys(files).map((file) => ({
         name: file,
         browser_download_url: `${base}/${file}`,
@@ -174,8 +183,10 @@ function body(
 let home = "";
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "updates-"));
-  // The built-in key is the throwaway one, as release-key.json holds the founder's.
-  releaseKey.publicKey = theKey;
+  // The built-in keys are the throwaway ones, as release-key.json holds the real ones.
+  const keys = releaseKeys as { latest: string[]; stable: string[] };
+  keys.latest = [latestKey];
+  keys.stable = [stableKey];
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -257,7 +268,9 @@ function downloaded(): string[] {
     .sort();
 }
 
-const stable = release("2027.1.2");
+// The release GitHub marks latest, promoted with the founder's signature, and a newer pre-release
+// that only the automation signed.
+const stable = release("2027.1.2", { stable: "stable" });
 const pre = release("2027.2.1", { prerelease: true });
 const installerOf = (version: string) => `YourTerms-Setup-${version}-x64.exe`;
 
@@ -311,6 +324,61 @@ test("Latest compares versions as numbers, so October's release is newer than Se
   expect(await settled()).toEqual({ state: "available", version: "2027.10.1" });
 });
 
+// Each channel takes only what its keys signed (docs/releasing.md#the-signed-list): Stable a
+// stable key's signature in the release's notes, Latest that or a latest key's in SHA256SUMS.sig.
+// What a channel refuses is not offered, and no older release takes its place.
+test.each([
+  {
+    on: "Stable",
+    signed: "only by a latest key",
+    channel: "stable",
+    signs: { latest: "latest" },
+    offered: false,
+  },
+  {
+    on: "Stable",
+    signed: "with a stable signature in its notes",
+    channel: "stable",
+    signs: { latest: "latest", stable: "stable" },
+    offered: true,
+  },
+  {
+    on: "Latest",
+    signed: "only by a latest key",
+    channel: "latest",
+    signs: { latest: "latest" },
+    offered: true,
+  },
+  {
+    on: "Latest",
+    signed: "only with a stable signature in its notes",
+    channel: "latest",
+    signs: { latest: null, stable: "stable" },
+    offered: true,
+  },
+  {
+    on: "Latest",
+    signed: "by a key of neither channel",
+    channel: "latest",
+    signs: { latest: "other", stable: "other" },
+    offered: false,
+  },
+] as const)(
+  "on $on, a release signed $signed is offered: $offered",
+  async ({ channel, signs, offered }) => {
+    choose({ channel });
+    const newer = release("2027.3.1", signs);
+    const github = gitHub([newer, stable], newer);
+    const { updater, settled } = startUpdater(github, { version: "2027.1.2" });
+    updater.check();
+    expect(await settled()).toEqual(
+      offered
+        ? { state: "available", version: "2027.3.1" }
+        : { state: "current" },
+    );
+  },
+);
+
 // main.ts turns the updater on only for a release's version: a checkout says 0.0.0.
 test.each([
   ["2027.1.3", true],
@@ -350,7 +418,8 @@ test("a new version downloads only after the member's consent, and installs only
   const { updater, installed, settled } = startUpdater(github, { host });
   await updater.start();
   expect(await settled()).toEqual({ state: "available", version: "2027.1.2" });
-  expect(github.downloads).toEqual([]);
+  // The signed list only, which decides whether the release is offered at all.
+  expect(github.downloads).toEqual(["SHA256SUMS"]);
 
   updater.install("2027.1.2");
   await expect.poll(() => host.asked).toBe(1);
@@ -452,7 +521,7 @@ test("a download of a release that a newer one replaced meanwhile installs nothi
   updater.check();
   expect(await settled()).toEqual({ state: "available", version: "2027.1.2" });
 
-  const letGo = github.hold("SHA256SUMS");
+  const letGo = github.hold(installerOf("2027.1.2"));
   updater.install("2027.1.2");
   github.releases = [pre, stable];
   updater.check();
@@ -567,6 +636,7 @@ test("a download cut off midway leaves nothing in the download folder", async ()
 test("a refused download that cannot be removed never has the installer's name", async () => {
   const tampered = release("2027.1.2", {
     listed: "the installer that was signed",
+    stable: "stable",
   });
   const github = gitHub([tampered], tampered);
   github.beforeEnd.set(installerOf("2027.1.2"), () =>
@@ -620,18 +690,13 @@ test("an installer that cannot be started leaves the app open, saying so, and Tr
   await expect.poll(() => installed).toEqual(["installer of 2027.1.2"]);
 });
 
-// The acceptance test: a release whose installer, list or signature is not what our release key
-// signed is never installed, and its download is deleted.
-test.each([
-  {
-    release: "whose installer was swapped after signing",
-    tampered: release("2027.1.2", { listed: "the installer that was signed" }),
-  },
-  {
-    release: "signed by another key",
-    tampered: release("2027.1.2", { signer: "other" }),
-  },
-])("a release $release is refused", async ({ tampered }) => {
+// The acceptance test: an installer that is not the one its signed list names is never
+// installed, and its download is deleted.
+test("a release whose installer was swapped after signing is refused", async () => {
+  const tampered = release("2027.1.2", {
+    listed: "the installer that was signed",
+    stable: "stable",
+  });
   const { updater, installed, settled } = startUpdater(
     gitHub([tampered], tampered),
   );
