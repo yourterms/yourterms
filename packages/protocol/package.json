@@ -4,7 +4,8 @@
   "license": "Elastic-2.0",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./release": "./src/release.ts"
   },
   "scripts": {
     "typecheck": "tsc && node scripts/schema.ts --check",

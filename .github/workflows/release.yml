@@ -1,0 +1,68 @@
+# Builds a release when its tag is pushed (docs/releasing.md#making-a-release): the agent host's
+# release and the Windows installer, with the tag's version, and SHA256SUMS, their list of sums,
+# kept as this run's artifacts for the founder to sign. This job installs and runs npm code, so it
+# holds no secret and cannot write to the repository; publish.yml publishes what it built.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+# Bash with pipefail, so a failed command anywhere in a pipeline fails its step.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # To find the full tier's run for the tagged commit.
+      actions: read
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The gate (scripts/release.py check): the tag is annotated, its commit is this checkout's
+      # and on main, and the full tier passed on it.
+      - name: Check the tag
+        run: python3 scripts/release.py check "$TAG"
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: just@1.59.0
+          fallback: none
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - run: pnpm install --frozen-lockfile
+      - name: Install NSIS from Ubuntu's archive
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nsis
+      - name: Stamp the tag's version
+        run: python3 scripts/version.py stamp "${TAG#v}"
+      - run: just host-release
+      - run: just desktop-installer
+      - name: Collect the release's files and list their sums
+        run: python3 scripts/release.py collect "$TAG"
+      # The list alone, for the founder's signing command, and the whole release, for publish.yml.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sums
+          path: release/SHA256SUMS
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
