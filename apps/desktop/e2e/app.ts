@@ -101,17 +101,22 @@ export class Profile {
 
   /**
    * Starts an agent host in the test's own process, as `just up` would on this profile: its
-   * computers are plain processes in `computers`, its model is the profile's `model`, and its web
-   * search goes nowhere. Resolves the address to launch the app with. After `stopHost` it starts
-   * the same host again, on the same port, as a restart does.
+   * computers are plain processes in `computers`, its model is the profile's `model`, reached with
+   * the proxy's key from the environment or, with `modelKey` false, only with the keys saved in the
+   * app, as an installed host, and its web search goes nowhere. Resolves the address to launch the
+   * app with. After `stopHost` it starts the same host again, on the same port, as a restart does.
    */
-  async startHost(): Promise<string> {
+  async startHost({ modelKey = true } = {}): Promise<string> {
     this.host = await startRunner({
       home: join(this.root, "host"),
-      models: configuredModels({
-        [config.baseURLVariable]: this.model.url,
-        [config.endpoints.proxy.apiKeyVariable]: "e2e",
-      }),
+      models: (savedKey) =>
+        configuredModels(
+          {
+            [config.baseURLVariable]: this.model.url,
+            ...(modelKey && { [config.endpoints.proxy.apiKeyVariable]: "e2e" }),
+          },
+          savedKey,
+        ),
       promptSlots: config.promptSlots,
       idleTimeoutMs: null,
       host: {

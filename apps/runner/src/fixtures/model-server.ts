@@ -18,7 +18,11 @@
 // (apps/runner/scripts/continuation-live.ts).
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { createServer, type ServerResponse } from "node:http";
+import {
+  createServer,
+  type IncomingMessage,
+  type ServerResponse,
+} from "node:http";
 import type { AddressInfo } from "node:net";
 import { setTimeout } from "node:timers/promises";
 import { TITLE_PROMPT } from "./scripted-model.ts";
@@ -58,6 +62,15 @@ export type ModelServer = {
   requests: unknown[];
   /** The same bodies as text, before anything parsed them. */
   bodies: string[];
+  /**
+   * Whether the model list (`GET /v1/models`, OpenRouter's `/v1/models/user` too), which the
+   * runner asks before it saves a key, refuses every key with 401; it accepts any key when false.
+   */
+  refuseKeys: boolean;
+  /** The API key each of those model-list requests carried, oldest first. */
+  listKeys: (string | undefined)[];
+  /** The API key each of those calls carried, as `Authorization: Bearer` or Anthropic's `x-api-key`. */
+  keys: (string | undefined)[];
   /** Every signature the replies carried, in the order given. */
   signatures: string[];
   /** Each thinking block Anthropic's check dropped, as `input_transformations` reported it. */
@@ -72,6 +85,44 @@ export type ModelServer = {
 };
 
 type Body = Record<string, unknown> & { model: string; messages: Message[] };
+
+/**
+ * Answers a request that is no model call: the model list, as the runner asks with a key before it
+ * saves one, keeping its key in `listKeys`, with an empty list or 401 under `refuseKeys`, and
+ * anything else with 404. False for a model call, a POST to Chat Completions or Anthropic's
+ * Messages.
+ */
+function answeredOtherThanCall(
+  request: IncomingMessage,
+  response: ServerResponse,
+  model: Pick<ModelServer, "refuseKeys" | "listKeys">,
+): boolean {
+  const { method, url } = request;
+  if (method === "GET" && url?.startsWith("/v1/models")) {
+    model.listKeys.push(keyOf(request));
+    response
+      .writeHead(model.refuseKeys ? 401 : 200, {
+        "content-type": "application/json",
+      })
+      .end(JSON.stringify({ object: "list", data: [] }));
+    return true;
+  }
+  if (
+    method === "POST" &&
+    (url === "/v1/messages" || url === "/v1/chat/completions")
+  )
+    return false;
+  response.writeHead(404).end();
+  return true;
+}
+
+/** The API key a call carries: Anthropic's in `x-api-key`, the others' as a bearer token. */
+function keyOf(request: IncomingMessage): string | undefined {
+  const key = request.headers["x-api-key"];
+  return typeof key === "string"
+    ? key
+    : request.headers.authorization?.replace(/^Bearer /, "");
+}
 type Message = { role: string; content: unknown; [field: string]: unknown };
 type Block = Record<string, unknown> & { type: string };
 
@@ -432,14 +483,8 @@ export async function startModelServer(): Promise<ModelServer> {
   }
 
   const server = createServer(async (request, response) => {
+    if (answeredOtherThanCall(request, response, model)) return;
     const anthropic = request.url === "/v1/messages";
-    if (
-      request.method !== "POST" ||
-      (!anthropic && request.url !== "/v1/chat/completions")
-    ) {
-      response.writeHead(404).end();
-      return;
-    }
     const chunks: Buffer[] = [];
     request.on("data", (chunk: Buffer) => chunks.push(chunk));
     await once(request, "end");
@@ -450,6 +495,7 @@ export async function startModelServer(): Promise<ModelServer> {
     if (!title) {
       model.bodies.push(text);
       model.requests.push(body);
+      model.keys.push(keyOf(request));
     }
     const reply = title
       ? (model.titles.shift() ?? { text: "" })
@@ -480,6 +526,9 @@ export async function startModelServer(): Promise<ModelServer> {
     },
     replies: [],
     requests: [],
+    refuseKeys: false,
+    listKeys: [],
+    keys: [],
     bodies: [],
     signatures: [],
     dropped: [],

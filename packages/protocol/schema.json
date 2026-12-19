@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "YourTerms desktop-runner protocol",
   "description": "JSON-RPC 2.0 messages, one per line. x-clientRequests and x-runnerNotifications map each method to the $defs entries of its params and result. Generated from packages/protocol/src/protocol.ts by `pnpm --filter @yourterms/protocol schema`.",
-  "x-protocolVersion": 51,
+  "x-protocolVersion": 52,
   "x-clientRequests": {
     "runner/status": {
       "params": {
@@ -26,6 +26,14 @@
       },
       "result": {
         "$ref": "#/$defs/ModelListResult"
+      }
+    },
+    "provider/setKey": {
+      "params": {
+        "$ref": "#/$defs/ProviderSetKeyParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
       }
     },
     "model/setShown": {
@@ -488,6 +496,11 @@
     "model/updated": {
       "params": {
         "$ref": "#/$defs/ModelUpdatedParams"
+      }
+    },
+    "model/listChanged": {
+      "params": {
+        "$ref": "#/$defs/ModelListChangedParams"
       }
     },
     "agent/deleted": {
@@ -4725,11 +4738,81 @@
               "type": "null"
             }
           ]
+        },
+        "providers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "key": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "saved",
+                      "environment"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "environmentKey": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "key",
+              "environmentKey"
+            ],
+            "additionalProperties": false
+          }
         }
       },
       "required": [
         "models",
-        "defaultModelId"
+        "defaultModelId",
+        "providers"
+      ],
+      "additionalProperties": false
+    },
+    "ProviderSetKeyParams": {
+      "type": "object",
+      "properties": {
+        "providerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "key": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 4096,
+              "pattern": "^[\\x21-\\x7e]+$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "providerId",
+        "key"
       ],
       "additionalProperties": false
     },
@@ -8311,6 +8394,81 @@
       },
       "required": [
         "models"
+      ],
+      "additionalProperties": false
+    },
+    "ModelListChangedParams": {
+      "type": "object",
+      "properties": {
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Model"
+          }
+        },
+        "defaultModelId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "providers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "key": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "saved",
+                      "environment"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "environmentKey": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "key",
+              "environmentKey"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "modelReady": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "models",
+        "defaultModelId",
+        "providers",
+        "modelReady"
       ],
       "additionalProperties": false
     },
