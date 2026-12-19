@@ -9,7 +9,7 @@ Outcome, for a routine run: one pull request with every minor and patch update t
 
 Given an advisory ID (`/upgrade GHSA-…` or `RUSTSEC-…`), the run triages only that advisory, as [Security fixes](../../rules/dependencies.md#security-fixes) says. If its deadline calls for a fix now, make it on a branch `upgrade/<ID>` and finish as step 5 says, with no routine updates and no run summary: its check results go in its pull request description, and none of its commits carries an `Upgrade-Cutoff` trailer, because the next routine run reads the holds from the last summary that does; otherwise report the triage and which run will fix it.
 
-The founder merges on the review and the commit messages without reading every changelog, so a wrong "nothing we use" ships a break to members. Say what you checked; a part you could not check is stated as unchecked, which is a valid result.
+A pull request merges on the review and the commit messages without anyone reading every changelog, so a wrong "nothing we use" ships a break to members. Say what you checked; a part you could not check is stated as unchecked, which is a valid result.
 
 For a major update whose migration is more than mechanical, bring the founder a plan and a question instead of a branch. What else needs the founder (an age exception, an ignored advisory, an `allowBuilds` entry), and the licence and release-chain checks for a package new to the lockfile, are in the [dependencies rule](../../rules/dependencies.md).
 
@@ -67,5 +67,5 @@ These messages are the logbook. The repository squash-merges, and GitHub writes 
 
 1. Run `just check` and `just test` on each branch. Fix what fails; an update that cannot be made to pass is dropped and held, not left as a failing commit. Then, on a routine run, commit the run summary (step 4).
 2. Push each branch and open its pull request. For an Electron major, then run the full tier on the pushed branch (`gh workflow run full.yml --ref <branch>`), wait for that run with `gh run watch <run id> --exit-status`, and put its result in the pull request description; after a fix, push and run it again.
-3. Each pull request is reviewed as every change is ([reviewing](../../../docs/reviewing.md)), and the founder merges.
+3. Each pull request is reviewed as every change is ([reviewing](../../../docs/reviewing.md)) and merges as the root [`AGENTS.md`](../../../AGENTS.md#how-work-reaches-main) says.
 4. Report: the pull requests, the holds, the advisories and the questions for the founder.
