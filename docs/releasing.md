@@ -79,7 +79,7 @@ An installed host is a release, not a checkout: it runs as its own service, unde
 
 1. checks the download against the signed list,
 2. finishes or pauses running work,
-3. backs up,
+3. backs up the data, which holds no vault key, since the installed host keeps it apart ([the vault's key](install.md#the-vaults-key)),
 4. switches to the new version,
 5. checks that the host started correctly, and falls back to the previous version if it did not.
 

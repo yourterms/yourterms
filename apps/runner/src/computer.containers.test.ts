@@ -674,12 +674,14 @@ async function startHost(
   const { model, nextCall } = scriptedModel();
   const runner = await startRunner({
     home,
-    models: {
+    models: () => ({
       list: [testModel("scripted", "Scripted", 400_000)],
       defaultModelId: "scripted",
       ready: true,
+      providers: [],
+      checkKey: async () => "accepted",
       languageModel: () => model,
-    },
+    }),
     promptSlots: config.promptSlots,
     idleTimeoutMs,
     clock,

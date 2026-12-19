@@ -14,6 +14,8 @@ Group=yourterms
 # Docker makes each agent's computer.
 SupplementaryGroups=docker
 Environment=YOURTERMS_STACK=yourterms YOURTERMS_RUNNER_HOME=/var/lib/yourterms/runner
+# The vault's key, which install.sh makes outside the data folder; the host only reads it.
+Environment=YOURTERMS_VAULT_KEY_FILE=/etc/yourterms/vault.key
 ExecStart=/opt/yourterms/current/node/bin/node /opt/yourterms/current/app/apps/runner/src/main.ts
 # The user's home, /var/lib/yourterms, is the only place it writes. It cannot see /home or /root,
 # so no development secret store or checkout is within its reach.

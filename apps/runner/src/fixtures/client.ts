@@ -75,6 +75,8 @@ export type Streamed =
 
 /** A protocol client: requests with their results, and every notification it receives. */
 export class Client {
+  /** Every line the runner sent, as it came. */
+  readonly received: string[] = [];
   readonly events: ThreadEventParams[] = [];
   readonly deltas: ThreadDeltaParams[] = [];
   /** Every `thread/event` and `thread/delta`, in the order they arrived. */
@@ -83,6 +85,8 @@ export class Client {
   readonly agents: Agent[] = [];
   /** Every `model/updated`'s models, in order. */
   readonly models: Model[][] = [];
+  /** Every `model/listChanged`, in order. */
+  readonly modelLists: RunnerNotificationParams<"model/listChanged">[] = [];
   /** Every `agent/deleted`, in order. */
   readonly deletedAgents: string[] = [];
   /** Every `thread/deleted`, in order. */
@@ -131,6 +135,7 @@ export class Client {
   }
 
   #receive(line: string): void {
+    this.received.push(line);
     const decoded = decodeMessage(line);
     if (!decoded.ok) throw new Error(`runner sent a bad line: ${line}`);
     const message = decoded.message;
@@ -148,6 +153,10 @@ export class Client {
         message.params,
       );
       this.models.push(models);
+    } else if (message.method === "model/listChanged") {
+      this.modelLists.push(
+        runnerNotifications["model/listChanged"].parse(message.params),
+      );
     } else if (message.method === "agent/deleted") {
       const { agentId } = runnerNotifications["agent/deleted"].parse(
         message.params,
