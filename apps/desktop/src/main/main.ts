@@ -4,7 +4,6 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import buildStamp from "virtual:build-stamp";
-import { RELEASE_PUBLIC_KEY } from "@yourterms/protocol/release";
 import {
   app,
   BrowserWindow,
@@ -75,6 +74,22 @@ function isAppPage(url: string | undefined): boolean {
 
 // Every renderer runs in Chromium's sandbox, whatever a window asks for.
 app.enableSandbox();
+
+/**
+ * Whether this app updates itself (updates.ts): an installed release on Windows, the one platform
+ * with an installer; a checkout's version is 0.0.0, which no release carries.
+ */
+const updatesSupported =
+  process.platform === "win32" && isRelease(app.getVersion());
+
+// An installed release runs once per profile, as Slack's does: starting it again brings the open
+// window forward. So one process owns the profile, and with it the updater's download folder.
+if (updatesSupported && !app.requestSingleInstanceLock()) app.exit();
+app.on("second-instance", () => {
+  const [window] = BrowserWindow.getAllWindows();
+  if (window?.isMinimized()) window.restore();
+  window?.focus();
+});
 
 // The window shows only the app's own page: no new windows, no navigation away and no embedded
 // web views. A link from a reply opens in the system browser, if it is http or https.
@@ -526,17 +541,15 @@ function stampBuild(): void {
   });
 }
 
-// The app's own updater (updates.ts), in an installed release on Windows, the one platform with
-// an installer; a checkout's version is 0.0.0, which no release carries, so it never updates. The
-// window shows its state, takes the member's choices and consent on the `updates` IPC channels, and
-// says whether an agent is working.
+// The app's own updater (updates.ts), where `updatesSupported`. The window shows its state, takes
+// the member's choices and consent on the `updates` IPC channels, and says whether an agent is
+// working.
 function updateApp(): void {
   const updater = createUpdater({
     version: app.getVersion(),
-    supported: process.platform === "win32" && isRelease(app.getVersion()),
+    supported: updatesSupported,
     settingsFile: path.join(app.getPath("userData"), "updates.json"),
     folder: path.join(app.getPath("userData"), "Updates"),
-    publicKey: RELEASE_PUBLIC_KEY,
     fetch: (url, init) => net.fetch(url, init),
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
     install: runInstaller,
@@ -560,21 +573,23 @@ function updateApp(): void {
   ipcMain.on("updates:setBusy", (_event, busy: unknown) =>
     updater.setBusy(busy !== false),
   );
-  updater.start();
+  void updater.start();
 }
 
-// The installer replaces the app's files, so it runs once the app has closed: a hidden PowerShell
-// waits for this process to end, runs the installer silently, again each second for up to 30 s
-// while the app's last processes still hold its files (the installer's exit code 2), then opens
-// the app, the new version once the installer finished. The paths reach it as environment
-// variables, so no path is quoted into the script.
-function runInstaller(installer: string): void {
+// The installer replaces the app's files, so it runs once the app has closed
+// (docs/releasing.md#installing-an-update): a hidden PowerShell waits for this process to end and
+// runs the installer silently, up to 30 times a second apart while it exits 2 because the app's
+// last processes still hold its files. When it succeeds PowerShell opens the new version; when it
+// does not, it opens the installer in view, so the member sees why and can finish it. The app
+// quits only once PowerShell has started, and stays open, saying so, when it cannot start. The
+// paths reach PowerShell as environment variables, so no path is quoted into the script.
+function runInstaller(installer: string): Promise<void> {
   const script = [
     "Wait-Process -Id $env:YOURTERMS_PID -ErrorAction SilentlyContinue",
     "for ($i = 0; $i -lt 30; $i++) { $run = Start-Process -FilePath $env:YOURTERMS_INSTALLER -ArgumentList '/S' -Wait -PassThru; if ($run.ExitCode -ne 2) { break }; Start-Sleep -Seconds 1 }",
-    "Start-Process -FilePath $env:YOURTERMS_APP",
+    "if ($run.ExitCode -eq 0) { Start-Process -FilePath $env:YOURTERMS_APP } else { Start-Process -FilePath $env:YOURTERMS_INSTALLER }",
   ].join("; ");
-  spawn(
+  const powershell = spawn(
     "powershell.exe",
     [
       "-NoProfile",
@@ -595,8 +610,15 @@ function runInstaller(installer: string): void {
         YOURTERMS_APP: process.execPath,
       },
     },
-  ).unref();
-  app.quit();
+  );
+  return new Promise((resolve, reject) => {
+    powershell.once("error", reject);
+    powershell.once("spawn", () => {
+      powershell.unref();
+      resolve();
+      app.quit();
+    });
+  });
 }
 
 app.on("window-all-closed", () => {

@@ -1,6 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import type { AppUpdates, Updates } from "../preload/bridge.ts";
-import type { ListedAgent } from "./agents.ts";
 import { DownloadIcon, ErrorIcon, Spinner } from "./icons.tsx";
 import { type MessageKey, t } from "./messages.ts";
 
@@ -18,22 +17,11 @@ export function useUpdates(): Updates | null {
   return updates;
 }
 
-/**
- * Holds the app's update while one of `agents` is working, a turn or background work, because the
- * app never restarts then; worked out once per change of the list, not per streamed frame.
- */
-export function useHoldUpdate(agents: ListedAgent[]): void {
-  const working = useMemo(
-    () =>
-      agents.some(({ status }) => status.working || status.runningTasks > 0),
-    [agents],
-  );
-  useEffect(() => window.updates.setBusy(working), [working]);
-}
-
 // The top bar's update button, as VS Code's title bar Update and the badge Slack's top bar
 // carries: it shows while a new version is on offer or on its way, and opens Settings › Updates,
-// where the member consents. A check that failed shows only there.
+// where the member consents. A check that failed shows only there. Below 640 px of window width,
+// where the search field also becomes an icon, it shows its icon alone, its words staying its
+// accessible name, so it never covers the bar's leading buttons.
 export function UpdateButton({ onOpen }: { onOpen: () => void }) {
   const updates = useUpdates();
   const status = updates?.status;
@@ -54,7 +42,7 @@ export function UpdateButton({ onOpen }: { onOpen: () => void }) {
     <button
       type="button"
       onClick={onOpen}
-      className={`control inline-flex h-7 flex-none items-center gap-1.5 rounded-md px-2.5 font-medium text-small ${colors}`}
+      className={`control inline-flex h-7 flex-none items-center gap-1.5 rounded-md px-2.5 font-medium text-small max-[639.98px]:px-1.5 ${colors}`}
     >
       {status.state === "failed" ? (
         <ErrorIcon />
@@ -63,7 +51,7 @@ export function UpdateButton({ onOpen }: { onOpen: () => void }) {
       ) : (
         <DownloadIcon />
       )}
-      {t(label)}
+      <span className="max-[639.98px]:sr-only">{t(label)}</span>
     </button>
   );
 }

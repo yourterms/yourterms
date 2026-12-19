@@ -165,20 +165,22 @@ export type UpdateStatus =
   /**
    * Downloaded and checked; it installs once no agent is working, and when it came by itself
    * (`whenAway`, automatic updates without the member's consent) once they have also been away
-   * for 10 minutes, as long as Automatic updates stays on; turned off, it waits for consent.
+   * for 10 minutes. With Automatic updates turned off since, it is `available` again, its
+   * download kept, until the member consents.
    */
   | { state: "waiting"; version: string; whenAway: boolean }
   /** The app is closing for the installer, which opens the new version when it ends. */
   | { state: "installing"; version: string }
   /**
    * The last check, download or signature check failed: `check` when the release list could not
-   * be read, `download` when the release could not be fetched, `verify` when it is not the one our
-   * release key signed, which is never installed.
+   * be read and no newer version is known, `download` when the release could not be fetched,
+   * `verify` when it is not the one our release key signed, which is never installed, `install`
+   * when the installer could not be started.
    */
   | {
       state: "failed";
       version: string | null;
-      reason: "check" | "download" | "verify";
+      reason: "check" | "download" | "verify" | "install";
     };
 
 /** The app's own updates, as the window shows them. */

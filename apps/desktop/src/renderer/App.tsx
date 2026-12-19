@@ -70,6 +70,7 @@ import { syncedHeader } from "./runner/projection.ts";
 import { agentMenu, host, useAgentMenu, useStore } from "./runner/runner.ts";
 import type { SubmissionStatus } from "./runner/sends.ts";
 import {
+  holdsUpdate,
   languageKey,
   type RunnerState,
   type RunnerStore,
@@ -87,7 +88,7 @@ import { openedNow } from "./sidebar/Activity.tsx";
 import { AgentDialog, type AgentLooks } from "./sidebar/AgentDialog.tsx";
 import { AgentsSidebar } from "./sidebar/AgentsSidebar.tsx";
 import { TopBar, useMenuCommands } from "./TopBar.tsx";
-import { UpdateButton, useHoldUpdate } from "./UpdateButton.tsx";
+import { UpdateButton } from "./UpdateButton.tsx";
 import { paneDraftId, usePane } from "./usePane.ts";
 import { useStable } from "./useStable.ts";
 import { FileViewerHost } from "./viewer/FileViewer.tsx";
@@ -104,6 +105,9 @@ declare global {
 // it; then the agents and the chat of the one shown.
 export function App() {
   const connection = useStore(host, (s) => s.connection);
+  // The app's update waits while an agent works, or while the window cannot tell.
+  const holdUpdate = useStore(host, holdsUpdate);
+  useEffect(() => window.updates.setBusy(holdUpdate), [holdUpdate]);
   const [address, setAddress] = useState<string | null>(null);
   useEffect(() => {
     void window.host.address().then(setAddress);
@@ -266,7 +270,6 @@ function AgentsView({
     () => agentsMark(recipientList),
     [recipientList],
   );
-  useHoldUpdate(recipientList);
 
   const agent =
     agents.find((other) => other.id === chosenId) ?? primaryAgent(agents, rows);
