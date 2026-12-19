@@ -2,11 +2,11 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "YourTerms desktop-runner protocol",
   "description": "JSON-RPC 2.0 messages, one per line. x-clientRequests and x-runnerNotifications map each method to the $defs entries of its params and result. Generated from packages/protocol/src/protocol.ts by `pnpm --filter @yourterms/protocol schema`.",
-  "x-protocolVersion": 50,
+  "x-protocolVersion": 51,
   "x-clientRequests": {
     "runner/status": {
       "params": {
-        "$ref": "#/$defs/Empty"
+        "$ref": "#/$defs/RunnerStatusParams"
       },
       "result": {
         "$ref": "#/$defs/RunnerStatus"
@@ -601,6 +601,15 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 64
+        },
+        "capabilities": {
+          "maxItems": 256,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
         },
         "runnerId": {
           "type": "string",
@@ -4655,6 +4664,21 @@
         "name",
         "transport"
       ],
+      "additionalProperties": false
+    },
+    "RunnerStatusParams": {
+      "type": "object",
+      "properties": {
+        "appVersion": {
+          "type": "string",
+          "pattern": "^\\d{1,9}\\.\\d{1,9}\\.\\d{1,9}$"
+        },
+        "protocolVersion": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
       "additionalProperties": false
     },
     "RunnerSetLanguageParams": {

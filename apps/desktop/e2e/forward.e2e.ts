@@ -79,17 +79,21 @@ test("Show more reaches every agent, a forward waits while another name is typed
   // Bea's turn fails; Forward again, pressed twice, sends the forward once more.
   await expect(title).toHaveText("Bea");
   const again = transcript.getByRole("button", { name: "Forward again" });
-  // Pressed once the failed turn has placed the view (`settled`).
   await expect(again).toBeVisible();
-  await settled(transcript);
-  await again.dblclick();
+  const read = await profile.holdReplies(["file/read"]);
+  await again.press("Enter");
+  await expect.poll(read.held).toBe(1);
+  await expect(again).toHaveAttribute("aria-disabled", "true");
+  await again.press("Enter");
+  await read.release();
   await expect(transcript).toContainText("Got it all.");
 
   // While the file's upload is on its way, Close and Escape leave the Share dialog as it is.
   await agentRow(window, "Assistant").getByRole("button").first().click();
-  // Clicked once the opened chat has placed its view (`settled`).
+  const open = transcript.getByRole("button", { name: "Open trip.txt" });
+  await expect(open).toBeVisible();
   await settled(transcript);
-  await transcript.getByRole("button", { name: "Open trip.txt" }).click();
+  await open.click();
   const viewer = window.getByRole("dialog", { name: "trip.txt" });
   await viewer.getByRole("button", { name: "Share file…" }).click();
   const sharing = window.getByRole("dialog", { name: "Share this file" });
