@@ -1,25 +1,50 @@
-// Checks a release's signed list of SHA-256 sums, as the app's and the host's updaters do before
-// they install anything (docs/releasing.md#the-signed-list). Node only: it uses node:crypto.
+// Checks a release's signed list of SHA-256 sums for an update channel, as the app's and the host's
+// updaters do before they install anything (docs/releasing.md#the-signed-list). Node only: it uses
+// node:crypto.
 import { createHash, createPublicKey, verify } from "node:crypto";
-import releaseKey from "./release-key.json" with { type: "json" };
+import releaseKeys from "./release-key.json" with { type: "json" };
 
-// The namespace the release key signs in (`ssh-keygen -Y sign -n`), so a signature the key makes
+/** The update channels (docs/releasing.md#where-releases-live-and-the-channels). */
+export type Channel = "latest" | "stable";
+
+// Each channel's keys sign in their own namespace (`ssh-keygen -Y sign -n`), so a signature made
 // for anything else never passes.
-const NAMESPACE = "yourterms-release";
+const NAMESPACE: Record<Channel, string> = {
+  latest: "yourterms-latest",
+  stable: "yourterms-stable",
+};
+
+// Each channel's public keys, `ssh-ed25519 …` lines: Latest's for the release automation, Stable's
+// the maintainer's and his backup's.
+const KEYS: Record<Channel, readonly string[]> = releaseKeys;
 
 /**
  * Returns the SHA-256 (lowercase hex) of each file named in `sums`, the bytes of a release's
- * SHA256SUMS, once `signature`, the text of its SHA256SUMS.sig, shows that the release key in
- * release-key.json signed those bytes. Throws when it does not, or when `sums` is not a list of sums.
+ * SHA256SUMS, once a key of `channel` in release-key.json signed those bytes:
+ * - Stable takes only a stable key's signature, which promotion adds to the release's notes
+ *   (`notes`, the release's `body` in GitHub's API);
+ * - Latest takes that, or a latest key's signature in SHA256SUMS.sig (`signature`, its text).
+ *
+ * Throws when no such signature holds, or when `sums` is not a list of sums.
  */
 export function readSignedSums(
+  channel: Channel,
   sums: Uint8Array,
-  signature: string,
+  release: { notes: string; signature?: string },
 ): Map<string, string> {
-  if (!signedBy(sums, signature, releaseKey.publicKey)) {
-    throw new Error(
-      "SHA256SUMS.sig is not the release key's signature of SHA256SUMS",
-    );
+  // Each block from its BEGIN line to the next END line with no BEGIN between, so an unfinished
+  // block before a whole one does not swallow it.
+  const blocks =
+    release.notes.match(
+      /-----BEGIN SSH SIGNATURE-----(?:(?!-----BEGIN SSH SIGNATURE-----)[\s\S])*?-----END SSH SIGNATURE-----/g,
+    ) ?? [];
+  const signed =
+    blocks.some((block) => signedByChannel(sums, block, "stable")) ||
+    (channel === "latest" &&
+      release.signature !== undefined &&
+      signedByChannel(sums, release.signature, "latest"));
+  if (!signed) {
+    throw new Error(`no ${channel} key signed this release's SHA256SUMS`);
   }
   const text = Buffer.from(sums).toString("utf8");
   const byName = new Map<string, string>();
@@ -36,13 +61,30 @@ export function readSignedSums(
   return byName;
 }
 
+/** Whether one of `channel`'s keys signed `message` in its namespace; a malformed signature is
+ * none, so a broken block in the notes cannot hide a good one. */
+function signedByChannel(
+  message: Uint8Array,
+  armored: string,
+  channel: Channel,
+): boolean {
+  return KEYS[channel].some((publicKey) => {
+    try {
+      return signedBy(message, armored, publicKey, NAMESPACE[channel]);
+    } catch {
+      return false;
+    }
+  });
+}
+
 /** Whether `armored`, an OpenSSH signature (`ssh-keygen -Y sign`), is `publicKey`'s Ed25519
- * signature of `message` in the release namespace. The format is OpenSSH's PROTOCOL.sshsig:
+ * signature of `message` in `namespace`. The format is OpenSSH's PROTOCOL.sshsig:
  * https://github.com/openssh/openssh-portable/blob/master/PROTOCOL.sshsig */
 function signedBy(
   message: Uint8Array,
   armored: string,
   publicKey: string,
+  expectedNamespace: string,
 ): boolean {
   const [type, base64] = publicKey.trim().split(/\s+/);
   if (type !== "ssh-ed25519" || !base64) return false;
@@ -64,7 +106,7 @@ function signedBy(
     version !== 1 ||
     signer.string().toString("latin1") !== "ssh-ed25519" ||
     !signer.string().equals(key) ||
-    namespace.toString("latin1") !== NAMESPACE ||
+    namespace.toString("latin1") !== expectedNamespace ||
     hash.toString("latin1") !== "sha512" ||
     signatureBlob.string().toString("latin1") !== "ssh-ed25519"
   ) {

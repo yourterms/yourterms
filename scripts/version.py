@@ -19,9 +19,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+# release.py also runs as one file, so it holds the definition.
+from release import VERSION
+
 ROOT = Path(__file__).resolve().parent.parent
-# No leading zeros, so a version is also valid semver and compares as one.
-VERSION = re.compile(r"[1-9][0-9]{3}\.([1-9]|1[0-2])\.[1-9][0-9]*")
 
 
 def next_version(tags: list[str], today: datetime.date) -> str:
