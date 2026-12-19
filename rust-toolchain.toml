@@ -1,5 +1,5 @@
 # rustup installs and selects this toolchain for every cargo command in the repository.
 [toolchain]
-channel = "1.100.0"
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]
 profile = "minimal"
