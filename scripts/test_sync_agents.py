@@ -279,6 +279,12 @@ class SharedConventions(unittest.TestCase):
         self.assertIn(".claude/skills/own/SKILL.md", outputs)
         self.assertFalse([p for p in outputs if p.startswith(".codex/skills/")])
 
+    def test_a_tree_that_does_not_list_this_checkout_is_told_so(self):
+        (self.tree / sync.LINKED).unlink()
+        _, problems = sync.build(self.tree, [])
+        self.assertEqual(problems, [f"{sync.LINKED}: lists no checkout of {self.here.resolve()}, whose conventions "
+                                    "this tree uses, so none of its agents or skills reach it"])
+
     def test_a_name_in_both_is_a_problem(self):
         files = [self.write(self.tree, ".agents/agents/rev.md", '---\nname: rev\ndescription: "Mine."\n---\nMine.\n'),
                  self.write(self.tree, ".agents/skills/own/SKILL.md", '---\nname: own\ndescription: "Mine."\n---\nMine.\n')]

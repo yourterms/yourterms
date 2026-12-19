@@ -364,6 +364,9 @@ def build(root: Path, files: list[str]) -> tuple[dict[str, str | bytes], list[st
     # This tree, then each repository it links, read from the checkout the link names: its agents
     # and skills reach this tree's sessions under their own names.
     repos = [(root, files)]
+    if ROOT != HERE and HERE not in [path for _, path, _ in linked(root)]:
+        problems.append(f"{LINKED}: lists no checkout of {HERE}, whose conventions this tree uses, so none of "
+                        "its agents or skills reach it")
     for name, path, _ in linked(root):
         if path.is_dir():
             repos.append((path, repo_sources(path)))
