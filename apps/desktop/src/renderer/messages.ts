@@ -663,11 +663,7 @@ const en = {
   "appSettings.updates": "Updates",
   "update.version": "YourTerms {version}",
   "update.unsupported":
-    "This copy of YourTerms doesn’t update itself. The app installed from a release does.",
-  "update.location":
-    "YourTerms can’t update itself from here. Quit it, move it to the Applications folder and open it from there.",
-  "update.permission":
-    "This Mac account can’t change YourTerms, so it can’t update itself. Update it by hand, or ask whoever manages this Mac.",
+    "This copy of YourTerms doesn’t update itself. The app installed on Windows from a release does.",
   "update.checking": "Checking for updates…",
   "update.current": "No update available on this channel.",
   "update.check": "Check for updates",
@@ -686,7 +682,13 @@ const en = {
     "Couldn’t check for updates. Check your internet connection and try again.",
   "update.downloadFailed": "Couldn’t download YourTerms {version}.",
   "update.installFailed":
-    "Couldn’t install YourTerms {version}, so you’re still on your current version.",
+    "Couldn’t start the installer for YourTerms {version}.",
+  "update.unrecorded":
+    "Couldn’t get YourTerms {version} ready to install, so nothing changed. Closing other programs that may be using YourTerms’ files can help; then select Try again.",
+  "update.unfinished":
+    "The update to YourTerms {version} didn’t finish. YourTerms won’t try it again by itself: select Try again to install it.",
+  "update.unread":
+    "Updates are paused because YourTerms can’t read its update settings. It keeps trying by itself; closing other programs that may be using YourTerms’ files can help.",
   "update.verifyFailed":
     "The download of YourTerms {version} didn’t match what YourTerms signed, so it wasn’t installed.",
   "update.channel": "Release channel",

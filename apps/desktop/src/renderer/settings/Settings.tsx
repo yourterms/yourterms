@@ -1405,8 +1405,7 @@ const channels = [
 // Updates, as Grok Bot's and OpenClaw's Settings › Updates: the version, where its update stands
 // and the one action that moves it on, Update now being the member's consent; Claude's release
 // channel, Stable or Latest; and Automatic updates, off until the member turns it on. A copy that
-// does not update itself, such as a checkout, or a Mac app that cannot from where it runs, shows its
-// version and says so.
+// does not update itself, such as a checkout, shows its version and says so.
 function UpdatesSection() {
   const updates = useUpdates();
   return (
@@ -1418,19 +1417,13 @@ function UpdatesSection() {
             <span className="font-medium">
               {t("update.version", { version: updates.version })}
             </span>
-            {updates.supported === true ? (
+            {updates.supported ? (
               <UpdateState updates={updates} />
             ) : (
-              <p className="text-fg-2">
-                {t(
-                  updates.supported === false
-                    ? "update.unsupported"
-                    : `update.${updates.supported}`,
-                )}
-              </p>
+              <p className="text-fg-2">{t("update.unsupported")}</p>
             )}
           </div>
-          {updates.supported === true && (
+          {updates.supported && (
             <>
               <SelectMenu
                 label="update.channel"
@@ -1485,16 +1478,18 @@ const failedWords = {
   download: "update.downloadFailed",
   verify: "update.verifyFailed",
   install: "update.installFailed",
+  unrecorded: "update.unrecorded",
+  unfinished: "update.unfinished",
 } as const;
 
 function updateLine({ checking, status }: Updates): UpdateLine {
   const { check } = window.updates;
-  const shown = ("version" in status && status.version) || "";
-  // The member's consent is for the version they see here, and for no other.
-  const install = () => window.updates.install(shown);
+  // The member's consent is for the version and action they see here, and for no other.
+  const install = () =>
+    "action" in status && window.updates.install(status.version, status.action);
   if (checking)
     return { icon: "spinner", words: t("update.checking"), action: null };
-  const version = { version: shown };
+  const version = { version: ("version" in status && status.version) || "" };
   switch (status.state) {
     case "current":
       return {
@@ -1532,10 +1527,12 @@ function updateLine({ checking, status }: Updates): UpdateLine {
         action: null,
       };
     case "failed":
-      if (status.reason === "check")
+      if (status.version === null)
         return {
           icon: "error",
-          words: t("update.checkFailed"),
+          words: t(
+            status.reason === "check" ? "update.checkFailed" : "update.unread",
+          ),
           action: { label: "runner.tryAgain", run: check },
         };
       return {

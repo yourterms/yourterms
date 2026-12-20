@@ -19,11 +19,14 @@ Where a step says how to recover from a failure, do that; otherwise stop and rep
 ## Setup
 
 1. In the clone you were given, `git fetch origin --tags`. The repository is `origin`'s: `export GH_REPO=<owner>/<name>` from `git remote get-url --push origin`, so every `gh` command and the gate act on it.
-2. Run the release commands from `main` as reviewed, not from a branch: `git worktree add --detach <new folder> origin/main` and work there, so the gate, `REQUIRED_TESTS` and the version script are `main`'s.
-3. Before the first release, check once and stop, telling the developer what the founder must set up, if any fails:
+2. Run the release commands in a checkout of that clone where `git rev-parse HEAD` prints what `git rev-parse origin/main` prints and `git status --porcelain` prints nothing, so the gate, `REQUIRED_TESTS` and the version script are `main`'s as reviewed. A release changes no file there, so one that already meets both will do; otherwise `git worktree add --detach <new folder> origin/main`.
+3. Before a cut, check what it relies on ([GitHub settings and labels](../../../docs/releasing.md#making-a-release)), and stop on any other output, telling the developer what was read, for the founder to set, restore or judge; a refused or missing read (403 or 404) is such a stop:
    - `git show origin/main:packages/protocol/src/release-key.json` lists at least one key under `latest`.
-   - `gh api repos/$GH_REPO/immutable-releases --jq .enabled` prints `true`; if the call is refused (403 or 404), ask the developer to confirm the setting instead of reporting it off.
-   - `gh label list --limit 200` shows `release-blocker`, `regression` and `before-update`; create a missing one with `gh label create <name> --description "<its meaning from the release rules>"`.
+   - `gh api repos/$GH_REPO/immutable-releases --jq .enabled` prints `true`.
+   - `for id in $(gh api --paginate "repos/$GH_REPO/rulesets?targets=tag" --jq '.[] | select(.enforcement == "active") | .id'); do gh api "repos/$GH_REPO/rulesets/$id" --jq '[.conditions.ref_name.include, .conditions.ref_name.exclude, ([.rules[].type | select(. == "update" or . == "deletion" or . == "non_fast_forward")] | sort), .bypass_actors]'; done` prints, among its lines, `[["refs/tags/v*"],[],["deletion","non_fast_forward","update"],[]]`; a `null` last means your access hides the bypass list.
+   - `gh api repos/$GH_REPO/environments/release --jq '[.can_admins_bypass, .deployment_branch_policy.custom_branch_policies]'` prints `[false,true]`, `gh api --paginate repos/$GH_REPO/environments/release/deployment-branch-policies --jq '.branch_policies[] | "\(.type) \(.name)"'` prints only `branch main`, and `gh api repos/$GH_REPO/environments/release/secrets/LATEST_KEY --jq .name` prints `LATEST_KEY`.
+   - `for label in release-blocker regression before-update; do gh api "repos/$GH_REPO/labels/$label" --jq .name; done` prints the three names; a 404 means that label is missing, so report it and leave it missing.
+4. Run each `gh run watch` below as a [long job](../../../docs/harness-compatibility.md#long-jobs), because a harness may move a foreground call to the background after a few minutes; its log ends with `exit=0` when the run passed.
 
 ## Cut a Latest release
 
@@ -36,8 +39,8 @@ Where a step says how to recover from a failure, do that; otherwise stop and rep
 ### 2. The notes
 
 1. Choose a file outside the checkout for the notes and keep its absolute path: `NOTES=<path>`.
-2. The newest published release is `gh release list --exclude-drafts --limit 1 --json tagName --jq '.[].tagName'`.
-3. Its pull requests: for each `<sha>` in `git log --first-parent --format=%H <that tag>..<commit>` (all of `main` before the first release, its first commit excluded), `gh api repos/$GH_REPO/commits/<sha>/pulls --jq '.[] | "#\(.number) \(.title) \([.labels[].name])"'`; read one with `gh pr view <number>` where its title does not say what changed for members.
+2. The newest published release is `gh release list --exclude-drafts --limit 1 --json tagName --jq '.[].tagName'`; stop if it prints nothing.
+3. Its pull requests: for each `<sha>` in `git log --first-parent --format=%H <that tag>..<commit>`, `gh api repos/$GH_REPO/commits/<sha>/pulls --jq '.[] | "#\(.number) \(.title) \([.labels[].name])"'`; read one with `gh pr view <number>` where its title does not say what changed for members.
 4. Write `"$NOTES"` as [release notes](../../../docs/releasing.md#release-notes) says. If every pull request is internal, stop: there is nothing to release yet.
 5. `python3 scripts/release.py ready v<version> <commit> "$NOTES"`. A refusal about the notes is yours to fix, then run it again; on any other, stop.
 
@@ -64,10 +67,21 @@ Read `gh run view <id> --log-failed`. The gate's message says whether a draft or
 
 ### 7. Check the release
 
-- `python3 -c 'import sys; sys.path.insert(0, "scripts"); import release; print(sorted([*release.release_files("<version>"), *release.LISTS]))'` gives the release's file names, as the gate defines them.
-- `gh release view v<version> --json isDraft,isPrerelease,assets,body`: a published pre-release whose assets are exactly those names and whose text is the notes in `"$NOTES"`.
+- `gh release view v<version> --json isDraft,isPrerelease,assets,body | python3 -c 'import json, sys; sys.path.insert(0, "scripts"); import release; r = json.load(sys.stdin); print(r["isDraft"], r["isPrerelease"], sorted(a["name"] for a in r["assets"]) == sorted([*release.release_files(sys.argv[1]), *release.LISTS]), r["body"] == open(sys.argv[2], encoding="utf-8", newline="").read())' <version> "$NOTES"` prints `False True True True`: a published pre-release whose assets are exactly the release's files as the gate names them, and whose text is the notes byte for byte, line endings included (`gh`'s `--jq .body` adds a newline, so `diff` against it always differs).
 - `gh api repos/$GH_REPO/releases/tags/v<version> --jq .immutable` prints `true`, and `git ls-remote origin 'refs/tags/v<version>^{}'` gives `<commit>`.
-- `gh release download v<version> --dir <empty folder>`, then check it there as [the signed list](../../../docs/releasing.md#the-signed-list) says, with the `latest` key from `git show <commit>:packages/protocol/src/release-key.json`: a good signature, `SHA256SUMS` naming exactly the release's files other than the two lists, and `OK` for each.
+- Download the release and check it as [the signed list](../../../docs/releasing.md#the-signed-list) says, from the checkout, as one command, because a shell variable does not outlive a call in every harness; the last line deletes the download (about 440 MB) whatever the checks showed:
+
+  ```sh
+  folder="$(mktemp -d)"
+  gh release download v<version> --dir "$folder"
+  git show <commit>:packages/protocol/src/release-key.json | python3 -c 'import json, sys; print(*("yourterms-latest " + key for key in json.load(sys.stdin)["latest"]), sep="\n")' > "$folder/allowed_signers"
+  ssh-keygen -Y verify -f "$folder/allowed_signers" -I yourterms-latest -n yourterms-latest -s "$folder/SHA256SUMS.sig" < "$folder/SHA256SUMS"
+  (cd "$folder" && sha256sum -c --strict SHA256SUMS)
+  python3 -c 'import sys; from pathlib import Path; sys.path.insert(0, "scripts"); import release; print(*release.read_sums(Path(sys.argv[1]), sys.argv[2]))' "$folder/SHA256SUMS" <version>
+  rm -rf -- "$folder"
+  ```
+
+  It prints `Good "yourterms-latest" signature`, `OK` for each file, and then the release's files other than the two lists, which `read_sums` prints only when `SHA256SUMS` names exactly those in the gate's own order, which no locale changes; otherwise the gate's `Refused`.
 
 On any difference, report it and stop. Otherwise report the release's link and what was checked.
 
@@ -81,7 +95,7 @@ On any difference, report it and stop. Otherwise report the release's link and w
 1. If it is severe, so that it loses data, opens a security hole, or leaves an install that cannot start, raise a `release-blocker` for it first ([Holds](#holds)) and tell the developer, because releases stop until it is understood and deleting a release is the founder's decision.
 2. `gh issue create --label regression --title "v<version>: <what broke>" --body "<how it shows>"`, with the version in the title as `v<version>`, because the promotion command finds regressions by it. This ends a request to file it.
 3. When the developer asked for the fix too: a pull request that reverts the change or fixes it, and once it is merged, lift the hold ([Holds](#holds)). Keep the regression open. Shipping the fix is a [cut](#cut-a-latest-release), done only as the Outcome's cut says; without that, report that the fix is merged and stop.
-4. Once a release fixes it, mark the bad one's page: `gh release view v<version> --json body --jq .body > "$NOTES"`, put `> Known problem: <what>. Fixed in v<fix>.` above the rest, leaving the rest as it is, and `gh release edit v<version> --notes-file "$NOTES"`. Then `gh issue close <number> --comment "Fixed in v<fix>"`.
+4. Once a release fixes it, mark the bad one's page with a line above its text, whose bytes stay as they are: `gh release view v<version> --json body | python3 -c 'import json, sys; sys.stdout.buffer.write(("> Known problem: " + sys.argv[1] + ". Fixed in v" + sys.argv[2] + ".\n\n" + json.load(sys.stdin)["body"]).encode())' "<what>" <fix> > "$NOTES"`, then `gh release edit v<version> --notes-file "$NOTES"`. Then `gh issue close <number> --comment "Fixed in v<fix>"`.
 
 ## Propose for Stable
 

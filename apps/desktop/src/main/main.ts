@@ -1,9 +1,7 @@
-import { execFile, spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { promisify } from "node:util";
 import buildStamp from "virtual:build-stamp";
 import {
   app,
@@ -14,6 +12,7 @@ import {
   Menu,
   type MenuItemConstructorOptions,
   nativeTheme,
+  net,
   powerMonitor,
   screen,
   session,
@@ -35,16 +34,10 @@ import {
   saveHostAddress,
 } from "./host.ts";
 import { isWebLink } from "./links.ts";
-import {
-  bundleOf,
-  canReplace,
-  installBundle,
-  installedOther,
-  removeLeftovers,
-} from "./mac-update.ts";
 import { mcpSignIn } from "./mcp-sign-in.ts";
 import { createRunnerLink } from "./runner-link.ts";
-import { createUpdater, isRelease } from "./updates.ts";
+import { isRelease } from "./update-core.ts";
+import { createUpdater, runInstaller } from "./updates.ts";
 
 // Set by Forge's Vite plugin: the dev server URL under `electron-forge start`, undefined when packaged.
 declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string | undefined;
@@ -82,26 +75,16 @@ function isAppPage(url: string | undefined): boolean {
 // Every renderer runs in Chromium's sandbox, whatever a window asks for.
 app.enableSandbox();
 
-/** The app's bundle on macOS, which an update replaces (mac-update.ts). */
-const bundle = bundleOf(process.execPath);
-
 /**
- * Whether this app updates itself (updates.ts): an installed release on Windows or macOS; a
- * checkout's version is 0.0.0, which no release carries. A Mac release that cannot replace its
- * bundle says why: "location" outside an Applications folder, such as on its disk image, and
- * "permission" in one this account cannot change.
+ * Whether this app updates itself (updates.ts): an installed release on Windows, the one platform
+ * with an installer; a checkout's version is 0.0.0, which no release carries.
  */
-function updatesSupport(): boolean | "location" | "permission" {
-  if (!isRelease(app.getVersion())) return false;
-  if (process.platform === "win32") return true;
-  if (process.platform !== "darwin") return false;
-  return canReplace(bundle, app.getPath("home"));
-}
-const updatesSupported = updatesSupport();
+const updatesSupported =
+  process.platform === "win32" && isRelease(app.getVersion());
 
-// A release that updates itself runs once per profile, as Slack's does: starting it again brings the open
+// An installed release runs once per profile, as Slack's does: starting it again brings the open
 // window forward. So one process owns the profile, and with it the updater's download folder.
-if (updatesSupported === true && !app.requestSingleInstanceLock()) app.exit();
+if (updatesSupported && !app.requestSingleInstanceLock()) app.exit();
 app.on("second-instance", () => {
   const [window] = BrowserWindow.getAllWindows();
   if (window?.isMinimized()) window.restore();
@@ -583,32 +566,18 @@ function stampBuild(): void {
 // The app's own updater (updates.ts), where `updatesSupported`. The window shows its state and takes
 // the member's choices and consent on the `updates` IPC channels.
 function updateApp(): void {
-  const mac = process.platform === "darwin";
-  const noteFile = path.join(app.getPath("userData"), "update-installed");
-  if (mac && updatesSupported === true)
-    void removeLeftovers(bundle, runCommand, rename);
   const updater = createUpdater({
     version: app.getVersion(),
-    platform: mac ? "darwin" : "win32",
     supported: updatesSupported,
-    notStarted:
-      mac && updatesSupported === true
-        ? installedOther(noteFile, app.getVersion())
-        : null,
     settingsFile: path.join(app.getPath("userData"), "updates.json"),
     folder: path.join(app.getPath("userData"), "Updates"),
-    // An in-memory session, so the update's requests never wait for the cookie store: on macOS a
-    // new version holds it until the member answers macOS's Keychain prompt
-    // (docs/releasing.md#installing-on-macos).
-    fetch: (url, init) => session.fromPartition("updates").fetch(url, init),
+    fetch: (url, init) => net.fetch(url, init),
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
-    install: mac
-      ? (zip, version, stillAllowed) =>
-          replaceBundle(zip, version, noteFile, stillAllowed)
-      : runInstaller,
+    install: (installer) => runInstaller(installer, () => app.quit()),
     onChange: (updates) => {
       for (const window of BrowserWindow.getAllWindows())
-        window.webContents.send("updates", updates);
+        if (!window.webContents.isDestroyed())
+          window.webContents.send("updates", updates);
     },
   });
   ipcMain.on("updates:get", (event) =>
@@ -622,8 +591,9 @@ function updateApp(): void {
     updater.setAutomatic(on === true),
   );
   ipcMain.on("updates:check", () => updater.check());
-  ipcMain.on("updates:install", (_event, version: unknown) => {
-    if (typeof version === "string") updater.install(version);
+  ipcMain.on("updates:install", (_event, version: unknown, action: unknown) => {
+    if (typeof version === "string" && typeof action === "number")
+      updater.install(version, action);
   });
   ipcMain.on("updates:setFilesHeld", (_event, held: unknown) =>
     updater.setFilesHeld(held === true),
@@ -631,78 +601,6 @@ function updateApp(): void {
   void updater.start();
   // A computer that slept may have missed releases; checking at once on waking, as VS Code does.
   powerMonitor.on("resume", () => updater.check());
-}
-
-// The installer replaces the app's files, so it runs once the app has closed
-// (docs/releasing.md#installing-an-update): a hidden PowerShell waits for this process to end and
-// runs the installer silently, up to 30 times a second apart while it exits 2 because the app's
-// last processes still hold its files. When it succeeds PowerShell opens the new version; when it
-// does not, it opens the installer in view, so the member sees why and can finish it. The app
-// quits only once PowerShell has started, and stays open, saying so, when it cannot start. The
-// paths reach PowerShell as environment variables, so no path is quoted into the script.
-function runInstaller(installer: string): Promise<undefined> {
-  const script = [
-    "Wait-Process -Id $env:YOURTERMS_PID -ErrorAction SilentlyContinue",
-    "for ($i = 0; $i -lt 30; $i++) { $run = Start-Process -FilePath $env:YOURTERMS_INSTALLER -ArgumentList '/S' -Wait -PassThru; if ($run.ExitCode -ne 2) { break }; Start-Sleep -Seconds 1 }",
-    "if ($run.ExitCode -eq 0) { Start-Process -FilePath $env:YOURTERMS_APP } else { Start-Process -FilePath $env:YOURTERMS_INSTALLER }",
-  ].join("; ");
-  const powershell = spawn(
-    "powershell.exe",
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-WindowStyle",
-      "Hidden",
-      "-Command",
-      script,
-    ],
-    {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-      env: {
-        ...process.env,
-        YOURTERMS_PID: String(process.pid),
-        YOURTERMS_INSTALLER: installer,
-        YOURTERMS_APP: process.execPath,
-      },
-    },
-  );
-  return new Promise((resolve, reject) => {
-    powershell.once("error", reject);
-    powershell.once("spawn", () => {
-      powershell.unref();
-      resolve(undefined);
-      app.quit();
-    });
-  });
-}
-
-// On macOS the app puts the new bundle in place of its own while it runs, as Tauri's updater does,
-// since a running program keeps the files it opened (docs/releasing.md#installing-on-macos), then
-// relaunches: Electron's relauncher waits for this process to end and starts the program at its
-// path, now the new version's, with the same arguments.
-const execFileAsync = promisify(execFile);
-const runCommand = async (command: string, args: string[]) =>
-  (await execFileAsync(command, args)).stdout;
-async function replaceBundle(
-  zip: string,
-  version: string,
-  noteFile: string,
-  stillAllowed: () => boolean,
-): Promise<"held" | undefined> {
-  const result = await installBundle({
-    zip,
-    version,
-    bundle,
-    noteFile,
-    run: runCommand,
-    rename,
-    stillAllowed,
-  });
-  if (result === "held") return result;
-  app.relaunch();
-  app.quit();
 }
 
 app.on("window-all-closed", () => {

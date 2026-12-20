@@ -154,7 +154,11 @@ export type AppBuild = {
  */
 export type UpdateChannel = "stable" | "latest";
 
-/** Where the app's own update stands (src/main/updates.ts). */
+/**
+ * Where the app's own update stands (src/main/updates.ts). `action` names the action the window
+ * offers on it (Update now, Restart now, Try again), which `install` sends back, so a click meant
+ * for what the window showed earlier does nothing.
+ */
 export type UpdateStatus =
   /**
    * Nothing on offer: none checked yet, or the last check found no newer release whose signed list
@@ -162,40 +166,43 @@ export type UpdateStatus =
    */
   | { state: "current" }
   /** A newer release on the member's channel, waiting for their consent. */
-  | { state: "available"; version: string }
-  /** Consented to, or automatic: downloading the update and checking it against the signed list. */
+  | { state: "available"; version: string; action: number }
+  /** Consented to, or automatic: downloading the installer and checking it against the signed list. */
   | { state: "downloading"; version: string }
   /**
    * Downloaded and checked by Automatic updates, without the member's consent: it installs once
    * they have been away for 10 minutes. With Automatic updates turned off since, it is `available`
    * again, its download kept, until the member consents.
    */
-  | { state: "waiting"; version: string }
-  /** Installing: the app closes, and opens again on the new version. */
+  | { state: "waiting"; version: string; action: number }
+  /** The app is closing for the installer, which opens the new version when it ends. */
   | { state: "installing"; version: string }
   /**
-   * The last check or download failed: `check` when the release list or its signed list could not
-   * be read and no newer version is known, `download` when the update could not be fetched,
-   * `verify` when it does not match the signed list, so it is never installed, `install` when it
-   * could not be installed, the app staying as it was, or an update to it did not start. A release
-   * whose signed list its channel refuses is not offered.
+   * `check`: the release list or its signed list could not be read, and no newer version is known.
+   * A release whose signed list its channel refuses is not offered. `unread`: the profile's
+   * `updates.json` could not be read, so updates wait until it can be.
+   */
+  | { state: "failed"; version: null; reason: "check" | "unread" }
+  /**
+   * The update of `version` failed: `download` when the installer could not be fetched, `verify`
+   * when it does not match the signed list, so it is never installed, `install` when the installer
+   * could not be started, `unrecorded` when the version could not be written to the profile first,
+   * so the installer was not started, `unfinished` when the app decided to install it earlier and
+   * has not run it since. Try again checks the release again first.
    */
   | {
       state: "failed";
-      version: string | null;
-      reason: "check" | "download" | "verify" | "install";
+      version: string;
+      reason: "download" | "verify" | "install" | "unrecorded" | "unfinished";
+      action: number;
     };
 
 /** The app's own updates, as the window shows them. */
 export type Updates = {
   /** This app's version: a release's `YYYY.M.N`, or `0.0.0` from a checkout. */
   version: string;
-  /**
-   * Whether this app updates itself: an installed release on Windows or macOS does, a checkout does
-   * not. A Mac release that cannot replace itself says why: `location` outside an Applications
-   * folder, such as on its disk image; `permission` in one this Mac account cannot change.
-   */
-  supported: boolean | "location" | "permission";
+  /** Whether this app updates itself: an installed release on Windows does; a checkout does not. */
+  supported: boolean;
   channel: UpdateChannel;
   /** Install a new version without asking first. */
   automatic: boolean;
@@ -215,16 +222,22 @@ export type AppUpdates = {
   onChange(listener: (updates: Updates) => void): () => void;
   /** Saves the channel and checks it at once. */
   setChannel(channel: UpdateChannel): void;
-  /** Saves the choice; turned on, a version already found starts to install. */
+  /**
+   * Saves the choice; turned on, a version on offer downloads and installs once the member is away,
+   * unless the app decided to install it earlier, which waits for Try again
+   * (docs/releasing.md#what-the-updates-promise).
+   */
   setAutomatic(on: boolean): void;
   /** Checks the release list now. */
   check(): void;
   /**
-   * The member's consent to `version`, the one the window shows on offer: downloads it, checks it
-   * and installs it at once, without waiting for the member to be away. A version no longer on
-   * offer changes nothing.
+   * The member's consent to `version` and `action`, the ones the window shows: Update now and
+   * Restart now download it, check it and install it at once, without waiting for the member to be
+   * away; Try again checks the release again first. It is for one attempt; what may follow a
+   * failed one is rule 5 of docs/releasing.md#what-the-updates-promise. A click on an action the
+   * window does not offer now, as while it checks, changes nothing.
    */
-  install(version: string): void;
+  install(version: string, action: number): void;
   /**
    * Whether a draft holds attached files, which a restart loses, so an automatic update waits;
    * the window says so each time it changes.

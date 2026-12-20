@@ -17,7 +17,27 @@ import releaseKeys from "../../../../packages/protocol/src/release-key.json" wit
   type: "json",
 };
 import type { Updates } from "../preload/bridge.ts";
-import { createUpdater, isRelease } from "./updates.ts";
+import { isRelease } from "./update-core.ts";
+import { createUpdater, runInstaller } from "./updates.ts";
+
+// Folder removals a test can hold, as a slow disk delays them; each one's promise is kept, so a
+// test can wait for them to end.
+const removals = vi.hoisted(() => ({
+  held: null as Promise<void> | null,
+  pending: [] as Promise<void>[],
+}));
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  const rm: typeof fs.rm = (...args) => {
+    const done = (async () => {
+      await removals.held;
+      await fs.rm(...args);
+    })();
+    removals.pending.push(done.catch(() => {}));
+    return done;
+  };
+  return { ...fs, rm };
+});
 
 // Throwaway release keys, made and used by OpenSSH's ssh-keygen as a release is signed: the
 // automation's for Latest, the founder's for Stable, and a key of neither.
@@ -56,9 +76,8 @@ const sha256 = (bytes: string) =>
 
 /**
  * A release as GitHub's REST API lists it (the fields the updater reads), with its files: the
- * Windows installer, the Mac app's zip, and the list of SHA-256 sums the release skill publishes
- * beside them, which lists `listed`'s sum for the installer, under the installer's name in
- * `listsVersion`, and the zip's own. `latest` signs the list in `SHA256SUMS.sig` (`null` for no
+ * installer, and the list of SHA-256 sums the release skill publishes beside it, which lists
+ * `listed`'s sum for the installer, under the installer's name in `listsVersion`. `latest` signs the list in `SHA256SUMS.sig` (`null` for no
  * such file), and `stable`, when set, signs it too, in the notes under `### Stable signature`, as
  * promotion adds it (docs/releasing.md#the-signed-list).
  */
@@ -70,15 +89,14 @@ function release(
     latest = "latest" as string | null,
     stable = null as string | null,
     listsVersion = version,
+    withInstaller = true,
   } = {},
 ) {
   const installer = `installer of ${version}`;
   const name = `YourTerms-Setup-${version}-x64.exe`;
-  const zip = `zip of ${version}`;
-  const sums = `${sha256(listed)}  YourTerms-Setup-${listsVersion}-x64.exe\n${sha256(zip)}  YourTerms-${version}-mac-arm64.zip\n`;
+  const sums = `${sha256(listed)}  YourTerms-Setup-${listsVersion}-x64.exe\n`;
   const files: Record<string, string> = {
     [name]: installer,
-    [`YourTerms-${version}-mac-arm64.zip`]: zip,
     SHA256SUMS: sums,
     ...(latest && { "SHA256SUMS.sig": sign(latest, sums, "yourterms-latest") }),
   };
@@ -92,10 +110,13 @@ function release(
       draft: false,
       prerelease,
       body: notes,
-      assets: Object.keys(files).map((file) => ({
-        name: file,
-        browser_download_url: `${base}/${file}`,
-      })),
+      // Without its installer, the release still lists the installer's sum.
+      assets: Object.keys(files)
+        .filter((file) => withInstaller || file !== name)
+        .map((file) => ({
+          name: file,
+          browser_download_url: `${base}/${file}`,
+        })),
     },
     files: new Map(Object.entries(files).map(([f, b]) => [`${base}/${f}`, b])),
   };
@@ -119,7 +140,7 @@ function gitHub(releases: Release[], latest: Release | null) {
   const github = {
     releases,
     latest,
-    broken: new Map<string, "503" | "cut">(),
+    broken: new Map<string, "503" | "cut" | "stall">(),
     held: new Map<string, Promise<void>>(),
     beforeEnd: new Map<string, () => void>(),
     downloads: [] as string[],
@@ -146,8 +167,8 @@ function gitHub(releases: Release[], latest: Release | null) {
         .find(Boolean);
       if (file === undefined) return new Response("Not Found", { status: 404 });
       github.downloads.push(name);
-      const cut = github.broken.get(name) === "cut";
-      return new Response(body(file, cut, github.beforeEnd.get(name)));
+      const mode = github.broken.get(name);
+      return new Response(body(file, mode, github.beforeEnd.get(name)));
     },
   };
   function list(name: "latest" | "list"): Response {
@@ -161,21 +182,25 @@ function gitHub(releases: Release[], latest: Release | null) {
 }
 
 /**
- * A file's bytes as a stream: cut off after its first bytes, or whole, with `beforeEnd` run once
- * the reader has taken them and before the stream ends.
+ * A file's bytes as a stream: cut off after its first bytes, stalled after them, or whole, with
+ * `beforeEnd` run once the reader has taken them and before the stream ends.
  */
 function body(
   text: string,
-  cut: boolean,
+  mode: "503" | "cut" | "stall" | undefined,
   beforeEnd = () => {},
 ): ReadableStream<Uint8Array> {
   const bytes = new TextEncoder().encode(text);
   let sent = false;
   return new ReadableStream({
     pull(controller) {
-      if (cut) {
+      if (mode === "cut") {
         controller.enqueue(bytes.slice(0, 5));
         controller.error(new Error("ECONNRESET"));
+      } else if (mode === "stall") {
+        if (sent) return new Promise(() => {});
+        sent = true;
+        controller.enqueue(bytes.slice(0, 5));
       } else if (!sent) {
         sent = true;
         controller.enqueue(bytes);
@@ -196,7 +221,9 @@ beforeEach(() => {
   keys.stable = [stableKey];
 });
 afterEach(() => {
+  removals.held = null;
   vi.useRealTimers();
+  vi.unstubAllEnvs();
   chmodTree(home, 0o700);
   rmSync(home, { recursive: true, force: true });
 });
@@ -211,14 +238,22 @@ function chmodTree(folder: string, mode: number): void {
 const choose = (settings: object) =>
   writeFileSync(join(home, "updates.json"), JSON.stringify(settings));
 
+/** Fakes the clock the updater times its checks and looks by. */
+const fakeTime = () =>
+  vi.useFakeTimers({
+    toFake: [
+      "setInterval",
+      "clearInterval",
+      "setTimeout",
+      "clearTimeout",
+      "Date",
+    ],
+  });
+
 /** Lets every reaction already queued run. */
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-/**
- * An updater on GitHub `github`; `installed` records each installer handed over, the moment it is.
- * `unpacking`, when set, runs once as the install step works, as macOS's unpacks and checks the
- * app, before it asks whether the member may still be restarted.
- */
+/** An updater on GitHub `github`; `installed` records each installer handed over, the moment it is. */
 function startUpdater(
   github: ReturnType<typeof gitHub>,
   {
@@ -226,39 +261,56 @@ function startUpdater(
     idle = { seconds: 0 },
     folder = join(home, "Updates"),
     settingsFile = join(home, "updates.json"),
-    starts = [] as ("starts" | "fails")[],
-    platform = "win32" as "win32" | "darwin",
-    notStarted = null as string | null,
-    unpacking = null as (() => void) | null,
+    starts = [] as ("starts" | "fails" | "throws" | "hangs")[],
+    onChange = (_: Updates) => {},
   } = {},
 ) {
-  let whileUnpacking = unpacking;
   const installed: string[] = [];
+  /** The versions the profile held unresolved at each launch. */
+  const recorded: unknown[] = [];
   const told: Updates[] = [];
+  /** Fails the launch that hangs, as PowerShell's start reporting an error later. */
+  let failLaunch = () => {};
   const updater = createUpdater({
     version,
-    platform,
     supported: true,
-    notStarted,
     settingsFile,
     folder,
     fetch: github.fetch,
     idleSeconds: () => idle.seconds,
-    install: async (file, _version, stillAllowed) => {
-      if (starts.shift() === "fails")
-        throw new Error("spawn powershell.exe ENOENT");
-      if (whileUnpacking) {
-        await flush();
-        whileUnpacking();
-        whileUnpacking = null;
-        if (!stillAllowed()) return "held";
-      }
+    install: (file) => {
+      const start = starts.shift();
+      if (start === "throws") throw new Error("spawn EINVAL");
+      if (start === "hangs")
+        return new Promise<void>((_, reject) => {
+          failLaunch = () => reject(new Error("spawn powershell.exe ENOENT"));
+        });
+      if (start === "fails")
+        return Promise.reject(new Error("spawn powershell.exe ENOENT"));
       installed.push(readFileSync(file, "utf8"));
-      return undefined;
+      recorded.push(JSON.parse(readFileSync(settingsFile, "utf8")).unresolved);
+      return Promise.resolve();
     },
-    onChange: (updates) => told.push(updates),
+    onChange: (updates) => {
+      told.push(updates);
+      onChange(updates);
+    },
   });
-  const status = () => updater.state().status;
+  // The app starts its updater as soon as it makes it (main.ts).
+  updater.start();
+  /** Where the update stands, without the action's id, which only the window sends back. */
+  const status = () => {
+    const { action: _, ...shown } = {
+      action: 0,
+      ...updater.state().status,
+    };
+    return shown;
+  };
+  /** The member's click on the action the window shows, given for `version`. */
+  const consent = (version: string) => {
+    const shown = updater.state().status;
+    updater.install(version, "action" in shown ? shown.action : 0);
+  };
   // Done when no check or download is on its way, so a status is the outcome, not the start.
   const settled = async () => {
     await expect
@@ -269,7 +321,16 @@ function startUpdater(
       .toBe(true);
     return status();
   };
-  return { updater, installed, status, settled, told };
+  return {
+    updater,
+    installed,
+    status,
+    settled,
+    told,
+    consent,
+    failLaunch: () => failLaunch(),
+    recorded,
+  };
 }
 
 /** The files under the download folder, by name, in every offer's folder. */
@@ -411,14 +472,13 @@ test.each([
 ] as const)(
   "on $channel, the next scheduled check comes a full interval after the last one, also one a wake started",
   async ({ channel, every }) => {
-    vi.useFakeTimers({ toFake: ["setInterval", "setTimeout", "clearTimeout"] });
+    fakeTime();
     choose({ channel });
     const github = gitHub([pre, stable], stable);
     const { updater, settled } = startUpdater(github, { version: "2027.2.1" });
     const checks = () =>
       github.requests.filter((name) => name === "latest" || name === "list")
         .length;
-    await updater.start();
     await settled();
     vi.advanceTimersByTime(every - 1000);
     updater.check();
@@ -434,13 +494,12 @@ test.each([
 );
 
 test("switching channel just before the old pace's next check times the next check from the switch", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "setTimeout", "clearTimeout"] });
+  fakeTime();
   const github = gitHub([pre, stable], stable);
   const { updater, settled } = startUpdater(github, { version: "2027.2.1" });
   const checks = () =>
     github.requests.filter((name) => name === "latest" || name === "list")
       .length;
-  await updater.start();
   await settled();
   vi.advanceTimersByTime(4 * 60 * 60 * 1000 - 1000);
   updater.setChannel("latest");
@@ -482,45 +541,41 @@ test.each([
   expect(isRelease(version)).toBe(expected);
 });
 
-// A Mac app that cannot replace itself from where it runs ("location") offers nothing either.
-test.each([false, "location"] as const)(
-  "a copy that does not update itself (%s) never reads the release list or touches the download folder",
-  async (supported) => {
-    mkdirSync(join(home, "Updates"));
-    writeFileSync(join(home, "Updates", "kept"), "");
-    const fetch = vi.fn(gitHub([stable], stable).fetch);
-    const updater = createUpdater({
-      version: "0.0.0",
-      platform: "darwin",
-      supported,
-      settingsFile: join(home, "updates.json"),
-      folder: join(home, "Updates"),
-      fetch,
-      idleSeconds: () => 0,
-      install: async () => {},
-      onChange: () => {},
-    });
-    await updater.start();
-    updater.check();
-    expect(fetch).not.toHaveBeenCalled();
-    expect(downloaded()).toEqual(["kept"]);
-  },
-);
+test("a copy that does not update itself never reads the release list or touches the download folder", async () => {
+  mkdirSync(join(home, "Updates"));
+  writeFileSync(join(home, "Updates", "kept"), "");
+  const fetch = vi.fn(gitHub([stable], stable).fetch);
+  const updater = createUpdater({
+    version: "0.0.0",
+    supported: false,
+    settingsFile: join(home, "updates.json"),
+    folder: join(home, "Updates"),
+    fetch,
+    idleSeconds: () => 0,
+    install: async () => {},
+    onChange: () => {},
+  });
+  updater.start();
+  updater.check();
+  expect(fetch).not.toHaveBeenCalled();
+  expect(downloaded()).toEqual(["kept"]);
+});
 
 // The agent host is not asked: an app restart stops nothing it runs (shell.e2e.ts shows a reply
 // streaming through one), so the member's consent restarts the app at once.
 test("a new version downloads only after the member's consent, and then installs at once", async () => {
   const github = gitHub([stable], stable);
-  const { updater, installed, settled, told } = startUpdater(github);
+  const { updater, installed, settled, told, consent, status } =
+    startUpdater(github);
   updater.check();
   expect(await settled()).toEqual({ state: "available", version: "2027.1.2" });
   // The signed list only, which decides whether the release is offered at all.
   expect(github.downloads).toEqual(["SHA256SUMS"]);
   expect(installed).toEqual([]);
 
-  updater.install("2027.1.2");
+  consent("2027.1.2");
   await expect.poll(() => installed).toEqual(["installer of 2027.1.2"]);
-  expect(updater.state().status).toEqual({
+  expect(status()).toEqual({
     state: "installing",
     version: "2027.1.2",
   });
@@ -535,14 +590,12 @@ test("a new version downloads only after the member's consent, and then installs
 });
 
 test("automatic updates install without asking the member, once they have been away 10 minutes", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "setTimeout", "clearTimeout"] });
+  fakeTime();
   choose({ channel: "stable", automatic: true });
   const idle = { seconds: 0 };
-  const { updater, installed, settled } = startUpdater(
-    gitHub([stable], stable),
-    { idle },
-  );
-  await updater.start();
+  const { installed, settled } = startUpdater(gitHub([stable], stable), {
+    idle,
+  });
   expect(await settled()).toEqual({ state: "waiting", version: "2027.1.2" });
 
   idle.seconds = 10 * 60 - 1;
@@ -556,7 +609,7 @@ test("automatic updates install without asking the member, once they have been a
 // A restart loses the files attached to drafts, which only the window holds: an automatic update
 // waits while a draft holds some, and Update now, the member's own choice, does not.
 test("an automatic update holds while a draft has files attached, and installs once it has none", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "setTimeout", "clearTimeout"] });
+  fakeTime();
   choose({ channel: "stable", automatic: true });
   const idle = { seconds: 0 };
   const { updater, installed, settled } = startUpdater(
@@ -564,7 +617,6 @@ test("an automatic update holds while a draft has files attached, and installs o
     { idle },
   );
   updater.setFilesHeld(true);
-  await updater.start();
   expect(await settled()).toEqual({ state: "waiting", version: "2027.1.2" });
 
   idle.seconds = 60 * 60;
@@ -575,25 +627,24 @@ test("an automatic update holds while a draft has files attached, and installs o
 });
 
 test("Update now installs while a draft has files attached", async () => {
-  const { updater, installed, settled } = startUpdater(
+  const { updater, installed, settled, consent } = startUpdater(
     gitHub([stable], stable),
   );
   updater.setFilesHeld(true);
   updater.check();
   await settled();
-  updater.install("2027.1.2");
+  consent("2027.1.2");
   await expect.poll(() => installed).toEqual(["installer of 2027.1.2"]);
 });
 
 test("Automatic updates turned off while a version waits for the member to be away offers it again, held until consent", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "setTimeout", "clearTimeout"] });
+  fakeTime();
   choose({ channel: "stable", automatic: true });
   const idle = { seconds: 0 };
-  const { updater, installed, settled } = startUpdater(
+  const { updater, installed, settled, consent } = startUpdater(
     gitHub([stable], stable),
     { idle },
   );
-  await updater.start();
   expect(await settled()).toMatchObject({ state: "waiting" });
 
   updater.setAutomatic(false);
@@ -601,20 +652,19 @@ test("Automatic updates turned off while a version waits for the member to be aw
   idle.seconds = 60 * 60;
   vi.advanceTimersByTime(30_000);
   expect(installed).toEqual([]);
-  updater.install("2027.1.2");
+  consent("2027.1.2");
   await expect.poll(() => installed).toEqual(["installer of 2027.1.2"]);
 });
 
 // With Automatic updates off, a download kept for consent must not stop the checks: a newer
 // release replaces it.
 test("a newer release found while a download waits for consent replaces it", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "setTimeout", "clearTimeout"] });
+  fakeTime();
   choose({ channel: "latest", automatic: true });
   const github = gitHub([stable], stable);
-  const { updater, installed, settled } = startUpdater(github, {
+  const { updater, installed, settled, consent } = startUpdater(github, {
     idle: { seconds: 0 },
   });
-  await updater.start();
   expect(await settled()).toMatchObject({
     state: "waiting",
     version: "2027.1.2",
@@ -625,7 +675,7 @@ test("a newer release found while a download waits for consent replaces it", asy
   vi.advanceTimersByTime(4 * 60 * 60 * 1000);
   expect(await settled()).toEqual({ state: "available", version: "2027.2.1" });
   await expect.poll(downloaded).toEqual([]);
-  updater.install("2027.2.1");
+  consent("2027.2.1");
   await expect.poll(() => installed).toEqual(["installer of 2027.2.1"]);
 });
 
@@ -634,27 +684,27 @@ test("a newer release found while a download waits for consent replaces it", asy
 test("a download of a release that a newer one replaced meanwhile installs nothing, and consent goes only to the version on offer", async () => {
   choose({ channel: "latest" });
   const github = gitHub([stable], stable);
-  const { updater, installed, settled } = startUpdater(github);
+  const { updater, installed, settled, consent, status } = startUpdater(github);
   updater.check();
   expect(await settled()).toEqual({ state: "available", version: "2027.1.2" });
 
   const letGo = github.hold(installerOf("2027.1.2"));
-  updater.install("2027.1.2");
+  consent("2027.1.2");
   github.releases = [pre, stable];
   updater.check();
   await expect
-    .poll(() => updater.state().status)
+    .poll(status)
     .toEqual({ state: "available", version: "2027.2.1" });
   letGo();
   await expect.poll(() => github.downloads).toContain(installerOf("2027.1.2"));
   await expect.poll(downloaded).toEqual([]);
   expect(await settled()).toEqual({ state: "available", version: "2027.2.1" });
 
-  updater.install("2027.1.2");
+  consent("2027.1.2");
   await flush();
   expect(await settled()).toEqual({ state: "available", version: "2027.2.1" });
   expect(installed).toEqual([]);
-  updater.install("2027.2.1");
+  consent("2027.2.1");
   await expect.poll(() => installed).toEqual(["installer of 2027.2.1"]);
 });
 
@@ -663,14 +713,19 @@ test("a download of a release that a newer one replaced meanwhile installs nothi
 test("a check that finishes after the installer was handed over changes nothing, and the installer stays", async () => {
   choose({ channel: "latest" });
   const github = gitHub([stable], stable);
-  const { updater, installed, settled, status } = startUpdater(github);
+  const { updater, installed, settled, status, consent } = startUpdater(github);
   updater.check();
   await settled();
 
+  // Update now, then a check that starts while the installer downloads and ends after the handover.
+  const download = github.hold(installerOf("2027.1.2"));
+  consent("2027.1.2");
+  await expect.poll(() => github.requests.at(-1)).toBe(installerOf("2027.1.2"));
   const letGo = github.hold("list");
   github.releases = [pre, stable];
   updater.check();
-  updater.install("2027.1.2");
+  await expect.poll(() => github.requests.at(-1)).toBe("list");
+  download();
   await expect.poll(() => installed).toEqual(["installer of 2027.1.2"]);
   letGo();
   await settled();
@@ -710,13 +765,14 @@ test.each([
 ] as const)(
   "on $channel, once a check finds a newer release and $newer, the older offer installs nothing when it $older",
   async ({ channel, newer, older }) => {
-    vi.useFakeTimers({ toFake: ["setInterval", "setTimeout", "clearTimeout"] });
+    fakeTime();
     const waits = older === "waits for the member to be away";
     choose({ channel, automatic: waits });
     const idle = { seconds: 0 };
     const github = gitHub([stable], stable);
-    const { updater, installed, settled } = startUpdater(github, { idle });
-    await updater.start();
+    const { updater, installed, settled, consent } = startUpdater(github, {
+      idle,
+    });
     expect(await settled()).toEqual(
       waits
         ? { state: "waiting", version: "2027.1.2" }
@@ -737,7 +793,7 @@ test.each([
       github.broken.set("SHA256SUMS.sig", "cut");
     vi.advanceTimersByTime(4 * 60 * 60 * 1000);
     await settled();
-    if (!waits) updater.install("2027.1.2");
+    if (!waits) consent("2027.1.2");
     idle.seconds = 10 * 60;
     vi.advanceTimersByTime(30_000);
     await flush();
@@ -750,12 +806,13 @@ test.each([
 // Notes can change after publishing: a Stable release whose founder's signature was removed stops
 // Stable updates, also for a version already on offer or downloaded.
 test("on Stable, a release whose founder's signature left its notes is withdrawn at the next check, its download removed", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "setTimeout", "clearTimeout"] });
+  fakeTime();
   choose({ channel: "stable", automatic: true });
   const idle = { seconds: 0 };
   const github = gitHub([stable], stable);
-  const { updater, installed, settled } = startUpdater(github, { idle });
-  await updater.start();
+  const { installed, settled, consent } = startUpdater(github, {
+    idle,
+  });
   expect(await settled()).toMatchObject({
     state: "waiting",
     version: "2027.1.2",
@@ -769,7 +826,7 @@ test("on Stable, a release whose founder's signature left its notes is withdrawn
   await expect.poll(downloaded).toEqual([]);
   idle.seconds = 10 * 60;
   vi.advanceTimersByTime(30_000);
-  updater.install("2027.1.2");
+  consent("2027.1.2");
   await flush();
   expect(installed).toEqual([]);
 });
@@ -782,17 +839,17 @@ test("Try again after a download that did not match checks the release again fir
     stable: "stable",
   });
   const github = gitHub([tampered], tampered);
-  const { updater, installed, settled } = startUpdater(github);
+  const { updater, installed, settled, consent } = startUpdater(github);
   updater.check();
   await settled();
-  updater.install("2027.1.2");
+  consent("2027.1.2");
   expect(await settled()).toMatchObject({ state: "failed", reason: "verify" });
 
   const next = release("2027.3.1", { stable: "stable" });
   github.releases = [next, tampered];
   github.latest = next;
   const before = github.requests.length;
-  updater.install("2027.1.2");
+  consent("2027.1.2");
   expect(await settled()).toEqual({ state: "available", version: "2027.3.1" });
   expect(github.requests.slice(before)).toEqual(["latest", "SHA256SUMS"]);
   await flush();
@@ -804,13 +861,12 @@ test("Try again after a download that did not match checks the release again fir
 test.each(["stable", "latest"] as const)(
   "on %s, an older download that becomes eligible while a newer release's list is on its way installs nothing",
   async (channel) => {
-    vi.useFakeTimers({ toFake: ["setInterval", "setTimeout", "clearTimeout"] });
+    fakeTime();
     choose({ channel, automatic: true });
     const idle = { seconds: 10 * 60 };
     const github = gitHub([stable], stable);
     const { updater, installed, settled } = startUpdater(github, { idle });
     updater.setFilesHeld(true);
-    await updater.start();
     expect(await settled()).toEqual({ state: "waiting", version: "2027.1.2" });
 
     const next = release("2027.3.1", { stable: "stable" });
@@ -831,7 +887,7 @@ test.each(["stable", "latest"] as const)(
 // The installer is handed over while a check of the same version is still reading its list: the
 // check, failing or not, leaves the offer and the installer as they are.
 test("a same-version check whose list fails after the installer was handed over changes nothing", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "setTimeout", "clearTimeout"] });
+  fakeTime();
   choose({ channel: "stable", automatic: true });
   const idle = { seconds: 10 * 60 };
   const github = gitHub([stable], stable);
@@ -839,7 +895,6 @@ test("a same-version check whose list fails after the installer was handed over 
     idle,
   });
   updater.setFilesHeld(true);
-  await updater.start();
   expect(await settled()).toEqual({ state: "waiting", version: "2027.1.2" });
 
   const letGo = github.hold("SHA256SUMS");
@@ -856,7 +911,7 @@ test("a same-version check whose list fails after the installer was handed over 
 
 // The updater's state is worked out from the channel chosen now, never kept from an earlier one.
 test("switching channels drops the old channel's download and installs the new channel's version", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "setTimeout", "clearTimeout"] });
+  fakeTime();
   choose({ channel: "latest", automatic: true });
   const idle = { seconds: 10 * 60 };
   const { updater, installed, settled } = startUpdater(
@@ -864,12 +919,11 @@ test("switching channels drops the old channel's download and installs the new c
     { idle },
   );
   idle.seconds = 0;
-  await updater.start();
   expect(await settled()).toMatchObject({ version: "2027.2.1" });
 
   updater.setChannel("stable");
   expect(await settled()).toEqual({ state: "waiting", version: "2027.1.2" });
-  expect(downloaded()).toEqual([installerOf("2027.1.2")]);
+  await expect.poll(downloaded).toEqual([installerOf("2027.1.2")]);
   idle.seconds = 10 * 60;
   vi.advanceTimersByTime(30_000);
   await expect.poll(() => installed).toEqual(["installer of 2027.1.2"]);
@@ -878,8 +932,10 @@ test("switching channels drops the old channel's download and installs the new c
 test("the old channel's list, answering after the new one's, changes nothing", async () => {
   const github = gitHub([pre, stable], stable);
   const { updater, settled } = startUpdater(github);
+  await settled();
   const letGo = github.hold("latest");
   updater.check();
+  await expect.poll(() => github.held.size).toBe(1);
   updater.setChannel("latest");
   expect(await settled()).toEqual({ state: "available", version: "2027.2.1" });
 
@@ -892,7 +948,7 @@ test("the old channel's list, answering after the new one's, changes nothing", a
 test("after switching channels, a check that fails offers nothing of the old channel", async () => {
   choose({ channel: "latest" });
   const github = gitHub([pre, stable], stable);
-  const { updater, installed, settled } = startUpdater(github);
+  const { updater, installed, settled, consent } = startUpdater(github);
   updater.check();
   expect(await settled()).toMatchObject({ version: "2027.2.1" });
 
@@ -903,7 +959,7 @@ test("after switching channels, a check that fails offers nothing of the old cha
     version: null,
     reason: "check",
   });
-  updater.install("2027.2.1");
+  consent("2027.2.1");
   await flush();
   expect(await settled()).toMatchObject({ state: "failed", reason: "check" });
   expect(installed).toEqual([]);
@@ -912,10 +968,10 @@ test("after switching channels, a check that fails offers nothing of the old cha
 test("a failed download stays shown when a later check fails too", async () => {
   const github = gitHub([stable], stable);
   github.broken.set(installerOf("2027.1.2"), "503");
-  const { updater, settled } = startUpdater(github);
+  const { updater, settled, consent } = startUpdater(github);
   updater.check();
   await settled();
-  updater.install("2027.1.2");
+  consent("2027.1.2");
   const failed = { state: "failed", version: "2027.1.2", reason: "download" };
   expect(await settled()).toEqual(failed);
 
@@ -929,15 +985,15 @@ test("a failed download stays shown when a later check fails too", async () => {
 test("a download cut off midway leaves nothing in the download folder", async () => {
   const github = gitHub([stable], stable);
   github.broken.set(installerOf("2027.1.2"), "cut");
-  const { updater, settled } = startUpdater(github);
+  const { updater, settled, consent } = startUpdater(github);
   updater.check();
   await settled();
-  updater.install("2027.1.2");
+  consent("2027.1.2");
   expect(await settled()).toMatchObject({
     state: "failed",
     reason: "download",
   });
-  expect(downloaded()).toEqual([]);
+  await expect.poll(downloaded).toEqual([]);
 });
 
 // Even when the refused file cannot be removed, nothing carries the installer's name: it takes the
@@ -951,10 +1007,10 @@ test("a refused download that cannot be removed never has the installer's name",
   github.beforeEnd.set(installerOf("2027.1.2"), () =>
     chmodTree(join(home, "Updates"), 0o500),
   );
-  const { updater, installed, settled } = startUpdater(github);
+  const { updater, installed, settled, consent } = startUpdater(github);
   updater.check();
   await settled();
-  updater.install("2027.1.2");
+  consent("2027.1.2");
   expect(await settled()).toMatchObject({ state: "failed", reason: "verify" });
   chmodTree(join(home, "Updates"), 0o700);
   expect(downloaded()).not.toContain(installerOf("2027.1.2"));
@@ -963,41 +1019,45 @@ test("a refused download that cannot be removed never has the installer's name",
 
 test("a download folder that cannot be made fails that download only, and the next one works", async () => {
   writeFileSync(join(home, "blocker"), "");
-  const { updater, installed, settled } = startUpdater(
+  const { updater, installed, settled, consent } = startUpdater(
     gitHub([stable], stable),
     { folder: join(home, "blocker", "Updates") },
   );
   updater.check();
   await settled();
-  updater.install("2027.1.2");
+  consent("2027.1.2");
   expect(await settled()).toMatchObject({
     state: "failed",
     reason: "download",
   });
 
   rmSync(join(home, "blocker"));
-  updater.install("2027.1.2");
+  consent("2027.1.2");
   await expect.poll(() => installed).toEqual(["installer of 2027.1.2"]);
 });
 
-test("an installer that cannot be started leaves the app open, saying so, and Try again installs", async () => {
-  const { updater, installed, settled } = startUpdater(
-    gitHub([stable], stable),
-    { starts: ["fails", "starts"] },
-  );
-  updater.check();
-  await settled();
-  updater.install("2027.1.2");
-  await expect.poll(settled).toEqual({
-    state: "failed",
-    version: "2027.1.2",
-    reason: "install",
-  });
-  expect(installed).toEqual([]);
+// PowerShell can fail to start by an error it reports, or by `spawn` throwing.
+test.each(["fails", "throws"] as const)(
+  "an installer whose launch %s leaves the app open, saying so, and Try again installs",
+  async (start) => {
+    const { installed, settled, consent, status } = startUpdater(
+      gitHub([stable], stable),
+      { starts: [start, "starts"] },
+    );
+    await settled();
+    consent("2027.1.2");
+    await expect.poll(status).toEqual({
+      state: "failed",
+      version: "2027.1.2",
+      reason: "install",
+    });
+    expect(installed).toEqual([]);
+    await expect.poll(downloaded).toEqual([]);
 
-  updater.install("2027.1.2");
-  await expect.poll(() => installed).toEqual(["installer of 2027.1.2"]);
-});
+    consent("2027.1.2");
+    await expect.poll(() => installed).toEqual(["installer of 2027.1.2"]);
+  },
+);
 
 // The acceptance test: an installer that is not the one its signed list names is never
 // installed, and its download is deleted.
@@ -1006,19 +1066,19 @@ test("a release whose installer was swapped after signing is refused", async () 
     listed: "the installer that was signed",
     stable: "stable",
   });
-  const { updater, installed, settled } = startUpdater(
+  const { updater, installed, settled, consent } = startUpdater(
     gitHub([tampered], tampered),
   );
   updater.check();
   await settled();
-  updater.install("2027.1.2");
+  consent("2027.1.2");
   expect(await settled()).toEqual({
     state: "failed",
     version: "2027.1.2",
     reason: "verify",
   });
   expect(installed).toEqual([]);
-  expect(downloaded()).toEqual([]);
+  await expect.poll(downloaded).toEqual([]);
 });
 
 test("the member's choices start as Stable and asking first, and are kept for the next start", () => {
@@ -1041,130 +1101,385 @@ test("a choice that cannot be saved is not applied, and the window hears the cho
   expect(told.at(-1)?.automatic).toBe(false);
 });
 
-// The Mac app takes the same steps with its own file of the release (mac-update.ts installs it).
-test("on macOS the update is the app's zip, checked against the signed list like the installer", async () => {
-  const github = gitHub([stable], stable);
-  const { updater, installed, settled } = startUpdater(github, {
-    platform: "darwin",
+// updates.json held only the member's choices in 2026.12.1, the first release: the next version
+// reads them as they were, with no install unresolved, and records the version before it hands it
+// over.
+test("the choices 2026.12.1 saved are kept, and the version is recorded before its installer starts", async () => {
+  writeFileSync(
+    join(home, "updates.json"),
+    '{"channel":"stable","automatic":true}\n',
+  );
+  const { installed } = startUpdater(gitHub([stable], stable), {
+    idle: { seconds: 10 * 60 },
   });
-  updater.check();
-  await settled();
-  updater.install("2027.1.2");
-  await expect.poll(() => installed).toEqual(["zip of 2027.1.2"]);
-  expect(github.requests).toEqual([
-    "latest",
-    "SHA256SUMS",
-    "YourTerms-2027.1.2-mac-arm64.zip",
-  ]);
+  await expect.poll(() => installed).toEqual(["installer of 2027.1.2"]);
+  expect(JSON.parse(readFileSync(join(home, "updates.json"), "utf8"))).toEqual({
+    channel: "stable",
+    automatic: true,
+    unresolved: ["2027.1.2"],
+  });
 });
 
-// The app that starts after an update is not always the version installed (mac-update.ts); the
-// member then sees that update as failed, as one that could not install, with Try again.
-test("an update that did not start shows as failed once its version is offered again, and Try again installs it", async () => {
-  const { updater, installed, settled } = startUpdater(
-    gitHub([stable], stable),
-    { platform: "darwin", notStarted: "2027.1.2" },
-  );
-  updater.check();
-  expect(await settled()).toEqual({
+test("an install that failed is not tried again by itself after the app restarts, and Try again installs it once", async () => {
+  choose({ channel: "stable", automatic: true });
+  const github = gitHub([stable], stable);
+  const idle = { seconds: 10 * 60 };
+  const first = startUpdater(github, { idle, starts: ["fails"] });
+  await expect.poll(first.status).toMatchObject({ reason: "install" });
+
+  const next = startUpdater(github, { idle, starts: ["starts"] });
+  expect(await next.settled()).toEqual({
     state: "failed",
     version: "2027.1.2",
-    reason: "install",
+    reason: "unfinished",
   });
-
-  updater.install("2027.1.2");
-  await expect.poll(() => installed).toEqual(["zip of 2027.1.2"]);
+  expect(
+    github.downloads.filter((name) => name === installerOf("2027.1.2")),
+  ).toHaveLength(1);
+  next.consent("2027.1.2");
+  await expect.poll(() => next.installed).toEqual(["installer of 2027.1.2"]);
 });
 
-// The member's absence and the files the window holds are checked once more right before the
-// install step hands over, after the time it took to unpack and check the app.
-test.each([
-  {
-    case: "comes back",
-    meanwhile: (idle: { seconds: number }) => {
-      idle.seconds = 0;
-    },
-  },
-  {
-    case: "attaches files",
-    meanwhile: (
-      _idle: { seconds: number },
-      updater: ReturnType<typeof createUpdater>,
-    ) => updater.setFilesHeld(true),
-  },
-])(
-  "an automatic update whose member $case while it is being unpacked waits, and installs once they are away again",
-  async ({ meanwhile }) => {
-    choose({ channel: "stable", automatic: true });
-    const idle = { seconds: 10 * 60 };
-    const made: { updater?: ReturnType<typeof createUpdater> } = {};
-    const { updater, installed, settled, told } = startUpdater(
-      gitHub([stable], stable),
-      {
-        idle,
-        platform: "darwin",
-        unpacking: () => meanwhile(idle, made.updater as never),
-      },
-    );
-    made.updater = updater;
-    updater.check();
-    await expect
-      .poll(() => told.map(({ status }) => status.state).join())
-      .toMatch(/installing.*waiting/);
-    expect(await settled()).toEqual({ state: "waiting", version: "2027.1.2" });
-    expect(installed).toEqual([]);
+test("the app opening as a recorded version clears it and the older ones, and keeps the newer", () => {
+  choose({
+    channel: "stable",
+    automatic: false,
+    unresolved: ["2027.1.2", "2027.2.1", "2027.3.1"],
+  });
+  startUpdater(gitHub([], null), { version: "2027.2.1" });
+  expect(JSON.parse(readFileSync(join(home, "updates.json"), "utf8"))).toEqual({
+    channel: "stable",
+    automatic: false,
+    unresolved: ["2027.3.1"],
+  });
+});
 
-    idle.seconds = 10 * 60;
-    updater.setFilesHeld(false);
-    await expect.poll(() => installed).toEqual(["zip of 2027.1.2"]);
+// PowerShell waits for the app to quit before it runs the installer, and the member may open the
+// app again meanwhile: its start keeps that installer until the app runs as its version.
+test("an installer handed over outlives the app opening again, until the app runs as its version", async () => {
+  choose({ channel: "stable", automatic: true });
+  const github = gitHub([stable], stable);
+  const first = startUpdater(github, { idle: { seconds: 10 * 60 } });
+  await expect.poll(() => first.installed).toHaveLength(1);
+  mkdirSync(join(home, "Updates", "left"));
+  writeFileSync(
+    join(home, "Updates", "left", "YourTerms-Setup-2027.1.0-x64.exe"),
+    "",
+  );
+
+  const reopened = startUpdater(github);
+  await reopened.settled();
+  expect(downloaded()).toEqual([installerOf("2027.1.2")]);
+
+  startUpdater(github, { version: "2027.1.2" });
+  await expect.poll(downloaded).toEqual([]);
+});
+
+// The stand-in for PowerShell is a shell script, which Windows does not run as `powershell.exe`.
+test.skipIf(process.platform === "win32")(
+  "the installer's launch quits the app once PowerShell has started, and leaves it open when PowerShell cannot start",
+  async () => {
+    const bin = join(home, "bin");
+    mkdirSync(bin);
+    vi.stubEnv("PATH", bin);
+    const quits: string[] = [];
+    const quit = () => quits.push("quit");
+    await expect(runInstaller(join(home, "setup.exe"), quit)).rejects.toThrow(
+      "ENOENT",
+    );
+    expect(quits).toEqual([]);
+
+    // A harmless child in PowerShell's place.
+    writeFileSync(join(bin, "powershell.exe"), "#!/bin/sh\nexit 0\n", {
+      mode: 0o755,
+    });
+    await runInstaller(join(home, "setup.exe"), quit);
+    expect(quits).toEqual(["quit"]);
   },
 );
 
-// The comparison needs a check that read the signed list; one that could not keeps it for the next.
-test("an update that did not start still shows as failed when the first check could not read the signed list", async () => {
+test("a launch that fails after the next check was due checks once at once, then at the usual pace", async () => {
+  fakeTime();
   const github = gitHub([stable], stable);
-  github.broken.set("SHA256SUMS", "503");
-  const { updater, settled } = startUpdater(github, {
-    platform: "darwin",
-    notStarted: "2027.1.2",
+  const { consent, settled, status, failLaunch } = startUpdater(github, {
+    starts: ["hangs"],
   });
-  updater.check();
-  expect(await settled()).toEqual({
-    state: "failed",
-    version: null,
-    reason: "check",
-  });
+  const checks = () =>
+    github.requests.filter((name) => name === "latest").length;
+  await settled();
+  consent("2027.1.2");
+  await expect.poll(status).toMatchObject({ state: "installing" });
+  vi.advanceTimersByTime(5 * 60 * 60 * 1000);
+  expect(checks()).toBe(1);
 
-  github.broken.delete("SHA256SUMS");
-  updater.check();
-  expect(await settled()).toEqual({
-    state: "failed",
-    version: "2027.1.2",
-    reason: "install",
-  });
+  failLaunch();
+  await expect.poll(status).toMatchObject({ reason: "install" });
+  vi.advanceTimersByTime(1);
+  await settled();
+  expect(checks()).toBe(2);
+  vi.advanceTimersByTime(4 * 60 * 60 * 1000 - 1000);
+  await settled();
+  expect(checks()).toBe(2);
+  vi.advanceTimersByTime(1000);
+  await settled();
+  expect(checks()).toBe(3);
 });
 
-// Automatic updates never retry a failed install, so a version that did not start is not
-// downloaded and installed again at every check.
-test("with automatic updates on, an update that did not start waits for Try again", async () => {
-  choose({ channel: "stable", automatic: true });
+test("checks and a switch of channel asked for while the app starts make one check, on the chosen channel", async () => {
+  const github = gitHub([pre, stable], stable);
+  const { updater, settled } = startUpdater(github);
+  updater.check();
+  updater.setChannel("latest");
+  updater.check();
+  expect(await settled()).toEqual({ state: "available", version: "2027.2.1" });
+  expect(github.requests).toEqual(["list", "SHA256SUMS", "SHA256SUMS.sig"]);
+});
+
+test("a download that stops sending fails after a minute without bytes, and Try again downloads it", async () => {
+  fakeTime();
   const github = gitHub([stable], stable);
-  const { updater, installed, settled } = startUpdater(github, {
-    platform: "darwin",
-    notStarted: "2027.1.2",
+  github.broken.set(installerOf("2027.1.2"), "stall");
+  const { consent, settled, status, installed } = startUpdater(github);
+  await settled();
+  consent("2027.1.2");
+  await expect.poll(() => github.downloads).toContain(installerOf("2027.1.2"));
+  vi.advanceTimersByTime(60_000);
+  await expect.poll(status).toEqual({
+    state: "failed",
+    version: "2027.1.2",
+    reason: "download",
+  });
+
+  github.broken.delete(installerOf("2027.1.2"));
+  consent("2027.1.2");
+  await expect.poll(() => installed).toEqual(["installer of 2027.1.2"]);
+});
+
+test("a window that cannot be told, as one being closed, does not stop the updater", async () => {
+  fakeTime();
+  choose({ channel: "stable", automatic: true });
+  const idle = { seconds: 0 };
+  const { installed, settled } = startUpdater(gitHub([stable], stable), {
+    idle,
+    onChange: () => {
+      throw new Error("Object has been destroyed");
+    },
+  });
+  expect(await settled()).toEqual({ state: "waiting", version: "2027.1.2" });
+  idle.seconds = 10 * 60;
+  vi.advanceTimersByTime(30_000);
+  expect(installed).toEqual(["installer of 2027.1.2"]);
+});
+
+test("switching channels never tells the window the new channel with the old channel's version", async () => {
+  choose({ channel: "latest" });
+  const { updater, settled, told } = startUpdater(
+    gitHub([pre, stable], stable),
+  );
+  expect(await settled()).toMatchObject({ version: "2027.2.1" });
+  updater.setChannel("stable");
+  expect(await settled()).toMatchObject({ version: "2027.1.2" });
+  const mixed = told.filter(
+    ({ channel, status }) =>
+      channel === "stable" &&
+      "version" in status &&
+      status.version === "2027.2.1",
+  );
+  expect(mixed).toEqual([]);
+});
+
+// The check timer counts on the clock it was set by; the computer's clock set back meanwhile
+// makes it fire before the check is due.
+test("a check timer that fires before the check is due waits out the rest, then checks", async () => {
+  fakeTime();
+  const github = gitHub([stable], stable);
+  const { settled } = startUpdater(github);
+  const checks = () =>
+    github.requests.filter((name) => name === "latest").length;
+  await settled();
+  vi.setSystemTime(Date.now() - 60_000);
+  vi.advanceTimersByTime(4 * 60 * 60 * 1000);
+  await settled();
+  expect(checks()).toBe(1);
+  vi.advanceTimersByTime(60_000);
+  await settled();
+  expect(checks()).toBe(2);
+});
+
+// What another program holds for a moment, as an antivirus scan, cannot be read: the updater
+// waits and reads it again, and never takes it for an empty profile.
+// Windows has no mode that denies reading a file, and root reads it whatever its mode.
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "a profile that cannot be read for a moment keeps the handed-over installer and every recorded version, nothing is written over it, and the half-minute look reads it again",
+  async () => {
+    fakeTime();
+    choose({ channel: "stable", automatic: true });
+    const github = gitHub([stable], stable);
+    const idle = { seconds: 10 * 60 };
+    const first = startUpdater(github, { idle });
+    await expect.poll(() => first.installed).toHaveLength(1);
+    const settings = join(home, "updates.json");
+    chmodSync(settings, 0o000);
+
+    const reopened = startUpdater(github, { idle });
+    await expect.poll(reopened.status).toEqual({
+      state: "failed",
+      version: null,
+      reason: "unread",
+    });
+    reopened.updater.setAutomatic(false);
+    expect(downloaded()).toEqual([installerOf("2027.1.2")]);
+    chmodSync(settings, 0o600);
+    expect(JSON.parse(readFileSync(settings, "utf8"))).toEqual({
+      channel: "stable",
+      automatic: true,
+      unresolved: ["2027.1.2"],
+    });
+
+    vi.advanceTimersByTime(30_000);
+    expect(await reopened.settled()).toMatchObject({ reason: "unfinished" });
+    reopened.updater.setAutomatic(false);
+    reopened.updater.setAutomatic(true);
+    await reopened.settled();
+    expect(
+      github.downloads.filter((name) => name === installerOf("2027.1.2")),
+    ).toHaveLength(1);
+    expect(JSON.parse(readFileSync(settings, "utf8")).unresolved).toEqual([
+      "2027.1.2",
+    ]);
+  },
+);
+
+test("a handover whose version cannot be written to the profile starts no installer, and says so", async () => {
+  choose({ channel: "stable", automatic: true });
+  // Writing the profile goes through this name, which a folder now holds.
+  mkdirSync(join(home, "updates.json.tmp"));
+  const { installed, status } = startUpdater(gitHub([stable], stable), {
     idle: { seconds: 10 * 60 },
   });
-  updater.check();
-  expect(await settled()).toEqual({
+  await expect.poll(status).toEqual({
     state: "failed",
     version: "2027.1.2",
-    reason: "install",
+    reason: "unrecorded",
   });
-  updater.check();
-  await settled();
-  expect(github.downloads).not.toContain("YourTerms-2027.1.2-mac-arm64.zip");
   expect(installed).toEqual([]);
-
-  updater.install("2027.1.2");
-  await expect.poll(() => installed).toEqual(["zip of 2027.1.2"]);
+  expect(JSON.parse(readFileSync(join(home, "updates.json"), "utf8"))).toEqual({
+    channel: "stable",
+    automatic: true,
+  });
 });
+
+test("the profile holds the version, and every version recorded before it, when the installer starts", async () => {
+  choose({ channel: "stable", automatic: true, unresolved: ["2027.2.1"] });
+  const { recorded } = startUpdater(gitHub([stable], stable), {
+    idle: { seconds: 10 * 60 },
+  });
+  await expect.poll(() => recorded).toEqual([["2027.2.1", "2027.1.2"]]);
+});
+
+// PowerShell starts, the install does not end with the new version, and the member tries again.
+test("each new try of a version replaces its earlier installer, so one installer per version stays on disk", async () => {
+  const github = gitHub([stable], stable);
+  const first = startUpdater(github);
+  await first.settled();
+  first.consent("2027.1.2");
+  await expect.poll(() => first.installed).toHaveLength(1);
+
+  const second = startUpdater(github);
+  expect(await second.settled()).toMatchObject({ reason: "unfinished" });
+  second.consent("2027.1.2");
+  await expect.poll(() => second.installed).toHaveLength(1);
+
+  const third = startUpdater(github);
+  await third.settled();
+  third.consent("2027.1.2");
+  await expect.poll(() => third.installed).toHaveLength(1);
+  expect(downloaded()).toEqual([installerOf("2027.1.2")]);
+});
+
+test("a release whose signed list names its installer but which lacks the file is not offered", async () => {
+  const next = release("2027.1.2", { stable: "stable", withInstaller: false });
+  const { settled } = startUpdater(gitHub([next], next));
+  expect(await settled()).toEqual({ state: "current" });
+});
+
+// A check under way while the computer's clock is set back ends with its next check further away
+// than an interval on the new clock: the updater checks again an interval later all the same.
+test("a clock set back during a check checks again within the interval", async () => {
+  fakeTime();
+  const github = gitHub([stable], stable);
+  const letGo = github.hold("latest");
+  const { settled } = startUpdater(github);
+  const checks = () =>
+    github.requests.filter((name) => name === "latest").length;
+  await expect.poll(checks).toBe(1);
+  vi.setSystemTime(Date.now() - 24 * 60 * 60 * 1000);
+  letGo();
+  await settled();
+  vi.advanceTimersByTime(4 * 60 * 60 * 1000);
+  await settled();
+  expect(checks()).toBe(2);
+});
+
+// A slow disk delays the removal of a failed launch's folder past the next try's handover.
+test("a failed launch's delayed cleanup leaves alone the installer a later try handed over", async () => {
+  const { installed, settled, consent, status } = startUpdater(
+    gitHub([stable], stable),
+    { starts: ["fails", "starts"] },
+  );
+  await settled();
+  let release = () => {};
+  removals.held = new Promise((resolve) => {
+    release = resolve;
+  });
+  consent("2027.1.2");
+  await expect.poll(status).toMatchObject({ reason: "install" });
+  consent("2027.1.2");
+  await expect.poll(() => installed).toHaveLength(1);
+  release();
+  // The removals held, then any the updater chains after them.
+  await Promise.all(removals.pending);
+  await flush();
+  await Promise.all(removals.pending);
+  expect(downloaded()).toEqual([installerOf("2027.1.2")]);
+});
+
+test("a try whose download fails leaves no earlier installer of that version on disk", async () => {
+  const github = gitHub([stable], stable);
+  const first = startUpdater(github);
+  await first.settled();
+  first.consent("2027.1.2");
+  await expect.poll(() => first.installed).toHaveLength(1);
+
+  github.broken.set(installerOf("2027.1.2"), "503");
+  const reopened = startUpdater(github);
+  await reopened.settled();
+  reopened.consent("2027.1.2");
+  await expect.poll(reopened.status).toMatchObject({ reason: "download" });
+  await expect.poll(downloaded).toEqual([]);
+});
+
+// This updater only writes its own object whole, so a file of any other shape holds no record.
+test.each([
+  ["null", "null"],
+  ["an array", '["2027.1.2"]'],
+  ["a number", "42"],
+  [
+    "fields of the wrong types",
+    '{"channel":1,"automatic":"yes","unresolved":"2027.1.2"}',
+  ],
+])(
+  "a profile holding %s reads as the defaults, and the app checks",
+  async (_, text) => {
+    writeFileSync(join(home, "updates.json"), text);
+    const { updater, settled } = startUpdater(gitHub([stable], stable));
+    expect(await settled()).toEqual({
+      state: "available",
+      version: "2027.1.2",
+    });
+    expect(updater.state()).toMatchObject({
+      channel: "stable",
+      automatic: false,
+    });
+  },
+);

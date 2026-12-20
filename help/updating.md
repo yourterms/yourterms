@@ -1,6 +1,6 @@
 # Updating YourTerms
 
-New releases appear on the [YourTerms releases page](https://github.com/yourterms/yourterms/releases). The agent host updates with one command. The app on Windows and on a Mac updates itself once you agree, or you update it by hand from the newer release.
+New releases appear on the [YourTerms releases page](https://github.com/yourterms/yourterms/releases). The agent host updates with one command. The app on Windows updates itself once you agree, or you update it by hand by running the newer installer; on a Mac, you replace the app with the one in the newer disk image.
 
 You can update the agent host and the apps separately. If one is too old for the other, the app says so: "This app is too old for your agent host. Update the app to connect." or "Your agent host is too old for this app. Update the agent host to connect."
 
@@ -98,44 +98,36 @@ sudo ./yourterms-host-<older version>-linux-x64/install.sh
 
 Your chats from after the update stay only in the `yourterms.after-update-…` folder, which the older release cannot open.
 
-## The app
+## The app on Windows
 
-When a newer version is out, **Update available** shows at the top right of the window. It opens **Settings › Updates**, where **Update now** downloads that version, checks that the file matches the release, and installs it. To install, YourTerms closes and opens again on the new version by itself, usually within seconds. Your agents keep working on the agent host meanwhile, and a reply in progress goes on when YourTerms is back. Your app data and your saved draft text stay.
+When a newer version is out, **Update available** shows at the top right of the window. It opens **Settings › Updates**, where **Update now** downloads that version, checks that the file matches the release, and installs it. With **Automatic updates** on, there's no Update available step: the top right of the window shows **Updating…** and then **Update ready** instead. To install, YourTerms closes and opens again on the new version by itself, usually within seconds, longer while its files are still in use. Your agents keep working on the agent host meanwhile, and a reply in progress goes on when YourTerms is back. Your app data and your saved draft text stay.
 
-**Update now**, **Restart now** while an update waits, and **Try again** after a download or an install that failed each restart YourTerms once the update is ready, and remove the files attached to messages you haven't sent, earlier drafts included: send them first, or attach them again afterwards. **Try again** after a check that failed only checks again.
+**Update now**, **Restart now** while an update waits, and **Try again** after a failed update each restart YourTerms once the update is ready, and remove the files attached to messages you haven't sent, earlier drafts included: send them first, or attach them again afterwards. Selecting one counts for one try. If it fails:
+
+- When the download fails or doesn't match what YourTerms signed, or YourTerms couldn't get the update ready to install, nothing changed: with Automatic updates on, YourTerms tries that version again by itself at its next check; otherwise it waits for **Try again**. If YourTerms couldn't get the update ready, closing other programs that may be using YourTerms' files can help; then select **Try again**.
+- Once YourTerms has gone on to install a version, it never tries that version again by itself, even with Automatic updates on and after a restart: if the installer couldn't start, the update didn't finish, or a later try of that version fails in any way, it waits for **Try again**. A newer version still installs as usual.
 
 Settings › Updates also has:
 
 - **Release channel:** **Stable**, the default, gets selected releases, usually after they have run on Latest for a few days, so it is more reliable. **Latest** checks for the newest release, pre-releases included.
-- **Automatic updates:** off until you turn it on. When it is on, new versions install without asking, but only after you have been away from the computer for 10 minutes, and not while a message you haven't sent, an earlier draft included, has files attached.
+- **Automatic updates:** off until you turn it on. When it is on, a new version downloads as soon as YourTerms finds it and installs without asking, but only after you have been away from the computer for 10 minutes, and not while a message you haven't sent, an earlier draft included, has files attached.
 
-If an update fails while YourTerms is open, Settings › Updates says why, with **Try again**, and you are still on the version you had. Automatic updates don't retry an install that failed: choose **Try again** when you're ready.
+If an update fails, Settings › Updates says what happened, with **Try again**, which checks the release again before it downloads. If YourTerms closed to install an update and opened again on the old version, Settings says the update didn't finish once it finds that version again: select **Try again**, and if that fails too, close anything that might use YourTerms' files, or install it by hand as below. If, after an update, the installer opens instead of YourTerms, it could not finish: close anything that might use YourTerms' files and run it again.
 
-### The app on Windows
-
-Installing can take longer than usual while YourTerms' files are still in use. If, after an update, the installer opens instead of YourTerms, it could not finish, and the version you had may already be gone: close anything that might use YourTerms' files and run the installer again.
+If Settings says updates are paused because YourTerms can't read its update settings, another program may be holding YourTerms' files. YourTerms keeps trying by itself, every half minute and when you select **Try again**, and updates go on as soon as it can read them; until then the release channel and Automatic updates can't be changed.
 
 **By hand:** close YourTerms and run the newer release's installer, as [installing the app](installing.md#the-app-on-windows) shows. It replaces the app and keeps your app data. If YourTerms is still open, the installer stops and asks you to close it and run the installer again.
 
-### The app on a Mac
+## The app on a Mac
 
-YourTerms updates itself only where your Mac account can change both the app and the folder it is in. If it can't, Settings › Updates says so:
-
-- **Not in the Applications folder,** such as when it runs straight from the disk image: quit YourTerms, drag it to the Applications folder, and open it from there.
-- **In an Applications folder your account can't change,** such as on a Mac account that isn't an administrator: update it by hand, below, or ask whoever manages the Mac.
-
-A version YourTerms installs itself opens straight away, without the Privacy & Security steps a downloaded version needs. Because this release is not yet signed with an Apple developer certificate, macOS cannot tell that the new version comes from the same developer, so it may ask again for what the earlier version had:
-
-- **Its keychain item,** usually first, as the new version opens: macOS may ask for your login password so that YourTerms can use the item it keeps in your keychain. This can come again after each update. **Allow** lets it do so this once, and **Always Allow** lets this version do so without asking again ([Apple's explanation](https://support.apple.com/guide/mac-help/allow-apps-to-access-your-keychain-kychn002/mac)). The choice is yours.
-- **Permissions,** such as for notifications or folders, when YourTerms next needs them: if something YourTerms did before stops working, turn YourTerms on again in System Settings, under Notifications or Privacy & Security.
-
-If YourTerms is missing from the Applications folder after an update, install it again from the disk image, as below. Your app data stays.
-
-**By hand,** if YourTerms can't update itself or is missing:
+Replace the app with the newer one:
 
 1. Quit YourTerms.
 2. Download the newer `YourTerms-<version>-arm64.dmg` from the release and open it.
-3. Drag YourTerms onto the Applications folder, and choose **Replace** if asked. Then eject YourTerms in the Finder's sidebar.
-4. Open YourTerms from the Applications folder and allow it in Privacy & Security, as steps 4 and 5 of [installing the app on a Mac](installing.md#the-app-on-a-mac) show. macOS asks again for each version you download.
+3. Drag YourTerms onto the Applications folder and choose **Replace**. Then eject YourTerms in the Finder's sidebar.
+4. Open YourTerms from the Applications folder and allow it in Privacy & Security, as steps 4 and 5 of [installing the app on a Mac](installing.md#the-app-on-a-mac) show. macOS asks again for each newly downloaded version, because this release is not yet signed with an Apple developer certificate.
 
-Your app data and the agent host's address stay, so the app connects as before.
+Your app data and the agent host's address stay, so the app connects as before. Without that certificate, macOS cannot tell that the new version comes from the same developer, so it may ask again for what the earlier version had:
+
+- **Permissions,** such as for notifications or folders: if something YourTerms did before stops working, turn YourTerms on again in System Settings, under Notifications or Privacy & Security.
+- **Its keychain item:** macOS may ask for your login password so that YourTerms can use the item it keeps in your keychain. **Allow** lets it do so this once, and **Always Allow** lets this version do so without asking again ([Apple's explanation](https://support.apple.com/guide/mac-help/allow-apps-to-access-your-keychain-kychn002/mac)). The choice is yours.
