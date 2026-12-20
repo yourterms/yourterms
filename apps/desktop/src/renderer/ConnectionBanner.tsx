@@ -7,7 +7,8 @@ import { t } from "./messages.ts";
 // The window's one connection notice (Slack's strip while it reconnects, in the brand's error
 // look): once the agent host has been away past the link's quiet 15 seconds, a strip across the top
 // of the panel says Disconnected, why, and when the link tries again, with Try again and Open
-// settings (on Agent host); in a narrow window its words wrap rather than being cut. It stays
+// settings (on Agent host, or on Updates when the host refuses this app as too old: the caller
+// chooses); in a narrow window its words wrap rather than being cut. It stays
 // while Try again tries, goes when the host is back, and says Connected again once for screen
 // readers. A shorter loss shows nothing.
 export function ConnectionBanner({

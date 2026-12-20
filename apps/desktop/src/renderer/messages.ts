@@ -660,6 +660,45 @@ const en = {
   "appSettings.general": "General",
   "appSettings.agents": "Agents",
   "appSettings.host": "Agent host",
+  "appSettings.updates": "Updates",
+  "update.version": "YourTerms {version}",
+  "update.unsupported":
+    "This copy of YourTerms doesn’t update itself. The app installed on Windows from a release does.",
+  "update.checking": "Checking for updates…",
+  "update.current": "No update available on this channel.",
+  "update.check": "Check for updates",
+  "update.available": "YourTerms {version} is available.",
+  "update.availableHint":
+    "Installing restarts YourTerms; your agents keep working on the agent host meanwhile.",
+  "update.filesLost":
+    "Restarting removes the files attached to messages you haven’t sent.",
+  "update.install": "Update now",
+  "update.downloading": "Downloading YourTerms {version} and checking it…",
+  "update.waitingAway":
+    "YourTerms {version} is ready. It installs once you’ve been away from the computer for 10 minutes and no message you haven’t sent, an earlier draft included, has files attached.",
+  "update.restartNow": "Restart now",
+  "update.installing": "Restarting to install YourTerms {version}…",
+  "update.checkFailed":
+    "Couldn’t check for updates. Check your internet connection and try again.",
+  "update.downloadFailed": "Couldn’t download YourTerms {version}.",
+  "update.installFailed":
+    "Couldn’t start the installer for YourTerms {version}, so YourTerms stayed open.",
+  "update.verifyFailed":
+    "The download of YourTerms {version} didn’t match what YourTerms signed, so it wasn’t installed.",
+  "update.channel": "Release channel",
+  "update.stable": "Stable",
+  "update.stableHint":
+    "The default. Gets selected releases, usually after a few days on Latest, so it’s more reliable.",
+  "update.latest": "Latest",
+  "update.latestHint": "Checks for the newest release, pre-releases included.",
+  "update.automatic": "Automatic updates",
+  "update.automaticHint":
+    "Installs new versions without asking, once you’ve been away from the computer for 10 minutes and no message you haven’t sent has files attached.",
+  "update.button.available": "Update available",
+  "update.button.downloading": "Updating…",
+  "update.button.waiting": "Update ready",
+  "update.button.installing": "Restarting…",
+  "update.button.failed": "Update failed",
   "appSettings.name": "Your name",
   "appSettings.nameDescription":
     "Up to 64 characters. It names your messages and your picture.",

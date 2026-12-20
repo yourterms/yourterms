@@ -180,3 +180,31 @@ test("the thread pane widens until the chat keeps 300 px, and as the window narr
   );
   expect(await chatWidth()).toBeGreaterThanOrEqual(300);
 });
+
+// The app restarts to install an update without waiting for the agents (docs/releasing.md,
+// "Installing an update"), because a reply runs on the agent host: an app that quits and starts
+// again mid-reply shows what streamed meanwhile, then the rest, from the same model call.
+test("a reply streaming while the app quits and starts again goes on on the host: the window shows it so far, then the rest", async ({
+  profile,
+}) => {
+  const host = await profile.startHost();
+  const reply = profile.model.stream();
+  const first = parts(await profile.launch({ host }));
+  await first.editor.fill("When do the movers come?");
+  await first.editor.press("Enter");
+  await reply.write("The movers come");
+  await expect(first.transcript).toContainText("The movers come");
+
+  await profile.quit();
+  await reply.write(" on Friday");
+  const again = parts(await profile.launch({ host }));
+  await expect(again.transcript).toContainText("The movers come on Friday");
+  await expect(again.stop).toBeVisible();
+  await reply.write(" at nine.");
+  await reply.close();
+  await expect(again.transcript).toContainText(
+    "The movers come on Friday at nine.",
+  );
+  await expect(again.stop).toBeHidden();
+  expect(profile.model.requests).toHaveLength(1);
+});

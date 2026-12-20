@@ -36,18 +36,48 @@ export function createAttachments(newId: () => string) {
   const aside: Record<string, Attachment[][]> = {};
   const sendingKeys = new Set<string>();
   const listeners = new Set<() => void>();
+  // The files held for unsent messages, which a restart of the app loses: every chip not refused,
+  // in a draft or a recovery copy. Each operation adjusts the count by the files it adds or drops,
+  // counted where it already finds them, so it walks no list for it; each draft's and each copy's
+  // own count lets a copy that goes drop its files without counting them again.
+  let heldFiles = 0;
+  const draftFiles: Record<string, number> = {};
+  const asideFiles: Record<string, number[]> = {};
 
   function get(key: string): Attachment[] {
     return all[key] ?? none;
   }
 
-  function change(key: string, update: (list: Attachment[]) => Attachment[]) {
-    all = { ...all, [key]: update(get(key)) };
+  function notify(): void {
     for (const listener of listeners) listener();
+  }
+
+  /**
+   * Changes the draft's chips, which hold `files` more files after it (fewer when negative): a
+   * number, or what the update counted as it went.
+   */
+  function change(
+    key: string,
+    update: (list: Attachment[]) => Attachment[],
+    files: number | (() => number) = 0,
+  ) {
+    all = { ...all, [key]: update(get(key)) };
+    const delta = typeof files === "number" ? files : files();
+    draftFiles[key] = (draftFiles[key] ?? 0) + delta;
+    heldFiles += delta;
+    notify();
+  }
+
+  /** Drops the recovery copies' count `files`, as a copy goes without coming back. */
+  function dropped(files: number): void {
+    heldFiles -= files;
+    if (files > 0) notify();
   }
 
   return {
     get,
+    /** Whether a draft or a recovery copy holds a file, as an automatic update asks (Conversation.tsx). */
+    holdFiles: () => heldFiles > 0,
     /**
      * Adds `files` to the draft. A file over the protocol's size limit, or one past the
      * message's 10 files, stays as a failed chip that says why; a file with the name of one
@@ -56,7 +86,12 @@ export function createAttachments(newId: () => string) {
     add(key: string, files: File[]): void {
       for (const file of files) {
         const { name } = file;
-        const others = get(key).filter((chip) => chip.name !== name);
+        let replaced = 0;
+        const others = get(key).filter((chip) => {
+          if (chip.name !== name) return true;
+          if (chip.state !== "failed") replaced += 1;
+          return false;
+        });
         const refused: MessageKey | null =
           file.size > MAX_FILE_BYTES
             ? "attach.tooLarge"
@@ -65,11 +100,17 @@ export function createAttachments(newId: () => string) {
               ? "attach.tooMany"
               : null;
         const id = newId();
-        change(key, (list) =>
-          refused
-            ? [...list, { id, name, state: "failed", error: refused }]
-            : [...others, { id, name, state: "added", file }],
-        );
+        if (refused)
+          change(key, (list) => [
+            ...list,
+            { id, name, state: "failed", error: refused },
+          ]);
+        else
+          change(
+            key,
+            () => [...others, { id, name, state: "added", file }],
+            1 - replaced,
+          );
       }
     },
     /**
@@ -93,7 +134,8 @@ export function createAttachments(newId: () => string) {
             uploaded: file,
           }),
         );
-      if (added.length > 0) change(key, (list) => [...list, ...added]);
+      if (added.length > 0)
+        change(key, (list) => [...list, ...added], added.length);
     },
     /**
      * The draft's text became the newest recovery copy: its files go with it, or, without
@@ -102,11 +144,19 @@ export function createAttachments(newId: () => string) {
      */
     setAside(key: string, withFiles = true): void {
       const list = aside[key] ?? [];
+      const counts = asideFiles[key] ?? [];
+      const moved = withFiles ? (draftFiles[key] ?? 0) : 0;
       list.push(withFiles ? get(key) : none);
+      counts.push(moved);
+      heldFiles += moved;
       // The oldest copy, which the drafts drop past their cap, goes with its files.
-      if (list.length > MAX_RECOVERY_COPIES) list.shift();
+      if (list.length > MAX_RECOVERY_COPIES) {
+        list.shift();
+        dropped(counts.shift() ?? 0);
+      }
       aside[key] = list;
-      if (withFiles) change(key, () => none);
+      asideFiles[key] = counts;
+      if (withFiles) change(key, () => none, -moved);
     },
     /**
      * The newest recovery copy came back as the draft: its files come back with it, and the
@@ -114,22 +164,46 @@ export function createAttachments(newId: () => string) {
      */
     bringBack(key: string, keptDraft: boolean): void {
       const list = aside[key] ?? [];
+      const counts = asideFiles[key] ?? [];
       const back = list.pop() ?? none;
-      if (keptDraft) list.push(get(key));
+      const backFiles = counts.pop() ?? 0;
+      const draft = draftFiles[key] ?? 0;
+      // The copy's files leave the copies for the draft; the draft's go to a copy, or go.
+      heldFiles -= backFiles;
+      if (keptDraft) {
+        list.push(get(key));
+        counts.push(draft);
+        heldFiles += draft;
+      }
       aside[key] = list;
-      change(key, () => back);
+      asideFiles[key] = counts;
+      change(key, () => back, backFiles - draft);
     },
     /** The newest recovery copy was dismissed: its files go with it. */
     dropAside(key: string): void {
       aside[key]?.pop();
+      dropped(asideFiles[key]?.pop() ?? 0);
     },
     /** The draft and its recovery copies were removed, as its thread is deleted: their files go. */
     forget(key: string): void {
       delete aside[key];
-      change(key, () => none);
+      // At most `MAX_RECOVERY_COPIES` counts, whatever the copies hold.
+      for (const files of asideFiles[key] ?? []) heldFiles -= files;
+      delete asideFiles[key];
+      change(key, () => none, -(draftFiles[key] ?? 0));
     },
     remove(key: string, id: string): void {
-      change(key, (list) => list.filter((chip) => chip.id !== id));
+      let files = 0;
+      change(
+        key,
+        (list) =>
+          list.filter((each) => {
+            if (each.id !== id) return true;
+            if (each.state !== "failed") files -= 1;
+            return false;
+          }),
+        () => files,
+      );
     },
     /** Whether the draft's message is on its way: its files uploading, until `send` resolves. */
     sending(key: string): boolean {
@@ -163,13 +237,19 @@ export function createAttachments(newId: () => string) {
           (): { error: MessageKey } => ({ error: "attach.unreadable" }),
         );
         if ("error" in result) failed = true;
-        change(key, (list) =>
-          list.map((other): Attachment => {
-            if (other.id !== id || other.state !== "uploading") return other;
-            return "error" in result
-              ? { id, name: other.name, state: "failed", ...result }
-              : { ...other, state: "uploaded", uploaded: result };
-          }),
+        // A failed upload's chip keeps no file; an uploaded one waits, held, for the message.
+        let lost = 0;
+        change(
+          key,
+          (list) =>
+            list.map((other): Attachment => {
+              if (other.id !== id || other.state !== "uploading") return other;
+              if (!("error" in result))
+                return { ...other, state: "uploaded", uploaded: result };
+              lost = 1;
+              return { id, name: other.name, state: "failed", ...result };
+            }),
+          () => -lost,
         );
       }
       const uploaded = get(key).flatMap((chip) =>
@@ -177,8 +257,20 @@ export function createAttachments(newId: () => string) {
       );
       const left = !failed && start(uploaded);
       sendingKeys.delete(key);
-      if (left)
-        change(key, (list) => list.filter((chip) => chip.state !== "uploaded"));
+      if (left) {
+        // The message took its uploaded files to the host.
+        let sent = 0;
+        change(
+          key,
+          (list) =>
+            list.filter((chip) => {
+              if (chip.state !== "uploaded") return true;
+              sent += 1;
+              return false;
+            }),
+          () => -sent,
+        );
+      }
       return left;
     },
     subscribe(listener: () => void): () => void {

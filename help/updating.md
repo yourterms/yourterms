@@ -1,6 +1,6 @@
 # Updating YourTerms
 
-New releases appear on the [YourTerms releases page](https://github.com/yourterms/yourterms/releases). The agent host updates with one command; the app on Windows by running the newer installer, and on a Mac by replacing it with the one in the newer disk image.
+New releases appear on the [YourTerms releases page](https://github.com/yourterms/yourterms/releases). The agent host updates with one command. The app on Windows updates itself once you agree, or you update it by hand by running the newer installer; on a Mac, you replace the app with the one in the newer disk image.
 
 You can update the agent host and the apps separately. If one is too old for the other, the app says so: "This app is too old for your agent host. Update the app to connect." or "Your agent host is too old for this app. Update the agent host to connect."
 
@@ -100,7 +100,18 @@ Your chats from after the update stay only in the `yourterms.after-update-…` f
 
 ## The app on Windows
 
-Close YourTerms and run the newer release's installer, as [installing the app](installing.md#the-app-on-windows) shows. It replaces the app and keeps your app data. If YourTerms is still open, the installer stops and asks you to close it and run the installer again.
+When a newer version is out, **Update available** shows at the top right of the window. It opens **Settings › Updates**, where **Update now** downloads that version, checks that the file matches the release, and installs it. To install, YourTerms closes and opens again on the new version by itself, usually within seconds, longer while its files are still in use. Your agents keep working on the agent host meanwhile, and a reply in progress goes on when YourTerms is back. Your app data and your saved draft text stay.
+
+**Update now**, **Restart now** while an update waits, and **Try again** after a failed download each restart YourTerms once the update is ready, and remove the files attached to messages you haven't sent, earlier drafts included: send them first, or attach them again afterwards.
+
+Settings › Updates also has:
+
+- **Release channel:** **Stable**, the default, gets selected releases, usually after they have run on Latest for a few days, so it is more reliable. **Latest** checks for the newest release, pre-releases included.
+- **Automatic updates:** off until you turn it on. When it is on, new versions install without asking, but only after you have been away from the computer for 10 minutes, and not while a message you haven't sent, an earlier draft included, has files attached.
+
+If an update fails, Settings › Updates says why, with **Try again**. If, after an update, the installer opens instead of YourTerms, it could not finish: close anything that might use YourTerms' files and run it again.
+
+**By hand:** close YourTerms and run the newer release's installer, as [installing the app](installing.md#the-app-on-windows) shows. It replaces the app and keeps your app data. If YourTerms is still open, the installer stops and asks you to close it and run the installer again.
 
 ## The app on a Mac
 

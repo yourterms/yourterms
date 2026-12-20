@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
@@ -12,6 +13,8 @@ import {
   Menu,
   type MenuItemConstructorOptions,
   nativeTheme,
+  net,
+  powerMonitor,
   screen,
   session,
   shell,
@@ -34,6 +37,7 @@ import {
 import { isWebLink } from "./links.ts";
 import { mcpSignIn } from "./mcp-sign-in.ts";
 import { createRunnerLink } from "./runner-link.ts";
+import { createUpdater, isRelease } from "./updates.ts";
 
 // Set by Forge's Vite plugin: the dev server URL under `electron-forge start`, undefined when packaged.
 declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string | undefined;
@@ -70,6 +74,22 @@ function isAppPage(url: string | undefined): boolean {
 
 // Every renderer runs in Chromium's sandbox, whatever a window asks for.
 app.enableSandbox();
+
+/**
+ * Whether this app updates itself (updates.ts): an installed release on Windows, the one platform
+ * with an installer; a checkout's version is 0.0.0, which no release carries.
+ */
+const updatesSupported =
+  process.platform === "win32" && isRelease(app.getVersion());
+
+// An installed release runs once per profile, as Slack's does: starting it again brings the open
+// window forward. So one process owns the profile, and with it the updater's download folder.
+if (updatesSupported && !app.requestSingleInstanceLock()) app.exit();
+app.on("second-instance", () => {
+  const [window] = BrowserWindow.getAllWindows();
+  if (window?.isMinimized()) window.restore();
+  window?.focus();
+});
 
 // The window shows only the app's own page: no new windows, no navigation away and no embedded
 // web views. A link from a reply opens in the system browser, if it is http or https.
@@ -522,6 +542,7 @@ void app.whenReady().then(() => {
   openFiles();
   setMenu();
   stampBuild();
+  updateApp();
   createWindow();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -539,6 +560,89 @@ function stampBuild(): void {
     else if (process.env.YOURTERMS_RESTART_FILE)
       writeFileSync(process.env.YOURTERMS_RESTART_FILE, "");
     app.quit();
+  });
+}
+
+// The app's own updater (updates.ts), where `updatesSupported`. The window shows its state and takes
+// the member's choices and consent on the `updates` IPC channels.
+function updateApp(): void {
+  const updater = createUpdater({
+    version: app.getVersion(),
+    supported: updatesSupported,
+    settingsFile: path.join(app.getPath("userData"), "updates.json"),
+    folder: path.join(app.getPath("userData"), "Updates"),
+    fetch: (url, init) => net.fetch(url, init),
+    idleSeconds: () => powerMonitor.getSystemIdleTime(),
+    install: runInstaller,
+    onChange: (updates) => {
+      for (const window of BrowserWindow.getAllWindows())
+        window.webContents.send("updates", updates);
+    },
+  });
+  ipcMain.on("updates:get", (event) =>
+    event.sender.send("updates", updater.state()),
+  );
+  ipcMain.on("updates:setChannel", (_event, channel: unknown) => {
+    if (channel === "stable" || channel === "latest")
+      updater.setChannel(channel);
+  });
+  ipcMain.on("updates:setAutomatic", (_event, on: unknown) =>
+    updater.setAutomatic(on === true),
+  );
+  ipcMain.on("updates:check", () => updater.check());
+  ipcMain.on("updates:install", (_event, version: unknown) => {
+    if (typeof version === "string") updater.install(version);
+  });
+  ipcMain.on("updates:setFilesHeld", (_event, held: unknown) =>
+    updater.setFilesHeld(held === true),
+  );
+  void updater.start();
+  // A computer that slept may have missed releases; checking at once on waking, as VS Code does.
+  powerMonitor.on("resume", () => updater.check());
+}
+
+// The installer replaces the app's files, so it runs once the app has closed
+// (docs/releasing.md#installing-an-update): a hidden PowerShell waits for this process to end and
+// runs the installer silently, up to 30 times a second apart while it exits 2 because the app's
+// last processes still hold its files. When it succeeds PowerShell opens the new version; when it
+// does not, it opens the installer in view, so the member sees why and can finish it. The app
+// quits only once PowerShell has started, and stays open, saying so, when it cannot start. The
+// paths reach PowerShell as environment variables, so no path is quoted into the script.
+function runInstaller(installer: string): Promise<void> {
+  const script = [
+    "Wait-Process -Id $env:YOURTERMS_PID -ErrorAction SilentlyContinue",
+    "for ($i = 0; $i -lt 30; $i++) { $run = Start-Process -FilePath $env:YOURTERMS_INSTALLER -ArgumentList '/S' -Wait -PassThru; if ($run.ExitCode -ne 2) { break }; Start-Sleep -Seconds 1 }",
+    "if ($run.ExitCode -eq 0) { Start-Process -FilePath $env:YOURTERMS_APP } else { Start-Process -FilePath $env:YOURTERMS_INSTALLER }",
+  ].join("; ");
+  const powershell = spawn(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-WindowStyle",
+      "Hidden",
+      "-Command",
+      script,
+    ],
+    {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+      env: {
+        ...process.env,
+        YOURTERMS_PID: String(process.pid),
+        YOURTERMS_INSTALLER: installer,
+        YOURTERMS_APP: process.execPath,
+      },
+    },
+  );
+  return new Promise((resolve, reject) => {
+    powershell.once("error", reject);
+    powershell.once("spawn", () => {
+      powershell.unref();
+      resolve();
+      app.quit();
+    });
   });
 }
 

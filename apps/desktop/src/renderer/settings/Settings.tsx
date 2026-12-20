@@ -21,7 +21,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
-import type { Connection } from "../../preload/bridge.ts";
+import type { Connection, Updates } from "../../preload/bridge.ts";
 import { Avatar, ColorChoice, NameHint, nameCheck } from "../Avatar.tsx";
 import { Badge, ModelPicker, retirementDay } from "../agent/ModelPicker.tsx";
 import {
@@ -54,13 +54,15 @@ import { type Profile, saveProfile, useProfile } from "../profile.ts";
 import { narrowWidth } from "../Shell.tsx";
 import type { AgentChange } from "../sidebar/AgentRow.tsx";
 import { ConfirmDialog } from "../sidebar/ConfirmDialog.tsx";
+import { useUpdates } from "../UpdateButton.tsx";
 
 export type SettingsSection =
   | "profile"
   | "general"
   | "agents"
   | "models"
-  | "host";
+  | "host"
+  | "updates";
 
 const sections: { id: SettingsSection; label: MessageKey }[] = [
   { id: "profile", label: "appSettings.profile" },
@@ -68,6 +70,7 @@ const sections: { id: SettingsSection; label: MessageKey }[] = [
   { id: "agents", label: "appSettings.agents" },
   { id: "models", label: "appSettings.models" },
   { id: "host", label: "appSettings.host" },
+  { id: "updates", label: "appSettings.updates" },
 ];
 
 export type SettingsProps = {
@@ -109,7 +112,7 @@ export type SettingsProps = {
 // Settings, the modal with its sections at its side that Slack's Preferences, Claude's and
 // ChatGPT's Settings share, 760 by 560 px with a 200 px column of sections: Profile, General with
 // the assistant's language, Agents with every agent's model, Models with each provider's key and
-// the models switched on per provider, and Agent host with its address and connection. It opens on the section a caller names or the one shown last (on Models with
+// the models switched on per provider, Agent host with its address and connection, and Updates. It opens on the section a caller names or the one shown last (on Models with
 // focus on its heading, as Manage models… opens it); the arrow keys move between the sections.
 // Memoized, so a streamed reply's renders of the window pass it by.
 export const Settings = memo(function Settings(props: SettingsProps) {
@@ -180,6 +183,22 @@ export const Settings = memo(function Settings(props: SettingsProps) {
   const id = useId();
   const tabList = useRef<HTMLDivElement>(null);
   const shown = section ?? "profile";
+  const pages: Record<SettingsSection, ReactNode> = {
+    profile: <ProfileSection draft={draft} onDraft={setDraft} />,
+    general: <GeneralSection {...props} />,
+    agents: (
+      <AgentsSection
+        {...props}
+        changes={changes}
+        onChangeModel={changeModel}
+        onManage={manageModels}
+        boundary={dialog}
+      />
+    ),
+    models: <ModelsSection {...props} heading={modelsHeading} />,
+    host: <HostSection {...props} />,
+    updates: <UpdatesSection />,
+  };
   const showList = !narrow || listing;
   const showPanel = !narrow || !listing;
 
@@ -287,23 +306,7 @@ export const Settings = memo(function Settings(props: SettingsProps) {
                   </button>
                 </>
               )}
-              {shown === "profile" && (
-                <ProfileSection draft={draft} onDraft={setDraft} />
-              )}
-              {shown === "general" && <GeneralSection {...props} />}
-              {shown === "agents" && (
-                <AgentsSection
-                  {...props}
-                  changes={changes}
-                  onChangeModel={changeModel}
-                  onManage={manageModels}
-                  boundary={dialog}
-                />
-              )}
-              {shown === "models" && (
-                <ModelsSection {...props} heading={modelsHeading} />
-              )}
-              {shown === "host" && <HostSection {...props} />}
+              {pages[shown]}
             </div>
           )}
           <Dialog.Close asChild>
@@ -457,62 +460,89 @@ function GeneralSection({
   language,
   onLanguage,
 }: Pick<SettingsProps, "language" | "onLanguage">) {
-  const label = useId();
-  const chosen =
-    languages.find((option) => option.value === (language ?? "")) ??
-    languages[0];
   return (
     <>
       <Heading>{t("appSettings.general")}</Heading>
-      <div className="grid justify-items-start gap-1.5">
-        <span id={label} className="font-medium">
-          {t("language.title")}
-        </span>
-        <Menu.Root modal={false}>
-          <Menu.Trigger
-            aria-labelledby={label}
-            className="control flex h-9 min-w-60 items-center gap-2 rounded-lg border border-line-contrast bg-window px-3 text-body hover:bg-hover data-[state=open]:bg-hover"
-          >
-            <span className="min-w-0 flex-1 truncate text-start">
-              {t(chosen.label)}
-            </span>
-            <ChevronDownIcon />
-          </Menu.Trigger>
-          <Menu.Portal>
-            <Menu.Content
-              align="start"
-              sideOffset={4}
-              collisionPadding={16}
-              className={selectContent}
-            >
-              <Menu.RadioGroup
-                value={language ?? ""}
-                onValueChange={(value) =>
-                  onLanguage(languageSchema.safeParse(value).data ?? null)
-                }
-              >
-                {languages.map((option) => (
-                  <Menu.RadioItem
-                    key={option.value}
-                    value={option.value}
-                    className={menuItem}
-                  >
-                    <span className="min-w-0 flex-1 truncate">
-                      {t(option.label)}
-                    </span>
-                    <span className="grid size-4 flex-none place-items-center">
-                      <Menu.ItemIndicator>
-                        <CheckIcon />
-                      </Menu.ItemIndicator>
-                    </span>
-                  </Menu.RadioItem>
-                ))}
-              </Menu.RadioGroup>
-            </Menu.Content>
-          </Menu.Portal>
-        </Menu.Root>
-      </div>
+      <SelectMenu
+        label="language.title"
+        value={language ?? ""}
+        options={languages}
+        onChange={(value) =>
+          onLanguage(languageSchema.safeParse(value).data ?? null)
+        }
+      />
     </>
+  );
+}
+
+/** A setting's choice of a few, under its label: a menu of them with the chosen one ticked. */
+function SelectMenu<Value extends string>({
+  label,
+  value,
+  options,
+  onChange,
+  children,
+}: {
+  label: MessageKey;
+  value: Value;
+  options: readonly { value: Value; label: MessageKey }[];
+  onChange: (value: Value) => void;
+  /** Under the menu, such as what the chosen option means. */
+  children?: ReactNode;
+}) {
+  const labelId = useId();
+  const chosen = options.find((option) => option.value === value);
+  return (
+    <div className="grid justify-items-start gap-1.5">
+      <span id={labelId} className="font-medium">
+        {t(label)}
+      </span>
+      <Menu.Root modal={false}>
+        <Menu.Trigger
+          aria-labelledby={labelId}
+          className="control flex h-9 min-w-60 items-center gap-2 rounded-lg border border-line-contrast bg-window px-3 text-body hover:bg-hover data-[state=open]:bg-hover"
+        >
+          <span className="min-w-0 flex-1 truncate text-start">
+            {chosen && t(chosen.label)}
+          </span>
+          <ChevronDownIcon />
+        </Menu.Trigger>
+        <Menu.Portal>
+          <Menu.Content
+            align="start"
+            sideOffset={4}
+            collisionPadding={16}
+            className={selectContent}
+          >
+            <Menu.RadioGroup
+              value={value}
+              onValueChange={(next) => {
+                const option = options.find((each) => each.value === next);
+                if (option) onChange(option.value);
+              }}
+            >
+              {options.map((option) => (
+                <Menu.RadioItem
+                  key={option.value}
+                  value={option.value}
+                  className={menuItem}
+                >
+                  <span className="min-w-0 flex-1 truncate">
+                    {t(option.label)}
+                  </span>
+                  <span className="grid size-4 flex-none place-items-center">
+                    <Menu.ItemIndicator>
+                      <CheckIcon />
+                    </Menu.ItemIndicator>
+                  </span>
+                </Menu.RadioItem>
+              ))}
+            </Menu.RadioGroup>
+          </Menu.Content>
+        </Menu.Portal>
+      </Menu.Root>
+      {children}
+    </div>
   );
 }
 
@@ -1363,6 +1393,174 @@ function HostSection({
           )}
         </div>
       </div>
+    </>
+  );
+}
+
+const channels = [
+  { value: "stable", label: "update.stable" },
+  { value: "latest", label: "update.latest" },
+] as const;
+
+// Updates, as Grok Bot's and OpenClaw's Settings › Updates: the version, where its update stands
+// and the one action that moves it on, Update now being the member's consent; Claude's release
+// channel, Stable or Latest; and Automatic updates, off until the member turns it on. A copy that
+// does not update itself, such as a checkout, shows its version and says so.
+function UpdatesSection() {
+  const updates = useUpdates();
+  return (
+    <>
+      <Heading>{t("appSettings.updates")}</Heading>
+      {updates && (
+        <div className="grid max-w-md gap-5">
+          <div className="grid justify-items-start gap-1.5">
+            <span className="font-medium">
+              {t("update.version", { version: updates.version })}
+            </span>
+            {updates.supported ? (
+              <UpdateState updates={updates} />
+            ) : (
+              <p className="text-fg-2">{t("update.unsupported")}</p>
+            )}
+          </div>
+          {updates.supported && (
+            <>
+              <SelectMenu
+                label="update.channel"
+                value={updates.channel}
+                options={channels}
+                onChange={(channel) => window.updates.setChannel(channel)}
+              >
+                <span className="text-fg-2 text-small">
+                  {t(
+                    updates.channel === "stable"
+                      ? "update.stableHint"
+                      : "update.latestHint",
+                  )}
+                </span>
+              </SelectMenu>
+              <div className="flex items-start justify-between gap-4">
+                <div className="grid gap-0.5">
+                  <span className="font-medium">{t("update.automatic")}</span>
+                  <span className="text-fg-2 text-small">
+                    {t("update.automaticHint")}
+                  </span>
+                </div>
+                <Switch
+                  label={t("update.automatic")}
+                  on={updates.automatic}
+                  disabled={false}
+                  onChange={(on) => window.updates.setAutomatic(on)}
+                />
+              </div>
+            </>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** What the update section says of where the update stands, and the action that moves it on. */
+type UpdateLine = {
+  icon: "check" | "spinner" | "error" | null;
+  words: string;
+  /** The one action, which `restarts` the app once the update is ready. */
+  action: {
+    label: MessageKey;
+    primary?: boolean;
+    restarts?: boolean;
+    run: () => void;
+  } | null;
+};
+
+const failedWords = {
+  download: "update.downloadFailed",
+  verify: "update.verifyFailed",
+  install: "update.installFailed",
+} as const;
+
+function updateLine({ checking, status }: Updates): UpdateLine {
+  const { check } = window.updates;
+  const shown = ("version" in status && status.version) || "";
+  // The member's consent is for the version they see here, and for no other.
+  const install = () => window.updates.install(shown);
+  if (checking)
+    return { icon: "spinner", words: t("update.checking"), action: null };
+  const version = { version: shown };
+  switch (status.state) {
+    case "current":
+      return {
+        icon: "check",
+        words: t("update.current"),
+        action: { label: "update.check", run: check },
+      };
+    case "available":
+      return {
+        icon: null,
+        words: `${t("update.available", version)} ${t("update.availableHint")}`,
+        action: {
+          label: "update.install",
+          primary: true,
+          run: install,
+          restarts: true,
+        },
+      };
+    case "downloading":
+      return {
+        icon: "spinner",
+        words: t("update.downloading", version),
+        action: null,
+      };
+    case "waiting":
+      return {
+        icon: null,
+        words: t("update.waitingAway", version),
+        action: { label: "update.restartNow", run: install, restarts: true },
+      };
+    case "installing":
+      return {
+        icon: "spinner",
+        words: t("update.installing", version),
+        action: null,
+      };
+    case "failed":
+      if (status.reason === "check")
+        return {
+          icon: "error",
+          words: t("update.checkFailed"),
+          action: { label: "runner.tryAgain", run: check },
+        };
+      return {
+        icon: "error",
+        words: t(failedWords[status.reason], version),
+        action: { label: "runner.tryAgain", run: install, restarts: true },
+      };
+  }
+}
+
+function UpdateState({ updates }: { updates: Updates }) {
+  const { icon, words, action } = updateLine(updates);
+  return (
+    <>
+      <p role="status" className="flex items-start gap-2 [&>svg]:mt-0.5">
+        {icon === "check" && <CheckIcon />}
+        {icon === "spinner" && <Spinner />}
+        {icon === "error" && <ErrorIcon />}
+        {words}
+      </p>
+      {action && (
+        <button
+          type="button"
+          onClick={() => action.run()}
+          className={action.primary ? primaryButton : secondaryButton}
+        >
+          {t(action.label)}
+        </button>
+      )}
+      {action?.restarts && updates.filesHeld && (
+        <span className="text-fg-2 text-small">{t("update.filesLost")}</span>
+      )}
     </>
   );
 }

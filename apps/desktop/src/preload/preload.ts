@@ -2,15 +2,16 @@
 // isolation, so the page sees nothing but what is typed in bridge.ts: `window.host`, the link to
 // the agent host (requests, its notifications and the connection state), with its address and the
 // MCP sign-in; `window.files`, which opens an agent's file in the system's app or shows it in its folder; `window.appMenu`,
-// the application menu the top bar's menu button opens, and its commands; and `window.build`, which
-// tells whether the main process runs this page's build, and restarts the app. Sockets stay in the
-// main process (src/main/runner-link.ts).
+// the application menu the top bar's menu button opens, and its commands; `window.build`, which
+// tells whether the main process runs this page's build, and restarts the app; and `window.updates`,
+// the app's own updater. Sockets stay in the main process (src/main/runner-link.ts).
 
 import buildStamp from "virtual:build-stamp";
 import { contextBridge, ipcRenderer } from "electron";
 import type {
   AppBuild,
   AppMenu,
+  AppUpdates,
   Connection,
   FileOpener,
   HostBridge,
@@ -18,6 +19,7 @@ import type {
   MenuCommand,
   RunnerBridge,
   RunnerReply,
+  Updates,
 } from "./bridge.ts";
 
 /** The bridge to the host's link, on its IPC channels (`host`, as in src/main/main.ts). */
@@ -151,3 +153,20 @@ const build: AppBuild = {
   restart: () => ipcRenderer.send("app:restart"),
 };
 contextBridge.exposeInMainWorld("build", build);
+
+const updates: AppUpdates = {
+  onChange(listener) {
+    const relay = (_event: unknown, state: Updates) => listener(state);
+    ipcRenderer.on("updates", relay);
+    ipcRenderer.send("updates:get");
+    return () => {
+      ipcRenderer.off("updates", relay);
+    };
+  },
+  setChannel: (channel) => ipcRenderer.send("updates:setChannel", channel),
+  setAutomatic: (on) => ipcRenderer.send("updates:setAutomatic", on),
+  check: () => ipcRenderer.send("updates:check"),
+  install: (version) => ipcRenderer.send("updates:install", version),
+  setFilesHeld: (held) => ipcRenderer.send("updates:setFilesHeld", held),
+};
+contextBridge.exposeInMainWorld("updates", updates);
