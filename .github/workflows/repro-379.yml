@@ -3,7 +3,7 @@ name: repro-379
 on:
   push:
     branches: [work/379]
-    paths: [.github/workflows/repro-379.yml, apps/desktop/e2e/windows-update.ts, apps/desktop/installer.nsi, apps/desktop/src/main/*.ts]
+    paths: [.github/workflows/repro-379.yml, .github/repro-379/**, apps/desktop/e2e/windows-update.ts, apps/desktop/installer.nsi, apps/desktop/src/main/*.ts]
 
 permissions:
   contents: read
@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        handoff: [new]
+        handoff: [new, no-recovery, payload-first, username-mutex, started-anyway]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,9 +32,9 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm install --frozen-lockfile
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nsis
-      - name: The hand-off at 1409a3490
-        if: matrix.handoff == 'old'
-        run: git checkout 1409a34906b548f5a30c7acf994c52b84a87c0f7 -- apps/desktop/src/main/updates.ts apps/desktop/src/main/main.ts apps/desktop/src/main/update-core.ts apps/desktop/installer.nsi
+      - name: A mutation of the installer
+        if: matrix.handoff != 'new'
+        run: python3 .github/repro-379/mutate.py ${{ matrix.handoff }}
       - run: node apps/desktop/e2e/windows-update.ts build apps/desktop/out/windows-update
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -50,7 +50,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        handoff: [new]
+        handoff: [new, no-recovery, payload-first, username-mutex, started-anyway]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
