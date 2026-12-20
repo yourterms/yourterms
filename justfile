@@ -177,7 +177,7 @@ desktop-dmg:
         fi
         sleep 1
     done
-    echo "desktop-dmg: the app opened no window within 60 seconds" >&2
+    echo "desktop-dmg: the app opened no window in 60 tries, a second apart" >&2
     exit 1
 
 # Start the desktop app on a VNC virtual screen, for a machine without a display (docs/install.md#trying-the-app-over-vnc).

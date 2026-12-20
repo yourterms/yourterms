@@ -7,7 +7,6 @@ import {
   app,
   BrowserWindow,
   type ContextMenuParams,
-  dialog,
   type IpcMainInvokeEvent,
   ipcMain,
   Menu,
@@ -34,6 +33,7 @@ import {
 } from "./host.ts";
 import { isWebLink } from "./links.ts";
 import { mcpSignIn } from "./mcp-sign-in.ts";
+import { offerMove } from "./move.ts";
 import { createRunnerLink } from "./runner-link.ts";
 
 // Set by Forge's Vite plugin: the dev server URL under `electron-forge start`, undefined when packaged.
@@ -525,35 +525,11 @@ void app.whenReady().then(() => {
   setMenu();
   stampBuild();
   const window = createWindow();
-  if (
-    isMac &&
-    app.isPackaged &&
-    YOURTERMS_DEBUG_BUILD === null &&
-    !app.isInApplicationsFolder()
-  )
-    window.once("ready-to-show", () => void offerMove(window));
+  if (isMac) window.once("ready-to-show", () => void offerMove(window));
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
 });
-
-/**
- * A Mac app opened from Downloads or its disk image runs from a temporary copy that macOS makes
- * and that cannot replace itself, so the app offers, in a sheet that leaves the window working, to
- * move to the Applications folder; Electron's call moves it, asking for an administrator's
- * password where needed, and opens it again from there (docs/releasing.md#the-macos-app).
- */
-async function offerMove(window: BrowserWindow): Promise<void> {
-  const { response } = await dialog.showMessageBox(window, {
-    message: "Move YourTerms to your Applications folder?",
-    detail:
-      "Opened from Downloads or its disk image, it runs from a temporary copy. YourTerms moves itself there and opens again.",
-    buttons: ["Move to Applications", "Not now"],
-    defaultId: 0,
-    cancelId: 1,
-  });
-  if (response === 0) app.moveToApplicationsFolder();
-}
 
 // The window asks for the main process's build stamp, and a page whose preload carries another
 // shows Restart, which starts the app again from the build on disk (README: The build stamp).

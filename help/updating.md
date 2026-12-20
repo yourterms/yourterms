@@ -1,6 +1,6 @@
 # Updating YourTerms
 
-New releases appear on the [YourTerms releases page](https://github.com/yourterms/yourterms/releases). The agent host updates with one command; the app on Windows by running the newer installer.
+New releases appear on the [YourTerms releases page](https://github.com/yourterms/yourterms/releases). The agent host updates with one command; the app on Windows by running the newer installer, and on a Mac by replacing it with the one in the newer disk image.
 
 You can update the agent host and the apps separately. If one is too old for the other, the app says so: "This app is too old for your agent host. Update the app to connect." or "Your agent host is too old for this app. Update the agent host to connect."
 
@@ -101,3 +101,14 @@ Your chats from after the update stay only in the `yourterms.after-update-…` f
 ## The app on Windows
 
 Close YourTerms and run the newer release's installer, as [installing the app](installing.md#the-app-on-windows) shows. It replaces the app and keeps your app data. If YourTerms is still open, the installer stops and asks you to close it and run the installer again.
+
+## The app on a Mac
+
+Until the app updates itself, replace it by hand:
+
+1. Quit YourTerms.
+2. Download the newer `YourTerms-<version>-arm64.dmg` from the release and open it.
+3. Drag YourTerms onto the Applications folder and choose **Replace**. Then eject YourTerms in the Finder's sidebar.
+4. Open YourTerms from the Applications folder and allow it in Privacy & Security, as steps 4 and 5 of [installing the app on a Mac](installing.md#the-app-on-a-mac) show. macOS asks again for each newly downloaded version, because this release is not yet signed with an Apple developer certificate.
+
+Your app data and the agent host's address stay, so the app connects as before. macOS may also ask again for access the earlier version had, such as for its item in your keychain, because without that certificate it cannot tell that the new version comes from the same developer. Allow it: enter your Mac's login password and choose **Always Allow**.
