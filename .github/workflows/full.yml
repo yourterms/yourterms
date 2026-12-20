@@ -151,9 +151,8 @@ jobs:
       - run: just test-containers
 
   # The agent host installed, updated and taken back as root on a fresh machine with systemd, as
-  # its owner does it (docs/testing.md#the-machine-test). This job holds only what the owner does
-  # by hand first: the member page's Docker with gVisor step, run from the page itself, so a
-  # command it gets wrong fails here. The tools are the build's.
+  # its owner does it (docs/testing.md#the-machine-test). The test sets the machine up itself, from
+  # the member page; the tools here are the build's.
   machine:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -170,17 +169,6 @@ jobs:
           node-version-file: .nvmrc
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      # The runner comes with Docker's own packages (docker-ce, containerd.io), which Ubuntu's
-      # docker.io, the page's, conflicts with; a fresh Ubuntu has neither.
-      - name: Remove the runner's Docker, as on a fresh Ubuntu
-        run: |
-          mapfile -t installed < <(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' 'docker*' 'containerd*' 'moby*' 2>/dev/null | awk '/^ii/ { print $2 }')
-          sudo apt-get purge -y "${installed[@]}"
-          sudo rm -rf /etc/docker /var/lib/docker /var/lib/containerd
-      - name: Prepare the machine as help/installing.md says (Docker with gVisor)
-        run: |
-          awk '/^- \*\*Docker with gVisor\.\*\*/ { section = 1 } section && /^  ```$/ { exit } block { sub(/^  /, ""); print } section && /^  ```sh$/ { block = 1 }' help/installing.md > "$RUNNER_TEMP/prepare.sh"
-          bash -ex "$RUNNER_TEMP/prepare.sh"
       - run: python3 apps/runner/release/machine_test.py
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

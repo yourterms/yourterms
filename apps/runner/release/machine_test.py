@@ -5,16 +5,16 @@ and gVisor, run as an owner runs them, with sudo (docs/testing.md#the-machine-te
   python3 apps/runner/release/machine_test.py
 
 The full tier runs it on a fresh runner (.github/workflows/full.yml). Run it yourself only on a
-throwaway machine, because it installs the host and leaves it there: as a user with sudo, on Linux
-x64 with systemd, prepared as help/installing.md's Docker with gVisor step says, with the tools
-this repository's build needs (git, just, pnpm and the pinned Node.js, docs/install.md#tools). It
-stops before changing anything where a host is installed already.
+throwaway machine, because it sets the machine up and installs the host and leaves both: as a user
+with sudo, on Ubuntu x64 with systemd, with the tools this repository's build needs (git, just,
+pnpm and the pinned Node.js, docs/install.md#tools). It stops before changing anything where a
+host is installed already.
 
-It builds the host's release from this checkout's commit twice, at FIRST and SECOND, as
-release.yml does, then takes the steps in main(), running the member pages' commands from the
-pages themselves. Updates go through the installed updater (machine-update.ts) with a key made
-here. It stops at the first check that fails, naming the step and what it expected. Its log, each
-update's output and, on a failure, the services' journal are in apps/runner/out/machine-test/.
+The steps are in run(); what they cover is in apps/runner/README.md#tests. Every owner command
+they run is taken from the member pages, a ```sh block or an inline command found in the section
+the page gives it, with only the page's own placeholders put in, and the steps check what each
+command should have done. It stops at the first check that fails, naming the step and what it
+expected.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import traceback
 import uuid
 from pathlib import Path
 
@@ -38,6 +39,17 @@ ROOT = HERE.parents[2]
 LOGS = ROOT / "apps/runner/out/machine-test"
 # Release versions no published release has, in the order an owner would get them.
 FIRST, SECOND, BROKEN = "2000.1.1", "2000.1.2", "2000.1.3"
+# BROKEN's entry point: it shows that it was switched in and started, changes the host's data and
+# stops, as a release whose storage step fails does.
+BROKEN_MAIN = f"""import {{ writeFileSync }} from "node:fs";
+import {{ join }} from "node:path";
+writeFileSync(join(process.env.YOURTERMS_RUNNER_HOME ?? "", "machine-test-broken"), "");
+console.log(`machine test: {BROKEN} started from ${{import.meta.filename}}`);
+throw new Error("machine test: this release stops as it starts");
+"""
+# The file BROKEN writes into the data, which must be set aside when the update goes back.
+BROKEN_MARK = "/var/lib/yourterms/runner/machine-test-broken"
+MACHINE = "### What the machine needs first"
 KEY = "/etc/yourterms/vault.key"
 # An owner's setting for a model, as `sudo systemctl edit yourterms-host` saves one: a key for the
 # development proxy's route and an address where nothing answers, so the host offers models and
@@ -87,29 +99,52 @@ def succeeds(*args: str | Path) -> bool:
     return quiet(*args).returncode == 0
 
 
-def blocks(page: str, heading: str) -> list[str]:
-    """The ```sh blocks of the section `heading` of `page`, as an owner copies them."""
+def section(page: str, heading: str) -> tuple[list[str], list[str]]:
+    """The section `heading` of `page`: its ```sh blocks, as an owner copies them, and its lines
+    outside any code block."""
     lines = (ROOT / page).read_text().splitlines()
+    expect(heading in lines, f"{page} to have the heading {heading!r}")
     level = heading.split(" ")[0]
-    found: list[str] = []
+    blocks: list[str] = []
+    prose: list[str] = []
     block: list[str] | None = None
+    fenced = False
     indent = 0
     for line in lines[lines.index(heading) + 1 :]:
-        if block is None and line.startswith("#") and len(line.split(" ")[0]) <= len(level):
-            break
-        if block is None and line.strip() == "```sh":
-            block, indent = [], len(line) - len(line.lstrip())
-        elif block is not None and line.strip() == "```":
-            found.append("\n".join(block) + "\n")
-            block = None
+        if line.strip().startswith("```"):
+            if line.strip() == "```sh":
+                block, indent = [], len(line) - len(line.lstrip())
+            elif block is not None:
+                blocks.append("\n".join(block) + "\n")
+                block = None
+            fenced = not fenced
         elif block is not None:
             block.append(line[indent:])
-    return found
+        elif not fenced:
+            if line.startswith("#") and len(line.split(" ")[0]) <= len(level):
+                break
+            prose.append(line)
+    return blocks, prose
+
+
+def block(page: str, heading: str, index: int) -> str:
+    """The section's `index`th ```sh block."""
+    blocks = section(page, heading)[0]
+    expect(index < len(blocks), f"{page}, {heading}, to show at least {index + 1} ```sh block(s), not {len(blocks)}")
+    return blocks[index]
+
+
+def inline(page: str, heading: str, start: str) -> str:
+    """The one inline command of the section that begins with `start`."""
+    found = [span for line in section(page, heading)[1] for span in re.findall(r"`([^`]+)`", line) if span.startswith(start)]
+    expect(len(found) == 1, f"{page}, {heading}, to show one command starting {start!r}, not {len(found)}")
+    return found[0]
 
 
 def page(page: str, heading: str, index: int, cwd: Path, **values: str) -> str:
-    """Runs the page's block as written, each `<name>` it shows put in as the page says; its output."""
-    text = blocks(page, heading)[index]
+    """Runs the section's `index`th block as written, each `<name>` it shows put in as the page
+    says; its output."""
+    text = block(page, heading, index)
     for name, value in values.items():
         expect(name in text, f"{page}, {heading}, to show {name}")
         text = text.replace(name, value)
@@ -174,13 +209,13 @@ def wait_for_host(address: str) -> dict:
             time.sleep(1)
 
 
-def chat(address: str) -> tuple[list[dict], str]:
-    """The host's agents, and its first agent's chat as the app opens it."""
+def chat(address: str) -> tuple[list[dict], list[str]]:
+    """The host's agents, and the member's messages in its first agent's chat as the app opens it."""
     with contextlib.closing(Client(address)) as client:
         agents = client.call("agent/list")["agents"]
         expect(len(agents) == 1, f"one agent, not {len(agents)}")
-        snapshot = client.call("thread/subscribe", {"threadId": agents[0]["chatId"], "afterSeq": None})
-        return agents, json.dumps(snapshot)
+        snapshot = client.call("thread/subscribe", {"threadId": agents[0]["chatId"], "afterSeq": None})["snapshot"]
+        return agents, [item["text"] for turn in snapshot["turns"] for item in turn["items"] if item["type"] == "userMessage"]
 
 
 def send(address: str, text: str) -> None:
@@ -230,19 +265,28 @@ class Host:
         expect(shipped == commits.strip(), f"{version} to ship this commit's release-key.json")
         if not self.agent:
             return
-        agents, text = chat(self.address)
+        agents, messages = chat(self.address)
         expect(agents[0]["id"] == self.agent, "the agent made before")
         expect(computer() == self.computer, "the agent's computer made before")
         for message in kept:
-            expect(message in text, f"the chat to hold {message!r}")
+            expect(message in messages, f"the chat to hold the member's message {message!r}, not only {messages}")
         for message in gone:
-            expect(message not in text, f"the chat not to hold {message!r}")
+            expect(message not in messages, f"the chat not to hold the member's message {message!r}")
 
 
 def begin(name: str) -> None:
     global step
     step = name
     print(f"\n== {name} ({round(time.monotonic() - STARTED)} s)", flush=True)
+
+
+def active(unit: str) -> str:
+    return output("systemctl", "show", "-p", "ActiveState", "--value", unit)
+
+
+def timer_off() -> None:
+    timer = "yourterms-host-update.timer"
+    expect(output("systemctl", "is-enabled", timer) == "disabled" and active(timer) == "inactive", "the nightly update's timer to be neither enabled nor active")
 
 
 def build(work: Path, downloads: Path) -> None:
@@ -270,13 +314,15 @@ def as_root(info: tarfile.TarInfo) -> tarfile.TarInfo:
 
 
 def broken(work: Path, downloads: Path) -> Path:
-    """SECOND's archive as BROKEN, whose host stops as it starts, as one whose storage step failed."""
+    """SECOND's archive stamped as BROKEN, both version files, with BROKEN_MAIN as its entry point."""
     with tarfile.open(downloads / archive(SECOND)) as source:
         source.extractall(work / "broken", filter="data")
     folder = work / "broken" / f"yourterms-host-{BROKEN}-linux-x64"
     (work / "broken" / f"yourterms-host-{SECOND}-linux-x64").rename(folder)
     (folder / "VERSION").write_text(f"{BROKEN}\n")
-    (folder / "app/apps/runner/src/main.ts").write_text('throw new Error("machine test: this release cannot start");\n')
+    package = folder / "app/apps/runner/package.json"
+    package.write_text(json.dumps(json.loads(package.read_text()) | {"version": BROKEN}, indent=2) + "\n")
+    (folder / "app/apps/runner/src/main.ts").write_text(BROKEN_MAIN)
     with tarfile.open(work / archive(BROKEN), "w:gz") as target:
         target.add(folder, arcname=folder.name, filter=as_root)
     return work / archive(BROKEN)
@@ -300,10 +346,18 @@ def run(work: Path) -> None:
     downloads = work / "downloads"
     downloads.mkdir()
 
-    begin("the machine, prepared as help/installing.md says")
+    begin("prepare the machine as help/installing.md says")
     expect(not Path("/opt/yourterms").exists() and not Path("/var/lib/yourterms").exists(), "no host installed on this machine, since the test installs its own")
-    runsc = output("docker", "info", "--format", "{{json .Runtimes.runsc}}")
-    expect("--allow-suid" in runsc, f"Docker's runtime runsc with --allow-suid, not {runsc!r}")
+    commands = block("help/installing.md", MACHINE, 0)
+    if succeeds("dpkg", "-s", "docker-ce"):
+        # The page's way for a machine with Docker's own packages, as the full tier's runner has.
+        print("Docker's own packages are installed: the page's commands without docker.io")
+        expect(commands.count(" docker.io") == 1, f"help/installing.md, {MACHINE}, to install docker.io once")
+        commands = commands.replace(" docker.io", "")
+    sh("bash", "-ec", commands)
+    runtime = json.loads(sh("bash", "-ec", inline("help/installing.md", MACHINE, "sudo docker info")).stdout) or {}
+    suid = [arg for arg in runtime.get("runtimeArgs") or [] if arg.split("=")[0] == "--allow-suid"]
+    expect(suid[-1:] in (["--allow-suid"], ["--allow-suid=true"]), f"Docker's runtime runsc with --allow-suid on, not {runtime}")
 
     begin(f"build {FIRST} and {SECOND} as release.yml does")
     build(work, downloads)
@@ -317,7 +371,7 @@ def run(work: Path) -> None:
     host = Host(next(group for group in found.groups() if group))
     host.check(FIRST)
     expect(output("systemctl", "is-enabled", "yourterms-host") == "enabled", "yourterms-host.service to start with the machine")
-    expect(output("systemctl", "is-enabled", "yourterms-host-update.timer") == "disabled", "the nightly update to be off")
+    timer_off()
     usage = sudo("yourterms-host-update", "--help", check=False)
     expect(usage.returncode == 2 and "usage: yourterms-host-update" in usage.stderr, "the update command to load and print its usage")
 
@@ -332,14 +386,15 @@ def run(work: Path) -> None:
     send(host.address, "machine test message one")
     host.check(FIRST, kept=("machine test message one",))
 
-    begin(f"install {FIRST} again over itself")
-    again = sudo("/opt/yourterms/current/install.sh").stdout
+    begin(f"install {FIRST} again over itself, as help/installing.md says")
+    again = sh("bash", "-ec", inline("help/installing.md", "### Install it", "sudo /opt/yourterms/current/")).stdout
     expect(f"({host.address})" in again or f"address: {host.address}" in again, f"the installer to print the same address, {host.address}")
     host.check(FIRST, kept=("machine test message one",))
     expect(status(host.address)["modelReady"], "the owner's setting kept")
 
-    begin(f"update {FIRST} to {SECOND} with the update command's own update")
-    sh("bash", "-ec", "echo latest | sudo tee /etc/yourterms/channel")
+    begin(f"update {FIRST} to {SECOND} on Latest with the update command's own update")
+    sh("bash", "-ec", inline("help/updating.md", "### With the update command", "echo latest"))
+    expect(output("cat", "/etc/yourterms/channel") == "latest", "/etc/yourterms/channel to say latest")
     result = update(work, SECOND, downloads / archive(SECOND))
     expect(result.returncode == 0 and f"update: the host runs {SECOND}" in result.stdout, f"the update to end with `update: the host runs {SECOND}` and status 0, not {result.returncode}")
     host.check(SECOND, kept=("machine test message one",))
@@ -350,13 +405,31 @@ def run(work: Path) -> None:
     send(host.address, "machine test message two")
     host.check(SECOND, kept=("machine test message one", "machine test message two"))
     heading = "### Going back after the update command"
+    # An update running meanwhile, which the page's first block must wait for: the update's own
+    # service, with a stand-in command that takes a few seconds.
+    standin = "/etc/systemd/system/yourterms-host-update.service.d/machine-test.conf"
+    sudo("mkdir", "-p", str(Path(standin).parent))
+    sudo("tee", standin, input="[Service]\nExecStart=\nExecStart=/bin/sleep 3\n")
+    sudo("systemctl", "daemon-reload")
+    sudo("systemctl", "start", "--no-block", "yourterms-host-update.service")
+    deadline = time.monotonic() + 10
+    while active("yourterms-host-update.service") != "activating":
+        expect(time.monotonic() < deadline, "the stand-in update to run within 10 seconds")
+        time.sleep(0.2)
     page("help/updating.md", heading, 0, downloads)
-    text = blocks("help/updating.md", heading)[1]
-    expect(re.search(r"^v=\S+$", text, re.M) is not None, "help/updating.md's block to set v=")
-    result = sh("bash", "-ec", re.sub(r"^v=\S+$", f"v={FIRST}", text, flags=re.M), cwd=downloads)
+    expect(active("yourterms-host-update.service") != "activating", "the page's first block to wait until the running update ended")
+    timer_off()
+    sudo("rm", standin)
+    sudo("systemctl", "daemon-reload")
+    # The page's one placeholder here: the example version after `v=`.
+    text, put = re.subn(r"^v=[0-9]{4}\.[0-9]+\.[0-9]+", f"v={FIRST}", block("help/updating.md", heading, 1), flags=re.M)
+    expect(put == 1, f"help/updating.md, {heading}, to set v= to an example version once")
+    result = sh("bash", "-ec", text, cwd=downloads)
     expect("runs as yourterms-host.service" in result.stdout, "the older release's installer to end with `runs as yourterms-host.service`")
     host.check(FIRST, kept=("machine test message one",), gone=("machine test message two",))
-    sudo("rm", "-rf", "/var/lib/yourterms.after-update")
+    expect(succeeds("test", "-d", "/var/lib/yourterms.after-update"), "the data from after the update set aside in /var/lib/yourterms.after-update")
+    sh("bash", "-ec", inline("help/updating.md", heading, "sudo rm -rf"))
+    expect(not succeeds("test", "-e", "/var/lib/yourterms.after-update"), "the page's command to delete /var/lib/yourterms.after-update")
 
     begin(f"install {SECOND} over {FIRST} by hand, as help/updating.md says")
     copy = page("help/updating.md", "### By hand", 0, downloads).strip().splitlines()[-1]
@@ -366,9 +439,14 @@ def run(work: Path) -> None:
     send(host.address, "machine test message three")
     host.check(SECOND, kept=("machine test message one", "machine test message three"))
 
-    begin(f"update {SECOND} to {BROKEN}, which cannot start, and go back")
+    begin(f"update {SECOND} to {BROKEN}, which stops as it starts, and go back")
     result = update(work, BROKEN, broken(work, downloads))
-    expect(result.returncode == 1 and f"update: the host runs {SECOND} again, on the data as it was" in result.stdout, f"the update to end with `update: the host runs {SECOND} again, on the data as it was` and status 1, not {result.returncode}")
+    for line in (f"update: {BROKEN} did not start; going back to {SECOND} and the data as it was", f"update: the host runs {SECOND} again, on the data as it was"):
+        expect(line in result.stdout, f"the update to say {line!r}")
+    expect(result.returncode == 1, f"the update to end with status 1, not {result.returncode}")
+    started = f"machine test: {BROKEN} started from /opt/yourterms/{BROKEN}/app/apps/runner/src/main.ts"
+    expect(started in output("journalctl", "-u", "yourterms-host", "--no-pager"), f"{BROKEN} switched in and started, its journal saying {started!r}")
+    expect(not succeeds("test", "-e", BROKEN_MARK), f"the data {BROKEN} changed set aside, so no {BROKEN_MARK}")
     host.check(SECOND, kept=("machine test message one", "machine test message three"))
     expect(output("ls", "/opt/yourterms").split() == sorted(["current", SECOND]), f"/opt/yourterms to keep {SECOND} alone")
     expect(not succeeds("test", "-e", "/var/lib/yourterms.failed"), "/var/lib/yourterms.failed deleted once the host ran again")
@@ -387,8 +465,10 @@ def main() -> int:
     try:
         with tempfile.TemporaryDirectory() as work:
             run(Path(work))
-    except Failed as failure:
-        print(f"\nmachine test: {step}: {failure}", file=sys.stderr)
+    except Exception as error:
+        if not isinstance(error, Failed):
+            traceback.print_exc()
+        print(f"\nmachine test: {step}: {error if isinstance(error, Failed) else f'{type(error).__name__}: {error}'}", file=sys.stderr)
         (LOGS / "journal.txt").write_text(output("journalctl", "-u", "yourterms-host", "-u", "yourterms-agent-firewall", "-u", "docker", "--no-pager"))
         print(f"machine test: its log, the updates' output and the journal are in {LOGS.relative_to(ROOT)}", file=sys.stderr)
         return 1
