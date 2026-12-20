@@ -191,7 +191,8 @@ function commandLine(profile: string): string {
     (line) => line.includes(profile) && !line.includes("--type="),
   );
   if (!main) throw new Error(`no YourTerms runs on ${profile}`);
-  return main.slice(main.indexOf(" --"));
+  // The installer adds a space at the end, which Windows passes as no argument.
+  return main.slice(main.indexOf(" --")).trimEnd();
 }
 
 /** The debugging address of the window of the app on `profile`, once it runs `version`. */
@@ -368,7 +369,10 @@ async function check(): Promise<void> {
   }
 
   /** Lets A on a fresh profile update itself to B by the member's click; returns A and the time. */
-  async function updateA(name: string) {
+  async function updateA(
+    name: string,
+    beforeClick: () => Promise<void> = async () => {},
+  ) {
     const profile = path.join(work, name);
     profiles.push(profile);
     const app = launch(exe, profile);
@@ -376,6 +380,7 @@ async function check(): Promise<void> {
     const args = commandLine(profile);
     const offer = await settledStatus(window, ["available"]);
     expect([offer.state, offer.version], ["available", B]);
+    await beforeClick();
     const consented = Date.now();
     await evaluate(
       window,
@@ -470,7 +475,10 @@ async function check(): Promise<void> {
   }
 
   /** Runs B's installer as an update with no app behind it, from `<work>/<name>/handover`. */
-  function updateByHand(name: string): {
+  function updateByHand(
+    name: string,
+    env: NodeJS.ProcessEnv = process.env,
+  ): {
     run: () => number;
     record: () => string[];
   } {
@@ -482,7 +490,10 @@ async function check(): Promise<void> {
     return {
       run: () => {
         try {
-          run(copy, ["/S", `--attempt=${name}`, "--updated"]);
+          execFileSync(copy, ["/S", `--attempt=${name}`, "--updated"], {
+            env,
+            stdio: "ignore",
+          });
           return 0;
         } catch (error) {
           return (error as { status: number }).status;
@@ -600,7 +611,9 @@ async function check(): Promise<void> {
           () => (existsSync(earlier) ? true : undefined),
           20,
         );
-        const second = updateByHand("second");
+        // Started without USERNAME, which named the mutex once: the folder names it now.
+        const { USERNAME: _, ...env } = process.env;
+        const second = updateByHand("second", env);
         expect(second.run(), 2);
         expect(second.record(), [
           `installer ${B}: another YourTerms installer is running (error 183); stopping, exit code 2`,
@@ -645,6 +658,78 @@ async function check(): Promise<void> {
         await until("B removing the copy once A has closed", 60, () =>
           existsSync(earlier) ? undefined : true,
         );
+      },
+    ],
+    [
+      // Windows refuses to start B and A alike: the record says so, and nothing claims A started.
+      "Windows starting neither",
+      async () => {
+        // Once A runs: its files, as B's, may no longer be started.
+        const { app, profile } = await updateA("neither", async () => {
+          run("icacls", [programs, "/deny", `${user}:(OI)(IO)(X)`]);
+        });
+        try {
+          await until("A closing", 60, () =>
+            app.exitCode === null ? undefined : true,
+          );
+          await until("the installer ending", 120, () =>
+            record(profile).some((line) => line.endsWith("exit code 2"))
+              ? true
+              : undefined,
+          );
+          wrote(record(profile), "installer", [
+            `installer ${B}: Windows did not start the new version; putting the earlier one back`,
+            `installer ${B}: not installed; Windows did not start the version that was there either, exit code 2`,
+          ]);
+          expect([registered(), completeIn(installed)], [A, A]);
+        } finally {
+          run("icacls", [programs, "/remove:d", user]);
+        }
+      },
+    ],
+    [
+      // The mark of the copy kept is held when the next installer would remove that copy: it
+      // removes nothing, as the mark goes first, and stops; both copies stay complete.
+      "a held mark",
+      async () => {
+        run(path.join(folder, installerOf(B)), ["/S"]);
+        const mark = path.join(earlier, "Uninstall YourTerms.exe");
+        const release = path.join(work, "release mark");
+        const held = path.join(work, "held mark");
+        const holder = spawn(
+          "powershell",
+          [
+            "-NoProfile",
+            "-Command",
+            `$h = [IO.File]::Open('${mark}', 'Open', 'Read', 'None'); Set-Content -LiteralPath '${held}' held
+            while (-not (Test-Path -LiteralPath '${release}')) { Start-Sleep -Milliseconds 20 }
+            $h.Close()`,
+          ],
+          { stdio: "ignore" },
+        );
+        try {
+          await until("the mark held", 30, () =>
+            existsSync(held) ? true : undefined,
+          );
+          const byHand = updateByHand("heldmark");
+          expect(byHand.run(), 2);
+          wrote(byHand.record(), "installer", [
+            `installer ${B}: started for attempt <id>`,
+            `installer ${B}: YourTerms had closed`,
+            `installer ${B}: could not remove YourTerms.old (its mark is held)`,
+          ]);
+          expect(
+            [
+              completeIn(installed),
+              completeIn(earlier),
+              existsSync(path.join(earlier, "resources", "app.asar")),
+            ],
+            [B, A, true],
+          );
+        } finally {
+          writeFileSync(release, "");
+          holder.kill();
+        }
       },
     ],
     [
