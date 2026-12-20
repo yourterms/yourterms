@@ -52,10 +52,8 @@ throw new Error("machine test: this release stops as it starts");
 # The file BROKEN writes into the data, which must be set aside when the update goes back.
 BROKEN_MARK = "/var/lib/yourterms/runner/machine-test-broken"
 MACHINE = "### What the machine needs first"
-# Where the one command is served from, which the test reads from this checkout instead, and the two
-# addresses at GitHub it asks, which the test serves itself (bootstrap.sh's main()).
+# Where the one command is served from, which the test reads from this checkout instead.
 COMMAND = "curl -fsSL https://raw.githubusercontent.com/yourterms/yourterms/main/apps/runner/release/bootstrap.sh"
-GITHUB = ("https://api.github.com/repos/yourterms/yourterms/releases", "https://github.com/yourterms/yourterms/releases/download")
 KEY = "/etc/yourterms/vault.key"
 # An owner's setting for a model, as `sudo systemctl edit yourterms-host` saves one: a key for the
 # development proxy's route and an address where nothing answers, so the host offers models and
@@ -427,25 +425,24 @@ class GitHub(http.server.ThreadingHTTPServer):
 
 
 def one_command(work: Path, github: GitHub, update: list[str] | None = None) -> subprocess.CompletedProcess:
-    """help/installing.md's one command as the page writes it, the script read from this checkout
-    instead of GitHub, asking `github` instead and trusting the test's key alone; on a machine with
-    a host, running `update` in place of `yourterms-host-update --yes`."""
-    text = (HERE / "bootstrap.sh").read_text()
+    """help/installing.md's one command on Latest as the page writes it, the script read from this
+    checkout instead of GitHub, asking `github` instead and trusting the test's key alone; where it
+    hands over to the updater, `update` runs instead, and without one the handover fails."""
+    wrapper = work / "updater"
+    wrapper.write_text("#!/bin/sh\n" + (f"exec {' '.join(update)}\n" if update else "echo 'machine test: no update expected' >&2; exit 1\n"))
+    wrapper.chmod(0o755)
     base = f"http://127.0.0.1:{github.server_address[1]}"
-    for real, ours in zip(GITHUB, (f"{base}/api", f"{base}/download")):
-        expect(text.count(real) == 1, f"bootstrap.sh to name {real} once")
-        text = text.replace(real, ours)
-    signers = [line for line in text.splitlines(keepends=True) if line.startswith("yourterms-") and " namespaces=" in line]
-    expect(len(signers) == 2, "bootstrap.sh to list a latest and a stable key")
-    text = text.replace(signers[0], f'yourterms-latest namespaces="yourterms-latest" {(work / "key.pub").read_text()}').replace(signers[1], "")
-    if update:
-        expect(text.count("/usr/local/sbin/yourterms-host-update --yes") == 1, "bootstrap.sh to run yourterms-host-update --yes once")
-        text = text.replace("/usr/local/sbin/yourterms-host-update --yes", " ".join(update))
+    text = (HERE / "bootstrap.sh").read_text()
+    # The values main() starts with, as test_bootstrap.py replaces them.
+    for name, value in (("api", f"{base}/api"), ("downloads", f"{base}/download"), ("updater", wrapper)):
+        text = re.sub(rf"^\t{name}=.*$", f"\t{name}={value}", text, flags=re.M)
+    signer = f'yourterms-latest namespaces="yourterms-latest" {(work / "key.pub").read_text()}'
+    text = re.sub(r"(?m)(^signers\(\) \{\n\tcat <<'EOF'\n)(?:.*\n)*?(EOF\n)", lambda found: found[1] + signer + found[2], text)
+    expect("api.github.com" not in text and "/usr/local/sbin" not in text, "the test's copy of bootstrap.sh to ask the test's server and run the test's updater")
     (work / "bootstrap.sh").write_text(text)
-    command = block("help/installing.md", "### Install it", 0)
-    expect(COMMAND in command, f"help/installing.md, Install it, to run {COMMAND}")
-    return sh("bash", "-ec", command.replace(COMMAND, f"cat {work / 'bootstrap.sh'}"), cwd=work, check=False)
-
+    command = [found for found in section("help/installing.md", "### Install it")[0] if COMMAND in found and "YOURTERMS_CHANNEL=latest" in found]
+    expect(len(command) == 1, f"help/installing.md, Install it, to show {COMMAND} on Latest once")
+    return sh("bash", "-ec", command[0].replace(COMMAND, f"cat {work / 'bootstrap.sh'}"), cwd=work, check=False)
 
 def run(work: Path) -> None:
     downloads = work / "downloads"
@@ -476,6 +473,11 @@ def run(work: Path) -> None:
     host.check(FIRST)
     expect(output("systemctl", "is-enabled", "yourterms-host") == "enabled", "yourterms-host.service to start with the machine")
     expect(output("cat", "/etc/yourterms/channel") == "latest", "/etc/yourterms/channel to say latest, the channel the command named")
+    # Nightly updates stay the owner's choice: off, with the line that turns them on printed.
+    timer_off()
+    turn_on = [line.strip() for line in printed.splitlines() if line.strip().startswith("sudo systemctl enable")]
+    expect(len(turn_on) == 1, "the command to print one line that turns nightly updates on")
+    sh("bash", "-ec", turn_on[0])
     timer_on()
     # Off with the page's command, so the real updater, which asks GitHub, never runs during the test.
     sh("bash", "-ec", inline("help/updating.md", "### With the update command", "sudo systemctl disable"))

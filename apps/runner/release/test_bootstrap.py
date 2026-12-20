@@ -1,15 +1,17 @@
 """The one-command installer, bootstrap.sh, run as `curl … | sh` runs it, with the script on sh's
 standard input, against releases a local server offers as GitHub would, signed with the test's own
-keys. Its copy here differs from the file only in where it asks (that server), which keys it trusts
-(the test's) and where it looks for an installed host (a temporary folder). sudo is a stand-in that
-records what it was asked to run as root and runs nothing; the machine test runs the real one
-(machine_test.py)."""
+keys. Its copy here differs from the file only in the values main() starts with: where it asks (that
+server), which keys it trusts (the test's) and the system paths it uses (a temporary folder, so no
+test reaches the machine's host, its channel or its updater). The machine's identity is stand-ins
+too: `id` reports an ordinary user and `uname` Linux on x64, whoever and wherever the test runs.
+sudo is a stand-in that notes the switch to root and runs the command as the test's user; the
+machine test runs the real one (machine_test.py)."""
 
 import hashlib
 import http.server
 import io
 import json
-import os
+import re
 import shutil
 import subprocess
 import sys
@@ -24,14 +26,18 @@ if sys.platform != "linux" or not shutil.which("ssh-keygen"):
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = (HERE / "bootstrap.sh").read_text()
-API = "https://api.github.com/repos/yourterms/yourterms/releases"
-DOWNLOADS = "https://github.com/yourterms/yourterms/releases/download"
 URL = "https://raw.githubusercontent.com/yourterms/yourterms/main/apps/runner/release/bootstrap.sh"
 # The machine's tools the script runs, from this machine; the host's own (Docker, gVisor, nftables,
-# iproute2, systemd) are stand-ins that only need to be there, and sudo one that records.
-TOOLS = ("sh", "curl", "python3", "ssh-keygen", "sha256sum", "tar", "gzip", "mktemp", "rm", "cat", "grep", "uname", "id")
+# iproute2, systemd) are stand-ins that only need to be there, and note any call.
+TOOLS = ("sh", "curl", "python3", "ssh-keygen", "sha256sum", "tar", "gzip", "mktemp", "rm", "cat", "grep", "mkdir")
 HOST_TOOLS = ("docker", "runsc", "nft", "ip", "systemctl")
-SUDO = '#!/bin/sh\nprintf \'%s\\n\' "$*" >>"$SUDO_LOG"\nfor arg; do [ -f "$arg/install.sh" ] && cat "$arg/install.sh" >>"$SUDO_LOG"; done\nexit 0\n'
+STANDINS = {
+    "id": '#!/bin/sh\necho 1000\n',
+    "uname": '#!/bin/sh\ncase $1 in -s) echo Linux ;; -m) echo x86_64 ;; esac\n',
+    "sudo": '#!/bin/sh\necho "switched to root" >>"$LOG"\nexec "$@"\n',
+}
+# What GitHub and the machine would be, in the system's place; nothing in the copy may name them.
+REAL = ("api.github.com", "github.com/yourterms", "/opt/yourterms", "/etc/yourterms", "/usr/local/sbin")
 
 
 class Server(http.server.ThreadingHTTPServer):
@@ -70,9 +76,12 @@ class Bootstrap(unittest.TestCase):
         for tool in TOOLS:
             (self.bin / tool).symlink_to(shutil.which(tool))
         for tool in HOST_TOOLS:
-            self.standin(tool, "#!/bin/sh\nexit 0\n")
-        self.standin("sudo", SUDO)
+            self.standin(tool, f'#!/bin/sh\necho "{tool} $*" >>"$LOG"\n')
+        for tool, body in STANDINS.items():
+            self.standin(tool, body)
         self.installed = self.dir / "opt"
+        self.config = self.dir / "etc"
+        self.channel = self.config / "channel"
         self.script = self.copy()
 
     def key(self, name: str) -> Path:
@@ -85,19 +94,27 @@ class Bootstrap(unittest.TestCase):
         (self.bin / name).chmod(0o755)
 
     def copy(self) -> str:
-        """The script with this test's server, keys and installed folder in place of the real ones."""
+        """The script with this test's server, keys and folders in place of GitHub, the release
+        keys and the machine's paths."""
         base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        ours = {
+            "api": f"{base}/api",
+            "downloads": f"{base}/download",
+            "installed": self.installed,
+            "config": self.config,
+            "updater": self.bin / "updater",
+        }
+        text = SCRIPT
+        for name, value in ours.items():
+            text = re.sub(rf"^\t{name}=.*$", f"\t{name}={value}", text, flags=re.M)
         signers = "".join(
             f'yourterms-{channel} namespaces="yourterms-{channel}" {(self.dir / f"{channel}-key.pub").read_text()}'
             for channel in ("latest", "stable")
         )
-        lines = SCRIPT.splitlines(keepends=True)
-        signed = [n for n, line in enumerate(lines) if line.startswith("yourterms-") and " namespaces=" in line]
-        self.assertEqual(len(signed), 2, "the script to list one latest and one stable key")
-        text = "".join(lines[: signed[0]]) + signers + "".join(lines[signed[-1] + 1 :])
-        for real, ours in ((API, f"{base}/api"), (DOWNLOADS, f"{base}/download"), ("installed=/opt/yourterms\n", f"installed={self.installed}\n")):
-            self.assertEqual(text.count(real), 1, f"the script to name {real!r} once")
-            text = text.replace(real, ours)
+        text = re.sub(r"(?m)(^signers\(\) \{\n\tcat <<'EOF'\n)(?:.*\n)*?(EOF\n)", lambda found: found[1] + signers + found[2], text)
+        # Whatever the script's layout, the test never asks GitHub or touches the machine's host.
+        self.assertEqual([real for real in REAL if real in text], [])
+        self.standin("updater", '#!/bin/sh\necho "the updater ran with $*" >>"$LOG"\n')
         return text
 
     def publish(self, version: str, *, sig: str | None = "latest", notes: str | None = None, archive: bytes | None = None, listed: str | None = None) -> None:
@@ -108,7 +125,7 @@ class Bootstrap(unittest.TestCase):
         name = f"yourterms-host-{version}-linux-x64"
         packed = io.BytesIO()
         with tarfile.open(fileobj=packed, mode="w:gz") as tar:
-            body = f"# the installer of {version}\n".encode()
+            body = f'#!/bin/sh\necho "the installer of {version} ran" >>"$LOG"\n'.encode()
             info = tarfile.TarInfo(f"{name}/install.sh")
             info.size, info.mode = len(body), 0o755
             tar.addfile(info, io.BytesIO(body))
@@ -137,32 +154,43 @@ class Bootstrap(unittest.TestCase):
 
     def run_script(self, text: str | None = None, channel: str | None = None) -> subprocess.CompletedProcess:
         (self.dir / "tmp").mkdir(exist_ok=True)
-        env = {"PATH": str(self.bin), "HOME": str(self.dir), "TMPDIR": str(self.dir / "tmp"), "SUDO_LOG": str(self.dir / "sudo.log")}
+        env = {"PATH": str(self.bin), "HOME": str(self.dir), "TMPDIR": str(self.dir / "tmp"), "LOG": str(self.dir / "log")}
         if channel:
             env["YOURTERMS_CHANNEL"] = channel
         return subprocess.run(["sh"], input=self.script if text is None else text, env=env, capture_output=True, text=True, timeout=20)
 
     def as_root(self) -> str:
-        """What the script asked sudo to run, or "" when it asked for nothing."""
-        log = self.dir / "sudo.log"
+        """What ran after the switch to root, each line noting what ran; "" when nothing did."""
+        log = self.dir / "log"
         return log.read_text() if log.exists() else ""
+
+    def channel_file(self) -> str | None:
+        return self.channel.read_text() if self.channel.exists() else None
 
     def test_latest_runs_the_installer_of_the_newest_release_once_its_list_and_archive_pass(self):
         self.publish("2000.1.2")
         result = self.run_script(channel="latest")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("The list of v2000.1.2's files carries a good latest signature.", result.stdout)
-        self.assertIn(" install latest ", self.as_root())
-        self.assertIn("# the installer of 2000.1.2\n", self.as_root())
+        self.assertEqual(self.as_root(), "switched to root\nthe installer of 2000.1.2 ran\n")
+        self.assertEqual(self.channel_file(), "latest\n")
         self.assertEqual(list((self.dir / "tmp").iterdir()), [], "the temporary folder removed")
+
+    def test_a_first_install_leaves_nightly_updates_off_and_prints_the_line_that_turns_them_on(self):
+        # Nightly updates are the owner's choice; the command only shows how to make it.
+        self.publish("2000.1.2")
+        result = self.run_script(channel="latest")
+        self.assertIn("\n  sudo systemctl enable --now yourterms-host-update.timer\n", result.stdout)
+        self.assertIn("without asking", result.stdout)
+        self.assertEqual(self.as_root(), "switched to root\nthe installer of 2000.1.2 ran\n")
 
     def test_stable_takes_a_stable_keys_signature_from_the_notes(self):
         self.publish("2000.1.2", sig=None, notes="stable")
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("carries a good stable signature", result.stdout)
-        self.assertIn(" install stable ", self.as_root())
-        self.assertIn("# the installer of 2000.1.2\n", self.as_root())
+        self.assertEqual(self.as_root(), "switched to root\nthe installer of 2000.1.2 ran\n")
+        self.assertEqual(self.channel_file(), "stable\n")
         self.assertNotIn("/download/v2000.1.2/SHA256SUMS.sig", self.server.asked)
 
     def test_a_release_its_checks_refuse_runs_nothing_as_root(self):
@@ -181,7 +209,7 @@ class Bootstrap(unittest.TestCase):
                 result = self.run_script(channel=channel if channel == "latest" else None)
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(said, result.stderr)
-                self.assertEqual(self.as_root(), "")
+                self.assertEqual((self.as_root(), self.channel_file()), ("", None))
 
     def test_no_stable_release_says_so_and_shows_the_latest_command(self):
         self.publish("2000.1.2")
@@ -192,12 +220,11 @@ class Bootstrap(unittest.TestCase):
         self.assertEqual(self.server.asked, ["/api/latest"])
         self.assertEqual(self.as_root(), "")
 
-    def test_a_cut_off_script_runs_nothing(self):
-        # A download that stops early hands sh a prefix of the script: none may ask anything or
-        # run anything as root.
+    def test_a_download_cut_off_before_its_last_line_runs_nothing(self):
+        # A download that stops early hands sh a prefix of the script: none ending at a line
+        # before the last may ask anything, print anything or run anything as root.
         self.publish("2000.1.2")
         lines = self.script.splitlines(keepends=True)
-        self.assertEqual(lines[-1], 'main "$@"\n')
         for cut in range(len(lines)):
             with self.subTest(lines=cut):
                 result = self.run_script("".join(lines[:cut]), channel="latest")
@@ -213,21 +240,48 @@ class Bootstrap(unittest.TestCase):
         self.assertIn("  sudo runsc install --runtime=runsc -- --allow-suid\n", result.stdout)
         self.assertEqual((self.server.asked, self.as_root()), ([], ""))
 
+    def test_without_sudo_it_says_what_to_do_as_root_and_never_to_use_sudo(self):
+        (self.bin / "sudo").unlink()
+        result = self.run_script(channel="latest")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("this machine has no sudo", result.stderr)
+        self.assertNotIn("sudo apt-get", result.stdout + result.stderr)
+        self.assertEqual(self.server.asked, [])
+
     def test_a_channel_it_does_not_know_stops_before_anything_is_asked(self):
         result = self.run_script(channel="beta")
         self.assertEqual(result.returncode, 1)
         self.assertIn('YOURTERMS_CHANNEL is "beta"', result.stderr)
         self.assertEqual((self.server.asked, self.as_root()), ([], ""))
 
-    def test_where_a_host_is_installed_it_hands_over_to_its_updater_on_the_channel_given(self):
+    def installed_host(self, channel: str) -> None:
         (self.installed / "current").mkdir(parents=True)
         (self.installed / "current/VERSION").write_text("2000.1.1\n")
+        self.config.mkdir()
+        self.channel.write_text(channel)
         self.publish("2000.1.2")
+
+    def test_where_a_host_is_installed_a_channel_given_switches_it_and_its_updater_takes_over(self):
+        self.installed_host("stable\n")
         result = self.run_script(channel="latest")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("The agent host 2000.1.1 is installed here.", result.stdout)
-        self.assertIn("exec /usr/local/sbin/yourterms-host-update --yes update latest\n", self.as_root())
+        self.assertIn("The agent host 2000.1.1 is installed here", result.stdout)
+        self.assertIn("follows from now on", result.stdout)
+        self.assertEqual(self.as_root(), "switched to root\nthe updater ran with --yes\n")
+        self.assertEqual(self.channel_file(), "latest\n")
         self.assertEqual(self.server.asked, [])
+
+    def test_where_a_host_is_installed_and_no_channel_is_given_its_channel_stays(self):
+        # The channel file may be root's alone: read as the user, it once fell back to Stable and
+        # was written over with it.
+        self.installed_host("latest\n")
+        self.channel.chmod(0o000)
+        self.addCleanup(self.channel.chmod, 0o644)
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.as_root(), "switched to root\nthe updater ran with --yes\n")
+        self.channel.chmod(0o644)
+        self.assertEqual(self.channel_file(), "latest\n")
 
 
 if __name__ == "__main__":

@@ -8,8 +8,9 @@
 # owner's user it checks the machine, finds the channel's release, and checks the release's signed
 # list and the archive against it by the updater's rules (docs/releasing.md#the-signed-list), so
 # nothing downloaded runs before it passed. Only then does it ask for sudo, to write the channel and
-# run the release's own installer. Where a host is installed already, it hands over to the host's
-# updater instead, which backs up the data and goes back when the new release does not start.
+# run the release's own installer; it ends by printing the line that turns nightly updates on, which
+# stay the owner's choice. Where a host is installed already, it hands over to the host's updater
+# instead, which backs up the data and tries to go back when the new release does not start.
 #
 # Everything runs from main(), called on the last line, so a download cut off midway runs nothing.
 
@@ -32,20 +33,22 @@ yourterms-stable namespaces="yourterms-stable" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5A
 EOF
 }
 
-# What the machine needs before anything is downloaded: help/installing.md, What the machine needs
-# first, and the tools this script uses. It names what is missing with the commands that install it;
-# it installs nothing itself. Whether Docker answers and has gVisor registered the installer checks,
-# as root, before it changes anything.
+# Whether the commands the host and this script need are there, before anything is downloaded
+# (help/installing.md, What the machine needs first): a presence check only. It names what is
+# missing with the commands that install it, and installs nothing itself. Whether systemd runs,
+# Docker answers and gVisor is registered the installer checks, as root, before it changes anything.
 check_machine() {
-	command -v systemctl >/dev/null 2>&1 || stop "the agent host runs as a systemd service, and this machine has no systemd."
+	command -v systemctl >/dev/null 2>&1 || stop "the agent host runs as a systemd service, and this machine has no systemctl."
+	[ -z "$sudo" ] || command -v sudo >/dev/null 2>&1 ||
+		stop "this machine has no sudo. As root, install it (apt-get install sudo) and give your user the right to use it, then run this command again as your user; or run this command as root."
 	missing=
-	for need in curl:curl python3:python3 ssh-keygen:openssh-client sha256sum:coreutils tar:tar docker:docker.io nft:nftables ip:iproute2 ${sudo:+sudo:sudo}; do
+	for need in curl:curl python3:python3 ssh-keygen:openssh-client sha256sum:coreutils tar:tar docker:docker.io nft:nftables ip:iproute2; do
 		command -v "${need%%:*}" >/dev/null 2>&1 || missing="$missing ${need#*:}"
 	done
 	command -v runsc >/dev/null 2>&1 || gvisor=1
 	[ -z "$missing$gvisor" ] && return
 	[ -z "$gvisor" ] || missing="$missing curl gpg"
-	say "The agent host needs what this machine lacks. On Ubuntu, install it with:"
+	say "Missing on this machine: what the agent host needs. Nothing was downloaded. On Ubuntu, install it with:"
 	say ""
 	say "  sudo apt-get update && sudo apt-get install -y$missing"
 	# gVisor's own package source and its registration in Docker, the lines of help/installing.md's
@@ -128,17 +131,23 @@ EOF
 	tar -xzf "$dir/$name.tar.gz" -C "$dir" || stop "could not unpack $name.tar.gz; nothing was installed."
 
 	say "Running its installer as root${sudo:+, with sudo}:"
-	$sudo sh -c 'mkdir -p /etc/yourterms && printf "%s\n" "$1" >/etc/yourterms/channel && exec "$2/install.sh"' install "$channel" "$dir/$name" ||
+	$sudo sh -c 'mkdir -p "$1" && printf "%s\n" "$2" >"$1/channel" && exec "$3/install.sh"' install "$config" "$channel" "$dir/$name" ||
 		stop "the installer did not finish; its output above says why."
 	say ""
-	say "The host updates itself each night from the $channel channel; running this command again updates it now."
+	say "Running this command again updates the host. To have it update itself each night between 04:00 and 05:00 from the $channel channel, run:"
+	say ""
+	say "  sudo systemctl enable --now yourterms-host-update.timer"
+	say ""
+	say "Each night it then installs a newer release without asking, after backing up the host's data, and tries to bring back the release and the data you had if the new release does not start."
 }
 
-# Hands over to the installed host's updater, on $channel or the channel the host is on.
+# Hands over to the installed host's updater, which reads the host's channel as root; only a
+# channel given in YOURTERMS_CHANNEL is written first, and stays the host's channel from then on.
 update_host() {
-	channel=${channel:-$(cat /etc/yourterms/channel 2>/dev/null || echo stable)}
-	say "The agent host $(cat "$installed/current/VERSION") is installed here. Its updater now takes the newest release on the $channel channel if that is newer: it checks the release's signature, backs up the host's data, installs it, and goes back to the version it runs now if the new one does not start."
-	$sudo sh -c 'printf "%s\n" "$1" >/etc/yourterms/channel && exec /usr/local/sbin/yourterms-host-update --yes' update "$channel"
+	on="the channel this host follows"
+	[ -z "$channel" ] || on="the $channel channel, which this host follows from now on, also if no update follows"
+	say "The agent host $(cat "$installed/current/VERSION") is installed here, so its updater takes over: it installs the newest release on $on if that is newer, without asking, after backing up the host's data, and tries to bring back the release and the data it has now if the new release does not start."
+	$sudo sh -c 'if [ -n "$2" ]; then printf "%s\n" "$2" >"$1/channel" || exit 1; fi; exec "$3" --yes' update "$config" "$channel" "$updater"
 }
 
 main() {
@@ -146,6 +155,8 @@ main() {
 	downloads=https://github.com/yourterms/yourterms/releases/download
 	script=https://raw.githubusercontent.com/yourterms/yourterms/main/apps/runner/release/bootstrap.sh
 	installed=/opt/yourterms
+	config=/etc/yourterms
+	updater=/usr/local/sbin/yourterms-host-update
 	channel=${YOURTERMS_CHANNEL:-}
 	case $channel in
 	"" | latest | stable) ;;

@@ -1,12 +1,12 @@
 # Updating YourTerms
 
-New releases appear on the [YourTerms releases page](https://github.com/yourterms/yourterms/releases). The agent host updates itself each night, and at once with one command. The app on Windows updates itself once you agree, or you update it by hand by running the newer installer; on a Mac, you replace the app with the one in the newer disk image.
+New releases appear on the [YourTerms releases page](https://github.com/yourterms/yourterms/releases). The agent host updates with one command, and each night once you turn that on. The app on Windows updates itself once you agree, or you update it by hand by running the newer installer; on a Mac, you replace the app with the one in the newer disk image.
 
 You can update the agent host and the apps separately. If one is too old for the other, the app says so: "This app is too old for your agent host. Update the app to connect." or "Your agent host is too old for this app. Update the agent host to connect."
 
 ## The agent host
 
-The agent host updates itself each night, from its first install on, until you turn that off; it also updates when you run its update command or the install command again. Your agents, their chats and their computers stay: a new release carries your data forward, also across releases you skipped. Your address setting and model keys stay too.
+Nothing installs without you: the agent host updates when you run its update command or the install command again, or each night once you turn that on. Your agents, their chats and their computers stay: a new release carries your data forward, also across releases you skipped. Your address setting and model keys stay too.
 
 Whichever way you update, the agent host stops and starts again. Replies your agents are still writing get up to a minute to finish first; one still running after that is interrupted, keeps what it wrote, and you can ask the agent to go on. A command an agent left running in the background may keep running through the restart; the agent host picks it up again and the agent gets its result when it ends.
 
@@ -28,9 +28,9 @@ The command backs up your data to `/var/lib/yourterms-backups`, then installs th
 
 The backup holds no vault key, so keep your own copy of `/etc/yourterms/vault.key`, as the installer told you.
 
-Each night between 04:00 and 05:00 it runs as `sudo yourterms-host-update --yes`, which updates without asking. To stop that, run `sudo systemctl disable --now yourterms-host-update.timer`; `sudo systemctl enable --now yourterms-host-update.timer` turns it on again. Installing again, by hand or with a newer release, leaves it as you set it.
+To update each night between 04:00 and 05:00, run `sudo systemctl enable --now yourterms-host-update.timer`, the line the install command prints at its end. Each night the agent host then runs `sudo yourterms-host-update --yes`, which installs a newer release without asking, so you see no **Before you update** section first. `sudo systemctl disable --now yourterms-host-update.timer` stops that. Installing again, by hand or with a newer release, leaves it as you set it; `systemctl is-enabled yourterms-host-update.timer` shows it: `enabled` when it is on.
 
-Running the [install command](installing.md#install-it) again on a machine that has the agent host does the same as `sudo yourterms-host-update --yes`, on the channel it names or, without one, the channel you are on: it says so, then updates without asking.
+Running the [install command](installing.md#install-it) again on a machine that has the agent host does the same as `sudo yourterms-host-update --yes`: it says so, then updates without asking. With `YOURTERMS_CHANNEL=latest` or `YOURTERMS_CHANNEL=stable`, it first writes that channel to `/etc/yourterms/channel`, so the agent host follows it from then on, also when no newer release is there to install; without one, it keeps the channel you are on.
 
 ### Going back after the update command
 
@@ -68,7 +68,7 @@ Once the installer ends with `runs as yourterms-host.service`, `sudo rm -rf /var
 
 ### By hand
 
-Before you install by hand, make a way back: installing by hand keeps no backup, and a newer release may store your data in a way an older one cannot read. If you might want to go back to the version you have, stop the agent host and copy its data first, into a new folder named after the time:
+Before you install by hand, make a way back: installing by hand keeps no backup, and a newer release may store your data in a way an older one cannot read. If you might want to go back to the version you have, first turn nightly updates off and wait for a running one, as step 1 of [going back after the update command](#going-back-after-the-update-command) shows, so none changes the data while you copy it. Then stop the agent host and copy its data, into a new folder named after the time:
 
 ```sh
 sudo systemctl stop yourterms-host
@@ -79,11 +79,11 @@ echo "$backup"
 
 Note the folder name the last line prints: it is the copy to put back.
 
-Then install the newer release by hand: download it, unpack it and run its installer, as [installing by hand](installing.md#by-hand) shows.
+Then install the newer release by hand: download it, unpack it and run its installer, as [installing by hand](installing.md#by-hand) shows, which first turns nightly updates off and waits for a running one, and says when to turn them on again.
 
 ### Going back to an older release
 
-Run the older release's installer from its download, as [installing by hand](installing.md#by-hand) shows: in the folder where you unpacked it, or after downloading and unpacking it again,
+First turn nightly updates off and wait for a running one, as step 1 of [going back after the update command](#going-back-after-the-update-command) shows, and leave them off while you run the older release, because the next nightly update would install the newer release again. Then run the older release's installer from its download, as [installing by hand](installing.md#by-hand) shows: in the folder where you unpacked it, or after downloading and unpacking it again,
 
 ```sh
 sudo ./yourterms-host-<older version>-linux-x64/install.sh

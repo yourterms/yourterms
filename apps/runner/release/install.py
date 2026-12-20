@@ -27,9 +27,8 @@ from pathlib import Path
 
 SERVICE = "yourterms-host.service"
 # The host's update (app/apps/runner/src/update.ts), which the release ships beside the host: its
-# service, which the timer starts, and the nightly timer, which the first install turns on.
-TIMER = "yourterms-host-update.timer"
-UPDATE_UNITS = ("yourterms-host-update.service", TIMER)
+# service, which the timer starts, and the nightly timer, off until the owner enables it.
+UPDATE_UNITS = ("yourterms-host-update.service", "yourterms-host-update.timer")
 VARIABLE = "YOURTERMS_HOST_INTERFACE"
 # How long the host has, from its restart, to pass the start-up check; every query counts.
 START_SECONDS = 30
@@ -292,9 +291,6 @@ def install(script: Path, root: Path, clock: Clock, sleep: Sleep) -> None:
         # Before the installer replaces or reloads anything, so these are what the owner set.
         environment, environment_files = address_settings()
         ours = [name for name in (SERVICE, *UPDATE_UNITS) if unit_is_ours(machine.units / name, machine.opt)]
-        # The first install on this machine, by the timer's unit not being there yet: it turns
-        # nightly updates on, and any later run leaves them as the owner set them.
-        first = not (machine.units / TIMER).exists()
         # Applied only when its table is not loaded: reapplying restarts its unit, which drops the
         # table before it loads it again, and a development host may have agents behind it.
         if output("nft", "list", "table", "inet", "yourterms_agents") is None:
@@ -316,8 +312,6 @@ def install(script: Path, root: Path, clock: Clock, sleep: Sleep) -> None:
         keep_or_write_address(machine.address, environment, environment_files, tailnet)
         run("systemctl", "daemon-reload")
         run("systemctl", "enable", SERVICE)
-        if first:
-            run("systemctl", "enable", "--now", TIMER)
         run("systemctl", "restart", SERVICE)
         where = wait_for_host(
             machine.home / "runner.sock",

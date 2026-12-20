@@ -32,16 +32,22 @@ The agent host needs Linux on x64 with systemd and Python 3, and two things set 
 On the machine, as the user you log in with rather than as root, run:
 
 ```sh
+curl -fsSL https://raw.githubusercontent.com/yourterms/yourterms/main/apps/runner/release/bootstrap.sh | sh
+```
+
+That installs from the **Stable** channel, the releases the maintainer has promoted. To install from **Latest** instead, which gets every release as soon as it is published, put `YOURTERMS_CHANNEL=latest` before `sh` ([channels](updating.md#with-the-update-command)):
+
+```sh
 curl -fsSL https://raw.githubusercontent.com/yourterms/yourterms/main/apps/runner/release/bootstrap.sh | YOURTERMS_CHANNEL=latest sh
 ```
 
-`YOURTERMS_CHANNEL=latest` installs from the Latest channel ([channels](updating.md#with-the-update-command)), because no release has been promoted to Stable yet; without it, the command takes Stable and stops, saying so. Once a Stable release exists, leave it out.
+If no release has been promoted to Stable, the first command installs nothing: it prints `No release is on the Stable channel yet` and shows the second.
 
-The command first checks that the machine has what it needs, and names what is missing with the commands that install it. Then it finds the newest release of your channel, checks that YourTerms signed its list of files and that the download is the file the list gives, and stops before anything is installed if either check fails. Only then does it ask for your password for `sudo` and run the release's own installer.
+The command first checks that the commands the agent host needs are installed, such as Docker, gVisor's `runsc` and nftables; whether they work, the installer checks later. If any is missing, it prints `Missing on this machine:` with the commands that install them, and downloads nothing. Then it finds the newest release of your channel, checks that YourTerms signed its list of files and that the download is the file the list gives, and stops before anything is installed if either check fails. Only then does it ask for your password for `sudo` and run the release's own installer.
 
 The installer needs `sudo` because the agent host runs as a system service under a user of its own, sets the firewall rules that keep the agents' computers off the machine and your network, and keeps its key where only it can read it. It leaves Docker's settings alone and restarts neither Docker nor any other container on the machine.
 
-It checks its own work and ends by printing what you need next:
+It checks its own work and prints what you need next:
 
 ```text
 The YourTerms agent host <version> runs as yourterms-host.service, behind the firewall that keeps the agents' computers off this machine and its network.
@@ -53,15 +59,15 @@ Keep a copy of the vault's key, /etc/yourterms/vault.key, apart from the data in
 
 Give that address to everyone who installs the app. If an address was set for the agent host before, by an earlier install or by hand (with `sudo systemctl edit yourterms-host`, or in the service's file itself), the installer keeps it and prints that one, so check that it is this machine's Tailscale address (`tailscale ip -4`) before you share it. Keep the key's copy as it says: the agent host encrypts saved model keys and connections with it, so a backup of the data cannot bring them back without that copy, and a backup that holds the key gives them away to whoever gets it.
 
-If something is missing, such as Docker, gVisor or nftables, the command or the installer stops and says what to do ([below](#if-the-installer-stops)). With no address set before and no Tailscale on the machine, the agent host answers on the machine only, and the installer says so: set up Tailscale, then run the installer again.
+With no address set before and no Tailscale on the machine, the agent host answers on the machine only, and the installer says so: set up Tailscale, then run the installer again. From then on the agent host starts by itself whenever the machine starts.
 
-From then on the agent host starts by itself whenever the machine starts, and updates itself each night from your channel; running the command again updates it at once ([updating](updating.md#the-agent-host)).
+Last, the command prints the one line that turns nightly updates on, `sudo systemctl enable --now yourterms-host-update.timer`. They stay off until you run it: whether the agent host updates itself, without asking, is your choice ([updating](updating.md#the-agent-host)). Running the command again updates the agent host at once.
 
 To run the installer again, such as after setting up Tailscale, run `sudo /opt/yourterms/current/install.sh`. It keeps the address, the key and your data.
 
 #### By hand
 
-To install a release without the command, such as an older one, download `yourterms-host-<version>-linux-x64.tar.gz` from the release. In the folder you downloaded it to, unpack it and run its installer:
+To install a release without the command, such as an older one, download `yourterms-host-<version>-linux-x64.tar.gz` from the release. If the agent host is installed already, first turn nightly updates off and wait for one that is running, as step 1 of [going back after the update command](updating.md#going-back-after-the-update-command) shows, so none replaces the version you install. Then, in the folder you downloaded it to, unpack it and run its installer:
 
 ```sh
 tar xzf yourterms-host-<version>-linux-x64.tar.gz
@@ -69,11 +75,17 @@ cd yourterms-host-<version>-linux-x64
 sudo ./install.sh
 ```
 
-Unlike the command, this checks no signature, and it writes no channel, so updates take Stable until you choose Latest ([channels](updating.md#with-the-update-command)). The installer ends as above, and a first install turns nightly updates on too.
+Unlike the command, this checks no signature, and it writes no channel, so the update command takes Stable until you choose Latest ([channels](updating.md#with-the-update-command)). The installer ends as above, and leaves nightly updates as they were. If you had them on and the version you installed is the newest of your channel, turn them on again with `sudo systemctl enable --now yourterms-host-update.timer`; if it is an older one, leave them off, because the next nightly update would install the newer release again.
 
 ### If the installer stops
 
-The command prints `Stopped:` and the reason, the installer `install:` and the reason. Once you have fixed it, run the command again; if the installer had already put the agent host in `/opt/yourterms`, run `sudo /opt/yourterms/current/install.sh` instead, because the command now hands over to the update, which only installs a newer release. What to do for each:
+What stopped tells you what to do:
+
+- `Missing on this machine:` comes from the command, before it downloads anything: install what it lists with the commands it prints, then run the command again.
+- `Stopped:` and a reason comes from the command: the release failed a check, a download failed, or the machine is not one the agent host runs on. Nothing was installed.
+- `install:` and a reason comes from the installer, below. Once you have fixed it, run the command again, or, if the installer had already put the agent host in `/opt/yourterms`, `sudo /opt/yourterms/current/install.sh`, because the command would hand over to the update, which only installs a newer release.
+
+What to do for each of the installer's reasons:
 
 - **Docker does not answer:** start it with `sudo systemctl start docker`, check that `sudo docker info` answers, and run the installer again.
 - **No gVisor runtime, nftables or `ip` missing:** do the Docker with gVisor step [above](#what-the-machine-needs-first), then run the installer again.
@@ -104,17 +116,20 @@ The agent host gives each agent's computer a small network of its own, from the 
 
 ### Removing the agent host
 
-To remove the agent host and its settings, the address and the channel included, run:
+First turn nightly updates off and wait for one that is running, as step 1 of [going back after the update command](updating.md#going-back-after-the-update-command) shows, so no update puts the agent host back meanwhile. Then stop the agent host and its agents' computers, and remove it and its settings, the address and the channel included:
 
 ```sh
+sudo systemctl disable --now yourterms-host
+sudo docker ps -q --filter label=yourterms.stack=yourterms | xargs -r sudo docker stop
 sudo python3 /opt/yourterms/current/host-firewall.py remove
-sudo systemctl disable --now yourterms-host yourterms-host-update.timer
 sudo rm -rf /etc/systemd/system/yourterms-host.service /etc/systemd/system/yourterms-host.service.d /etc/systemd/system/yourterms-host-update.service /etc/systemd/system/yourterms-host-update.timer /usr/local/sbin/yourterms-host-update /etc/yourterms/channel
 sudo systemctl daemon-reload
 sudo rm -rf /opt/yourterms
 ```
 
-Your agents, their chats and the rest of the agent host's data stay in `/var/lib/yourterms`, an update's backup of them in `/var/lib/yourterms-backups`, the agents' computers in Docker, and the vault's key in `/etc/yourterms/vault.key`, so installing again brings them all back. Delete the key only together with the data, never before: an install over that data needs it. To delete them all, which cannot be undone:
+The firewall goes last of the running parts, so no agent's computer runs without it. If another YourTerms on this machine, such as a developer's, still uses it, leave out the `host-firewall.py remove` line.
+
+Your agents, their chats and the rest of the agent host's data stay in `/var/lib/yourterms`, an update's backup of them in `/var/lib/yourterms-backups`, the agents' computers in Docker, stopped, and the vault's key in `/etc/yourterms/vault.key`, so installing again brings them all back. Delete the key only together with the data, never before: an install over that data needs it. To delete them all, which cannot be undone:
 
 ```sh
 label=label=yourterms.stack=yourterms
