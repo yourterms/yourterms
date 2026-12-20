@@ -7,6 +7,7 @@ import {
   app,
   BrowserWindow,
   type ContextMenuParams,
+  dialog,
   type IpcMainInvokeEvent,
   ipcMain,
   Menu,
@@ -523,10 +524,35 @@ void app.whenReady().then(() => {
   setMenu();
   stampBuild();
   createWindow();
+  if (
+    isMac &&
+    app.isPackaged &&
+    YOURTERMS_DEBUG_BUILD === null &&
+    !app.isInApplicationsFolder()
+  )
+    void offerMove();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
 });
+
+/**
+ * A Mac app opened from Downloads or its disk image runs from a temporary copy that macOS makes
+ * and that cannot replace itself, so the app offers to move to the Applications folder, as
+ * Electron's own call does it: it moves the app there, asking for an administrator's password
+ * where needed, and opens it again from there (docs/releasing.md#the-macos-app).
+ */
+async function offerMove(): Promise<void> {
+  const { response } = await dialog.showMessageBox({
+    message: "Move YourTerms to your Applications folder?",
+    detail:
+      "Opened from Downloads or its disk image, it runs from a temporary copy. YourTerms moves itself there and opens again.",
+    buttons: ["Move to Applications", "Not now"],
+    defaultId: 0,
+    cancelId: 1,
+  });
+  if (response === 0) app.moveToApplicationsFolder();
+}
 
 // The window asks for the main process's build stamp, and a page whose preload carries another
 // shows Restart, which starts the app again from the build on disk (README: The build stamp).

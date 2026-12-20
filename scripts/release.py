@@ -59,6 +59,7 @@ def release_files(version: str) -> dict[str, Path]:
     return {
         f"YourTerms-Setup-{version}-x64.exe": Path("apps/desktop/out"),
         f"YourTerms-{version}-arm64.dmg": Path("apps/desktop/out"),
+        f"YourTerms-{version}-mac-arm64.zip": Path("apps/desktop/out"),
         f"yourterms-host-{version}-linux-x64.tar.gz": Path("apps/runner/out"),
     }
 

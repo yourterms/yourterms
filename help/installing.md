@@ -1,6 +1,6 @@
 # Installing YourTerms
 
-YourTerms has two parts. The **agent host** runs your agents on a Linux machine that stays on, at home or in the office; one person, the owner, installs it once. The **app** is what everyone uses to talk to the agents; each person installs it on their own Windows PC and connects it to the agent host.
+YourTerms has two parts. The **agent host** runs your agents on a Linux machine that stays on, at home or in the office; one person, the owner, installs it once. The **app** is what everyone uses to talk to the agents; each person installs it on their own Windows PC or Mac and connects it to the agent host.
 
 Both are on the [YourTerms releases page](https://github.com/yourterms/yourterms/releases). An app and an agent host from different releases work together; if one is too old for the other, the app says which one to update.
 
@@ -98,3 +98,18 @@ The agent host gives each agent's computer a small network of its own, from the 
 If you are the owner and just installed the agent host, [add a model key](model-keys.md) next, once, so your agents can answer. Everyone else can start chatting once the owner has done that.
 
 To remove the app, open Windows Settings › Apps, find YourTerms and choose Uninstall. Your app data stays in `%APPDATA%\YourTerms` until you delete it; your agents and chats live on the agent host and are not touched.
+
+## The app on a Mac
+
+The app runs on a Mac with Apple silicon (Apple menu › About This Mac shows a chip named Apple M…) and macOS 13 or later.
+
+1. Join the owner's Tailscale network on your Mac and get the agent host's address, as in step 1 [for Windows](#the-app-on-windows).
+2. Quit YourTerms if it is open. Download `YourTerms-<version>-arm64.dmg` from the release and open it.
+3. In the window that opens, drag YourTerms onto the Applications folder. If an earlier version is there, choose **Replace**. Then close the window and eject YourTerms in the Finder's sidebar.
+4. Open YourTerms from the Applications folder. The first time, macOS does not open it and says that Apple cannot check it for malicious software, because this release is not yet signed with an Apple developer certificate. Choose **Done**, not Move to Trash.
+5. Within an hour, open System Settings › Privacy & Security and scroll down to Security, where it says YourTerms was blocked. Choose **Open Anyway** (**Open** on some versions of macOS). macOS asks once more: choose to open it, then enter your Mac's login password. From then on YourTerms opens like any other app. Since macOS 15, Control-click › Open no longer skips these steps. On a work Mac, a policy can block the app; ask whoever manages the Mac.
+6. The app asks for the address of your agent host. Enter the address the owner gave you and choose **Connect**. To change it later, open YourTerms › Settings… (⌘,) and choose **Agent host**, then **Change address**.
+
+If you are the owner and just installed the agent host, [add a model key](model-keys.md) next, once, so your agents can answer.
+
+To remove the app, quit YourTerms and drag it from the Applications folder to the Trash. Your app data stays in `~/Library/Application Support/YourTerms` until you delete it; your agents and chats live on the agent host and are not touched.

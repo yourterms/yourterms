@@ -125,7 +125,7 @@ desktop-installer:
     pnpm --filter @yourterms/desktop exec electron-forge package --platform=win32 --arch=x64
     makensis -V2 -WX -DVERSION="$(node -p 'require("./apps/desktop/package.json").version')" apps/desktop/installer.nsi
 
-# Build the desktop app's macOS disk image on a Mac, apps/desktop/out/YourTerms-<version>-arm64.dmg, with the version in its package.json, then start the app from it once to check that it opens its window and reports that version (docs/releasing.md#the-macos-app).
+# Build the desktop app for macOS on a Mac, with the version in its package.json: its disk image, apps/desktop/out/YourTerms-<version>-arm64.dmg, and the zip its updates take, YourTerms-<version>-mac-arm64.zip; then start the app from the image once to check that it opens its window and reports that version (docs/releasing.md#the-macos-app).
 [macos]
 desktop-dmg:
     #!/usr/bin/env bash
@@ -142,6 +142,8 @@ desktop-dmg:
     # the download damaged and offer no way to open it.
     codesign --force --deep --sign - "$app"
     codesign --verify --deep --strict --verbose=2 "$app"
+    # The same signed bundle in a zip, for the app's updates; ditto keeps what the image keeps.
+    ditto -c -k --keepParent "$app" "YourTerms-$version-mac-arm64.zip"
     # The image holds the app and a link to Applications to drag it onto; ditto keeps the bundle's
     # links, modes and attributes.
     stage=$(mktemp -d)

@@ -122,6 +122,13 @@ A Windows PC that uses YourTerms, rather than working on it, installs the deskto
 - **Check:** YourTerms is in the Start menu, and Settings > Apps lists it with its version.
 - **Undo:** close YourTerms, then Settings > Apps > YourTerms > Uninstall, which removes the app, its shortcuts and its entry. The app's data stays in `%APPDATA%\YourTerms` until you delete it.
 
+### Installing on macOS
+
+A Mac that uses YourTerms installs the desktop app from its disk image ([what it is](releasing.md#the-macos-app)): a Mac with Apple Silicon and macOS 13 or later. A release's image, from GitHub Releases, installs as [the member page](../help/installing.md#the-app-on-a-mac) says, macOS's Open Anyway step included. A branch's build installs the same way, from the `macos-app` artifact of a `full` run, found as for [Windows](#installing-on-windows): it is the image itself, `YourTerms-0.0.0-arm64.dmg`, because the full tier does not stamp a version.
+
+- **Check:** YourTerms is in the Applications folder and opens with a double-click, and YourTerms › About YourTerms shows its version.
+- **Undo:** quit YourTerms, then drag it from the Applications folder to the Trash. The app's data stays in `~/Library/Application Support/YourTerms` until you delete it.
+
 ## Agent host
 
 The agent host is the runner started by `just up` in a worktree on the Linux development machine ([the stack](../apps/runner/README.md#the-stack)). It gives each agent a computer of its own: a Docker container under gVisor ([the runner README](../apps/runner/README.md#the-agents-computer)). Once per such machine the computers need the steps below, [Docker and gVisor](#docker-and-gvisor) and the [host firewall](#host-firewall), each with `sudo`, so the developer runs them, not an agent; `just test-containers` then checks the first two ([testing](testing.md#container-tests)). A laptop that only runs the desktop app needs none of them.
