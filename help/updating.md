@@ -100,12 +100,12 @@ Your chats from after the update stay only in the `yourterms.after-update-…` f
 
 ## The app on Windows
 
-When a newer version is out, **Update available** shows at the top right of the window. It opens **Settings › Updates**, where **Update now** downloads that version, checks that the file matches the release, and installs it. To install, YourTerms closes and opens again on the new version by itself, but only once your agent host says no agent is working, so no reply is cut off. Your app data stays.
+When a newer version is out, **Update available** shows at the top right of the window. It opens **Settings › Updates**, where **Update now** downloads that version, checks that the file matches the release, and installs it. To install, YourTerms closes and opens again on the new version by itself, which takes a few seconds. Your agents keep working on the agent host meanwhile, and a reply in progress goes on when YourTerms is back. Your app data and the text you were typing stay, but files you added to a message and did not send yet are removed: send them first, or add them again.
 
 Settings › Updates also has:
 
 - **Release channel:** **Stable**, the default, gets selected releases, usually after they have run on Latest for a few days, so it is more reliable. **Latest** checks for the newest release, pre-releases included.
-- **Automatic updates:** off until you turn it on. When it is on, new versions install without asking, but only after you have been away from the computer for 10 minutes and no agent is working.
+- **Automatic updates:** off until you turn it on. When it is on, new versions install without asking, but only after you have been away from the computer for 10 minutes.
 
 If an update fails, Settings › Updates says why, with **Try again**. If, after an update, the installer opens instead of YourTerms, it could not finish: close anything that might use YourTerms' files and run it again.
 

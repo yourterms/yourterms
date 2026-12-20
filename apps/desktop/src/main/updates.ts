@@ -2,7 +2,7 @@
 // release list on GitHub Releases for the member's channel, announces a newer version whose SHA-256
 // list a key of that channel signed, and only with the member's consent, or by itself if they
 // turned on automatic updates, downloads its installer, checks it against that list, and hands it
-// over, never while an agent is working. Free of Electron, so it runs under test: main.ts passes the
+// over. Free of Electron, so it runs under test: main.ts passes the
 // fetch, the folders and what installing does.
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -22,10 +22,7 @@ const CHECK_EVERY_MS = 4 * 60 * 60 * 1000;
 /** How long the member has been away before an automatic update restarts the app: Claude's and
  * Grok Bot's 10 minutes without input. */
 const AWAY_S = 10 * 60;
-/**
- * How often a waiting download tries to install: the member may have gone away or the host's work
- * ended. Each try that may install asks the host once.
- */
+/** How often a download waiting for the member to be away looks whether they are. */
 const TRY_INSTALL_MS = 30_000;
 
 /** A release as the updater uses it: its version, its notes and its files' download URLs by name. */
@@ -226,11 +223,6 @@ export function createUpdater(options: {
   /** Seconds since the member last used the computer. */
   idleSeconds: () => number;
   /**
-   * The agent host's answer, asked as the app would restart: whether it runs work now, or null
-   * when it gives none.
-   */
-  hostWorking: () => Promise<boolean | null>;
-  /**
    * Starts the checked installer, which takes over once the app has closed, and closes the app;
    * rejects, leaving the app open, when it could not start it.
    */
@@ -245,8 +237,6 @@ export function createUpdater(options: {
   /** The number of the newest check; only its answer applies. */
   let checks = 0;
   let checking = false;
-  /** A question to the host is on its way. */
-  let asking = false;
 
   // What the window shows is worked out from the offer and the settings each time.
   function status(): UpdateStatus {
@@ -265,7 +255,7 @@ export function createUpdater(options: {
       case "ready":
         // Automatic updates turned off since it came leave it to the member's consent.
         if (offer.consented || settings.automatic)
-          return { state: "waiting", version, whenAway: !offer.consented };
+          return { state: "waiting", version };
     }
     return { state: "available", version };
   }
@@ -401,7 +391,7 @@ export function createUpdater(options: {
     if (target !== offer) return remove(target.folder);
     target.download = download;
     changed();
-    void tryInstall();
+    tryInstall();
   }
 
   /**
@@ -443,20 +433,13 @@ export function createUpdater(options: {
   const allowed = (target: Offer) =>
     target.consented || (settings.automatic && options.idleSeconds() >= AWAY_S);
 
-  // The app never restarts while an agent works. With the member's consent it restarts as soon as
-  // the host says none does; by itself, with Automatic updates still on, only once they have also
-  // been away. The host is asked at that moment, and no answer counts as work.
-  async function tryInstall(): Promise<void> {
+  // With the member's consent the app restarts as soon as the download is checked; by itself, with
+  // Automatic updates still on, once the member has been away. The agent host is not asked: an app
+  // restart stops nothing it runs, and the window catches up once the app is back.
+  function tryInstall(): void {
     const target = offer;
     const download = target?.download;
-    if (!target || download?.state !== "ready" || asking || !allowed(target))
-      return;
-    asking = true;
-    const working = await options.hostWorking();
-    asking = false;
-    if (working !== false || target !== offer || target.download !== download)
-      return;
-    if (!allowed(target)) return;
+    if (!target || download?.state !== "ready" || !allowed(target)) return;
     target.download = { state: "installing" };
     changed();
     options.install(download.installer).catch((error: unknown) => {
@@ -470,12 +453,12 @@ export function createUpdater(options: {
     state,
     /**
      * Empties the download folder and checks, then checks every few hours and, while a download
-     * waits, tries to install it every half minute; resolves after the first check.
+     * waits for the member to be away, looks every half minute; resolves after the first check.
      */
     start(): Promise<void> {
       if (!options.supported) return Promise.resolve();
       setInterval(() => void check(), CHECK_EVERY_MS);
-      setInterval(() => void tryInstall(), TRY_INSTALL_MS);
+      setInterval(tryInstall, TRY_INSTALL_MS);
       return remove(options.folder).then(check);
     },
     check: () => void check(),
@@ -496,7 +479,7 @@ export function createUpdater(options: {
     setAutomatic(automatic: boolean): void {
       if (!save({ ...settings, automatic })) return;
       if (automatic && offer) void fetchOffer(offer);
-      void tryInstall();
+      tryInstall();
     },
     /** The member's consent to `version`, the one they saw on offer; any other is ignored. */
     install(version: string): void {
@@ -513,7 +496,7 @@ export function createUpdater(options: {
       offer.consented = true;
       changed();
       void fetchOffer(offer);
-      void tryInstall();
+      tryInstall();
     },
   };
 }

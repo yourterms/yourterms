@@ -1203,44 +1203,6 @@ test("a Stop all or an archive the computer cannot confirm fails, the chat stays
   await client.turnCompleted(wake);
 });
 
-// The desktop app asks runner/status before it restarts to update; the host answers from the work
-// it runs, so an archive that published its flag before stopping a task does not read as idle.
-test("runner/status says the host works during a turn and while a background task runs, through an archive, and not once both end", async () => {
-  const { model, nextCall } = scriptedModel();
-  const fake = fakeComputers();
-  const { client, agentId } = await startHost(model, {
-    computers: fake.computers,
-  });
-  const working = async () =>
-    (await client.request("runner/status", {})).working;
-  expect(await working()).toBe(false);
-
-  const { threadId, turnId } = await send(client, agentId);
-  expect(await working()).toBe(true);
-  await shell(nextCall, {
-    command: "fake slow",
-    run_in_background: true,
-    description: "Slow",
-  });
-  await reply(nextCall, "It runs.");
-  await client.turnCompleted(turnId);
-  expect(await working()).toBe(true);
-
-  const other = (await client.request("agent/create", { name: "Other" })).agent;
-  await client.request("agent/update", { agentId: other.id, primary: true });
-  fake.control.stops = false;
-  await expect(
-    client.request("agent/update", { agentId, archived: true }),
-  ).rejects.toThrow();
-  expect(await working()).toBe(true);
-
-  fake.end("slow", fake.exited({ exitCode: 0, bytes: 9 }));
-  const wake = await client.otherTurn(threadId, [turnId]);
-  await reply(nextCall, "It finished.");
-  await client.turnCompleted(wake);
-  expect(await working()).toBe(false);
-});
-
 // A failed archive restored every archived thread of the agent and kept the edits sent with it,
 // a pin among them, and a second archive answered while the first still waited for its stops.
 test("a failed archive puts back only the archive flags it set and saves none of the edits sent with it, and a second archive waits for it", async () => {

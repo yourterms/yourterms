@@ -166,12 +166,11 @@ export type UpdateStatus =
   /** Consented to, or automatic: downloading the installer and checking it against the signed list. */
   | { state: "downloading"; version: string }
   /**
-   * Downloaded and checked; it installs once no agent is working, and when it came by itself
-   * (`whenAway`, automatic updates without the member's consent) once they have also been away
-   * for 10 minutes. With Automatic updates turned off since, it is `available` again, its
-   * download kept, until the member consents.
+   * Downloaded and checked by Automatic updates, without the member's consent: it installs once
+   * they have been away for 10 minutes. With Automatic updates turned off since, it is `available`
+   * again, its download kept, until the member consents.
    */
-  | { state: "waiting"; version: string; whenAway: boolean }
+  | { state: "waiting"; version: string }
   /** The app is closing for the installer, which opens the new version when it ends. */
   | { state: "installing"; version: string }
   /**
@@ -212,8 +211,8 @@ export type AppUpdates = {
   check(): void;
   /**
    * The member's consent to `version`, the one the window shows on offer: downloads it, checks it
-   * and installs it once the agent host says no agent is working, without waiting for the member
-   * to be away. A version no longer on offer changes nothing.
+   * and installs it at once, without waiting for the member to be away. A version no longer on
+   * offer changes nothing.
    */
   install(version: string): void;
 };

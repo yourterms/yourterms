@@ -1502,17 +1502,11 @@ function updateLine({ checking, status }: Updates): UpdateLine {
         action: null,
       };
     case "waiting":
-      return status.whenAway
-        ? {
-            icon: null,
-            words: t("update.waitingAway", version),
-            action: { label: "update.restartNow", run: install },
-          }
-        : {
-            icon: "spinner",
-            words: t("update.waiting", version),
-            action: null,
-          };
+      return {
+        icon: null,
+        words: t("update.waitingAway", version),
+        action: { label: "update.restartNow", run: install },
+      };
     case "installing":
       return {
         icon: "spinner",

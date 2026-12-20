@@ -7,7 +7,7 @@ import {
 } from "@yourterms/protocol";
 import { afterEach, expect, test, vi } from "vitest";
 import type { Connection, RunnerReply } from "../preload/bridge.ts";
-import { askHostWorking, createRunnerLink } from "./runner-link.ts";
+import { createRunnerLink } from "./runner-link.ts";
 
 // A send over the protocol's limit used to throw here, so the window's request never settled
 // and the composer stayed at Sending… for good.
@@ -399,52 +399,4 @@ test("a connection that stops answering is replaced out of sight after an unansw
     "ready",
     "ready",
   ]);
-});
-
-/** A host on a local port that answers the first request line with `answer`'s result, recording it. */
-async function answeringHost(answer: Record<string, unknown> | null) {
-  const received: unknown[] = [];
-  const server = net.createServer((socket) => {
-    socket.once("data", (chunk) => {
-      const request = JSON.parse(String(chunk).split("\n")[0] ?? "");
-      received.push(request);
-      if (answer === null) socket.destroy();
-      else
-        socket.write(
-          `${JSON.stringify({ jsonrpc: "2.0", id: request.id, result: answer })}\n`,
-        );
-    });
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as net.AddressInfo;
-  return { endpoint: { host: "127.0.0.1", port }, received, server };
-}
-
-// The updater restarts only on the host's "no": any other outcome is no answer, which waits. The
-// question carries no versions, so a host that refuses this app as too old still answers it.
-test.each([
-  { host: "working", answer: { ...status, working: true }, expected: true },
-  { host: "idle", answer: { ...status, working: false }, expected: false },
-  { host: "older than the field", answer: status, expected: null },
-  { host: "that hangs up", answer: null, expected: null },
-])(
-  "asking a host $host whether it works answers $expected",
-  async ({ answer, expected }) => {
-    const host = await answeringHost(answer);
-    try {
-      expect(await askHostWorking(host.endpoint)).toBe(expected);
-      expect(host.received).toEqual([
-        { jsonrpc: "2.0", id: 1, method: "runner/status", params: {} },
-      ]);
-    } finally {
-      host.server.close();
-    }
-  },
-);
-
-test("asking a host that is not there whether it works answers null", async () => {
-  const host = await answeringHost(null);
-  await new Promise((resolve) => host.server.close(resolve));
-  expect(await askHostWorking(host.endpoint)).toBe(null);
-  expect(await askHostWorking(null)).toBe(null);
 });

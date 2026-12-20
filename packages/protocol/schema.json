@@ -636,9 +636,6 @@
         },
         "modelReady": {
           "type": "boolean"
-        },
-        "working": {
-          "type": "boolean"
         }
       },
       "required": [

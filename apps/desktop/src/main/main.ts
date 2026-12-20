@@ -36,7 +36,7 @@ import {
 } from "./host.ts";
 import { isWebLink } from "./links.ts";
 import { mcpSignIn } from "./mcp-sign-in.ts";
-import { askHostWorking, createRunnerLink } from "./runner-link.ts";
+import { createRunnerLink } from "./runner-link.ts";
 import { createUpdater, isRelease } from "./updates.ts";
 
 // Set by Forge's Vite plugin: the dev server URL under `electron-forge start`, undefined when packaged.
@@ -542,8 +542,7 @@ function stampBuild(): void {
 }
 
 // The app's own updater (updates.ts), where `updatesSupported`. The window shows its state and takes
-// the member's choices and consent on the `updates` IPC channels; before it restarts, the updater
-// asks the agent host whether it runs work (`askHostWorking`).
+// the member's choices and consent on the `updates` IPC channels.
 function updateApp(): void {
   const updater = createUpdater({
     version: app.getVersion(),
@@ -552,7 +551,6 @@ function updateApp(): void {
     folder: path.join(app.getPath("userData"), "Updates"),
     fetch: (url, init) => net.fetch(url, init),
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
-    hostWorking: () => askHostWorking(hostAddress),
     install: runInstaller,
     onChange: (updates) => {
       for (const window of BrowserWindow.getAllWindows())

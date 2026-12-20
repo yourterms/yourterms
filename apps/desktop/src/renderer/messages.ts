@@ -669,13 +669,11 @@ const en = {
   "update.check": "Check for updates",
   "update.available": "YourTerms {version} is available.",
   "update.availableHint":
-    "To install it, YourTerms restarts once your agent host says no agent is working.",
+    "Installing restarts YourTerms, which takes a few seconds; your agents keep working on the agent host meanwhile.",
   "update.install": "Update now",
   "update.downloading": "Downloading YourTerms {version} and checking it…",
-  "update.waiting":
-    "YourTerms {version} is ready. YourTerms restarts to install it once your agent host says no agent is working.",
   "update.waitingAway":
-    "YourTerms {version} is ready. It installs while you’re away and no agent is working.",
+    "YourTerms {version} is ready. It installs once you’ve been away from the computer for 10 minutes.",
   "update.restartNow": "Restart now",
   "update.installing": "Restarting to install YourTerms {version}…",
   "update.checkFailed":
@@ -693,7 +691,7 @@ const en = {
   "update.latestHint": "Checks for the newest release, pre-releases included.",
   "update.automatic": "Automatic updates",
   "update.automaticHint":
-    "Installs new versions without asking, while you’re away and no agent is working.",
+    "Installs new versions without asking, once you’ve been away from the computer for 10 minutes.",
   "update.button.available": "Update available",
   "update.button.downloading": "Updating…",
   "update.button.waiting": "Update ready",

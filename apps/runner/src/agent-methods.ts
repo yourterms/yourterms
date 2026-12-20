@@ -52,7 +52,6 @@ export function agentMethods({
   newAgentModel,
   processId,
   runnerId,
-  working,
   firstAgent,
 }: Pick<Core, "store" | "models"> &
   Pick<Parts, "agents" | "mcp" | "routines"> &
@@ -64,8 +63,6 @@ export function agentMethods({
   > & {
     processId: string;
     runnerId: string;
-    /** Whether the host runs work now (`working` in `runner/status`). */
-    working: () => boolean;
     /** Makes the host's first agent when it has none and a model for one (`prepareHost`). */
     firstAgent: () => Promise<void>;
   }) {
@@ -91,7 +88,6 @@ export function agentMethods({
         runnerId,
         processId,
         modelReady: models.ready,
-        working: working(),
       };
     },
 
