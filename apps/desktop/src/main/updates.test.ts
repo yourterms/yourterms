@@ -1437,6 +1437,9 @@ test("a failed launch's delayed cleanup leaves alone the installer a later try h
   consent("2027.1.2");
   await expect.poll(() => installed).toHaveLength(1);
   release();
+  // The removals held, then any the updater chains after them.
+  await Promise.all(removals.pending);
+  await flush();
   await Promise.all(removals.pending);
   expect(downloaded()).toEqual([installerOf("2027.1.2")]);
 });
