@@ -1,8 +1,8 @@
 # The full tier (docs/testing.md, "Tiers and time limits"), on demand for a branch
 # (`gh workflow run full.yml --ref <branch>`) and before a release: the fast tier's jobs (ci.yml),
 # the end-to-end flows, the builds of the Windows installer and the macOS disk image, the proof that
-# each check of the release gate has a test, and the container tests, so one run gives the whole
-# tier's result for its commit.
+# each check of the release gate has a test, the container tests and the machine test, so one run
+# gives the whole tier's result for its commit.
 name: full
 
 on:
@@ -149,3 +149,29 @@ jobs:
           command -v nft >/dev/null || sudo apt-get install -y nftables
           sudo python3 scripts/host-firewall.py apply
       - run: just test-containers
+
+  # The agent host installed, updated and taken back as root on a fresh machine with systemd, as
+  # its owner does it (docs/testing.md#the-machine-test). The test sets the machine up itself, from
+  # the member page; the tools here are the build's.
+  machine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: just@1.59.0
+          fallback: none
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - run: python3 apps/runner/release/machine_test.py
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: machine-test
+          path: apps/runner/out/machine-test/
