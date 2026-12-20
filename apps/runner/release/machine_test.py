@@ -184,11 +184,13 @@ def chat(address: str) -> tuple[list[dict], str]:
 
 
 def send(address: str, text: str) -> None:
-    """A member's message to the agent's chat; returns once its turn ended, which fails, with no model."""
+    """A member's message to the agent's chat, then Stop, since with no model its turn would retry
+    for minutes; returns once the turn ended."""
     with contextlib.closing(Client(address)) as client:
         agent = client.call("agent/list")["agents"][0]
         client.call("thread/subscribe", {"threadId": agent["chatId"], "afterSeq": None})
-        client.call("turn/start", {"submissionId": str(uuid.uuid4()), "threadId": agent["chatId"], "text": text})
+        turn = client.call("turn/start", {"submissionId": str(uuid.uuid4()), "threadId": agent["chatId"], "text": text})
+        client.call("turn/interrupt", turn)
         client.wait("turn/completed")
 
 
