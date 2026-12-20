@@ -1,6 +1,7 @@
 // The journal of sends: per chat, and per runner store, the latest send the runner has not
 // confirmed, with its frozen request, saved before it leaves, so it survives a restart. Part of the
 // sends (sends.ts), on the runner store's state.
+import { type createDrafts, replyDraftId, threadDraftsKey } from "../drafts.ts";
 import type { Submission } from "./sends.ts";
 import type { RunnerState } from "./store.ts";
 
@@ -40,10 +41,14 @@ export function createJournal(
 
   // After a restart nothing is sent by itself: a send that was on its way is unanswered, and
   // settles once its turn shows up, by Retry delivery, or by a Stop that withdraws it.
-  function savedSubmissions(runnerId: string): Record<string, Submission> {
+  function savedSubmissions(
+    runnerId: string,
+    drafts: ReturnType<typeof createDrafts>,
+  ): Record<string, Submission> {
     const saved: Submission[] = JSON.parse(
       storage.getItem(journalKey(runnerId)) ?? "[]",
     );
+    for (const submission of saved) restoreStart(runnerId, drafts, submission);
     return Object.fromEntries(
       saved.map((submission) => [
         submission.id,
@@ -69,4 +74,27 @@ function released(
   return kept.length === Object.keys(submissions).length
     ? submissions
     : Object.fromEntries(kept);
+}
+
+// A first send used to live at the message it replied to, or in the chat for /thread.
+// Add only local routing information. Retry must send the original ID and exact params.
+function restoreStart(
+  runnerId: string,
+  drafts: ReturnType<typeof createDrafts>,
+  { id, request }: Submission,
+) {
+  if (request.method !== "thread/start" || request.draftId) return;
+  const { chat, parent } = request.params;
+  const chatId = parent?.threadId ?? chat;
+  if (!chatId) return;
+  const draftId = parent ? replyDraftId(parent.itemId) : id;
+  request.chatId = chatId;
+  request.draftId = draftId;
+  const key = threadDraftsKey(runnerId, chatId);
+  if (drafts.localDrafts(key).some((entry) => entry.id === draftId)) return;
+  drafts.remember(key, draftId, {
+    id: draftId,
+    chatId,
+    parentRef: parent ?? null,
+  });
 }

@@ -1,6 +1,6 @@
 // Routines: a run's news quoted in the chat beside its card, which waits in the routine's thread on
 // its own line and holds the routine until it is answered there.
-import { expect, parts, test } from "./app.ts";
+import { expect, parts, settled, test } from "./app.ts";
 
 // A run that waits on its card holds its routine, so the next run cannot ask the same thing again.
 // The routine's row and details say so and hold Test; the run's news reaches the chat as a quote
@@ -84,15 +84,25 @@ test("a run waiting on its card holds its routine and its Test until the card is
   await expect(quote).toContainText("Reminders");
   await expect(quote).toContainText("Test");
   const line = transcript.getByRole("group", { name: "Event in the chat" });
-  await expect(
-    line.getByRole("button", { name: /Waiting for you/ }),
-  ).toBeVisible();
   const actions = line
     .or(quote)
     .getByRole("group", { name: "Message actions" });
   await expect(
     actions.getByRole("button", { name: "View thread" }),
   ).toHaveCount(2);
+  // A routine's quote belongs to its own thread, even from the message menu.
+  await settled(transcript);
+  await quote.click({ button: "right" });
+  await expect(window.getByRole("menuitem")).toHaveText([
+    "View thread",
+    "Forward message…",
+  ]);
+  await window.getByRole("menuitem", { name: "View thread" }).click();
+  await expect(card).toBeVisible();
+  await window.getByRole("button", { name: "Close thread" }).click();
+  await expect(
+    line.getByRole("button", { name: /Waiting for you/ }),
+  ).toBeVisible();
 
   // Answered in the routine's thread, the card lets the routine go; what the agent replies then is
   // in the thread, the run keeps its answer, and the line says the answer given.
@@ -120,7 +130,7 @@ test("a run waiting on its card holds its routine and its Test until the card is
   ).toContainText("Every Monday at 9:00 · Next Mon");
   await expect(test).toHaveAttribute("aria-disabled", "false");
 
-  // Both the line and the quote stay after deletion. Neither can start a replacement thread.
+  // Deletion keeps the report and the routine's line, without their thread actions.
   await details
     .getByRole("button", { name: "More actions for Reminders" })
     .click();
@@ -134,6 +144,6 @@ test("a run waiting on its card holds its routine and its Test until the card is
     2,
   );
   await expect(
-    actions.getByRole("button", { name: /Reply in thread|View thread/ }),
+    actions.getByRole("button", { name: /Continue in thread|View thread/ }),
   ).toHaveCount(0);
 });

@@ -184,6 +184,20 @@ export function createAttachments(newId: () => string) {
       aside[key]?.pop();
       dropped(asideFiles[key]?.pop() ?? 0);
     },
+    /** Move unsent chips to an empty draft. On confirmation, the recovery copies go too. */
+    move(from: string, to: string, withCopies = false): void {
+      if (withCopies) {
+        aside[to] = aside[from] ?? [];
+        asideFiles[to] = asideFiles[from] ?? [];
+        delete aside[from];
+        delete asideFiles[from];
+      }
+      all[to] = get(from);
+      draftFiles[to] = draftFiles[from] ?? 0;
+      delete all[from];
+      delete draftFiles[from];
+      notify();
+    },
     /** The draft and its recovery copies were removed, as its thread is deleted: their files go. */
     forget(key: string): void {
       delete aside[key];

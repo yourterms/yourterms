@@ -20,7 +20,7 @@ Expand **Advanced** in **Settings**. Each switch starts on. Saved changes apply 
 | Skills | The agent can save methods for repeated tasks and use them again. |
 | Automatic learning | The agent can update memory and skills on its own. Turning this off discards automatic updates in progress. You can still ask it to save a preference with **Saved memory** on or a method with **Skills** on. |
 | Manage routines in chat | You can ask the agent to list, create, edit or delete routines. Existing routines keep running if you turn this off. |
-| Conversation search | The agent can search its chat and threads by keyword. With search off, it can still read messages in the chat or thread where it’s replying. |
+| Conversation search | The agent can search its chat and threads by keyword. With search off, it can still read messages in the chat or thread where it’s replying, including the earlier messages in a [thread you continued](threads.md#continue-from-a-message). |
 
 Memory and skills are files on [the agent’s computer](agents-computer.md). Turning off **Saved memory** or **Skills** stops the app from supplying that information and the tools to update it. The agent can still read the files and refer to earlier messages. To remove an entry, edit **Memory** or remove the skill under **Skills**.
 

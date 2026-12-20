@@ -160,7 +160,7 @@ export function turnStarts({
     const catalogue = mcp.catalogue(agentId);
     preparePrefix(thread, model, language, catalogue, setup)
       .then(
-        async () => {
+        async (prepared) => {
           storeNotices(thread);
           storeConnectors(thread, turnId, catalogue);
           return runTurn({
@@ -171,7 +171,7 @@ export function turnStarts({
             models,
             compactAt: () => compactAtOf(agentId),
             request: (model) =>
-              requestOf(thread, model, false, turnId, features),
+              requestOf(thread, model, false, turnId, prepared),
             // The prefix a compaction stores: the current memory, skills and connectors, and
             // today's date.
             rebuildPrefix: () =>
@@ -192,7 +192,7 @@ export function turnStarts({
             // that a lost process left without a call also counts.
             ...(forkedFirst(thread.id) && {
               inherited: (model: string) =>
-                requestOf(thread, model, true, undefined, features),
+                requestOf(thread, model, true, undefined, prepared),
             }),
             signal: work.controller.signal,
             now: clock.now,
@@ -218,15 +218,13 @@ export function turnStarts({
                 upcoming: (routine) => routines.upcoming(routine),
               },
               // A routine's runs reach the chat as quotes of their replies.
-              ...((thread.parent !== null || runThread) && {
+              ...(thread.ownerChatId !== undefined && {
                 post: (text: string, itemId: string) => {
                   if (runThread) return RUN_POSTS;
                   sharing.post(thread.id, text, itemId);
                   notifyAgent(agentId);
                   return null;
                 },
-              }),
-              ...(thread.parent !== null && {
                 joined: (message: Extract<Item, { type: "userMessage" }>) => {
                   if (message.alsoInChat)
                     sharing.reply(
@@ -537,6 +535,7 @@ export function routineRuns({
         {
           id: randomUUID(),
           title,
+          ownerChatId: agent.chatId,
           agentId: agent.id,
           modelId: agent.modelId,
           archived: false,

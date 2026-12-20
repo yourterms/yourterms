@@ -9,20 +9,18 @@ import {
   type FollowUpItem,
   type Item,
   MAX_ATTACHMENTS,
-  type MessageRef,
   type Thread,
-  type ThreadParentItem,
 } from "@yourterms/protocol";
 import {
-  type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
+  useMemo,
   useState,
   useSyncExternalStore,
 } from "react";
 import type { RunnerReply } from "../preload/bridge.ts";
 import type { useAgentParts } from "./App.tsx";
-import { createAttachments } from "./attachments.ts";
 import { type AgentChat, ChatPane, type ThreadPane } from "./chat/ChatPane.tsx";
 import { type FileRead, fromBase64, toBase64 } from "./chat/Files.tsx";
 import type { BackgroundWork } from "./chat/Tasks.tsx";
@@ -31,7 +29,7 @@ import type { NewMessage } from "./chat/ToField.tsx";
 import { landAtEnd } from "./chat/useTail.ts";
 import type { ThreadList } from "./chat/waiting.ts";
 import { unavailableReason } from "./connection.ts";
-import { createDrafts, draftKey } from "./drafts.ts";
+import { draftKey, type ThreadDraft, threadDraftsKey } from "./drafts.ts";
 import { type MessageKey, t } from "./messages.ts";
 import { type OpenThread, syncedHeader } from "./runner/projection.ts";
 import { agentMenu, host, useAgentMenu } from "./runner/runner.ts";
@@ -40,16 +38,16 @@ import {
   latestSend,
   type PendingSend,
   pendingSend,
-  replyPlace,
   type Submission,
   unsentSends,
 } from "./runner/sends.ts";
 import type { RunnerState, RunnerStore } from "./runner/store.ts";
 import type { AgentChange } from "./sidebar/AgentRow.tsx";
+import { sourceDeleted } from "./usePane.ts";
 import { ConversationPlace, type SentFile } from "./viewer/store.ts";
 
-const drafts = createDrafts(localStorage);
-const attachments = createAttachments(() => crypto.randomUUID());
+const { drafts, attachments } = host;
+const { localDrafts, remember } = drafts;
 window.addEventListener("pagehide", drafts.save);
 // A restart loses the files attached to drafts, so an automatic update waits while one holds any
 // (docs/releasing.md#installing-an-update): the updater hears each change of that one fact, and the
@@ -61,23 +59,39 @@ attachments.subscribe(() => {
   filesHeld = !filesHeld;
   window.updates.setFilesHeld(filesHeld);
 });
-// A deleted thread's draft goes with it, with its recovery copies and their files
-// (`RunnerState.gone`); so does its pane's, kept by the message it hung on (`paneDraftId`), which
-// the runner's `thread/deleted` names.
+// A deleted conversation takes its draft with it. Resetting the chat also drops unsent branches.
 let goneSeen = host.getState().gone;
 host.subscribe(() => {
   const { gone, runnerId } = host.getState();
   if (gone === goneSeen) return;
-  for (const threadId in gone)
-    if (!goneSeen[threadId] && runnerId)
-      removeDraft(draftKey(runnerId, threadId));
+  for (const id in gone)
+    if (!goneSeen[id] && runnerId) {
+      removeDraft(draftKey(runnerId, id));
+      const key = threadDraftsKey(runnerId, id);
+      for (const draft of localDrafts(key))
+        removeDraft(draftKey(runnerId, draft.id));
+      drafts.remove(key);
+    }
   goneSeen = gone;
 });
-host.onThreadDeleted(({ parent }) => {
-  const { runnerId } = host.getState();
-  if (parent && runnerId)
-    removeDraft(draftKey(runnerId, replyPlace(parent.itemId)));
-});
+
+/** Bind even if the member moved away during a send. No other pane changes destination. */
+export function bindThreadDraft(
+  runnerId: string,
+  chatId: string,
+  draftId: string,
+  threadId: string,
+) {
+  const from = draftKey(runnerId, draftId);
+  const to = draftKey(runnerId, threadId);
+  // The host can list the thread before confirming its send. If the member opened it there
+  // and typed in both places, keep the second draft separately instead of replacing their work.
+  if (drafts.has(from) || attachments.get(from).length) {
+    if (attachments.get(to).length || !drafts.bind(from, to)) return;
+    attachments.move(from, to, true);
+  }
+  remember(threadDraftsKey(runnerId, chatId), draftId);
+}
 
 function removeDraft(key: string): void {
   drafts.remove(key);
@@ -191,8 +205,8 @@ function followUpActions(
         text: draftOf(submission),
         files: submission.files ?? [],
       })),
-    onRemoveSend: async (submission: Submission) => {
-      store.removeSend(submission.id);
+    onRemoveSend: async (id: string) => {
+      store.removeSend(id);
       return null;
     },
     // As a new message, which settles the one offered back and no other; a forward goes again
@@ -244,43 +258,14 @@ function placeOf(inThread: boolean, agentName: string): string {
     : t("viewer.inChat", { name: agentName });
 }
 
-/**
- * Puts a returned message's files into the draft `key` once `withText` put its text there, or says
- * why they do not fit, before either changes; none go in when the text did not.
- */
-function restoreFiles(
-  key: string,
-  files: SentFile[],
-  withText: () => boolean,
-): MessageKey | null {
-  if (!fitsBeside(key, files)) return "followUp.noRoom";
-  if (withText()) attachments.restore(key, files);
-  return null;
-}
-
 /** What the pane adds to a conversation: the thread's message, Close, Delete and its first send. */
-export type PaneOf = {
-  /** The message the thread hangs on: as Reply in thread found it, or from the thread's snapshot. */
-  parent: ThreadParentItem | null;
-  /** A system line's icon and words, when the thread hangs on one (`systemLineOf`). */
-  line: { icon: ReactNode; words: string } | null;
-  /** Where its first send shows (`replyPlace`) before the thread exists. */
-  itemId: string | null;
-  /** The message a new thread hangs on; null for a pane a search opened on its thread. */
-  parentRef: MessageRef | null;
-  onClose: () => void;
-  /** Delete thread; null before the thread's first reply. */
-  onDelete: (() => Promise<MessageKey | null>) | null;
-  /** Rename thread…; null before the thread exists. */
-  onRename: ((title: string) => Promise<MessageKey | null>) | null;
-  /** Delete on the member's message the thread hangs on, in its chat. */
-  onDeleteParent: (itemId: string) => Promise<MessageKey | null>;
+export type PaneOf = Omit<ThreadPane, "alsoToChat" | "onAlsoToChat"> & {
+  /** Local draft until accepted. */
+  draft?: ThreadDraft;
 };
 
-// One conversation: the agent's chat, or in the pane a thread on one of its messages, with its
-// draft, files, sends, Stop and cards. A thread not yet started shows its message and a message
-// box: the first send starts it (Reply in thread), and the pane then shows it as it comes. Every
-// conversation runs on its agent's model.
+// A conversation keeps its own draft, files, sends, Stop and cards. The first send turns a
+// local draft into a thread, with or without a message to continue from.
 export function Conversation({
   store,
   state,
@@ -303,7 +288,7 @@ export function Conversation({
   agent: Agent;
   /** The thread shown; null for a thread not yet started. */
   threadId: string | null;
-  /** Whose draft and files the message box holds: the chat's ID, or in the pane its message's (`paneDraftId`). */
+  /** The conversation ID, or the local draft ID until the host accepts its first send. */
   draftId: string;
   parts: ReturnType<typeof useAgentParts>;
   headingRef: React.RefObject<HTMLHeadingElement | null>;
@@ -321,21 +306,7 @@ export function Conversation({
 }) {
   const { connection, runnerId } = state;
   const ready = connection.state === "ready";
-  const key = runnerId ? draftKey(runnerId, draftId) : "";
-  const draft = useSyncExternalStore(drafts.subscribe, () => drafts.get(key));
-  const revision = useSyncExternalStore(drafts.subscribe, () =>
-    drafts.revision(key),
-  );
-  const recoveryCopy = useSyncExternalStore(drafts.subscribe, () =>
-    drafts.recoveryCopy(key),
-  );
-  const notKept = useSyncExternalStore(drafts.subscribe, () =>
-    drafts.notKept(key),
-  );
-  // Leaving a chat saves its draft at once.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: runs as the chat changes (`key`), saving the draft of the one it leaves
-  useEffect(() => () => drafts.save(), [key]);
-  // The chat and its thread pane use the same list to word the agent's routine lines.
+  // The chat and its thread pane share this agent’s list of routines.
   const routines = useAgentMenu((menu) => menu.routines[agent.id] ?? null);
   useEffect(() => agentMenu.watchRoutines(agent.id), [agent.id]);
   const onReadFile = useCallback(
@@ -354,23 +325,35 @@ export function Conversation({
   );
   const view = viewOf(state, threadId, {
     leftWithdrawn,
-    place: replyPlace(pane?.itemId ?? ""),
+    place: draftId,
   });
-  const { shownOpen, thread, turns, pending, withdrawn } = view;
-
+  const { shownOpen, thread, turns, pending } = view;
   const { stopTurn, stopSend } = stopTarget(thread, pending);
   const stopping =
     (stopTurn !== null && stopTurn in state.stopping) ||
     pending?.stopping === true;
 
-  // The draft whose last Send did not leave because the window could not save it.
-  const [notSaved, setNotSaved] = useState<string | null>(null);
-
-  const chips = useSyncExternalStore(attachments.subscribe, () =>
-    attachments.get(key),
-  );
-  const sendingFiles = useSyncExternalStore(attachments.subscribe, () =>
-    attachments.sending(key),
+  const local = pane?.draft;
+  const {
+    key,
+    draft,
+    revision,
+    recoveryCopy,
+    notKept,
+    notSent,
+    restoreFiles,
+    withdrawn,
+    chips,
+    sendingFiles,
+    threadDrafts,
+  } = useConversationDraft(
+    store,
+    runnerId,
+    agent.chatId,
+    threadList ? threads : undefined,
+    local,
+    draftId,
+    view,
   );
 
   // A message with files first uploads them, and is sent once they are all on the host; the
@@ -389,17 +372,18 @@ export function Conversation({
   // its revision, so other text with the same words, such as Use again's, stays.
   function withFiles(
     go: (files: SentFile[]) => boolean,
+    from = key,
   ): boolean | Promise<boolean> {
-    const revision = drafts.revision(key);
+    const revision = drafts.revision(from);
     const sent = (files: SentFile[]) => {
       const left = go(files);
-      if (left) clearDraft(key, revision);
+      if (left) clearDraft(from, revision);
       return left;
     };
-    if (chips.length === 0) return sent([]);
+    if (attachments.get(from).length === 0) return sent([]);
     const agentId = agent.id;
     return attachments.send(
-      key,
+      from,
       (file) => uploadFile(store, agentId, file),
       sent,
     );
@@ -431,10 +415,9 @@ export function Conversation({
         files,
       );
     } catch {
-      setNotSaved(key);
+      drafts.sendFailed(key);
       return false;
     }
-    setNotSaved(null);
     // The copy in the chat lands at its end, as the member's send.
     if (pane && alsoToChat) landAtEnd(agent.chatId);
     setAlsoToChat(false);
@@ -442,54 +425,53 @@ export function Conversation({
     return true;
   }
 
-  // Reply in thread's first message starts the thread, kept and retried as any send at its
-  // message's place until the thread shows its turn; once the runner has the thread, the pane
-  // binds to it (`usePane`).
-  function startNew(text: string, files: SentFile[]): boolean {
-    if (!pane?.parentRef) return false;
+  function startNew(
+    text: string,
+    files: SentFile[],
+    target = local,
+    from = key,
+  ): boolean {
+    if (!target || (!text.trim() && files.length === 0)) return false;
+    // The original may have been deleted while the files uploaded.
+    if (target.parentRef && sourceDeleted(store.getState(), target.parentRef))
+      return false;
     try {
       store.startThread(
+        target.chatId,
+        target.id,
         {
           agentId: agent.id,
           text,
           ...(files.length > 0 && { attachments: files.map(({ id }) => id) }),
-          parent: pane.parentRef,
-          ...(alsoToChat && { alsoToChat: true }),
+          ...(target.parentRef && { parent: target.parentRef }),
         },
         files,
       );
     } catch {
-      setNotSaved(key);
+      drafts.sendFailed(from);
       return false;
     }
-    setNotSaved(null);
-    if (alsoToChat) landAtEnd(agent.chatId);
-    setAlsoToChat(false);
     return true;
   }
 
-  // Start a thread: the message goes to the chat as the first message of a new thread, kept
-  // and retried as any send, shown in the chat until the runner accepts it; the pane then opens on
-  // the thread (`RunnerState.started`, `usePane`).
-  function startInChat(text: string, files: SentFile[]): boolean {
-    if (threadId === null || !threads) return false;
-    try {
-      store.startThread(
-        {
-          agentId: agent.id,
-          text,
-          ...(files.length > 0 && { attachments: files.map(({ id }) => id) }),
-          chat: threadId,
-        },
-        files,
-      );
-    } catch {
-      setNotSaved(key);
+  // Move before uploading so the first send, any failure, and the next keystroke all belong to
+  // the new draft, even if the member opens another thread while the host is accepting it.
+  function fresh(text: string, send: boolean) {
+    if (!threads || !runnerId || attachments.sending(key)) return false;
+    const target: ThreadDraft = {
+      id: crypto.randomUUID(),
+      chatId: agent.chatId,
+      parentRef: null,
+    };
+    const to = drafts.move(key, runnerId, target, text);
+    if (to === null) {
+      if (send) drafts.sendFailed(key);
       return false;
     }
-    setNotSaved(null);
-    onSent();
-    return true;
+    attachments.move(key, to);
+    threads.onDraft(target);
+    if (!send) return true;
+    return withFiles((files) => startNew(text, files, target, to), to);
   }
 
   return (
@@ -507,8 +489,7 @@ export function Conversation({
           sendingFiles,
           onAddFiles: (files: File[]) => attachments.add(key, files),
           onRemoveAttachment: (id: string) => attachments.remove(key, id),
-          onRestoreFiles: (files: SentFile[], withText: () => boolean) =>
-            restoreFiles(key, files, withText),
+          onRestoreFiles: restoreFiles,
           find,
           // The header's More menu: the agent's row items.
           onUpdateAgent: (change: AgentChange) =>
@@ -594,16 +575,15 @@ export function Conversation({
           attachments.dropAside(key);
         }}
         onSend={send}
-        onStartThread={
-          threads && ((text) => withFiles((files) => startInChat(text, files)))
-        }
+        onStartThread={threads && fresh}
+        threadDrafts={threadDrafts}
         followUps={followUpActions(
           store,
           { threadId: threadId ?? "", draftId },
           runningTurn,
         )}
         unsent={view.unsent}
-        sendError={notSaved === key ? "send.noRoom" : null}
+        sendError={notSent ? "send.noRoom" : null}
         onStop={() => {
           if (stopTurn && threadId) store.stop(threadId, stopTurn);
           else if (stopSend) store.stopSubmission(stopSend);
@@ -616,7 +596,7 @@ export function Conversation({
         threads={threads}
         threadList={threadList}
         onMessagesShown={onMessagesShown}
-        pane={paneProps(pane, alsoToChat, setAlsoToChat)}
+        pane={pane && { ...pane, alsoToChat, onAlsoToChat: setAlsoToChat }}
         unreadFrom={newFrom}
       />
     </ConversationPlace.Provider>
@@ -672,30 +652,198 @@ function newThreadView(
     turns: [],
     streamed: {},
     pending: pendingSend(state, place),
-    withdrawn: null,
+    withdrawn: withdrawnSend(state, place),
     syncing: false,
     unsent: unsentSends(state, place),
   };
 }
 
-// The pane's parts as ChatPane takes them, with Also send to the chat; none in a chat.
-function paneProps(
-  pane: PaneOf | undefined,
-  alsoToChat: boolean,
-  onAlsoToChat: (on: boolean) => void,
-): ThreadPane | undefined {
-  if (!pane) return undefined;
-  const { parent, line, onClose, onDelete, onRename, onDeleteParent } = pane;
+// The open conversation’s editor and the index of unfinished threads shown on the Threads tab.
+function useConversationDraft(
+  store: RunnerStore,
+  runnerId: string | null,
+  chatId: string,
+  threads: ChatThreads | undefined,
+  local: ThreadDraft | undefined,
+  draftId: string,
+  view: ReturnType<typeof viewOf>,
+) {
+  const key = runnerId ? draftKey(runnerId, draftId) : "";
+  const draft = useSyncExternalStore(drafts.subscribe, () => drafts.get(key));
+  const revision = useSyncExternalStore(drafts.subscribe, () =>
+    drafts.revision(key),
+  );
+  const recoveryCopy = useSyncExternalStore(drafts.subscribe, () =>
+    drafts.recoveryCopy(key),
+  );
+  const notKept = useSyncExternalStore(drafts.subscribe, () =>
+    drafts.notKept(key),
+  );
+  const notSent = useSyncExternalStore(drafts.subscribe, () =>
+    drafts.notSent(key),
+  );
+  // Leaving a chat saves its draft at once.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs as the chat changes (`key`), saving the draft of the one it leaves
+  useEffect(() => () => drafts.save(), [key]);
+  const chips = useSyncExternalStore(attachments.subscribe, () =>
+    attachments.get(key),
+  );
+  const sendingFiles = useSyncExternalStore(attachments.subscribe, () =>
+    attachments.sending(key),
+  );
+
+  // Once a cancelled first send is back in its draft, only this visit keeps the notice.
+  const { withdrawn, pending } = view;
+  const [returned, setReturned] = useState<typeof withdrawn>(null);
+  if (returned && (pending || withdrawn || !local)) setReturned(null);
+
+  function restoreFiles(
+    files: SentFile[],
+    withText: () => boolean,
+  ): MessageKey | null {
+    if (!fitsBeside(key, files)) return "followUp.noRoom";
+    if (!withText()) return null;
+    attachments.restore(key, files);
+    if (local && withdrawn) {
+      // Only a successful handoff retires the journal entry. Otherwise the pane still
+      // offers the original message beside anything the member typed while stopping.
+      setReturned(withdrawn);
+      store.removeSend(withdrawn.submissionId);
+      drafts.save();
+    }
+    return null;
+  }
+
+  const draftListKey = threadDraftsKey(runnerId ?? "", chatId);
+  const openDraft = threads?.onDraft;
+  const threadDrafts = useMemo(
+    () =>
+      openDraft && runnerId ? (
+        <ThreadDraftList
+          store={store}
+          runnerId={runnerId}
+          listKey={draftListKey}
+          open={openDraft}
+        />
+      ) : undefined,
+    [openDraft, runnerId, store, draftListKey],
+  );
+  const keep =
+    draft !== "" ||
+    chips.length > 0 ||
+    recoveryCopy !== null ||
+    view.pending !== null ||
+    view.withdrawn !== null ||
+    view.unsent.length > 0;
+  useLayoutEffect(() => {
+    if (local) remember(draftListKey, local.id, keep ? local : undefined);
+  }, [draftListKey, local, keep]);
+
   return {
-    parent,
-    line,
-    onClose,
-    onDelete,
-    onRename,
-    onDeleteParent,
-    alsoToChat,
-    onAlsoToChat,
+    key,
+    draft,
+    revision,
+    recoveryCopy,
+    notKept,
+    notSent,
+    restoreFiles,
+    withdrawn:
+      local && withdrawn
+        ? {
+            ...withdrawn,
+            onRemove: () => store.removeSend(withdrawn.submissionId),
+          }
+        : (withdrawn ?? returned),
+    chips,
+    sendingFiles,
+    threadDrafts,
   };
+}
+
+function ThreadDraftList({
+  store,
+  runnerId,
+  listKey,
+  open,
+}: {
+  store: RunnerStore;
+  runnerId: string;
+  listKey: string;
+  open: (draft: ThreadDraft) => void;
+}) {
+  const raw = useSyncExternalStore(drafts.subscribe, () => drafts.get(listKey));
+  const list = useMemo<ThreadDraft[]>(() => JSON.parse(raw || "[]"), [raw]);
+  const submissions = useSyncExternalStore(
+    store.subscribe,
+    () => store.getState().submissions,
+  );
+  const [limit, setLimit] = useState(20);
+  if (!list.length) return null;
+  return (
+    <section
+      className="mb-2 grid empty:hidden"
+      aria-label={t("threads.drafts")}
+    >
+      <h3 className="px-2 font-semibold text-fg-2 text-small">
+        {t("threads.drafts")}
+      </h3>
+      {list.slice(0, limit).map((entry) => (
+        <DraftRow
+          key={entry.id}
+          entry={entry}
+          runnerId={runnerId}
+          submissions={submissions}
+          open={open}
+        />
+      ))}
+      {limit < list.length && (
+        <button
+          className="control justify-self-start rounded-lg px-2 py-1 hover:bg-hover"
+          type="button"
+          onClick={() => setLimit(limit + 20)}
+        >
+          {t("threads.moreDrafts")}
+        </button>
+      )}
+    </section>
+  );
+}
+
+function DraftRow({
+  entry,
+  runnerId,
+  submissions,
+  open,
+}: {
+  entry: ThreadDraft;
+  runnerId: string;
+  submissions: RunnerState["submissions"];
+  open: (draft: ThreadDraft) => void;
+}) {
+  const key = draftKey(runnerId, entry.id);
+  const text = useSyncExternalStore(drafts.subscribe, () => drafts.get(key));
+  const file = useSyncExternalStore(
+    attachments.subscribe,
+    () => attachments.get(key)[0]?.name,
+  );
+  const pending = Object.values(submissions).findLast(
+    (s) =>
+      s.request.method === "thread/start" && s.request.draftId === entry.id,
+  );
+  return (
+    <button
+      type="button"
+      onClick={() => open(entry)}
+      className="control min-w-0 truncate rounded-lg px-2 py-1 text-start hover:bg-hover"
+    >
+      {(
+        text.trim() ||
+        file ||
+        pending?.request.params.text ||
+        t("thread.newThread")
+      ).slice(0, 120)}
+    </button>
+  );
 }
 
 // After a send left, the draft is cleared unless it changed since the send (`revision`).

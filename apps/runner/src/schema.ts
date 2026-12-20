@@ -19,13 +19,6 @@ import { DatabaseSync } from "node:sqlite";
 export const BASELINE_VERSION = 62;
 
 const routineThreads = `
-CREATE INDEX threads_not_on_messages ON threads (
-  thread ->> '$.archived', thread ->> '$.lastActivityAt' DESC, id
-) WHERE thread ->> '$.parent' IS NULL AND thread ->> '$.routineId' IS NULL;
-CREATE INDEX threads_busy ON threads (thread ->> '$.archived')
-  WHERE (thread ->> '$.parent' IS NOT NULL OR thread ->> '$.routineId' IS NOT NULL)
-    AND (thread ->> '$.activeTurnId' IS NOT NULL
-      OR thread ->> '$.openCards' > 0 OR thread ->> '$.runningTasks' > 0);
 CREATE INDEX threads_by_routine ON threads (thread ->> '$.routineId')
   WHERE thread ->> '$.routineId' IS NOT NULL;
 CREATE INDEX threads_waiting_routine ON threads (thread ->> '$.routineId')
@@ -149,6 +142,13 @@ UPDATE threads SET thread = json_remove(
 UPDATE events SET event = json_remove(
   json_set(event, '$.thread.routineId', event ->> '$.thread.run.routineId'), '$.thread.run', '$.thread.quiet')
   WHERE type = 'thread/updated' AND event ->> '$.thread.run' IS NOT NULL;
+CREATE INDEX threads_not_on_messages ON threads (
+  thread ->> '$.archived', thread ->> '$.lastActivityAt' DESC, id
+) WHERE thread ->> '$.parent' IS NULL AND thread ->> '$.routineId' IS NULL;
+CREATE INDEX threads_busy ON threads (thread ->> '$.archived')
+  WHERE (thread ->> '$.parent' IS NOT NULL OR thread ->> '$.routineId' IS NOT NULL)
+    AND (thread ->> '$.activeTurnId' IS NOT NULL
+      OR thread ->> '$.openCards' > 0 OR thread ->> '$.runningTasks' > 0);
 ${routineThreads}
 
 -- Reconstruct the same turns that Store.#said counts, from their ends and their latest items.
@@ -190,6 +190,47 @@ ${dueRoutines}
    UPDATE agents SET agent = json_set(agent, '$.features',
      json('{"memory":true,"skills":true,"learning":true,"routines":true,"conversationSearch":true}'));`,
   LEARNING,
+  `
+DROP INDEX threads_not_on_messages;
+DROP INDEX threads_busy;
+DROP INDEX threads_on_messages;
+DROP INDEX threads_by_message;
+DROP INDEX threads_failed;
+DROP INDEX forks_by_message;
+ALTER TABLE forks ADD COLUMN through_item INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE fork_pointers ADD COLUMN n INTEGER NOT NULL DEFAULT 0;
+UPDATE threads SET thread = json_set(thread, '$.ownerChatId',
+  (SELECT agent ->> '$.chatId' FROM agents WHERE id = threads.thread ->> '$.agentId'))
+WHERE thread ->> '$.parent' IS NOT NULL OR thread ->> '$.routineId' IS NOT NULL;
+UPDATE events SET event = json_set(event, '$.thread.ownerChatId',
+  (SELECT thread ->> '$.ownerChatId' FROM threads WHERE id = events.thread_id))
+WHERE type = 'thread/updated' AND thread_id IN (
+  SELECT id FROM threads WHERE thread ->> '$.ownerChatId' IS NOT NULL);
+CREATE INDEX forks_by_message ON forks (chat_id, item_id);
+CREATE INDEX threads_on_chat ON threads (
+  thread ->> '$.ownerChatId', thread ->> '$.lastActivityAt' DESC, id
+) WHERE thread ->> '$.ownerChatId' IS NOT NULL;
+CREATE INDEX threads_by_message ON threads (
+  thread ->> '$.parent.itemId', thread ->> '$.lastActivityAt' DESC, id
+) WHERE thread ->> '$.parent' IS NOT NULL;
+CREATE INDEX threads_main ON threads (
+  thread ->> '$.archived', thread ->> '$.lastActivityAt' DESC, id
+) WHERE thread ->> '$.ownerChatId' IS NULL;
+CREATE INDEX threads_busy ON threads (thread ->> '$.archived')
+  WHERE thread ->> '$.ownerChatId' IS NOT NULL
+    AND (thread ->> '$.activeTurnId' IS NOT NULL
+      OR thread ->> '$.openCards' > 0 OR thread ->> '$.runningTasks' > 0);
+CREATE INDEX threads_failed ON threads (
+  thread ->> '$.ownerChatId', thread ->> '$.lastActivityAt' DESC, id
+) WHERE thread ->> '$.ownerChatId' IS NOT NULL AND thread ->> '$.failed'
+  AND thread ->> '$.routineId' IS NULL AND NOT (thread ->> '$.archived');
+UPDATE threads AS chat SET thread = json_set(thread, '$.failedThreads',
+  (SELECT count(*) FROM threads INDEXED BY threads_failed
+    WHERE thread ->> '$.ownerChatId' IS NOT NULL AND thread ->> '$.failed'
+      AND thread ->> '$.routineId' IS NULL AND NOT (thread ->> '$.archived')
+      AND thread ->> '$.ownerChatId' = chat.id))
+WHERE chat.thread ->> '$.ownerChatId' IS NULL;
+`,
 ];
 
 /** The schema's version, one more than the baseline for each step. */
@@ -201,6 +242,9 @@ export const SCHEMA_VERSION = BASELINE_VERSION + STEPS.length;
  * it, for a thread's repliers (`repliersOf`).
  */
 export function withFunctions(db: DatabaseSync): void {
+  db.function("utf16_length", { deterministic: true }, (text) =>
+    typeof text === "string" ? text.length : 0,
+  );
   db.function("has_text", { deterministic: true }, (text) =>
     typeof text === "string" && text.trim() !== "" ? 1 : 0,
   );
@@ -300,26 +344,31 @@ CREATE INDEX events_opening_messages ON events (thread_id, seq)
     AND event ->> '$.turn.items[0].fromThread' IS NULL
     AND event ->> '$.turn.items[0].startedThread' IS NULL;
 
--- Each thread as the protocol's Thread. The threads on a chat's messages are indexed by the chat
--- and by the message; the thread list reads the threads not on a message nor a routine's
--- (Thread.routineId), and the busy ones on a message or a routine's; a routine finds its thread by
--- its ID; Waiting on you reads each chat's failed threads on its messages, newest first, a page at
--- a time.
+-- The owner is the agent's main chat. A source message
+-- is independent of ownership, and can link to several branches, newest activity first.
 CREATE TABLE threads (id TEXT PRIMARY KEY, last_seq INTEGER NOT NULL, thread TEXT NOT NULL) STRICT;
 CREATE INDEX threads_by_agent ON threads (thread ->> '$.agentId');
 CREATE INDEX threads_by_activity ON threads (thread ->> '$.archived', thread ->> '$.lastActivityAt' DESC, id);
 CREATE INDEX threads_working ON threads (thread ->> '$.agentId')
   WHERE thread ->> '$.activeTurnId' IS NOT NULL;
-CREATE INDEX threads_on_messages ON threads (
-  thread ->> '$.parent.threadId', thread ->> '$.lastActivityAt' DESC, id
+CREATE INDEX threads_on_chat ON threads (
+  thread ->> '$.ownerChatId', thread ->> '$.lastActivityAt' DESC, id
+) WHERE thread ->> '$.ownerChatId' IS NOT NULL;
+CREATE INDEX threads_by_message ON threads (
+  thread ->> '$.parent.itemId', thread ->> '$.lastActivityAt' DESC, id
 ) WHERE thread ->> '$.parent' IS NOT NULL;
-CREATE INDEX threads_by_message ON threads (thread ->> '$.parent.itemId')
-  WHERE thread ->> '$.parent' IS NOT NULL;
+CREATE INDEX threads_main ON threads (
+  thread ->> '$.archived', thread ->> '$.lastActivityAt' DESC, id
+) WHERE thread ->> '$.ownerChatId' IS NULL;
+CREATE INDEX threads_busy ON threads (thread ->> '$.archived')
+  WHERE thread ->> '$.ownerChatId' IS NOT NULL
+    AND (thread ->> '$.activeTurnId' IS NOT NULL
+      OR thread ->> '$.openCards' > 0 OR thread ->> '$.runningTasks' > 0);
 ${routineThreads}
 CREATE INDEX threads_failed ON threads (
-  thread ->> '$.parent.threadId', thread ->> '$.lastActivityAt' DESC, id
-) WHERE thread ->> '$.parent' IS NOT NULL AND thread ->> '$.failed'
-  AND NOT (thread ->> '$.archived');
+  thread ->> '$.ownerChatId', thread ->> '$.lastActivityAt' DESC, id
+) WHERE thread ->> '$.ownerChatId' IS NOT NULL AND thread ->> '$.failed'
+  AND thread ->> '$.routineId' IS NULL AND NOT (thread ->> '$.archived');
 
 CREATE TABLE turns (
   id TEXT PRIMARY KEY,
@@ -383,7 +432,7 @@ CREATE VIRTUAL TABLE messages USING fts5(
   agent, text, prefix = '2 3',
   content = '', contentless_delete = 1, tokenize = 'unicode61 remove_diacritics 2'
 );
--- The titles of the threads on a message alone, for \`thread/search\`, with prefix indexes and each
+-- The titles of threads outside the main chat, for \`thread/search\`, with prefix indexes and each
 -- row's agent as one token as \`messages\` has, so a page walks no chat's title.
 CREATE VIRTUAL TABLE thread_titles USING fts5(
   agent, title, prefix = '2 3',
@@ -543,8 +592,9 @@ ${LEARNING}
 -- Threads on a message. Each fork: its chat and the message's item, the fork's cut, which its
 -- requests read the chat up to by reference; whether they still send the chat's continuation data
 -- (inherit), and the system messages and tools those were last checked against (checked). The
--- thread's own pointers for the chat's tool outputs are rows of fork_pointers, so a pointer pass in
--- the thread leaves the chat's bytes as they are. A thread started with its own message while its
+-- pointer pass records a pointer only in the conversation where it ran, stamped with the newest
+-- item's order (n). A fork reads its source's pointers up to through_item. Existing pointers and
+-- forks start at zero, before any new pass. A thread started with its own message while its
 -- chat's turn ran leaves that turn out (fork_unfinished), so it never reads what the turn adds
 -- after it began. A thread whose title is still a placeholder, the first line of its first message
 -- or "Greeting", has a row of placeholder_titles with how many of the member's messages joined it
@@ -555,13 +605,15 @@ CREATE TABLE forks (
   chat_id TEXT NOT NULL,
   item_id TEXT NOT NULL,
   inherit INTEGER NOT NULL DEFAULT 1,
-  checked TEXT
+  checked TEXT,
+  through_item INTEGER NOT NULL DEFAULT 0
 ) STRICT;
-CREATE UNIQUE INDEX forks_by_message ON forks (chat_id, item_id);
+CREATE INDEX forks_by_message ON forks (chat_id, item_id);
 CREATE TABLE fork_pointers (
   thread_id TEXT NOT NULL,
   item_id TEXT NOT NULL,
   content TEXT NOT NULL,
+  n INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (thread_id, item_id)
 ) STRICT;
 CREATE TABLE fork_unfinished (thread_id TEXT PRIMARY KEY, turn_id TEXT NOT NULL) STRICT;

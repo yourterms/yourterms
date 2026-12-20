@@ -239,3 +239,41 @@ test("each change to a draft gives it a revision never seen before, also for the
   seen.push(drafts.revision(chat));
   expect(new Set(seen).size).toBe(seen.length);
 });
+
+test("if a thread cannot take every recovery copy, the draft and its copies stay together across a restart", () => {
+  const storage = memoryStorage();
+  const drafts = createDrafts(storage);
+  drafts.set("reply", "Earlier");
+  drafts.replace("reply", "Next message");
+  storage.full.add("recovery-copy:thread");
+  drafts.bind("reply", "thread");
+  const after = createDrafts(storage);
+  expect(after.get("reply")).toBe("Next message");
+  expect(after.recoveryCopy("reply")).toBe("Earlier");
+  expect(after.get("thread")).toBe("");
+});
+
+test("a draft moves only when saved and listed, and takes its next message and recovery copy to the confirmed thread", () => {
+  const storage = memoryStorage();
+  const drafts = createDrafts(storage);
+  drafts.set("chat", "Keep in chat");
+  drafts.replace("chat", "Move to thread");
+  const entry = { id: "d1", chatId: "chat", parentRef: null };
+  const draft = draftKey("r1", entry.id);
+  storage.full.add("thread-drafts:r1:chat");
+  expect(drafts.move("chat", "r1", entry, "Move to thread")).toBeNull();
+  expect(drafts.get("chat")).toBe("Move to thread");
+  expect(drafts.get(draft)).toBe("");
+  storage.full.clear();
+  expect(drafts.move("chat", "r1", entry, "Move to thread")).toBe(draft);
+  expect(drafts.get("chat")).toBe("");
+  expect(drafts.get(draft)).toBe("Move to thread");
+  drafts.set(draft, "A second message");
+  drafts.replace(draft, "An edit");
+  drafts.bind(draft, "thread");
+  const after = createDrafts(storage);
+  expect(after.get("thread")).toBe("An edit");
+  expect(after.recoveryCopy("thread")).toBe("A second message");
+  expect(after.recoveryCopy("chat")).toBe("Keep in chat");
+  expect(after.get(draft)).toBe("");
+});

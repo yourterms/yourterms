@@ -10,7 +10,7 @@ You can ask for a report in the chat after every run or only when something is n
 
 ## Find a run and follow up
 
-Each routine runs in its own thread. Point to a report in the chat and choose **View thread**. There you can see what the agent did, answer questions and follow up.
+Each routine runs in its own [thread](threads.md). Point to a report in the chat and choose **View thread**. There you can see what the agent did, answer questions and follow up.
 
 To find a particular run, select the agent’s name above the chat and open **Routines**. Choose the routine, then select the run in **Run history**. If you deleted the thread, the entry stays but no longer opens.
 

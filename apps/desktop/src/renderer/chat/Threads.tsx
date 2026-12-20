@@ -1,4 +1,4 @@
-// Threads on the messages of an agent's chat, as Slack shows them: Reply in thread on a message,
+// Threads on the messages of an agent's chat, as Slack shows them: Continue in thread on a message,
 // the line under a message that has a thread (its replies, when it last moved, and whether it
 // works or needs the member), the mark on a message a thread sent to the chat, and the agent's
 // Threads list by recent activity. The thread itself opens in the pane beside the chat
@@ -16,6 +16,7 @@ import {
 } from "@yourterms/protocol";
 import {
   memo,
+  type ReactNode,
   type RefObject,
   useEffect,
   useId,
@@ -25,6 +26,7 @@ import {
 } from "react";
 import { Avatar } from "../Avatar.tsx";
 import { clockOf, timeOf } from "../agents.ts";
+import type { ThreadDraft } from "../drafts.ts";
 import { IconButton } from "../IconButton.tsx";
 import {
   ArrowLeftIcon,
@@ -66,18 +68,19 @@ import {
 
 /** What the chat's turns need to show threads: in a chat only. */
 export type TurnThreads = {
-  /** The thread on the chat's message `itemId`, if it has one. */
-  on: (itemId: string) => Thread | undefined;
+  get: (threadId: string) => Thread | undefined;
+  /** Most recently active branches at this message. */
+  on: (itemId: string) => Thread[] | undefined;
+  onNew: () => void;
   /**
    * Whether a thread hangs on the item `itemId` or the pane is open on it to start one, so a wake's
    * line keeps that item as its anchor (`wakeMarks`).
    */
   taken: (itemId: string) => boolean;
-  /** The thread `threadId`, while it exists. */
-  get: (threadId: string) => Thread | undefined;
-  /** The first line of the message the thread `threadId` hangs on, as plain text, while the chat has it loaded. */
+  /** A shared message can link to any depth of thread. */
+  gone: (threadId: string) => boolean;
   parentLine: (threadId: string) => string | undefined;
-  /** Reply in thread: opens the message's thread in the pane, or a new one on it. */
+  /** Opens a new draft branching from the message. */
   onReply: (message: ThreadParentItem) => void;
   /** Opens the thread `threadId` in the pane, from a message it sent to the chat. */
   onOpen: (threadId: string) => void;
@@ -199,9 +202,10 @@ export function ThreadLine({
     <button
       type="button"
       onClick={onOpen}
-      className={`group/line control -ms-2 flex ${clearOfToolbar} items-center gap-2 justify-self-start rounded-lg px-2 py-1 text-start text-small tabular-nums hover:bg-hover @max-[520px]:max-w-full`}
+      className={`group/line control -ms-2 flex min-w-0 ${clearOfToolbar} items-center gap-2 justify-self-start rounded-lg px-2 py-1 text-start text-small tabular-nums hover:bg-hover @max-[520px]:max-w-full`}
     >
       <Repliers thread={thread} agent={agent} />
+      <span className="min-w-0 truncate font-medium">{thread.title}</span>
       {thread.unreadFrom !== null && (
         <span className="size-2 flex-none rounded-full bg-fg">
           <span className="sr-only">{t("thread.unread")}</span>
@@ -218,7 +222,9 @@ export function ThreadLine({
         )}
         {/* Last reply and View thread share one cell, as wide as the wider, so the line keeps
             its width and its chevron its place when one replaces the other (design review). */}
-        <span className="grid min-w-0 [&>*]:col-start-1 [&>*]:row-start-1">
+        <span
+          className={`grid min-w-0 [&>*]:col-start-1 [&>*]:row-start-1 ${status ? "@max-[520px]:hidden" : ""}`}
+        >
           <span
             className={`truncate group-focus-visible/line:invisible group-hover/line:invisible ${status || thread.replies === 0 ? "invisible" : ""}`}
           >
@@ -392,7 +398,12 @@ function usePages(
   useEffect(() => {
     if (ready) void pager.refresh();
   }, [pager, ready, again]);
-  return { ...state, more: pager.more, patch: pager.patch };
+  return {
+    ...state,
+    more: pager.more,
+    patch: pager.patch,
+    moreLabel: t(failed ? "threads.moreWaiting" : "threads.more"),
+  };
 }
 
 /** An open card as `request/list` gives it, with its thread. */
@@ -427,9 +438,10 @@ export type OnHeader = (listener: (thread: Thread) => void) => () => void;
 export type ChatThreads = TurnThreads & {
   onLoad: LoadThreads;
   onHeader: OnHeader;
+  onDraft: (draft: ThreadDraft) => void;
 } & ThreadActions;
 
-/** What Show in chat needs: the chat's loaded turns as they are now, a page of older ones, and the jump. */
+/** What Show original message needs: the chat's loaded turns as they are now, a page of older ones, and the jump. */
 export type ShowInChat = {
   turns: () => Turn[] | null;
   onLoadTurns: LoadTurns;
@@ -437,10 +449,10 @@ export type ShowInChat = {
 };
 
 /**
- * Show in chat: Messages at the message the thread hangs on, marked as an Activity row's is,
+ * Show original message: Messages at the message the thread hangs on, marked as an Activity row's is,
  * its turn found in the chat's loaded turns or read from the host; resolves why not, or null.
  */
-async function showParent(
+export async function showParent(
   parent: MessageRef,
   { turns, onLoadTurns, onShow }: ShowInChat,
 ): Promise<MessageKey | null> {
@@ -477,6 +489,7 @@ export const ThreadsPage = memo(function ThreadsPage({
   onHeader,
   onOpen,
   actions,
+  drafts,
   show,
   list,
   cards,
@@ -487,6 +500,7 @@ export const ThreadsPage = memo(function ThreadsPage({
   onHeader: OnHeader;
   onOpen: (threadId: string) => void;
   actions: ThreadActions;
+  drafts?: ReactNode;
   show: ShowInChat;
   list: ThreadList;
   cards: OpenCards;
@@ -505,7 +519,7 @@ export const ThreadsPage = memo(function ThreadsPage({
   );
   const [waitingOnly, setWaitingOnly] = useState(false);
   const [failure, setFailure] = useState<MessageKey | null>(null);
-  const { rows: threads, next } = pages;
+  const { rows: threads } = pages;
   const error = failure ?? pages.error ?? failedPages.error;
   // Each header the host sends of the chat's threads, to the rows read.
   const take = useStable((thread: Thread) => {
@@ -522,6 +536,7 @@ export const ThreadsPage = memo(function ThreadsPage({
   // thing that waits shows the chip unpressed and narrows nothing until it is clicked.
   if (waitingOnly && listed.waiting === null) setWaitingOnly(false);
   const only = waitingOnly && listed.waiting !== null;
+  const current = only ? failedPages : pages;
   const shown = only ? (listed.waiting ?? []) : listed.threads;
   const act = (done: Promise<MessageKey | null>) =>
     void done.then((failed) => setFailure(failed));
@@ -604,6 +619,7 @@ export const ThreadsPage = memo(function ThreadsPage({
             {t("threads.loading")}
           </p>
         )}
+        {!only && drafts}
         {threads !== null && shown.length === 0 && (
           <p className="text-fg-2">{t("threads.empty")}</p>
         )}
@@ -640,13 +656,13 @@ export const ThreadsPage = memo(function ThreadsPage({
             ];
           })}
         </ul>
-        {!only && next !== null && (
+        {current.next !== null && (
           <button
             type="button"
-            onClick={() => void pages.more()}
+            onClick={() => void current.more()}
             className="control mt-2 h-8 justify-self-start rounded-lg px-3 font-semibold text-ui hover:bg-hover"
           >
-            {t("threads.more")}
+            {current.moreLabel}
           </button>
         )}
       </div>
@@ -824,7 +840,7 @@ export function canMarkUnread(thread: Thread): boolean {
 // place its ⋯ takes while the row is pointed at or focused. Under it, quieter, its newest message
 // (You: before the member's), which says where the thread stands, as the title already names what
 // it is about; at the end how many replies, and the badge of its open cards. A click opens it in
-// the pane; its menu, from ⋯ or right-click, holds Show in chat, Mark as unread, Rename thread… and
+// the pane; its menu, from ⋯ or right-click, holds Show original message, Mark as unread, Rename thread… and
 // Delete thread…, which ask first.
 function ThreadRow({
   thread,

@@ -4,9 +4,11 @@
 // gathers system messages at the start. Bodies are compared as routed, without the cache
 // breakpoints, which mark where a provider caches and are not content.
 import { beforeEach, expect, test } from "vitest";
-import { configuredModels } from "./config.ts";
+import { config, configuredModels } from "./config.ts";
 import { replyOf, setModel, useHost } from "./fixtures/host.ts";
 import { type ModelServer, startModelServer } from "./fixtures/model-server.ts";
+
+import { loadPrompts } from "./prompt.ts";
 
 let server: ModelServer;
 beforeEach(async () => {
@@ -84,7 +86,7 @@ test.each([
     expect(forkRest).toEqual(chatRest);
     expect(forkMessages.slice(0, chatMessages.length)).toEqual(chatMessages);
     expect(JSON.stringify(forkMessages.slice(chatMessages.length))).toContain(
-      "this is a thread, which the user started",
+      loadPrompts(config.promptSlots).fork,
     );
     // The fork's inherited thinking stays bound to what it came after, so nothing is dropped.
     expect(server.dropped).toEqual([]);

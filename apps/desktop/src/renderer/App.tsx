@@ -40,6 +40,7 @@ import { ConnectionBanner } from "./ConnectionBanner.tsx";
 import {
   addressDraft,
   backgroundWork,
+  bindThreadDraft,
   Conversation,
   focusBack,
   forwardAgain,
@@ -87,7 +88,7 @@ import { AgentDialog, type AgentLooks } from "./sidebar/AgentDialog.tsx";
 import { AgentsSidebar } from "./sidebar/AgentsSidebar.tsx";
 import { TopBar, useMenuCommands } from "./TopBar.tsx";
 import { UpdateButton } from "./UpdateButton.tsx";
-import { paneDraftId, usePane } from "./usePane.ts";
+import { usePane } from "./usePane.ts";
 import { useStable } from "./useStable.ts";
 import { FileViewerHost } from "./viewer/FileViewer.tsx";
 import { type SentFile, viewer } from "./viewer/store.ts";
@@ -274,7 +275,7 @@ function AgentsView({
     threads.find((other) => other.id === threadId) ??
     null;
 
-  const panes = usePane(state, store, threadId, paneEditor);
+  const panes = usePane(state, store, threadId, paneEditor, bindThreadDraft);
   const { shownPane, paneThreadId } = panes;
   const narrow = useSyncExternalStore(subscribeSplit, () => splitWidth.matches);
 
@@ -748,6 +749,7 @@ function useJumps(
     onLoadTurns: store.loadTurns,
     onOpen: find.show,
     onShow: (target: JumpTarget) => setJumpRequest({ target }),
+    onSource: showMatch,
   };
   const findBar = find.open ? find.bar : null;
   return { jumpTo, findParts, findBar };
@@ -806,10 +808,10 @@ function useSearchAcross(
           show(match.agentId);
           jumpTo({ ...match, words, wash: true }, match.agentId);
         }}
-        onOpenThread={({ id, agentId, parent }) => {
-          if (parent === null) return;
+        onOpenThread={({ id, agentId, ownerChatId }) => {
+          if (!ownerChatId) return;
           show(agentId);
-          panes.openThread(id, parent.threadId);
+          panes.openThread(id, ownerChatId, true);
         }}
         onCancel={() => focusBack(opener.current, editor.current)}
       />
@@ -883,12 +885,13 @@ function ChatArea({
             pane={
               shownPane && (
                 <Conversation
-                  key={shownPane.itemId ?? shownPane.threadId}
+                  key={shownPane.key}
                   store={store}
                   state={state}
                   agent={agent}
                   threadId={paneThreadId}
-                  draftId={paneDraftId(state, shownPane)}
+                  draftId={paneThreadId ?? shownPane.key}
+                  threads={panes.paneThreads}
                   parts={agentParts}
                   headingRef={paneHeading}
                   editorRef={paneEditor}
@@ -1087,7 +1090,7 @@ function useForwarding(
     const status = await settled(store, id);
     if (status?.state === "rejected") {
       store.removeSend(id);
-      return requestErrorKey(status.error.code, "send");
+      return requestErrorKey(status.error.code, params);
     }
     if (shown.current !== sentFor) return null;
     landAtEnd(to.chatId);

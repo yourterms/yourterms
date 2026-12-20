@@ -52,6 +52,9 @@ export type RequestHandlers = {
 const optionButton =
   "control inline-flex min-h-8 items-center gap-2 rounded-lg border border-line-strong px-3 py-1 text-start font-semibold text-ui [overflow-wrap:anywhere] hover:bg-hover aria-checked:bg-selected aria-pressed:bg-selected aria-disabled:text-fg-3 aria-disabled:hover:bg-transparent";
 
+const questionOptions =
+  "grid justify-items-start gap-2 [@media(max-height:500px)]:flex [@media(max-height:500px)]:flex-wrap";
+
 const questionTitle =
   "title select-text whitespace-pre-wrap [overflow-wrap:anywhere]";
 
@@ -83,7 +86,7 @@ export function RequestCard({
   return (
     <section
       aria-labelledby={heading}
-      className="grid grid-cols-[minmax(0,1fr)] gap-3 px-4 pt-1 pb-4"
+      className="grid grid-cols-[minmax(0,1fr)] gap-3 px-4 pt-1 pb-4 [@media(max-height:500px)]:gap-2 [@media(max-height:500px)]:pb-2"
     >
       <h2 id={heading} className="sr-only">
         {t(
@@ -543,7 +546,7 @@ function ConnectProposal({
       {/* Decline stays while the card is open, also once adding it worked and only telling the
           agent failed: only the member's answer or close, or the agent's withdrawal, closes a
           card. */}
-      <div className="sticky bottom-0 -mb-4 flex flex-wrap gap-2 bg-card pt-1 pb-4">
+      <div className="sticky bottom-0 -mb-4 flex flex-wrap gap-2 bg-card pt-1 pb-4 [@media(max-height:500px)]:-mb-2 [@media(max-height:500px)]:pb-2">
         {!addedAlready && (
           <button
             type="button"
@@ -634,7 +637,7 @@ function QuestionAnswers({
   const canSend = !busy && text.trim() !== "";
   return (
     <>
-      <div className="grid justify-items-start gap-2">
+      <div className={questionOptions}>
         {options.map((option) => (
           <button
             key={option.id}
@@ -698,7 +701,7 @@ function AnswerField({
         event.preventDefault();
         event.currentTarget.form?.requestSubmit();
       }}
-      className="field-sizing-content max-h-32 min-h-8 min-w-0 flex-1 resize-none rounded-lg border border-line-strong bg-window px-3 py-1 text-body placeholder:text-fg-3 focus:focus-ring"
+      className="field-sizing-content max-h-[min(8rem,20cqh)] min-h-8 min-w-0 flex-1 resize-none rounded-lg border border-line-strong bg-window px-3 py-1 text-body placeholder:text-fg-3 focus:focus-ring"
     />
   );
 }
@@ -944,7 +947,7 @@ function QuestionStep({
       <p id={questionId} className={questionTitle}>
         {question.question}
       </p>
-      <div className="grid justify-items-start gap-2">
+      <div className={questionOptions}>
         {question.options.map((option) => (
           <button
             key={option.id}

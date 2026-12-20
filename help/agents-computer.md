@@ -11,7 +11,7 @@ Each agent has a computer of its own on the agent host: a sealed-off Linux machi
 
 ## Working in several threads
 
-The main chat and all threads with the same agent share its files. Continuing from an earlier message keeps the current files. It won’t restore older versions. For two versions of a report, ask the agent to save each draft under a different name.
+The main chat and all [threads](threads.md) with the same agent share its files. Continuing from an earlier message keeps the current files. It won’t restore older versions. For two versions of a report, ask the agent to save each draft under a different name.
 
 ## Rules for a folder
 

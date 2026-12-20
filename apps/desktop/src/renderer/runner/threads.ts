@@ -2,6 +2,7 @@
 // lost connection, and their events as they apply; and what the window shows of them
 // (`showing`). Part of the runner store (store.ts), which gives it the state.
 import {
+  type ClientResult,
   type EndedTurn,
   errorCodes,
   type Thread,
@@ -50,6 +51,10 @@ export function createThreads(
   bridge: RunnerBridge,
   get: () => RunnerState,
   store: {
+    restoreReplies: (
+      thread: Thread | null,
+      page: ClientResult<"thread/turns">,
+    ) => void;
     update: (change: Partial<RunnerState>) => void;
     copyHeader: (thread: Thread) => void;
     setOpen: (open: OpenThread) => void;
@@ -161,6 +166,7 @@ export function createThreads(
     if (result.snapshot === null)
       return awaitReplay(threadId, afterSeq, result.lastSeq);
     const { snapshot } = result;
+    store.restoreReplies(snapshot.thread, snapshot);
     const open = get().open[threadId];
     if (open) setOpen(fromSnapshot(open, snapshot));
     sends.settleSnapshot(snapshot);
@@ -202,15 +208,10 @@ export function createThreads(
   ): void {
     if ((get().open[threadId]?.lastSeq ?? 0) < lastSeq)
       catchingUp.set(threadId, lastSeq);
-    else updateOpen(threadId, { syncing: false });
-    if (afterSeq !== null) void lines.adoptThreads(threadId);
-  }
-
-  /** The projection after its event `seq`, no longer syncing once that event ends its replay. */
-  function afterReplay(projection: OpenThread, seq: number): OpenThread {
-    if (catchingUp.get(projection.threadId) !== seq) return projection;
-    catchingUp.delete(projection.threadId);
-    return { ...projection, syncing: false };
+    else {
+      updateOpen(threadId, { syncing: false });
+      if (afterSeq !== null) void lines.adoptThreads(threadId);
+    }
   }
 
   /**
@@ -245,7 +246,12 @@ export function createThreads(
       return;
     }
     heard(open, event);
-    setOpen(afterReplay(applyEvent(open, seq, event), seq));
+    const next = applyEvent(open, seq, event);
+    if (catchingUp.get(threadId) === seq) {
+      catchingUp.delete(threadId);
+      setOpen({ ...next, syncing: false });
+      void lines.adoptThreads(threadId);
+    } else setOpen(next);
     sends.settleEvent(threadId, event);
     if (event.type === "thread/updated") tellHeader(event.thread);
   }
@@ -311,6 +317,7 @@ export function createThreads(
       return;
     }
     const { turns, earlier } = reply.result;
+    store.restoreReplies(now.thread, reply.result);
     setOpen(withEarlier(now, turns, earlier, reply.result.threads));
     sends.settleSends(threadId, turns);
   }
@@ -365,7 +372,7 @@ export function createThreads(
  */
 function listed(threads: Thread[], thread: Thread): Thread[] {
   const idle =
-    thread.parent !== null &&
+    thread.ownerChatId !== undefined &&
     thread.activeTurnId === null &&
     thread.openCards === 0 &&
     thread.runningTasks === 0;

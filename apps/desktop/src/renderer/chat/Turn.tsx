@@ -121,7 +121,7 @@ export type AgentTurns = RequestHandlers & {
   routineWords: (routineId: string) => string;
   /** Shows a message in the conversation that holds it, as a search match is shown. */
   onShowAt: (target: JumpTarget) => void;
-  /** In a chat: its messages' threads and Reply in thread; absent in a thread. */
+  /** The branches on this conversation’s messages, including Continue in thread. */
   threads?: TurnThreads;
   /**
    * Opens the agent's menu on a tab: Memory or Skills from the line that says it changed,
@@ -180,7 +180,7 @@ export type UserItem = Extract<Item, { type: "userMessage" }>;
 // first run the whole turn's time once the turn has ended; the agent's own words are never folded,
 // and nothing moves or collapses as the turn ends. What a background review changed after the turn
 // follows it as a system line, and a Compact turn is one. Every message has the floating toolbar:
-// Reply in thread, Copy text and More actions. A reply the member stopped says no outcome; an empty
+// Continue in thread, Copy text and More actions. A reply the member stopped says no outcome; an empty
 // Send goes on with it, as Codex's (`Composer`).
 /**
  * The running turn's (`turnId`'s) placeholder, its agent's status where its reply's words will
@@ -217,7 +217,7 @@ export const TurnGroup = memo(function TurnGroup({
   /** The agent's requests, lines and name. */
   agent: AgentTurns;
   /**
-   * What the chat's search, an Activity row or Show in chat shows in this turn: its item, one
+   * What the chat's search, an Activity row or Show original message shows in this turn: its item, one
    * object per request, so a request to show it again opens its run again.
    */
   reveal?: { itemId: string };
@@ -237,7 +237,8 @@ export const TurnGroup = memo(function TurnGroup({
       item.type !== "followUp" &&
       item.type !== "wake" &&
       !isReaction(item) &&
-      // Only the turn's last item is still being written. Keep a run's summary even without text.
+      // Only the turn's last item is still being written; a run's summary shows before its
+      // result.
       !(
         item.type === "agentMessage" &&
         !item.routine &&
@@ -362,6 +363,7 @@ export const TurnGroup = memo(function TurnGroup({
                   <TurnEnd
                     turn={turn}
                     fadeIn={startedLive}
+                    onNew={agent.threads?.onNew}
                     replyText={replyText}
                     prompt={prompt && !prompt.deleted ? prompt.text : null}
                     onForwardAgain={forwardAgainOf(prompt, agent)}
@@ -497,9 +499,9 @@ function reviewWords(changes: Change[], name: string): string {
 
 /**
  * A system line's toolbar and the line of its thread under it, as a message's (Slack lets a
- * system message take a thread): Copy text with its words, and Reply in thread on `target`, the
- * line's item when the protocol's `isThreadParent` allows one. A routine's line can only
- * open its own thread. More actions would hold nothing for a line.
+ * system message take a thread): Copy text with its words, and Continue in thread on `target`, the
+ * line's item when the protocol's `isThreadParent` allows one (every system line: a
+ * Compact's, a wake's, a background review's). More actions would hold nothing for a line.
  */
 export function systemTools(
   agent: AgentTurns,
@@ -509,14 +511,17 @@ export function systemTools(
   const { threads } = agent;
   const thread = target && threads?.on(target.id);
   return {
-    toolbar: <MessageTools threads={threads} target={target} copy={copy} />,
-    thread: threads && thread && (
-      <ThreadLine
-        thread={thread}
-        agent={agent.sender}
-        onOpen={() => threads.onOpen(thread.id)}
-      />
-    ),
+    toolbar: <MessageTools thread={threadAction(agent, target)} copy={copy} />,
+    thread:
+      threads &&
+      thread?.map((branch) => (
+        <ThreadLine
+          key={branch.id}
+          thread={branch}
+          agent={agent.sender}
+          onOpen={() => threads.onOpen(branch.id)}
+        />
+      )),
   };
 }
 
@@ -703,8 +708,37 @@ function ownMessage(turn: Turn, threads: TurnThreads | undefined) {
   return { prompt, said };
 }
 
-// The agent's message: its items in the text column, with the toolbar's Reply in thread on its
-// last text (View thread once that text has a thread), Forward message… and Copy text, which copies
+// The toolbar and both menus offer the same action. A routine owns its line and its
+// quotes, so when its thread is gone neither can start another one.
+function threadAction(agent: AgentTurns, target?: ThreadParentItem) {
+  const { threads } = agent;
+  if (!threads || !target) return;
+  if (target.type === "routine") {
+    const thread = threads
+      .on(target.id)
+      ?.find((item) => item.routineId === target.routineId);
+    return (
+      thread && {
+        label: t("thread.view"),
+        onSelect: () => threads.onOpen(thread.id),
+      }
+    );
+  }
+  const run = target.type === "agentMessage" ? target.routine : undefined;
+  if (run?.threadId) {
+    const thread = threads.get(run.threadId);
+    return (
+      thread && {
+        label: t("thread.view"),
+        onSelect: () => openRun(agent, thread.id, run),
+      }
+    );
+  }
+  return { label: t("thread.reply"), onSelect: () => threads.onReply(target) };
+}
+
+// The agent's message: its items in the text column, with the toolbar's Continue in thread on its
+// last text, Forward message… and Copy text, which copies
 // its texts as Markdown, and More actions with Forward message…, also on right-click. A reply still
 // being written takes no thread and goes nowhere yet.
 function AgentMessage({
@@ -734,6 +768,7 @@ function AgentMessage({
           item.type === "agentMessage" && (item.text !== "" || isRunPost(item)),
       );
   const run = items.find(isRunPost)?.routine;
+  const thread = threadAction(agent, target);
   const moreTrigger = useRef<HTMLButtonElement>(null);
   const forward =
     target && turnId !== undefined
@@ -760,7 +795,12 @@ function AgentMessage({
       : undefined;
   // The right-click menu is there from the reply's start, its item waiting until the reply is
   // written, so the row is never replaced as the reply ends, which would lose its focus and place.
-  const menu = <ForwardItem onForward={forward} />;
+  const menu = (
+    <>
+      {thread && <ThreadItem {...thread} />}
+      <ForwardItem onForward={forward} />
+    </>
+  );
   // Busy while it is written, so a screen reader's browse mode does not read it half made.
   return (
     <div aria-busy={live || undefined}>
@@ -773,14 +813,7 @@ function AgentMessage({
         toolbar={
           (text !== "" || target) && (
             <MessageTools
-              threads={agent.threads}
-              target={target}
-              runThreadId={run?.threadId}
-              onOpenThread={
-                run === undefined
-                  ? undefined
-                  : (threadId) => openRun(agent, threadId, run)
-              }
+              thread={thread}
               copy={text}
               onForward={forward}
               more={
@@ -843,52 +876,31 @@ function endShows(turn: Turn, replyText: string): boolean {
 }
 
 /**
- * A message's floating toolbar, in Slack's order: Reply in thread on `target` while the chat shows
- * threads (View thread once it has one), then Forward message…, then Copy text where Slack has
+ * A message's floating toolbar, in Slack's order: Continue in thread while the chat shows
+ * threads, then Forward message…, then Copy text where Slack has
  * Save for later, then More actions. Labels and keys show as tooltips above.
  */
 function MessageTools({
-  threads,
-  target,
-  replyLabel,
+  thread,
   copy,
   onForward,
   more,
-  runThreadId,
-  onOpenThread,
 }: {
-  threads: TurnThreads | undefined;
-  target: ThreadParentItem | undefined;
-  /** Opens the thread, where the message names its place: a run's quote, at the run. */
-  onOpenThread?: (threadId: string) => void;
-  /** The thread a run's quote names, even after the thread is gone. */
-  runThreadId?: string;
-  /** Reply in thread's name for screen readers, such as on the member's own message. */
-  replyLabel?: string;
+  thread: ReturnType<typeof threadAction>;
   copy: string;
   /** Forward message…, on a message that can go. */
   onForward?: () => void;
   /** More actions, with its menu's items. */
   more?: ReactNode;
 }) {
-  const thread =
-    runThreadId === undefined
-      ? target && threads?.on(target.id)
-      : threads?.get(runThreadId);
-  // Only the host can start the thread for a routine's line and its runs' quotes.
-  const canStart = target?.type !== "routine" && runThreadId === undefined;
   return (
     <>
-      {threads && target && (thread || canStart) && (
+      {thread && (
         <IconButton
           toolbar
           shortcut={actionKeys.reply}
-          label={thread ? t("thread.view") : (replyLabel ?? t("thread.reply"))}
-          onClick={() =>
-            thread
-              ? (onOpenThread ?? threads.onOpen)(thread.id)
-              : threads.onReply(target)
-          }
+          label={thread.label}
+          onClick={thread.onSelect}
         >
           <ThreadIcon />
         </IconButton>
@@ -928,7 +940,7 @@ function answeredElsewhere(item: Item): boolean {
   );
 }
 
-// The member's message, the turn's or one sent during it, with its toolbar (Reply in thread, Copy
+// The member's message, the turn's or one sent during it, with its toolbar (Continue in thread, Copy
 // text, More actions with Use again and Delete message…) and, in a chat, the line of its thread under it and, for
 // a reply sent here from a thread, the line naming that thread above it. Deleted, it leaves the
 // chat, unless a thread hangs on it.
@@ -961,12 +973,14 @@ function MemberMessage({
   const { threads } = agent;
   const thread = threads?.on(item.id);
   const from = threads && item.fromThread;
+  const action = threadAction(agent, item);
   const member = useMemberSender();
   const menu = useMessageMenu(
     item.id,
     () => agent.onDeleteMessage(item.id),
     (opener) => agent.onForward(forwardOf(item, turnId, at, opener)),
     againOf(item, onUseAgain),
+    action?.onSelect,
   );
   if (item.deleted && !thread) return null;
   return (
@@ -976,18 +990,9 @@ function MemberMessage({
       grouped={grouped}
       menu={item.deleted ? undefined : menu.items}
       toolbar={
-        item.deleted ? (
+        item.deleted ? null : (
           <MessageTools
-            threads={threads}
-            target={item}
-            replyLabel={t("thread.replyToYours")}
-            copy=""
-          />
-        ) : (
-          <MessageTools
-            threads={threads}
-            target={item}
-            replyLabel={t("thread.replyToYours")}
+            thread={action && { ...action, label: t("thread.replyToYours") }}
             copy={item.text}
             onForward={menu.forward}
             more={menu.button}
@@ -999,9 +1004,9 @@ function MemberMessage({
         {threads && from && (
           <RepliedToThread
             line={
-              threads.get(from.threadId)
-                ? threads.parentLine(from.threadId)
-                : null
+              threads.gone(from.threadId)
+                ? null
+                : threads.parentLine(from.threadId)
             }
             onOpen={() => threads.onOpen(from.threadId)}
           />
@@ -1029,13 +1034,15 @@ function MemberMessage({
             nameOf={() => agent.sender.name}
           />
         )}
-        {threads && thread && (
-          <ThreadLine
-            thread={thread}
-            agent={agent.sender}
-            onOpen={() => threads.onOpen(thread.id)}
-          />
-        )}
+        {threads &&
+          thread?.map((branch) => (
+            <ThreadLine
+              key={branch.id}
+              thread={branch}
+              agent={agent.sender}
+              onOpen={() => threads.onOpen(branch.id)}
+            />
+          ))}
       </div>
       {menu.dialog}
     </Message>
@@ -1169,6 +1176,7 @@ export function useMessageMenu(
   onForward?: (opener: HTMLElement | null) => void,
   /** Use again, on the member's message in the conversation. */
   onUseAgain?: () => void,
+  onContinue?: () => void,
 ) {
   const [asking, setAsking] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -1191,6 +1199,9 @@ export function useMessageMenu(
   };
   const items = (
     <>
+      {onContinue && (
+        <ThreadItem label={t("thread.reply")} onSelect={onContinue} />
+      )}
       {onUseAgain && (
         <MenuItem onSelect={onUseAgain}>
           <AgainIcon />
@@ -1227,6 +1238,21 @@ export function useMessageMenu(
       />
     ),
   };
+}
+
+function ThreadItem({
+  label,
+  onSelect,
+}: {
+  label: string;
+  onSelect: () => void;
+}) {
+  return (
+    <MenuItem onSelect={onSelect}>
+      <ThreadIcon />
+      {label}
+    </MenuItem>
+  );
 }
 
 /** Forward message… in a message's More actions and right-click menu; waiting without `onForward`. */
@@ -1351,7 +1377,7 @@ function Reply({
 }
 
 // A card or a background task as a row of its run. Each carries its item's ID, as a
-// message does, so an Activity row or Show in chat opens at it; the chat's search does not look in
+// message does, so an Activity row or Show original message opens at it; the chat's search does not look in
 // them, so it marks no word there. A card is one quiet line, answered in the request box while
 // open; a task opens to its output, and the Background work tab stops it.
 function CardRow({
@@ -1410,7 +1436,7 @@ function ReplyItem({
               text={item.text}
               reveal={reveal}
               onOpen={
-                agent.threads?.get(from.threadId)
+                agent.threads && !agent.threads.gone(from.threadId)
                   ? () => agent.threads?.onOpen(from.threadId)
                   : null
               }
@@ -1418,17 +1444,19 @@ function ReplyItem({
           ) : (
             <AssistantMessage id={item.id} text={item.text} live={live} />
           )}
-          {agent.threads && thread && (
-            <ThreadLine
-              thread={thread}
-              agent={agent.sender}
-              onOpen={() =>
-                item.routine === undefined
-                  ? agent.threads?.onOpen(thread.id)
-                  : openRun(agent, thread.id, item.routine)
-              }
-            />
-          )}
+          {agent.threads &&
+            thread?.map((branch) => (
+              <ThreadLine
+                key={branch.id}
+                thread={branch}
+                agent={agent.sender}
+                onOpen={() =>
+                  item.routine?.threadId === branch.id
+                    ? openRun(agent, branch.id, item.routine)
+                    : agent.threads?.onOpen(branch.id)
+                }
+              />
+            ))}
         </div>
       );
     }
@@ -1463,11 +1491,11 @@ function ReplyItem({
 function threadOf(
   item: Extract<Item, { type: "agentMessage" }>,
   agent: AgentTurns,
-): Thread | undefined {
+): Thread[] | undefined {
+  const links = agent.threads?.on(item.id);
   const owned = item.routine?.threadId;
-  return owned === undefined
-    ? agent.threads?.on(item.id)
-    : agent.threads?.get(owned);
+  const routine = owned && agent.threads?.get(owned);
+  return routine ? [routine, ...(links ?? [])] : links;
 }
 
 // A routine's mark beside the agent's name on a quote of its run: the routine's icon and name as the
@@ -1537,6 +1565,7 @@ function compactionWords(
 // toolbar. A turn that ends while shown fades it in (`fadeIn`).
 function TurnEnd({
   turn,
+  onNew,
   fadeIn,
   replyText,
   prompt,
@@ -1546,6 +1575,7 @@ function TurnEnd({
 }: {
   turn: Turn;
   fadeIn: boolean;
+  onNew?: () => void;
   replyText: string;
   prompt: string | null;
   /** The turn's message is a forward: sent again from itself, its card held by no message box. */
@@ -1567,6 +1597,16 @@ function TurnEnd({
               {t(compact ? "turn.compactFailed" : "turn.failed")}
             </strong>
             {t((compact ? compactErrorKey : turnErrorKey)[turn.error.code])}
+            {turn.error.code === "context_too_long" && onNew && (
+              <button
+                type="button"
+                className={turnAction}
+                onClick={() => onNew()}
+              >
+                <ThreadIcon />
+                {t("thread.newThread")}
+              </button>
+            )}
           </span>
         </p>
       )}

@@ -3,6 +3,7 @@ import {
   type FollowUpItem,
   type Item,
   type McpServerProposal,
+  type MessageRef,
   type Model,
   type RequestAnswer,
   type RequestItem,
@@ -42,7 +43,7 @@ import {
   startsSelection,
   useMemberSender,
 } from "../Message.tsx";
-import { type MessageKey, requestErrorKey, t } from "../messages.ts";
+import { type MessageKey, t } from "../messages.ts";
 import { Problem } from "../Problem.tsx";
 import { type OpenThread, shownTurn } from "../runner/projection.ts";
 import type { CardDraft, PendingSend, Submission } from "../runner/sends.ts";
@@ -83,6 +84,7 @@ import {
   type ChatThreads,
   type OpenCards,
   RepliesDivider,
+  showParent,
   ThreadsPage,
   type TurnThreads,
 } from "./Threads.tsx";
@@ -191,8 +193,9 @@ export type AgentChat = {
     onLoadTurns: LoadTurns;
     /** Opens the chat's search, from the header's button. */
     onOpen: () => void;
-    /** Shows Messages at `target`, as Show in chat on the Background work tab does. */
+    /** Shows Messages at `target`, as Show original message on the Background work tab does. */
     onShow: (target: JumpTarget) => void;
+    onSource?: (target: JumpTarget) => void;
     /** The search's bar while it is open, in the conversation that shows it. */
     bar: FindBarState | null;
   };
@@ -203,6 +206,12 @@ export type AgentChat = {
  * Close, Delete thread and Also send to the chat.
  */
 export type ThreadPane = {
+  parentRef: MessageRef | null;
+  /** A draft can send only once the original has loaded or the member has moved it. */
+  sourceIssue?: {
+    reason: MessageKey;
+    action?: { label: MessageKey; run: () => void };
+  };
   /** The message the thread hangs on, when the chat has it loaded. */
   parent: ThreadParentItem | null;
   /** A system line's icon and words, when the thread hangs on one (`systemLineOf`). */
@@ -226,13 +235,14 @@ export type ChatPaneProps = {
    */
   thread: Thread | null;
   /**
-   * In a chat: its threads, for the lines under its messages, Reply in thread and the Threads
+   * In a chat: its threads, for the lines under its messages, Continue in thread and the Threads
    * list, with the list's pages. The same object while those stay, so a thread's change elsewhere
    * leaves the chat's turns alone.
    */
   threads?: ChatThreads;
   /** In a chat: its busy threads and what waits on the member, which the Threads tab marks and lists. */
   threadList?: ThreadList;
+  threadDrafts?: ReactNode;
   /** In a chat: whether Messages shows the chat's live end, so what arrives counts as seen. */
   onMessagesShown?: (shown: boolean) => void;
   /** In the pane beside the chat: the thread's own parts. */
@@ -259,7 +269,12 @@ export type ChatPaneProps = {
   /** The latest message sent here while the transcript does not show its turn yet. */
   pending: PendingSend | null;
   /** The latest message sent here, when Stop withdrew it before the runner accepted it. */
-  withdrawn: { submissionId: string; text: string; files: SentFile[] } | null;
+  withdrawn: {
+    submissionId: string;
+    text: string;
+    files: SentFile[];
+    onRemove?: () => void;
+  } | null;
   /** The thread may be behind the runner (loading, or catching up after a reconnect). */
   syncing: boolean;
   /** Stop was requested and the turn has not ended yet. */
@@ -309,11 +324,8 @@ export type ChatPaneProps = {
    * `queue` sends it after the running reply.
    */
   onSend: (text: string, queue: boolean) => boolean | Promise<boolean>;
-  /**
-   * In an agent's chat, Start a thread: sends the message as the first message of a new
-   * thread; `typed` is the draft as written, which leaves the box. Resolves as `onSend`.
-   */
-  onStartThread?: (text: string, typed: string) => boolean | Promise<boolean>;
+  /** Move the current draft and its attachments into a new thread, optionally sending it. */
+  onStartThread?: (text: string, send: boolean) => boolean | Promise<boolean>;
   /** Send now, Withdraw, Remove and Edit of the messages waiting for the reply; Put back and Send of one offered back. */
   followUps: {
     onSendNow: (item: FollowUpItem) => Promise<MessageKey | null>;
@@ -322,11 +334,11 @@ export type ChatPaneProps = {
     onPutBack: (item: FollowUpItem) => Promise<MessageKey | null>;
     onSend: (item: FollowUpItem) => Promise<MessageKey | null>;
     onPutBackSend: (submission: Submission) => Promise<MessageKey | null>;
-    onRemoveSend: (submission: Submission) => Promise<MessageKey | null>;
+    onRemoveSend: (id: string) => Promise<MessageKey | null>;
   };
   /** The chat's sends that did not get through, other than the one the transcript shows. */
   unsent: Submission[];
-  /** Why the last Send in this chat did not leave, until a send does; null otherwise. */
+  /** Why Send did not leave, until the draft changes. */
   sendError: MessageKey | null;
   onStop: () => void;
   /** Sends the pending message again with the same submission. */
@@ -347,13 +359,13 @@ export type ChatPaneProps = {
 // The conversation pane: the header, its tabs, and the tab's page: Messages, the transcript
 // and the composer; Threads, in a chat; or Background work. The thread pane has Messages and its
 // own Background work, with its tasks and Stop all (code review: a thread keeps them). Messages
-// stays laid out under another tab, so its place and its draft hold; a search match or Show in chat
+// stays laid out under another tab, so its place and its draft hold; a search match or Show original message
 // brings Messages back. New message has no tabs.
 export function ChatPane(props: ChatPaneProps) {
   const { Root, rootLabel, columnPad, tabs } = regionOf(props);
   const [chosen, setChosen] = useState<ChatTab>("messages");
   const id = useId();
-  // The request box's card and fold, which the transcript's Answer, Show in chat and an Activity
+  // The request box's card and fold, which the transcript's Answer, Show original message and an Activity
   // row set too.
   const [card, setCard] = useState<ChosenCard>(null);
   const [folded, setFolded] = useBoxFold();
@@ -448,8 +460,8 @@ function TabPage(
   const { onLoadTurns, onShow } = find;
   const loaded = useStable(() => turns);
   const show = useMemo(
-    () => ({ turns: loaded, onLoadTurns, onShow }),
-    [loaded, onLoadTurns, onShow],
+    () => ({ turns: loaded, onLoadTurns, onShow: find.onSource ?? onShow }),
+    [loaded, onLoadTurns, onShow, find.onSource],
   );
   return (
     <div
@@ -464,6 +476,7 @@ function TabPage(
           onHeader={threads.onHeader}
           onOpen={threads.onOpen}
           actions={threads}
+          drafts={props.threadDrafts}
           show={show}
           list={threadList}
           cards={cards}
@@ -539,6 +552,7 @@ function MessagesPanel(
   const context = useContextPanel(props);
 
   const { status, action, followUp, blockedReason } = composerState(props);
+  const source = sourceNotice(props.pane, action === "send", blockedReason);
   const recovery = recoveryNotice(props);
   // A chat with nothing in it yet offers starter choices; a thread starts on its message.
   // New message with its chip removed shows no agent's chat.
@@ -546,8 +560,7 @@ function MessagesPanel(
   const empty =
     !props.pane &&
     !unaddressed &&
-    turns !== null &&
-    turns.length === 0 &&
+    turns?.length === 0 &&
     !props.earlier &&
     pending === null;
   const archived = props.agent.agent.archived;
@@ -556,8 +569,7 @@ function MessagesPanel(
   useRequestedCard(props, cards);
   useFocusAfterCards(cards.length > 0, editor);
 
-  // A send goes back to the latest turns and to the chat's end, where its reply begins;
-  // Start a thread goes back too, its message joining the chat's end.
+  // A send goes back to the latest turns in this conversation. Starting a thread leaves this view alone.
   function leaving(
     sending: () => boolean | Promise<boolean>,
   ): boolean | Promise<boolean> {
@@ -667,11 +679,12 @@ function MessagesPanel(
         draft={draft}
         connection={props.connection}
         onRetryDelivery={props.onRetryDelivery}
+        onRemove={() => props.followUps.onRemoveSend(sending.submissionId)}
         onRestore={(text, replace) => restoreSend(text, replace, sending.files)}
         onEdit={() => editor.current?.focus()}
         onReadFile={props.onReadFile}
         reply={
-          live && !sending.startsThread ? (
+          live ? (
             <PendingReply
               at={sending.sentAt}
               agent={agentTurns}
@@ -724,7 +737,7 @@ function MessagesPanel(
       {...tabPanel(props.panel)}
       inert={!props.shown}
       onKeyDown={onKeyDown}
-      className="flex min-h-0 flex-1 flex-col inert:invisible"
+      className="flex min-h-0 flex-1 flex-col overflow-y-auto [container-type:size] inert:invisible"
     >
       <JumpNotice status={jump.status} />
 
@@ -735,7 +748,8 @@ function MessagesPanel(
         />
       )}
 
-      <div className="relative min-h-0 flex-1">
+      {/* Leave room to read and follow the original message even with a question open. */}
+      <div className="relative min-h-[min(4rem,15%)] flex-1">
         <section
           ref={scroller}
           aria-label={transcriptLabel}
@@ -793,11 +807,11 @@ function MessagesPanel(
         </section>
       </div>
 
-      <div className="pe-2.5">
-        <div className="reading-column pt-2 pb-1">
-          {/* What stands above the composer keeps a gap from it, as the last message does; with
-              nothing there the wrapper goes too. */}
-          <div className="mb-2 empty:hidden">
+      <div className="flex min-h-0 flex-col pe-2.5">
+        <div className="reading-column flex min-h-0 flex-col pt-2 pb-1 [@media(max-height:500px)]:pt-1">
+          {/* Leave room for the proposal above its pinned actions. If the editor, files and
+              request together can't fit, the whole panel can scroll too. */}
+          <div className="mb-2 flex min-h-0 flex-col overflow-y-auto empty:hidden has-[[aria-expanded=true]]:min-h-32">
             <RecoveryNotice notice={recovery} {...props} />
             <FollowUps
               key={threadId}
@@ -820,6 +834,7 @@ function MessagesPanel(
               />
             )}
             <SendError error={props.sendError ?? putBack.failed} />
+            {source}
           </div>
           {!archived && (
             <Composer
@@ -828,7 +843,7 @@ function MessagesPanel(
               action={action}
               followUp={followUp}
               blockedReason={blockedReason}
-              reasonShownAbove={recovery !== null}
+              reasonShownAbove={recovery !== null || source !== null}
               stopUnavailable={!props.canStop}
               onSend={send}
               onStop={props.onStop}
@@ -862,8 +877,12 @@ function MessagesPanel(
               tools={<ContextRing {...props} contextPanel={context} />}
               slash={slashMenu(props, context)}
               placeholder={placeholderOf(props)}
-              aside={<AlsoToChat pane={props.pane} thread={props.thread} />}
-              startThread={threadStarter(props, leaving)}
+              aside={
+                props.thread && (
+                  <AlsoToChat pane={props.pane} thread={props.thread} />
+                )
+              }
+              startThread={props.newMessage ? undefined : props.onStartThread}
               onResume={threadId === null ? undefined : resume}
               recall={recallOf(props)}
               box={props.draftBox}
@@ -1318,24 +1337,6 @@ function useContextPanel({ thread, onCompact }: ChatPaneProps) {
   };
 }
 
-/**
- * Start a thread in the composer: in an agent's chat, not in New message; `leaving` goes
- * back to the chat's end and follows it, as a send does, since the message joins the chat there.
- */
-function threadStarter(
-  { onStartThread, newMessage, agent }: ChatPaneProps,
-  leaving: (
-    sending: () => boolean | Promise<boolean>,
-  ) => boolean | Promise<boolean>,
-) {
-  if (!onStartThread || newMessage) return undefined;
-  return {
-    onStart: (text: string, typed: string) =>
-      leaving(() => onStartThread(text, typed)),
-    note: t("composer.startThreadNote", { name: agent.agent.name }),
-  };
-}
-
 // The `/` menu's commands: Compact once the host has
 // counted the chat, the context panel whenever a chat shows; the agent's memory, skills and
 // connections; then its skills.
@@ -1593,6 +1594,7 @@ function PendingGroup({
   draft,
   connection,
   onRetryDelivery,
+  onRemove,
   onRestore,
   onEdit,
   onReadFile,
@@ -1604,6 +1606,7 @@ function PendingGroup({
   draft: string;
   connection: Connection;
   onRetryDelivery: () => void;
+  onRemove: () => void;
   onRestore: (text: string, replace: boolean) => void;
   onEdit: () => void;
   onReadFile: (fileId: string) => Promise<FileRead>;
@@ -1644,11 +1647,7 @@ function PendingGroup({
             <div className="grid justify-items-start gap-1 text-small">
               <Problem
                 title="send.notSent"
-                reason={
-                  pending.errorCode === null
-                    ? "host.notConnected"
-                    : requestErrorKey(pending.errorCode, "send")
-                }
+                reason={pending.reason ?? "host.notConnected"}
               />
               {/* A forward goes back to no message box: it is forwarded again from its message. */}
               {pending.forwarded ? null : draft === pending.draft ? (
@@ -1663,6 +1662,9 @@ function PendingGroup({
                   onRestore={onRestore}
                 />
               )}
+              <button type="button" onClick={onRemove} className={turnAction}>
+                {t("followUp.remove")}
+              </button>
             </div>
           )}
         </div>
@@ -1700,12 +1702,47 @@ function placeholderOf({ pane, agent, newMessage }: ChatPaneProps): string {
   return t("composer.placeholder", { name: agent.agent.name });
 }
 
+function SourceLink({
+  parent,
+  find,
+}: {
+  parent: MessageRef;
+  find: AgentChat["find"];
+}) {
+  const [failed, setFailed] = useState<MessageKey | null>(null);
+  const onShow = find.onSource;
+  if (!onShow) return null;
+  return (
+    <>
+      <button
+        type="button"
+        className="link mb-1 rounded"
+        onClick={() =>
+          void showParent(parent, {
+            turns: () => null,
+            onLoadTurns: find.onLoadTurns,
+            onShow,
+          }).then(setFailed)
+        }
+      >
+        {t("thread.showInChat")}
+      </button>
+      {failed && (
+        <p role="alert" className="text-error-fg text-small">
+          {t(failed)}
+        </p>
+      )}
+    </>
+  );
+}
+
 // The message a thread hangs on, at the top of its pane as the chat shows it, with how many
 // replies follow; nothing in a chat, or while the chat has not loaded that message. The member's
 // own can be copied, used again and deleted from its toolbar, an agent's copied; a system line, as the chat
 // draws it (`systemLineOf`), copied.
 function ParentMessage({
   pane,
+  agent,
   thread,
   sender,
   onReadFile,
@@ -1728,6 +1765,9 @@ function ParentMessage({
   if (!item) return null;
   const divider = (
     <div className="reading-column py-2">
+      {pane?.parentRef && (
+        <SourceLink parent={pane.parentRef} find={agent.find} />
+      )}
       <RepliesDivider thread={thread} day={day} />
     </div>
   );
@@ -1805,6 +1845,28 @@ function ParentText({
       attachments={item.attachments}
       onReadFile={onReadFile}
     />
+  );
+}
+
+// A send already on its way keeps its exact destination until the host answers.
+function sourceNotice(
+  pane: ThreadPane | undefined,
+  idle: boolean,
+  blocked: MessageKey | null,
+) {
+  const issue = pane?.sourceIssue;
+  if (!idle || !issue?.action || issue.reason !== blocked) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-fg-2 text-small">
+      <p>{t(issue.reason)}</p>
+      <button
+        type="button"
+        className={secondaryButton}
+        onClick={issue.action.run}
+      >
+        {t(issue.action.label)}
+      </button>
+    </div>
   );
 }
 

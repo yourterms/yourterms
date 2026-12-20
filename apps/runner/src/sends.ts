@@ -177,7 +177,7 @@ export function sendChecks({
   };
 }
 
-/** `thread/start`: a thread on a message of the agent's chat, or one started with its own message. */
+/** `thread/start`: a fresh conversation or one that continues a message. */
 export function threadStartMethod({
   store,
   clock,
@@ -214,18 +214,21 @@ export function threadStartMethod({
     return requireModel(agent.modelId);
   }
 
-  /** The message a new thread hangs on, checked: every thread hangs on a message of its agent's chat. */
+  /** Without a source, the first message stays in this thread. */
   function parentOf(
     agentId: string,
-    { parent }: ClientParams<"thread/start">,
-  ): MessageRef {
-    if (parent === undefined)
+    { parent, alsoToChat }: ClientParams<"thread/start">,
+  ): MessageRef | null {
+    if (parent !== undefined) {
+      requireForkPoint(agentId, parent);
+      return parent;
+    }
+    if (alsoToChat)
       throw new RequestError(
         "invalid_params",
-        "Start a thread from a message in the agent's chat, with Reply in thread.",
+        "A fresh thread starts outside the chat.",
       );
-    requireForkPoint(agentId, parent);
-    return parent;
+    return null;
   }
 
   /**
@@ -293,22 +296,12 @@ export function threadStartMethod({
     );
   }
 
-  /**
-   * Checks a Reply in thread: `parent` is a finished message of the agent's chat, or a Compact's
-   * line (`isThreadParent`), that has no thread yet. One message has one thread,
-   * as in Slack: the app opens the one it has.
-   */
+  /** Any finished message of this agent can start more than one thread. */
   function requireForkPoint(agentId: string, parent: MessageRef): void {
-    // A chat being reset takes no new thread, whose records the reset would miss.
-    if (deleting.has(parent.threadId))
-      throw new RequestError(
-        "not_found",
-        "The chat is being reset. Continue in the new chat once it opens.",
-      );
-    if (store.agent(agentId)?.chatId !== parent.threadId)
+    if (requireThread(parent.threadId).agentId !== agentId)
       throw new RequestError(
         "invalid_params",
-        "Start a thread from a message in the agent's chat, with Reply in thread.",
+        "Choose a message from this agent.",
       );
     const message = parentItem(store, parent);
     if (message.open)
@@ -320,11 +313,6 @@ export function threadStartMethod({
       throw new RequestError(
         "invalid_params",
         "That message was deleted. Start the thread from another message.",
-      );
-    if (store.threadOn(parent.threadId, parent.itemId) !== undefined)
-      throw new RequestError(
-        "invalid_params",
-        "That message already has a thread. Open it to continue.",
       );
     // A routine's line and a run's quote belong to the routine's own thread, which the host makes.
     if (
@@ -341,6 +329,8 @@ export function threadStartMethod({
       const repeat = repeatedSubmission({ method: "thread/start", params });
       if (repeat !== undefined) return repeat;
       const { agentId } = params;
+      const ownerChatId = requireAgent(agentId).chatId;
+      requireThread(ownerChatId);
       const model = newThreadModel(agentId);
       const modelId = model.id;
       requireFits(params.text.length, model, "That message");
@@ -363,6 +353,7 @@ export function threadStartMethod({
         {
           id: randomUUID(),
           title: titleOf(params.text),
+          ownerChatId,
           agentId,
           modelId,
           archived: false,
@@ -383,7 +374,8 @@ export function threadStartMethod({
         payload: submissionPayload({ method: "thread/start", params }),
         // The fork's records first, so the thread is a fork from its first event on.
         before: () => {
-          store.saveFork(thread.id, parent.threadId, parent.itemId);
+          if (parent !== null)
+            store.saveFork(thread.id, parent.threadId, parent.itemId);
           // Its first line is a placeholder until a title is made.
           store.keepPlaceholder(thread.id, 0);
         },
@@ -594,10 +586,10 @@ export function turnStartMethod({
       const thread = requireThread(params.threadId);
       if (thread.archived)
         throw new RequestError("thread_archived", "The thread is archived.");
-      if (params.alsoToChat && thread.parent === null)
+      if (params.alsoToChat && thread.ownerChatId === undefined)
         throw new RequestError(
           "invalid_params",
-          "Also send to chat is only for a reply in a thread on a chat message.",
+          "Also send to chat is only for a reply in a thread.",
         );
       const sent = sentIn(thread, params);
       const { forward, attachments, characters } = sent;

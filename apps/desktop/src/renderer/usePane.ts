@@ -1,166 +1,244 @@
-// The thread pane beside a chat: which thread it shows, and the chat's thread lines.
+// One pane beside the agent's chat. Each new draft has its own identity, even when two begin
+// at the same message. Only accepting that draft's first send can turn it into a saved thread.
 
-import {
-  type Item,
-  plainText,
-  type Thread,
-  type ThreadParentItem,
-  type Turn,
+import type {
+  Item,
+  MessageRef,
+  Thread,
+  ThreadParentItem,
+  Turn,
 } from "@yourterms/protocol";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PaneOf } from "./Conversation.tsx";
 import { systemLineOf } from "./chat/Turn.tsx";
 import { busyOf, type ThreadList } from "./chat/waiting.ts";
-import { t } from "./messages.ts";
-import { replyPlace } from "./runner/sends.ts";
+import type { ThreadDraft } from "./drafts.ts";
+import { type MessageKey, t } from "./messages.ts";
 import type { RunnerState, RunnerStore } from "./runner/store.ts";
 import { useStable } from "./useStable.ts";
 
-/**
- * The thread pane: its chat, the message its thread hangs on (unknown for one a search opened),
- * the thread once it has one, and the message as Reply in thread found it.
- */
 type Pane = {
   chatId: string;
-  itemId: string | null;
+  // Stable across acceptance, so typing in the next message keeps focus and caret.
+  key: string;
   threadId: string | null;
-  parent: ThreadParentItem | null;
+  draft?: ThreadDraft;
+  parent?: ThreadParentItem;
+  // Which connection last supplied this draft's original, or the error reading it.
+  checked?: number;
+  lookupError?: MessageKey;
 };
 
-// The thread pane of the chat `chatId`, bound to its thread by ID once it has one: Reply in
-// thread opens it on a message, before its thread exists, and it takes the thread made on that
-// message, ours or another window's; a thread deleted while it shows closes it. The chat's lines
-// come from the threads its loaded pages brought (`OpenThread.threads`), looked up by message, and
-// the Threads list reads a page at a time, so nothing reads every thread.
+export function sourceDeleted(state: RunnerState, ref: MessageRef) {
+  return state.gone[ref.threadId] || state.deleted[ref.itemId];
+}
+
+// Saved threads can outlive their original. A continuation draft still needs it for
+// its first send, even after reloading the window has lost the deletion event.
+function draftIssue(
+  state: RunnerState,
+  pane: Pane | null,
+): MessageKey | undefined {
+  if (!pane?.draft?.parentRef) return;
+  if (sourceDeleted(state, pane.draft.parentRef)) return "thread.sourceGone";
+  if (pane.checked !== state.readies) return "thread.checkingSource";
+  const { parent, lookupError } = pane;
+  if (lookupError && lookupError !== "host.notFound") return lookupError;
+  if (
+    !parent ||
+    (parent.type === "userMessage" && parent.deleted) ||
+    parent.type === "routine" ||
+    (parent.type === "agentMessage" && parent.routine?.threadId)
+  )
+    return "thread.sourceGone";
+}
+
+function sourceOf(state: RunnerState, pane: Pane | null) {
+  const paneOpen = pane?.threadId ? state.open[pane.threadId] : undefined;
+  const issue = draftIssue(state, pane);
+  const ref = paneOpen?.thread
+    ? paneOpen.thread.parent
+    : pane?.draft?.parentRef;
+  const parentRef = ref && !issue && !state.gone[ref.threadId] ? ref : null;
+  const parent = parentRef ? asParent(paneOpen?.parent ?? pane?.parent) : null;
+  return { paneOpen, parentRef, parent, issue };
+}
+
 export function usePane(
   state: RunnerState,
   store: RunnerStore,
   chatId: string | null,
   paneEditor: React.RefObject<HTMLTextAreaElement | null>,
+  bind: (
+    runnerId: string,
+    chatId: string,
+    draftId: string,
+    threadId: string,
+  ) => void,
 ) {
   const [pane, setPane] = useState<Pane | null>(null);
-  // The thread the latest Start a thread opened, and how many have opened.
-  const [started, setStarted] = useState<{ threadId: string; count: number }>({
-    threadId: "",
-    count: 0,
-  });
+  if (
+    pane &&
+    (state.gone[pane.chatId] || (pane.threadId && state.gone[pane.threadId]))
+  )
+    setPane(null);
   const shownPane = pane?.chatId === chatId ? pane : null;
-  const known = chatId === null ? undefined : state.open[chatId]?.threads;
-  const lines = useMemo(() => linesOf(known ?? []), [known]);
-  if (pane?.threadId === null && pane.itemId !== null) {
-    const made = lines.byMessage.get(pane.itemId);
-    if (made !== undefined) setPane({ ...pane, threadId: made.id });
-  }
-  if (pane?.threadId != null && state.gone[pane.threadId]) setPane(null);
   const paneThreadId = shownPane?.threadId ?? null;
-  const paneItemId = shownPane?.itemId ?? null;
+  const { paneOpen, parentRef, parent, issue } = sourceOf(state, shownPane);
 
-  // Reply in thread focuses the pane's message box once the pane shows it; a search match opens
-  // it without, so the member's typing stays in the search. Opening a thread, also the one the
-  // pane shows, sees its failure.
-  const focusPane = useRef(false);
+  // Explicit opens focus the composer. Results, changes from another window and late
+  // acknowledgements never open or focus a pane.
+  const focusAfterChange = useRef<(() => void) | null>(null);
   useEffect(() => {
-    if (!focusPane.current || paneEditor.current === null) return;
-    focusPane.current = false;
-    paneEditor.current.focus();
+    focusAfterChange.current?.();
+    focusAfterChange.current = null;
   });
   const openPane = useStable((next: Pane, focus: boolean) => {
+    const previous = paneEditor.current;
     setPane(next);
     if (next.threadId !== null) store.acknowledgeThread(next.threadId);
-    focusPane.current = focus;
+    focusAfterChange.current = () => {
+      const box = paneEditor.current;
+      if (!focus || !box) return;
+      box.focus();
+      // Continue a moved or reopened draft at its end. The same editor keeps its selection.
+      if (box !== previous)
+        box.setSelectionRange(box.value.length, box.value.length);
+    };
   });
-  // Start a thread's send, once accepted, opens its thread here once, focus in its box, while
-  // the member is still in the chat it went to; the store's record of it goes either way.
-  const { started: accepted } = state;
-  const openStarted = useStable(() => {
-    for (const [id, { chatId: to, threadId }] of Object.entries(accepted)) {
-      store.takeStarted(id);
-      if (to !== chatId) continue;
+  const openThread = useStable(
+    (id: string, chat: string, focus: boolean = false) =>
+      openPane({ chatId: chat, key: id, threadId: id }, focus),
+  );
+  const openDraft = useStable(
+    (draft: ThreadDraft, message?: ThreadParentItem) => {
+      const { id: key, chatId } = draft;
       openPane(
         {
-          chatId: to,
-          itemId: lines.byId.get(threadId)?.parent?.itemId ?? null,
-          threadId,
-          parent: null,
+          chatId,
+          key,
+          threadId: null,
+          draft,
+          parent: message,
+          checked: message && state.readies,
         },
         true,
       );
-      setStarted(({ count }) => ({ threadId, count: count + 1 }));
-    }
-  });
-  useEffect(() => {
-    if (Object.keys(accepted).length > 0) openStarted();
-  }, [accepted, openStarted]);
-  // The message a thread hangs on, from the chat's loaded turns as the store has them when asked,
-  // also during the render of a chat just opened.
-  const parentLine = useCallback(
-    (threadId: string) => {
-      const itemId = lines.byId.get(threadId)?.parent?.itemId;
-      const turns =
-        chatId === null ? null : store.getState().open[chatId]?.turns;
-      const item = turns
-        ?.flatMap((turn) => turn.items)
-        .find(({ id }) => id === itemId);
-      const parent = asParent(item);
-      if (parent === null || chatId === null) return undefined;
-      if (parent.type === "userMessage")
-        return parent.deleted ? undefined : parent.text.split("\n")[0];
-      if (parent.type === "agentMessage") return plainText(parent.text);
-      return systemLineOf(
-        parent,
-        chatOf(store.getState(), chatId, (id) => lines.byMessage.has(id)),
-      ).words;
     },
-    [chatId, lines, store],
   );
-  const paneParent = shownPane === null ? null : paneParentOf(state, shownPane);
-  const paneLine = usePaneLine(state, chatId, paneParent, lines, paneItemId);
+  // A local branch draft stores just a reference. Refresh it on reopen and reconnect.
+  const sourceRef = shownPane?.draft?.parentRef;
+  const readies = state.readies;
+  useEffect(() => {
+    if (!sourceRef || !readies || issue !== "thread.checkingSource") return;
+    const { threadId, itemId } = sourceRef;
+    let active = true;
+    void store.loadTurns({ threadId, holding: itemId }).then((page) => {
+      if (!active) return;
+      const item =
+        typeof page === "string"
+          ? null
+          : asParent(
+              page.turns
+                .flatMap((turn) => turn.items)
+                .find((each) => each.id === itemId),
+            );
+      setPane((current) =>
+        current?.draft?.parentRef === sourceRef
+          ? {
+              ...current,
+              checked: readies,
+              parent: item ?? undefined,
+              lookupError: typeof page === "string" ? page : undefined,
+            }
+          : current,
+      );
+    });
+    return () => {
+      active = false;
+    };
+  }, [store, sourceRef, readies, issue]);
+  const started = state.started;
+  const runnerId = state.runnerId;
+  useLayoutEffect(() => {
+    if (!runnerId) return;
+    for (const [id, accepted] of Object.entries(started)) {
+      bind(runnerId, accepted.chatId, id, accepted.threadId);
+      store.takeStarted(id);
+      setPane((current) =>
+        current?.draft?.id === id
+          ? { ...current, threadId: accepted.threadId, draft: undefined }
+          : current,
+      );
+    }
+  }, [bind, runnerId, started, store]);
+
+  const known = chatId ? state.open[chatId]?.threads : undefined;
+  const lines = useMemo(() => linesOf(known ?? []), [known]);
+  const childLines = useMemo(
+    () => linesOf(paneOpen?.threads ?? []),
+    [paneOpen?.threads],
+  );
+  const paneLine = usePaneLine(
+    state,
+    parentRef?.threadId ?? null,
+    parent,
+    lines,
+    parentRef?.itemId ?? null,
+  );
+  const navigation = useMemo(() => {
+    if (chatId === null) return undefined;
+    return {
+      onNew: () =>
+        openDraft({ chatId, id: crypto.randomUUID(), parentRef: null }),
+      onDraft: openDraft,
+      onOpen: (id: string) => openThread(id, chatId, true),
+      onLoad: async (after: string | null, failed?: boolean) =>
+        store.threadsOnChat(chatId, after, failed),
+      onHeader: (listener: (thread: Thread) => void) =>
+        store.onHeader((thread) => {
+          if (thread.ownerChatId === chatId) listener(thread);
+        }),
+      onRename: (id: string, title: string) =>
+        store.updateThread(id, { title }),
+      onMarkUnread: (id: string) => store.updateThread(id, { unread: true }),
+      onDelete: (id: string) => store.deleteThread(id),
+    };
+  }, [chatId, openDraft, openThread, store]);
+  const inConversation = useMemo(
+    () => (threadId: string | null, links: Lines, itemId?: string) => {
+      if (!chatId || !threadId || !navigation) return undefined;
+      return {
+        ...navigation,
+        get: (id: string) => links.byId.get(id),
+        on: (id: string) => links.byMessage.get(id),
+        taken: (id: string) => links.byMessage.has(id) || id === itemId,
+        gone: (id: string) => Boolean(state.gone[id]),
+        parentLine: (id: string) => links.byId.get(id)?.title,
+        onReply: (message: ThreadParentItem) =>
+          openDraft(
+            {
+              chatId,
+              id: crypto.randomUUID(),
+              parentRef: { threadId, itemId: message.id },
+            },
+            message,
+          ),
+      };
+    },
+    [chatId, navigation, openDraft, state.gone],
+  );
+  const mainItem =
+    parentRef?.threadId === chatId ? parentRef?.itemId : undefined;
   const threads = useMemo(
-    () =>
-      chatId === null
-        ? undefined
-        : {
-            on: (itemId: string) => lines.byMessage.get(itemId),
-            taken: (itemId: string) =>
-              lines.byMessage.has(itemId) || paneItemId === itemId,
-            get: (id: string) => lines.byId.get(id),
-            parentLine,
-            onReply: (message: ThreadParentItem) =>
-              openPane(
-                {
-                  chatId,
-                  itemId: message.id,
-                  threadId: lines.byMessage.get(message.id)?.id ?? null,
-                  parent: message,
-                },
-                true,
-              ),
-            onOpen: (id: string) =>
-              openPane(
-                {
-                  chatId,
-                  itemId: lines.byId.get(id)?.parent?.itemId ?? null,
-                  threadId: id,
-                  parent: null,
-                },
-                true,
-              ),
-            onLoad: async (after: string | null, failed?: boolean) =>
-              store.threadsOnChat(chatId, after, failed),
-            onHeader: (listener: (thread: Thread) => void) =>
-              store.onHeader((thread) => {
-                if (thread.parent?.threadId === chatId) listener(thread);
-              }),
-            onRename: (id: string, title: string) =>
-              store.updateThread(id, { title }),
-            onMarkUnread: (id: string) =>
-              store.updateThread(id, { unread: true }),
-            onDelete: (id: string) => store.deleteThread(id),
-          },
-    [chatId, lines, parentLine, openPane, store, paneItemId],
+    () => inConversation(chatId, lines, mainItem),
+    [chatId, lines, mainItem, inConversation],
   );
-  // What the Threads tab knows apart from its pages, worked out once per change of the thread list
-  // or of the threads deleted, not for a streamed reply.
+  const paneThreads = useMemo(
+    () => inConversation(paneThreadId, childLines),
+    [paneThreadId, childLines, inConversation],
+  );
+
   const threadList = useMemo<ThreadList | undefined>(
     () =>
       chatId === null
@@ -175,53 +253,57 @@ export function usePane(
   return {
     shownPane,
     paneThreadId,
-    /**
-     * For a polite live region the window keeps: Thread started while a started thread's pane
-     * shows, else nothing; each start's text differs from the one before (a no-break space every
-     * other time), so it is said every time.
-     */
     announcement:
-      shownPane !== null && shownPane.threadId === started.threadId
-        ? `${t("thread.started")}${started.count % 2 === 0 ? "\u00a0" : ""}`
+      paneThreadId && shownPane?.key !== paneThreadId
+        ? t("thread.started")
         : "",
     threads,
+    paneThreads,
     threadList,
-    /** Closes the pane. */
     close() {
       setPane(null);
     },
-    /** Opens the thread `threadId` of the chat `chatId` in the pane, for a search match there. */
-    openThread(threadId: string, chat: string) {
-      openPane({ chatId: chat, itemId: null, threadId, parent: null }, false);
-    },
-    /** What the pane's conversation adds; `onClosed` puts focus back in the chat. */
+    openThread,
     paneOf(onClosed: () => void): PaneOf | undefined {
       if (shownPane === null) return undefined;
       const close = () => {
+        // In a narrow window the chat is still hidden until the pane unmounts.
+        focusAfterChange.current = onClosed;
         setPane(null);
-        onClosed();
       };
-      const { threadId, chatId } = shownPane;
-      const parent = paneParent;
+      const { threadId, draft } = shownPane;
       return {
         parent:
           parent?.type === "userMessage" && state.deleted[parent.id]
             ? { type: "userMessage", id: parent.id, text: "", deleted: true }
             : parent,
+        parentRef,
+        draft,
+        sourceIssue: draft &&
+          issue && {
+            reason: issue,
+            action:
+              issue === "thread.sourceGone"
+                ? {
+                    label: "composer.moveThread",
+                    run: () => openDraft({ ...draft, parentRef: null }),
+                  }
+                : issue === "thread.checkingSource"
+                  ? undefined
+                  : { label: "runner.tryAgain", run: () => openDraft(draft) },
+          },
         line: paneLine,
-        onDeleteParent: (itemId: string) => store.deleteMessage(chatId, itemId),
-        itemId: shownPane.itemId,
-        parentRef:
-          shownPane.itemId === null
-            ? null
-            : { threadId: shownPane.chatId, itemId: shownPane.itemId },
+        onDeleteParent: (itemId: string) =>
+          parentRef
+            ? store.deleteMessage(parentRef.threadId, itemId)
+            : Promise.resolve(null),
         onClose: close,
         onDelete:
           threadId === null
             ? null
             : async () => {
                 const failed = await store.deleteThread(threadId);
-                if (failed === null) close();
+                if (failed === null) onClosed();
                 return failed;
               },
         onRename:
@@ -231,18 +313,6 @@ export function usePane(
       };
     },
   };
-}
-
-/**
- * The pane's message, from the thread's snapshot wherever the chat's loaded turns end, and so its
- * deletion since, else as Reply in thread found it.
- */
-function paneParentOf(state: RunnerState, pane: Pane): ThreadParentItem | null {
-  return (
-    (pane.threadId === null
-      ? null
-      : asParent(state.open[pane.threadId]?.parent)) ?? pane.parent
-  );
 }
 
 /**
@@ -308,45 +378,18 @@ export function paneLineCache() {
   };
 }
 
-/** What a system line a thread hangs on names, from the chat's loaded turns (`systemLineOf`). */
-function chatOf(
-  state: RunnerState,
-  chatId: string,
-  isTaken: (itemId: string) => boolean,
-) {
-  return {
-    turns: state.open[chatId]?.turns ?? undefined,
-    isTaken,
-    agentName:
-      state.agents?.find((agent) => agent.chatId === chatId)?.name ?? "",
-  };
-}
-
 type Lines = ReturnType<typeof linesOf>;
 
-/** The threads a chat's pages brought, by the message each hangs on and by ID. */
+/** The loaded messages' recent branches, identified by thread, never by title. */
 function linesOf(threads: Thread[]) {
-  const byMessage = new Map<string, Thread>();
+  const byMessage = new Map<string, Thread[]>();
   const byId = new Map<string, Thread>();
   for (const thread of threads) {
     byId.set(thread.id, thread);
-    if (thread.parent) byMessage.set(thread.parent.itemId, thread);
+    const item = thread.parent?.itemId;
+    if (item) byMessage.set(item, [...(byMessage.get(item) ?? []), thread]);
   }
   return { byMessage, byId };
-}
-
-/**
- * Whose draft the thread pane holds: its message's, before and after the thread exists, so a pane
- * bound to the thread another window made on that message keeps what the member typed; a pane a
- * search opened on its thread alone takes the message once the thread's snapshot names it.
- */
-export function paneDraftId(state: RunnerState, pane: Pane): string {
-  const itemId =
-    pane.itemId ??
-    (pane.threadId === null
-      ? null
-      : state.open[pane.threadId]?.thread?.parent?.itemId);
-  return itemId == null ? (pane.threadId ?? "") : replyPlace(itemId);
 }
 
 /**
@@ -355,6 +398,7 @@ export function paneDraftId(state: RunnerState, pane: Pane): string {
  */
 function asParent(item: Item | null | undefined): ThreadParentItem | null {
   switch (item?.type) {
+    case "routine":
     case "userMessage":
     case "agentMessage":
     case "compaction":

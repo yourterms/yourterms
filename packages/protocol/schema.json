@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "YourTerms desktop-runner protocol",
   "description": "JSON-RPC 2.0 messages, one per line. x-clientRequests and x-runnerNotifications map each method to the $defs entries of its params and result. Generated from packages/protocol/src/protocol.ts by `pnpm --filter @yourterms/protocol schema`.",
-  "x-protocolVersion": 54,
+  "x-protocolVersion": 55,
   "x-clientRequests": {
     "runner/status": {
       "params": {
@@ -1048,6 +1048,11 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+        },
+        "ownerChatId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
         },
         "parent": {
           "anyOf": [
@@ -5132,23 +5137,46 @@
       "additionalProperties": false
     },
     "ThreadHeadersParams": {
-      "type": "object",
-      "properties": {
-        "threadIds": {
-          "minItems": 1,
-          "maxItems": 50,
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          }
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "threadIds": {
+              "minItems": 1,
+              "maxItems": 50,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              }
+            }
+          },
+          "required": [
+            "threadIds"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "itemIds": {
+              "minItems": 1,
+              "maxItems": 50,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              }
+            }
+          },
+          "required": [
+            "itemIds"
+          ],
+          "additionalProperties": false
         }
-      },
-      "required": [
-        "threadIds"
-      ],
-      "additionalProperties": false
+      ]
     },
     "ThreadHeadersResult": {
       "type": "object",

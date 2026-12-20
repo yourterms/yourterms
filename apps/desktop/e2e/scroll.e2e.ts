@@ -632,7 +632,7 @@ test("a new thread's reply leaves no room under it once its placeholder has give
   const window = await profile.launch({ host });
   const { chat, pane, paneEditor, paneTranscript } = parts(window);
   await chat
-    .getByRole("button", { name: "Reply in thread", exact: true })
+    .getByRole("button", { name: "Continue in thread", exact: true })
     .press("Enter");
   await paneEditor.fill("Book the movers");
   await paneEditor.press("Enter");

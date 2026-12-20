@@ -21,7 +21,7 @@ import {
   summarizerOf,
 } from "./compaction.ts";
 import { fullness, measure } from "./counting.ts";
-import type { ChatRequest, Prompts } from "./prompt.ts";
+import type { Prompts } from "./prompt.ts";
 import type { Clock, Models } from "./runner.ts";
 import type { Store } from "./store.ts";
 import { hostToolsFor, sdkTools } from "./tools.ts";
@@ -68,10 +68,7 @@ export function pauseSummaries({
   stayAwake: () => void;
   sleepWhenIdle: () => void;
   /** The chat's request as stored now, on `model` when given. */
-  requestOf: (
-    thread: Thread,
-    model?: string,
-  ) => ChatRequest & { builtAt: number };
+  requestOf: ChatRequests["requestOf"];
   cacheKeyOf: (threadId: string) => string;
   setupOf: ChatRequests["setupOf"];
   matchesSetup: ChatRequests["matchesSetup"];
@@ -217,7 +214,9 @@ export function pauseSummaries({
       settlePause(threadId);
       return false;
     }
-    const request = () => requestOf(thread, model.id);
+    const prepared = { prefix, setup, language, builtAt: store.deletions };
+    const request = () =>
+      requestOf(thread, model.id, false, undefined, prepared);
     // Past three quarters of the point a summary is due whatever the pointer pass removed; a cold
     // routine's thread, due at once too, gets one only when it is worth one.
     const passed = passAfterPause(store, threadId, {

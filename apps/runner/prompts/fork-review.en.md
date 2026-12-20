@@ -1,1 +1,1 @@
-The message the user replied to is the runner's line in the chat saying that a background review, which read the chat up to here, changed your memory or skills afterwards, so the memory and skills shown at the start of this conversation may not have them yet. The changes the line names:
+The user continued from the notice of a background review. Its changes may be newer than the snapshots above. The notice reported these changes.

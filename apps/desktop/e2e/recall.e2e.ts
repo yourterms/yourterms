@@ -157,7 +157,7 @@ test("Up in an empty box steps back through this conversation's messages and Dow
     .getByRole("group", { name: "Message from You" })
     .filter({ hasText: "Plan the trip" });
   await (await toolbarOf(plan))
-    .getByRole("button", { name: "Reply in thread to your message" })
+    .getByRole("button", { name: "Continue in thread from your message" })
     .click();
   await paneEditor.fill("Only in the thread");
   await paneEditor.press("Enter");
@@ -251,7 +251,7 @@ test("Use again puts a message's text in the box to send as it is, Up reads the 
 
   // The member's message on top of its thread offers Use again too, into the thread's box.
   await (await toolbarOf(message("Keep this")))
-    .getByRole("button", { name: "Reply in thread to your message" })
+    .getByRole("button", { name: "Continue in thread from your message" })
     .click();
   const parent = pane
     .getByRole("group", { name: "Message from You" })
@@ -425,9 +425,7 @@ test("a deleted thread takes its pane's draft kept aside, and its file, with it"
     "In the thread",
   );
   const latest = mine(window, "Latest");
-  await (await toolbarOf(latest))
-    .getByRole("button", { name: "View thread" })
-    .click();
+  await latest.getByRole("button", { name: /In the thread/ }).click();
   await expect(pane).toContainText("Only here.");
   await paneEditor.fill("Old draft");
   await deliver(paneEditor, "drop", [notes]);
@@ -437,7 +435,7 @@ test("a deleted thread takes its pane's draft kept aside, and its file, with it"
   await client.request("thread/delete", { threadId });
   await expect(pane).toHaveCount(0);
   await (await toolbarOf(latest))
-    .getByRole("button", { name: "Reply in thread to your message" })
+    .getByRole("button", { name: "Continue in thread from your message" })
     .click();
   await expect(paneEditor).toHaveValue("");
   await expect(
@@ -532,6 +530,27 @@ async function fillStorage(window: Page) {
       }
   });
 }
+
+test("when a draft fits in the new thread but its send does not, the pane with the text shows the error", async ({
+  profile,
+}) => {
+  const host = await profile.startHost();
+  const window = await profile.launch({ host });
+  const { chat, editor, pane, paneEditor } = parts(window);
+  const text = "Check the invoice ".repeat(100).trim();
+  await window.evaluate(() => localStorage.setItem("room", "x".repeat(2400)));
+  await fillStorage(window);
+  await window.evaluate(() => localStorage.removeItem("room"));
+  await editor.fill(text);
+  await editor.press("ControlOrMeta+Alt+Enter");
+  await expect(paneEditor).toHaveValue(text);
+  await expect(pane).toContainText("Message not sent");
+  await expect(chat).not.toContainText("Message not sent");
+  await window.reload();
+  await chat.getByRole("tab", { name: /^Threads/ }).click();
+  await chat.getByRole("button", { name: /^Check the invoice/ }).click();
+  await expect(paneEditor).toHaveValue(text);
+});
 
 // A Restore whose copy the storage refused stayed pending, so the next Up could overwrite the
 // only saved copy; now nothing is displaced without a saved copy.
@@ -651,9 +670,7 @@ test("a thread deleted after its pane closed takes the pane's draft kept aside w
     "In the thread",
   );
   const latest = mine(window, "Latest");
-  await (await toolbarOf(latest))
-    .getByRole("button", { name: "View thread" })
-    .click();
+  await latest.getByRole("button", { name: /In the thread/ }).click();
   await expect(pane).toContainText("Only here.");
   await paneEditor.fill("Old draft");
   await deliver(paneEditor, "drop", [notes]);
@@ -664,7 +681,7 @@ test("a thread deleted after its pane closed takes the pane's draft kept aside w
 
   await client.request("thread/delete", { threadId });
   await (await toolbarOf(latest))
-    .getByRole("button", { name: "Reply in thread to your message" })
+    .getByRole("button", { name: "Continue in thread from your message" })
     .click();
   await expect(paneEditor).toHaveValue("");
   await expect(

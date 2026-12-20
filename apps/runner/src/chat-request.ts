@@ -9,6 +9,7 @@ import {
   isThreadParent,
   type Language,
   type MessageRef,
+  type Routine,
   type Thread,
   type Turn,
 } from "@yourterms/protocol";
@@ -35,6 +36,14 @@ export type ChatRequests = ReturnType<typeof chatRequests>;
 
 /** Snapshot at the start of a reply, including a queued message, wake or scheduled run. */
 export type AgentSetup = { features: AgentFeatures; instructions: string };
+
+/** The prefix checked for a running reply or summary, before any source disappears. */
+type Prepared = {
+  prefix: SystemModelMessage[];
+  setup: AgentSetup;
+  language: Language | null;
+  builtAt: number;
+};
 
 export function chatRequests({
   store,
@@ -111,7 +120,7 @@ export function chatRequests({
     language: Language | null,
     catalogue: Catalogue,
     setup: AgentSetup,
-  ): Promise<void> {
+  ): Promise<Prepared> {
     const stored = store.prefix(thread.id);
     const compaction = store.compaction(thread.id);
     const inUse = compaction?.prefix ?? stored;
@@ -122,7 +131,12 @@ export function chatRequests({
       (fork || store.prefixModel(thread.id) === model.id) &&
       matchesSetup(inUse, chosen, setup)
     )
-      return;
+      return {
+        prefix: inUse,
+        setup,
+        language: chosen,
+        builtAt: store.deletions,
+      };
     // Built from its compaction's inputs, or else its first turn's, which only a build reads.
     const source =
       compaction === undefined
@@ -136,6 +150,10 @@ export function chatRequests({
       catalogue,
       setup,
     );
+    // A deletion during the rebuild may have replaced the checkpoint.
+    const checkpoint = setup.features.skills
+      ? undefined
+      : store.compaction(thread.id)?.checkpoint;
     store.transaction(() =>
       stored === undefined
         ? store.savePrefix(thread.id, prefix, model.id, connectors)
@@ -144,11 +162,38 @@ export function chatRequests({
             prefix,
             model.id,
             connectors,
-            compaction && !setup.features.skills
-              ? withoutCheckpointSkills(compaction.checkpoint)
-              : undefined,
+            checkpoint === undefined
+              ? undefined
+              : withoutCheckpointSkills(checkpoint),
           ),
     );
+    return { prefix, setup, language, builtAt: store.deletions };
+  }
+
+  /**
+   * Deleting an ancestor can restore a prefix from before the member disabled a store or
+   * changed Instructions. Use the prefix already checked for this turn if that happens.
+   */
+  function prefixForRequest(threadId: string, prepared?: Prepared) {
+    const prefix = store.prefix(threadId);
+    if (!prefix) throw new Error(`no prefix for ${threadId}`);
+    const compaction = store.compaction(threadId);
+    if (
+      !prepared ||
+      prepared.builtAt === store.deletions ||
+      matchesSetup(
+        compaction?.prefix ?? prefix,
+        prepared.language,
+        prepared.setup,
+      )
+    )
+      return { prefix, compaction };
+    if (compaction) {
+      compaction.prefix = prepared.prefix;
+      if (!prepared.setup.features.skills)
+        compaction.checkpoint = withoutCheckpointSkills(compaction.checkpoint);
+    }
+    return { prefix: prepared.prefix, compaction };
   }
 
   /**
@@ -163,17 +208,29 @@ export function chatRequests({
     model?: string,
     inheritedOnly = false,
     through?: string,
-    features = store.agent(thread.agentId)?.features ?? DEFAULT_AGENT_FEATURES,
+    prepared?: Prepared,
   ) {
-    const prefix = store.prefix(thread.id);
-    if (prefix === undefined) throw new Error(`no prefix for ${thread.id}`);
+    const features =
+      prepared?.setup.features ??
+      store.agent(thread.agentId)?.features ??
+      DEFAULT_AGENT_FEATURES;
+    const { prefix, compaction } = prefixForRequest(thread.id, prepared);
     // Only the turns from the compaction's cut on are sent, so only those are read.
-    const compaction = store.compaction(thread.id);
     const from = compaction?.cut.turnId;
     const turns = withNotices(
       startedBy(thread, store.turnsInContext(thread.id, from, model, through)),
-      leadOf(thread, features),
-      (turnId) => store.runNotice(turnId),
+      (id) => {
+        const source = store.thread(id);
+        if (!source) return undefined;
+        if (source.routineId === undefined) return leadOf(source, features);
+        // A run can open with an assistant action. Introduce it as history in a branch.
+        return id === thread.id
+          ? routineLead(prompts.routine, store.routine(source.routineId))
+          : `History from the thread for routine ${source.routineId}.`;
+      },
+      thread.routineId === undefined
+        ? undefined
+        : (turnId) => store.runNotice(turnId),
     );
     const builtAt = store.deletions;
     const request = assembleRequest(
@@ -196,27 +253,13 @@ export function chatRequests({
     return { ...request, builtAt };
   }
 
-  function routineLead(routineId: string): string | undefined {
-    const routine = store.routine(routineId);
-    if (!routine) return undefined;
-    return [
-      prompts.routine,
-      `The routine: ${JSON.stringify(routine.name)}, ID ${routine.id}. Reports in the chat: ${reportsInChat(routine.report)}.`,
-      `The routine’s saved instruction, as a JSON string: ${JSON.stringify(routine.instruction)}`,
-    ].join("\n\n");
-  }
-
   /**
-   * A thread's notice before its first turn of its own, none for a chat: for a routine's thread the
-   * routine's text, name, ID and instruction as it is now; for a thread on a message the one
-   * replying to it began, and for one started with its own message the one that
-   * says so (`Prompts.fork`, `Prompts.forkStarted`). A thread on a background review's line is told
-   * the changes the line names (`Prompts.forkReview`), which no message of the chat holds; a wake's
-   * line is the deliveries the thread inherits last.
+   * An ordinary thread's notice comes before its first turn. A chat has none.
+   * A review's changes need a notice because no message of the chat holds them.
    */
   function leadOf(thread: Thread, features: AgentFeatures): string | undefined {
-    if (thread.routineId !== undefined) return routineLead(thread.routineId);
-    if (thread.parent === null) return undefined;
+    if (thread.parent === null)
+      return thread.ownerChatId === undefined ? undefined : prompts.thread;
     const { threadId, itemId } = thread.parent;
     const found = store.message(threadId, itemId);
     const top = found?.item;
@@ -362,6 +405,18 @@ export function chatRequests({
   };
 }
 
+function routineLead(
+  notice: string,
+  routine: Routine | undefined,
+): string | undefined {
+  if (!routine) return undefined;
+  return [
+    notice,
+    `The routine: ${JSON.stringify(routine.name)}, ID ${routine.id}. Reports in the chat: ${reportsInChat(routine.report)}.`,
+    `The routine’s saved instruction, as a JSON string: ${JSON.stringify(routine.instruction)}`,
+  ].join("\n\n");
+}
+
 /** The agent's saved memory and bounded skills directory at the time of this rebuild or review. */
 export async function memoryAndSkills(
   computer: Computer,
@@ -381,20 +436,20 @@ export async function memoryAndSkills(
  */
 function withNotices<T extends Omit<Turn, "items">>(
   turns: TurnInContext<T>[],
-  lead: string | undefined,
+  leadOf: ((threadId: string) => string | undefined) | undefined,
   runNotice: (turnId: string) => string | undefined = () => undefined,
 ) {
   return turns.map((context, index) => {
     const previous = turns[index - 1];
     // A thread's first turn of its own in the request starts with the thread's notice
-    // (`leadOf`): after what it inherits, or after its own checkpoint. A run's turn starts with
-    // its own notice, after the routine's text when it is the first turn the request sends.
-    const forked =
-      !context.inherited && (previous === undefined || previous.inherited);
-    const leads = [
-      forked ? lead : undefined,
-      runNotice(context.turn.id),
-    ].filter((each) => each !== undefined);
+    // (`leadOf`): after what it inherits, or after its own checkpoint.
+    const lead =
+      previous?.sourceId === context.sourceId
+        ? undefined
+        : leadOf?.(context.sourceId);
+    const leads = [lead, runNotice(context.turn.id)].filter(
+      (each) => each !== undefined,
+    );
     return {
       turn: context.turn,
       notices: context.notices ?? renderNotices(previous, context),
@@ -412,8 +467,12 @@ function withNotices<T extends Omit<Turn, "items">>(
  * answered.
  */
 function startedBy(thread: Thread, turns: TurnInContext[]): TurnInContext[] {
+  const sources = new Set(turns.map(({ sourceId }) => sourceId));
+  sources.add(thread.id);
   const started = (item: Item) =>
-    item.type === "userMessage" && item.startedThread === thread.id;
+    item.type === "userMessage" &&
+    item.startedThread !== undefined &&
+    sources.has(item.startedThread);
   return turns.map((context) => {
     if (!context.inherited || !context.turn.items.some(started)) return context;
     const items = context.turn.items.map((item) => {

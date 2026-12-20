@@ -274,6 +274,7 @@ function tiedOnChat(count: number): string[] {
         ...thread(id),
         lastActivityAt: NOW,
         failed: true,
+        ownerChatId: "chat",
         parent: { threadId: "chat", itemId: `m-${id}` },
       }),
     );
@@ -532,6 +533,7 @@ describe("store", () => {
           thread: {
             ...thread(`t${n}`, `a${n % 2}`),
             title: `Brouwer BV VAT return ${n}`,
+            ownerChatId: "c1",
             parent: { threadId: "c1", itemId: `m${n}` },
             // The oldest threads saw the latest activity, which orders nothing here.
             lastActivityAt: NOW - n,
@@ -581,6 +583,7 @@ describe("store", () => {
     const store = open();
     const onMessage = {
       ...thread("t", "a"),
+      ownerChatId: "c",
       parent: { threadId: "c", itemId: "m" },
     };
     store.transaction(() => {
@@ -1530,6 +1533,7 @@ describe("store", () => {
           type: "thread/updated",
           thread: {
             ...thread("fork", "a"),
+            ownerChatId: "chat",
             parent: { threadId: "chat", itemId: "change" },
           },
         });
@@ -1623,6 +1627,7 @@ describe("store", () => {
         type: "thread/updated",
         thread: {
           ...thread("fork", "a"),
+          ownerChatId: "chat",
           parent: { threadId: "chat", itemId: "wake-w1" },
         },
       });
@@ -1635,6 +1640,151 @@ describe("store", () => {
         ?.map(({ itemId }) => itemId);
     expect(ids("chat")).toEqual(["task", "answer"]);
     expect(ids("fork")).toEqual(["task"]);
+    store.close();
+  });
+
+  test("a message page reads only its most recent branches, while the flat list can reach them all", () => {
+    const store = open();
+    store.transaction(() => {
+      for (const id of ["one", "two", "three", "four", "five"])
+        store.append(id, {
+          type: "thread/updated",
+          thread: {
+            ...thread(id),
+            ownerChatId: "chat",
+            parent: { threadId: "chat", itemId: "message" },
+            lastActivityAt: NOW + id.length,
+          },
+        });
+    });
+    const read = readsOf(() =>
+      expect(
+        store
+          .threadsOnMessages(["message"], [])
+          .map(({ id }) => id)
+          .toSorted(),
+      ).toEqual(["five", "four", "three"]),
+    );
+    expect(
+      read.plans.filter((line) => line.startsWith("SCAN threads")),
+    ).toEqual([]);
+    expect(store.threadsOnChat("chat", null, 50)).toHaveLength(5);
+    store.close();
+  });
+
+  test("nested branches keep the pointers at their source message through later passes and deletion", () => {
+    const { store } = storeWithTurn();
+    const output = (id: string) => {
+      const content = id.repeat(1_000);
+      store.appendComplete("t", "u", {
+        type: "toolCall",
+        id,
+        tool: "shell",
+        title: "Run",
+        input: {},
+        output: content,
+        result: null,
+        error: null,
+        status: "completed",
+      });
+      store.saveToolResult("t", "u", id, {
+        content,
+        step: 1,
+        callId: id,
+        output: { form: "whole", size: content.length },
+      });
+    };
+    store.transaction(() => {
+      output("red");
+      output("blue");
+      output("green");
+      store.appendComplete("t", "u", {
+        type: "agentMessage",
+        id: "answer",
+        text: "Read.",
+      });
+      store.saveFork("middle", "t", "answer");
+      store.savePointer("middle", "red", "Red pointer");
+      store.append("middle", { type: "turn/started", turn: turn("m") });
+      store.saveFork("leaf", "middle", "message-m");
+      store.append("leaf", { type: "turn/started", turn: turn("l") });
+    });
+    const forms = (threadId: string) =>
+      store.toolOutputs(threadId).map(({ form }) => form);
+    const leaf = () => {
+      expect(store.toolResults("leaf").get("red")?.content).toBe("Red pointer");
+      expect(forms("leaf")).toEqual(["pointer", "whole", "whole"]);
+      expect(
+        store
+          .searchChats("a", [{ words: ["red"], prefix: true }], 5, {
+            threadId: "leaf",
+            from: "message-u",
+            latest: undefined,
+          })
+          .map(({ item }) => item.id),
+      ).toEqual(["red"]);
+    };
+    leaf();
+    store.transaction(() => {
+      store.savePointer("middle", "blue", "Blue pointer");
+      store.savePointer("t", "green", "Green pointer");
+    });
+    leaf();
+    expect(forms("middle")).toEqual(["pointer", "pointer", "whole"]);
+    expect(forms("t")).toEqual(["whole", "whole", "pointer"]);
+    store.transaction(() => {
+      store.detachBranches("middle");
+      store.deleteThread("middle");
+    });
+    leaf();
+    store.transaction(() => store.savePointer("leaf", "blue", "Leaf pointer"));
+    expect(forms("leaf")).toEqual(["pointer", "pointer", "whole"]);
+    expect(forms("t")).toEqual(["whole", "whole", "pointer"]);
+    store.close();
+  });
+
+  test("a lookup limited to a branch can read its inherited items and neighbours only through each source message", () => {
+    const store = open();
+    store.transaction(() => {
+      store.append("chat", { type: "thread/updated", thread: thread("chat") });
+      store.append("chat", { type: "turn/started", turn: turn("first") });
+      store.appendComplete("chat", "first", card("question"));
+      store.append("chat", { type: "turn/started", turn: turn("cut") });
+      store.append("chat", { type: "turn/started", turn: turn("later") });
+      store.append("chat", {
+        type: "item/updated",
+        turnId: "first",
+        item: {
+          ...card("question"),
+          status: "answered",
+          answer: { type: "text", text: "Later answer" },
+        },
+      });
+      store.append("branch", {
+        type: "thread/updated",
+        thread: {
+          ...thread("branch"),
+          ownerChatId: "chat",
+          parent: { threadId: "chat", itemId: "message-cut" },
+        },
+      });
+      store.saveFork("branch", "chat", "message-cut");
+      store.append("branch", { type: "turn/started", turn: turn("next") });
+      store.saveFork("nested", "branch", "message-next");
+    });
+    expect(store.chatItem("a", "message-cut", "nested")?.item.id).toBe(
+      "message-cut",
+    );
+    expect(store.chatItem("a", "message-later", "nested")).toBeUndefined();
+    expect(store.chatItem("a", "question", "nested")).toBeUndefined();
+    expect(store.chatItem("a", "question")?.item).toMatchObject({
+      answer: { text: "Later answer" },
+    });
+    expect(store.chatItem("a", "message-later")?.item.id).toBe("message-later");
+    expect(store.neighbours("chat", "message-cut", 3, "nested")).toMatchObject({
+      before: [{ id: "message-first" }],
+      after: [],
+    });
     store.close();
   });
 
@@ -1662,6 +1812,7 @@ describe("store", () => {
           thread: {
             ...thread(id, "a"),
             ...busy,
+            ownerChatId: "chat",
             parent: { threadId: "chat", itemId: `message-c1` },
             lastActivityAt: NOW + id.length,
           },
@@ -1718,6 +1869,10 @@ describe("store", () => {
         /^SCAN (turns|tool_results|threads)\b/.test(line),
       ),
     ).toEqual([]);
+    // A search by thread alone still visits every output, even those before the cut.
+    expect(request.plans).not.toContain(
+      "SEARCH tool_results USING INDEX tool_results_by_turn (thread_id=?)",
+    );
     expect(request.plans).toContain(
       "SEARCH turns USING INDEX turns_by_thread (thread_id=? AND rowid>? AND rowid<?)",
     );
@@ -1729,9 +1884,7 @@ describe("store", () => {
     ]);
     expect(page.plans).toEqual(
       expect.arrayContaining([
-        expect.stringMatching(
-          /threads_on_messages \(<expr>=\? AND <expr><\?\)/,
-        ),
+        expect.stringMatching(/threads_on_chat \(<expr>=\? AND <expr><\?\)/),
       ]),
     );
     store.close();
@@ -1761,7 +1914,7 @@ describe("store", () => {
       });
       expect(plans).toEqual(
         expect.arrayContaining([
-          "SEARCH threads USING INDEX threads_on_messages (<expr>=? AND <expr>=? AND id>?)",
+          "SEARCH threads USING INDEX threads_on_chat (<expr>=? AND <expr>=? AND id>?)",
           "SEARCH threads USING INDEX threads_failed (<expr>=? AND <expr>=? AND id>?)",
         ]),
       );
@@ -1996,6 +2149,72 @@ describe("store", () => {
     };
     expect(n).toBeGreaterThan(2);
     db.close();
+  });
+
+  test("version 65 keeps the original chat's pointer and a branch's own pointer on different outputs", () => {
+    databaseAt(65);
+    const db = new DatabaseSync(join(home, "runner.db"));
+    db.exec(`
+      INSERT INTO items (id, thread_id, turn_id, type, start_seq, seq)
+        SELECT 'one', thread_id, id, 'toolCall', 6, 7 FROM turns;
+      INSERT INTO items (id, thread_id, turn_id, type, start_seq, seq)
+        SELECT 'two', thread_id, id, 'toolCall', 8, 9 FROM turns;
+      INSERT INTO items (id, thread_id, turn_id, type, start_seq, seq)
+        SELECT 'answer', thread_id, id, 'agentMessage', 10, 11 FROM turns;
+      INSERT INTO tool_results (item_id, thread_id, turn_id, step, content, form, size, call_id)
+        SELECT 'one', thread_id, id, 1, 'Chat pointer', 'pointer', 3000, 'one' FROM turns;
+      INSERT INTO tool_results (item_id, thread_id, turn_id, step, content, form, size, call_id)
+        SELECT 'two', thread_id, id, 2, 'Original', 'whole', 3000, 'two' FROM turns;
+      INSERT INTO forks (thread_id, chat_id, item_id)
+        SELECT 'branch', thread_id, 'answer' FROM turns;
+      INSERT INTO fork_pointers VALUES ('branch', 'two', 'Branch pointer');
+    `);
+    db.close();
+    const store = open();
+    store.transaction(() => {
+      store.append("branch", { type: "turn/started", turn: turn("new") });
+      store.saveFork("nested", "branch", "message-new");
+    });
+    expect(store.toolResults("nested").get("one")?.content).toBe(
+      "Chat pointer",
+    );
+    expect(store.toolResults("nested").get("two")?.content).toBe(
+      "Branch pointer",
+    );
+    store.close();
+  });
+
+  test("an existing branch keeps its history, ownership and replay when another branch starts on its source", () => {
+    databaseAt(FIXTURE_VERSION);
+    const db = new DatabaseSync(join(home, "runner.db"));
+    db.exec(`
+      INSERT INTO threads (id, last_seq, thread)
+        SELECT 'existing', 1, json_set(thread, '$.id', 'existing', '$.parent',
+          json_object('threadId', threads.id, 'itemId', items.id))
+        FROM threads JOIN items ON items.thread_id = threads.id WHERE items.type = 'userMessage';
+      INSERT INTO events (thread_id, seq, type, event)
+        SELECT id, 1, 'thread/updated', json_object('type', 'thread/updated', 'thread', json(thread))
+        FROM threads WHERE id = 'existing';
+      INSERT INTO forks (thread_id, chat_id, item_id)
+        SELECT 'existing', thread_id, id FROM items WHERE type = 'userMessage';
+    `);
+    db.close();
+    const store = open();
+    const fork = store.fork("existing");
+    if (!fork) throw new Error("Missing branch");
+    const { chatId, itemId } = fork;
+    expect(store.eventsAfter("existing", 0)[0]?.event).toMatchObject({
+      type: "thread/updated",
+      thread: { ownerChatId: chatId, parent: { threadId: chatId, itemId } },
+    });
+    expect(store.threadsOnChat(chatId, null, 50)).toMatchObject([
+      { id: "existing" },
+    ]);
+    store.transaction(() => store.saveFork("second", chatId, itemId));
+    expect(store.turnsInContext("existing")[0]?.turn.items).toMatchObject([
+      { text: "Hello." },
+    ]);
+    store.close();
   });
 
   // An update must not lose a member's agents and chats: a database any host from the baseline on
@@ -2785,6 +3004,7 @@ describe("store", () => {
     const { store, sent } = storeWithTurn();
     const onMessage = {
       ...thread("t", "a"),
+      ownerChatId: "c",
       parent: { threadId: "c", itemId: "m" },
     };
     const replyTurn = (id: string) => {

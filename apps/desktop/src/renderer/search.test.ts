@@ -57,6 +57,7 @@ const thread = (
   lastMessage: null,
   createdAt,
   lastActivityAt: createdAt,
+  ownerChatId: change.parent === null ? undefined : "chat-a1",
   parent: { threadId: "chat-a1", itemId: `m-${id}` },
   replies: 1,
   repliers: ["agent"],

@@ -46,7 +46,7 @@ export type ComposerAction = "send" | "stop" | "stopping";
 // (`followUp`), Enter sends the message now, to join the reply at its next step, and Ctrl+Enter
 // (⌘Return on a Mac) sends it after the reply, as Claude Code Desktop's steer and queue;
 // the status row says so while the member types. In an agent's chat, Ctrl+Alt+Enter (⌘⌥Return),
-// the menu's Start a thread or a message that starts with `/thread` sends it as the first message
+// the menu's Send in new thread or a message that starts with `/thread` sends it as the first message
 // of a new thread, also while a reply runs.
 // In an agent's chat, Add files (the reference apps' `+`) opens the system's file picker, files
 // dropped on the composer or pasted into the editor are added too, and the added files sit above
@@ -119,15 +119,8 @@ export function Composer({
   placeholder: string;
   /** The status row's end, such as a thread's Also send to the chat. */
   aside?: ReactNode;
-  /**
-   * In an agent's chat, Start a thread: sends the message as the first message of a new thread;
-   * resolves as `onSend`. `note` says under the menu item what happens.
-   */
-  startThread?: {
-    /** `text` is the message, `typed` the draft as written, `/thread` included. */
-    onStart: (text: string, typed: string) => boolean | Promise<boolean>;
-    note: string;
-  };
+  /** Move the draft with its files to a fresh thread. Only Send also submits it. */
+  startThread?: (text: string, send: boolean) => boolean | Promise<boolean>;
   /**
    * In a saved chat or thread: Send with nothing in the box while no reply runs starts a turn
    * without a message; resolves with why it did not, or null.
@@ -178,7 +171,12 @@ export function Composer({
     onResume,
     sends && blockedReason === null,
   );
-  const thread = threadSend(startThread, draft, blockedReason);
+  const thread = threadSend(
+    startThread,
+    draft,
+    blockedReason,
+    Boolean(attach?.attachments.length),
+  );
 
   function send(queue = false) {
     if (thread.asThread) {
@@ -223,44 +221,47 @@ export function Composer({
   if (action === "send" && busyNotice) setBusyNotice(false);
 
   return (
-    <div>
+    <div className="flex-none">
       {/* Dropping files is a shortcut; Add files is the way by keyboard. */}
       <div
         {...drop.handlers}
         className={`relative rounded-xl border bg-card has-[textarea:focus]:border-cue has-[textarea:focus]:outline has-[textarea:focus]:outline-cue ${drop.over ? "border-cue border-dashed" : "border-line-strong"}`}
       >
         {picker.list}
-        {attach && <AttachmentChips {...attach} />}
-        <label htmlFor={editorId} className="sr-only">
-          {t("composer.label")}
-        </label>
-        {/* A wrapping placeholder makes a content-sized field taller. Keep that space when
-            the first character replaces it, so the caret stays in place. */}
-        <div className="grid grid-cols-1">
-          <span
-            className={`${editorSpace} invisible overflow-hidden whitespace-pre-wrap wrap-anywhere`}
-          >
-            {placeholder}
-          </span>
-          <textarea
-            ref={editorRef}
-            id={editorId}
-            value={draft}
-            onChange={(event) => {
-              sent.current = null;
-              onDraftChange(event.target.value);
-              picker.onTyped();
-              picker.onCaret(event.target.selectionStart);
-            }}
-            onKeyDown={onEditorKeyDown}
-            onPaste={drop.onPaste}
-            placeholder={placeholder}
-            aria-describedby={note ? `${editorId}-notice` : undefined}
-            {...picker.editorProps}
-            className={`${editorSpace} field-sizing-content w-full resize-none bg-transparent outline-none placeholder:text-fg-3`}
-          />
+        {/* The toolbar takes its own height. Keep a file row (68 px) and a line of text (32 px). */}
+        <div className="flex max-h-[28cqh] flex-col has-[ul]:min-h-25 [@media(max-height:420px)]:max-h-8">
+          {attach && <AttachmentChips {...attach} />}
+          <label htmlFor={editorId} className="sr-only">
+            {t("composer.label")}
+          </label>
+          {/* A wrapping placeholder makes a content-sized field taller. Keep that space when
+              the first character replaces it, so the caret stays in place. */}
+          <div className="grid min-h-10 grid-cols-1 grid-rows-1 [@media(max-height:760px)]:min-h-8">
+            <span
+              className={`${editorSpace} invisible overflow-hidden whitespace-pre-wrap wrap-anywhere`}
+            >
+              {placeholder}
+            </span>
+            <textarea
+              ref={editorRef}
+              id={editorId}
+              value={draft}
+              onChange={(event) => {
+                sent.current = null;
+                onDraftChange(event.target.value);
+                picker.onTyped();
+                picker.onCaret(event.target.selectionStart);
+              }}
+              onKeyDown={onEditorKeyDown}
+              onPaste={drop.onPaste}
+              placeholder={placeholder}
+              aria-describedby={note ? `${editorId}-notice` : undefined}
+              {...picker.editorProps}
+              className={`${editorSpace} field-sizing-content w-full resize-none bg-transparent outline-none placeholder:text-fg-3`}
+            />
+          </div>
         </div>
-        <div className="flex h-12 items-center gap-2 px-2 [@media(max-height:760px)]:h-10">
+        <div className="flex h-12 flex-none items-center gap-2 px-2 [@media(max-height:760px)]:h-10">
           {attach && <AddFiles onAdd={attach.onAdd} />}
           <span className="ms-auto" />
           {tools}
@@ -278,7 +279,8 @@ export function Composer({
               asThread: thread.asThread,
               onQueue: () => send(true),
               startThread: startThread && {
-                note: startThread.note,
+                onMove: thread.move,
+                movable: thread.movable,
                 ready: thread.ready,
                 onStart: thread.start,
               },
@@ -287,9 +289,8 @@ export function Composer({
           />
         </div>
       </div>
-      {/* Reserve the shortcut even before typing. In a narrow thread it takes a line of
-          its own above Also send to the chat. */}
-      <div className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-3 px-1 text-fg-2 text-small">
+      {/* Reserve the queue shortcut before typing, even when it needs a line of its own. */}
+      <div className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-3 px-1 text-fg-2 text-small [@media(max-height:500px)]:min-h-0">
         {status}
         {earlier.notes}
         <p
@@ -338,20 +339,25 @@ function sendOf(
  * rest. It works while a reply runs too, since the chat's turn is not the thread's.
  */
 function threadSend(
-  startThread:
-    | { onStart: (text: string, typed: string) => unknown }
-    | undefined,
+  startThread: ((text: string, send: boolean) => unknown) | undefined,
   draft: string,
   blockedReason: MessageKey | null,
+  files: boolean,
 ) {
-  const asThread = startThread !== undefined && threadMessage(draft) !== null;
-  const message = (startThread && threadMessage(draft)) ?? draft;
-  const ready = message.trim() !== "" && blockedReason === null;
+  const slash = startThread && threadMessage(draft);
+  const message = slash ?? draft;
+  const movable =
+    (message.trim() !== "" || files) && blockedReason !== "attach.waiting";
+  const ready = movable && blockedReason === null;
   return {
-    asThread,
+    asThread: slash != null,
+    movable,
     ready,
     start() {
-      if (ready) startThread?.onStart(message, draft);
+      if (ready) startThread?.(message, true);
+    },
+    move() {
+      if (movable) startThread?.(message, false);
     },
   };
 }
@@ -383,8 +389,8 @@ function StopButton({
 
 // Send as Slack's, with the arrow beside it that opens every way to send, each with its key at
 // the end, as Claude Code Desktop's Send while Claude works: Send now; while a saved
-// chat's reply runs, Send after this reply; in an agent's chat, Start a thread, with a line under
-// it saying what happens; for a message that starts with /thread, Start a thread alone. An item
+// chat's reply runs, Send after this reply; in a saved conversation, Send in new thread, with a line under
+// it saying what happens; for /thread, only Send in new thread or Move to new thread. An item
 // that cannot go now stays shown and dimmed. Choosing one gives focus back to the message box, and
 // Escape gives it back to the arrow.
 function SendButton({
@@ -401,7 +407,12 @@ function SendButton({
     asThread: boolean;
     onQueue: () => void;
     startThread:
-      | { note: string; ready: boolean; onStart: () => void }
+      | {
+          onMove: () => void;
+          movable: boolean;
+          ready: boolean;
+          onStart: () => void;
+        }
       | undefined;
     editorRef: RefObject<HTMLTextAreaElement | null>;
   };
@@ -412,11 +423,11 @@ function SendButton({
   const canSend = sends ? sendable : (menu.startThread?.ready ?? false);
   const half = `inline-flex h-8 items-center justify-center font-semibold text-ui focus-visible:relative focus-visible:z-10 focus-visible:rounded-lg focus-visible:ring-2 focus-visible:ring-window ${canSend ? "control-primary bg-accent text-on-accent hover:bg-accent-hover" : "control bg-hover text-fg-2"}`;
   // A way chosen gives focus back to the message box; Escape leaves it on the arrow, as Radix does.
-  const chosen = useRef(false);
+  const chosen = useRef<"send" | "thread" | null>(null);
   const item = (
     label: MessageKey,
-    key: MessageKey,
-    keys: string,
+    key: MessageKey | null,
+    keys: string | undefined,
     disabled: boolean,
     onSelect: () => void,
     note?: string,
@@ -424,14 +435,17 @@ function SendButton({
     <Menu.Item
       disabled={disabled}
       onSelect={() => {
-        chosen.current = true;
+        chosen.current =
+          label === "composer.startThread" || label === "composer.moveThread"
+            ? "thread"
+            : "send";
         onSelect();
       }}
       aria-keyshortcuts={keys}
       className="grid min-h-8 grid-cols-[1fr_auto] items-center gap-x-6 gap-y-1 rounded-row px-3 py-1.5 text-body data-[disabled]:text-fg-3 data-[highlighted]:bg-hover"
     >
       <span>{t(label)}</span>
-      <span className="text-fg-3 text-small">{t(key)}</span>
+      {key && <span className="text-fg-3 text-small">{t(key)}</span>}
       {note && (
         <span className="col-span-2 max-w-64 text-fg-2 text-ui">{note}</span>
       )}
@@ -473,9 +487,10 @@ function SendButton({
             className={`${menuContent} max-w-80`}
             onCloseAutoFocus={(event) => {
               if (!chosen.current) return;
-              chosen.current = false;
+              const restore = chosen.current === "send";
+              chosen.current = null;
               event.preventDefault();
-              menu.editorRef.current?.focus();
+              if (restore) menu.editorRef.current?.focus();
             }}
           >
             {sends &&
@@ -504,7 +519,14 @@ function SendButton({
                   "Control+Alt+Enter Meta+Alt+Enter",
                   !menu.startThread.ready,
                   menu.startThread.onStart,
-                  menu.startThread.note,
+                  t("composer.startThreadNote"),
+                )}
+                {item(
+                  "composer.moveThread",
+                  null,
+                  undefined,
+                  !menu.startThread.movable,
+                  menu.startThread.onMove,
                 )}
               </>
             )}
@@ -965,11 +987,12 @@ function SlashList({
   active: number;
   onChoose: (entry: Entry) => void;
 }) {
+  // The list shares the panel's height with the composer. Follow the active command by keyboard.
   useLayoutEffect(() => {
     document
       .getElementById(`${id}-${active}`)
       ?.scrollIntoView({ block: "nearest" });
-  }, [id, active]);
+  }, [active, id]);
   const option = (entry: Entry, index: number) => (
     <div
       key={entry.kind === "more" ? "more" : `${entry.kind}:${entry.name}`}
@@ -1006,7 +1029,7 @@ function SlashList({
         id={id}
         role="listbox"
         aria-label={t("slash.label")}
-        className="max-h-72 overflow-y-auto"
+        className="max-h-[min(18rem,36cqh)] overflow-y-auto"
       >
         {commands.length > 0 && (
           // biome-ignore lint/a11y/useSemanticElements: a listbox's group of options, which a fieldset cannot be

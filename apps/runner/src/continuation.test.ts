@@ -12,7 +12,7 @@ import { DatabaseSync } from "node:sqlite";
 import { beforeEach, expect, type MockInstance, test, vi } from "vitest";
 import { config, configuredModels } from "./config.ts";
 import { Client, manualClock } from "./fixtures/client.ts";
-import { home, setModel, useHost } from "./fixtures/host.ts";
+import { home, replyOf, setModel, useHost } from "./fixtures/host.ts";
 import {
   type ModelServer,
   type ScriptedReply,
@@ -278,6 +278,109 @@ test.each(ROUTES)(
     expect(sentBack(route, next)).toEqual([g(0), g(1), g(2)]);
   },
 );
+
+test("a branch and its child inherit a routine's work without its instructions or thinking bound to them", async () => {
+  const { send, client, agentId } = await start();
+  const instruction = "List each open invoice.";
+  await send(ANTHROPIC.a, "List open invoices every Monday.", [
+    {
+      toolCalls: [
+        {
+          name: "call_tool",
+          arguments: {
+            id: "save_routine",
+            input: {
+              name: "Invoices",
+              instruction,
+              when: "Mondays at nine",
+              schedule: "0 9 * * 1",
+              report: "every",
+            },
+          },
+        },
+      ],
+    },
+    { text: "Scheduled." },
+  ]);
+  const [routine] = (await client.request("routine/list", { agentId }))
+    .routines;
+  if (!routine?.threadId) throw new Error("Missing routine");
+  await client.request("thread/subscribe", {
+    threadId: routine.threadId,
+    afterSeq: null,
+  });
+  server.replies.push(
+    calls(0, "echo $((700+42))"),
+    answer(1, "One invoice is open."),
+  );
+  const { run } = await client.request("routine/run", {
+    routineId: routine.id,
+  });
+  const reply = replyOf(await client.endedTurn(String(run.turnId)));
+  const source = server.requests.at(-1) as Body;
+  const notices = source.messages.map(textOf).join("\n");
+  expect(notices).toContain(prompts.routine);
+  expect(notices).toContain(instruction);
+  expect(notices).toContain(prompts.routineRun);
+  expect(sentBack(ANTHROPIC, source)).toEqual([ANTHROPIC.given(0)]);
+
+  const branch = async (threadId: string, itemId: string, text: string) => {
+    const index = server.requests.length;
+    const started = await client.request("thread/start", {
+      submissionId: crypto.randomUUID(),
+      agentId,
+      parent: { threadId, itemId },
+      text,
+    });
+    await client.request("thread/subscribe", {
+      threadId: started.threadId,
+      afterSeq: null,
+    });
+    const turn = await client.endedTurn(started.turnId);
+    const request = server.requests[index] as Body;
+    const history = request.messages.map(textOf).join("\n");
+    expect(request.messages[0]?.role).toBe("user");
+    expect(history).toContain(routine.id);
+    expect(history).not.toContain(prompts.routine);
+    expect(history).not.toContain(instruction);
+    expect(history).not.toContain(prompts.routineRun);
+    expect(history).toContain("One invoice is open.");
+    expect(request.messages.slice(-1).map(textOf)).toEqual([
+      prompts.fork + text,
+    ]);
+    const work = JSON.stringify(request.messages);
+    expect(work).toContain("echo $((700+42))");
+    expect(work).toContain("742");
+    return { threadId: started.threadId, turn, request };
+  };
+  server.replies.push(
+    answer(2, "Invoice 742."),
+    {
+      toolCalls: [
+        { name: "post_to_chat", arguments: { text: "Invoice 742 is open." } },
+      ],
+    },
+    { text: "Posted." },
+  );
+  const first = await branch(routine.threadId, reply.id, "Which one?");
+  expect(sentBack(ANTHROPIC, first.request)).toEqual([[], []]);
+  const next = await branch(
+    first.threadId,
+    replyOf(first.turn).id,
+    "Share it.",
+  );
+  expect(sentBack(ANTHROPIC, next.request)).toEqual([
+    [],
+    [],
+    ANTHROPIC.given(2),
+  ]);
+  expect(
+    next.turn.items.find((item) => item.type === "toolCall"),
+  ).toMatchObject({
+    tool: "post_to_chat",
+    status: "completed",
+  });
+});
 
 // Claude 5.5 shows no thinking by default: its blocks come empty, signed, and may come in a row.
 // Anthropic's check refuses a block sent anywhere else than after what it came after.

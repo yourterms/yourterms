@@ -169,9 +169,9 @@ export function RequestBox({
         )
           focused.current = false;
       }}
-      className="mt-2 flex max-h-[50vh] flex-col rounded-xl border border-line-strong bg-card outline-none"
+      className={`mt-2 flex max-h-[50vh] flex-col rounded-xl border border-line-strong bg-card first:mt-0 focus-visible:-outline-offset-2 ${folded ? "flex-none" : "min-h-32"}`}
     >
-      <div className="flex h-10 flex-none items-center gap-2 px-2 text-small">
+      <div className="flex h-10 flex-none items-center gap-2 px-2 text-small [@media(max-height:500px)]:h-8">
         <button
           type="button"
           aria-expanded={!folded}
@@ -231,10 +231,14 @@ export function RequestBox({
           </IconButton>
         )}
       </div>
-      {/* Hidden while folded, not gone, so the heading's `aria-controls` names it. */}
-      <div id={body} hidden={folded} className="min-h-0 overflow-y-auto">
+      {/* Give each request its own scroll position so a new proposal starts at its name. */}
+      <div
+        key={card.id}
+        id={body}
+        hidden={folded}
+        className="min-h-0 overflow-y-auto scroll-py-1"
+      >
         <RequestCard
-          key={card.id}
           item={card}
           handlers={handlers}
           draft={drafts[card.id]}

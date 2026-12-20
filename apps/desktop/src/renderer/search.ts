@@ -77,7 +77,8 @@ export function titleResults(
   thread: Thread,
   words: string[],
 ): Thread[] {
-  const matches = thread.parent !== null && matchesAll(thread.title, words);
+  const matches =
+    thread.ownerChatId !== undefined && matchesAll(thread.title, words);
   if (threads.some(({ id }) => id === thread.id))
     return matches
       ? threads.map((row) => (row.id === thread.id ? thread : row))
