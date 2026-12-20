@@ -17,8 +17,15 @@ import type {
 
 /** The public repository's releases, read without a login. */
 const RELEASES = "https://api.github.com/repos/yourterms/yourterms/releases";
-/** How often the app looks for a new version while it runs, besides at its start. */
-const CHECK_EVERY_MS = 4 * 60 * 60 * 1000;
+/**
+ * How often the app looks for a new version while it runs, besides at its start and on waking from
+ * sleep. Latest is for people who want each build as soon as it is published, so it looks every 15
+ * minutes, as Zed and VS Code look every 15 to 60; Stable every 4 hours. One check is one
+ * request to GitHub's public API, which allows 60 an hour per address without a login: 4 an hour
+ * per device on Latest, one every 4 hours on Stable.
+ */
+const LATEST_EVERY_MS = 15 * 60 * 1000;
+const STABLE_EVERY_MS = 4 * 60 * 60 * 1000;
 /** How long the member has been away before an automatic update restarts the app: Claude's and
  * Grok Bot's 10 minutes without input. */
 const AWAY_S = 10 * 60;
@@ -236,6 +243,8 @@ export function createUpdater(options: {
   let filesHeld = false;
   /** The version Try again consented to, until the check it started has offered it again. */
   let retry: string | null = null;
+  /** Time since the last check began, in the check timer's ticks. */
+  let sinceCheck = 0;
   /** The number of the newest check; only its answer applies. */
   let checks = 0;
   let checking = false;
@@ -321,6 +330,7 @@ export function createUpdater(options: {
   // release in its place. Once the installer is handed over, nothing a check finds changes anything.
   async function check(): Promise<void> {
     if (!options.supported || installing()) return;
+    sinceCheck = 0;
     const mine = ++checks;
     checking = true;
     changed();
@@ -457,12 +467,20 @@ export function createUpdater(options: {
   return {
     state,
     /**
-     * Empties the download folder and checks, then checks every few hours and, while a download
-     * waits for the member to be away, looks every half minute; resolves after the first check.
+     * Empties the download folder and checks, then checks every 15 minutes on Latest or 4 hours on
+     * Stable and, while a download waits for the member to be away, looks every half minute;
+     * resolves after the first check.
      */
     start(): Promise<void> {
       if (!options.supported) return Promise.resolve();
-      setInterval(() => void check(), CHECK_EVERY_MS);
+      // One timer at Latest's pace; on Stable a check waits for as many of its ticks as 4 hours
+      // take. Each check counts from zero, so a new channel's pace starts with the check it makes.
+      setInterval(() => {
+        sinceCheck += LATEST_EVERY_MS;
+        const every =
+          settings.channel === "latest" ? LATEST_EVERY_MS : STABLE_EVERY_MS;
+        if (sinceCheck >= every) void check();
+      }, LATEST_EVERY_MS);
       setInterval(tryInstall, TRY_INSTALL_MS);
       return remove(options.folder).then(check);
     },

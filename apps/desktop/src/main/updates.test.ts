@@ -384,6 +384,37 @@ test.each([
   },
 );
 
+// Latest is for each build as soon as it is published; Stable changes rarely. Each check costs one
+// request to GitHub's API, which allows 60 an hour per address without a login.
+test("Latest checks every 15 minutes and Stable every 4 hours, a new channel's pace counting from the check it makes", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval"] });
+  const github = gitHub([pre, stable], stable);
+  const { updater, settled } = startUpdater(github, { version: "2027.2.1" });
+  const checks = () =>
+    github.requests.filter((name) => name === "latest" || name === "list")
+      .length;
+  await updater.start();
+  await settled();
+  expect(checks()).toBe(1);
+
+  vi.advanceTimersByTime(4 * 60 * 60 * 1000 - 15 * 60 * 1000);
+  await settled();
+  expect(checks()).toBe(1);
+  vi.advanceTimersByTime(15 * 60 * 1000);
+  await settled();
+  expect(checks()).toBe(2);
+
+  updater.setChannel("latest");
+  await settled();
+  expect(checks()).toBe(3);
+  vi.advanceTimersByTime(15 * 60 * 1000);
+  await settled();
+  expect(checks()).toBe(4);
+  vi.advanceTimersByTime(15 * 60 * 1000);
+  await settled();
+  expect(checks()).toBe(5);
+});
+
 // main.ts turns the updater on only for a release's version: a checkout says 0.0.0.
 test.each([
   ["2027.1.3", true],

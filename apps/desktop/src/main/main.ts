@@ -575,6 +575,8 @@ function updateApp(): void {
     updater.setFilesHeld(held === true),
   );
   void updater.start();
+  // A computer that slept may have missed releases; checking at once on waking, as VS Code does.
+  powerMonitor.on("resume", () => updater.check());
 }
 
 // The installer replaces the app's files, so it runs once the app has closed
