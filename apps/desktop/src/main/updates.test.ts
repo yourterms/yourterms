@@ -269,7 +269,7 @@ function startUpdater(
   /** The versions the profile held unresolved at each launch. */
   const recorded: unknown[] = [];
   const told: Updates[] = [];
-  /** Fails the launch that hangs, as PowerShell's start reporting an error later. */
+  /** Fails the launch that hangs, as an installer that never takes over. */
   let failLaunch = () => {};
   const updater = createUpdater({
     version,
@@ -283,10 +283,13 @@ function startUpdater(
       if (start === "throws") throw new Error("spawn EINVAL");
       if (start === "hangs")
         return new Promise<void>((_, reject) => {
-          failLaunch = () => reject(new Error("spawn powershell.exe ENOENT"));
+          failLaunch = () =>
+            reject(new Error("the installer said nothing within a minute"));
         });
       if (start === "fails")
-        return Promise.reject(new Error("spawn powershell.exe ENOENT"));
+        return Promise.reject(
+          new Error("the installer said nothing within a minute"),
+        );
       installed.push(readFileSync(file, "utf8"));
       recorded.push(JSON.parse(readFileSync(settingsFile, "utf8")).unresolved);
       return Promise.resolve();
@@ -708,7 +711,7 @@ test("a download of a release that a newer one replaced meanwhile installs nothi
   await expect.poll(() => installed).toEqual(["installer of 2027.2.1"]);
 });
 
-// Once the installer is handed over, PowerShell waits for the app to quit and then runs that file:
+// Once the installer is handed over, it waits for the app to quit and then installs:
 // a check that finishes meanwhile must not replace the offer or remove its folder.
 test("a check that finishes after the installer was handed over changes nothing, and the installer stays", async () => {
   choose({ channel: "latest" });
@@ -1036,7 +1039,7 @@ test("a download folder that cannot be made fails that download only, and the ne
   await expect.poll(() => installed).toEqual(["installer of 2027.1.2"]);
 });
 
-// PowerShell can fail to start by an error it reports, or by `spawn` throwing.
+// The installer can fail to take over by an error it reports, or by `spawn` throwing.
 test.each(["fails", "throws"] as const)(
   "an installer whose launch %s leaves the app open, saying so, and Try again installs",
   async (start) => {
@@ -1154,8 +1157,9 @@ test("the app opening as a recorded version clears it and the older ones, and ke
   });
 });
 
-// PowerShell waits for the app to quit before it runs the installer, and the member may open the
-// app again meanwhile: its start keeps that installer until the app runs as its version.
+// The installer waits for the app to quit before it installs, and the member may open the app
+// again meanwhile: its start keeps that installer until the app runs as its version. The record of
+// attempts stays, and says each time the app started.
 test("an installer handed over outlives the app opening again, until the app runs as its version", async () => {
   choose({ channel: "stable", automatic: true });
   const github = gitHub([stable], stable);
@@ -1167,34 +1171,62 @@ test("an installer handed over outlives the app opening again, until the app run
     "",
   );
 
+  writeFileSync(join(home, "Updates", "update.log"), "an attempt\r\n");
+
   const reopened = startUpdater(github);
   await reopened.settled();
-  expect(downloaded()).toEqual([installerOf("2027.1.2")]);
+  expect(downloaded()).toEqual([installerOf("2027.1.2"), "update.log"]);
 
   startUpdater(github, { version: "2027.1.2" });
-  await expect.poll(downloaded).toEqual([]);
+  await expect.poll(downloaded).toEqual(["update.log"]);
+  expect(
+    readFileSync(join(home, "Updates", "update.log"), "utf8")
+      .split("\r\n")
+      .map((line) => line.replace(/^\S+ \S+Z /, "")),
+  ).toEqual([
+    "an attempt",
+    "app 2027.1.1: started",
+    "app 2027.1.2: started",
+    "",
+  ]);
 });
 
-// The stand-in for PowerShell is a shell script, which Windows does not run as `powershell.exe`.
+// The stand-in installers are shell scripts, which Windows does not run as an .exe.
 test.skipIf(process.platform === "win32")(
-  "the installer's launch quits the app once PowerShell has started, and leaves it open when PowerShell cannot start",
+  "the app quits only once the installer it started has taken over, and stays open when it cannot start or ends first",
   async () => {
-    const bin = join(home, "bin");
-    mkdirSync(bin);
-    vi.stubEnv("PATH", bin);
+    const handover = join(home, "Updates", "handover");
+    mkdirSync(handover, { recursive: true });
+    const installer = join(handover, "YourTerms-Setup-2027.1.2-x64.exe");
+    const record = join(home, "Updates", "update.log");
     const quits: string[] = [];
     const quit = () => quits.push("quit");
-    await expect(runInstaller(join(home, "setup.exe"), quit)).rejects.toThrow(
-      "ENOENT",
+
+    await expect(runInstaller(installer, quit)).rejects.toThrow("ENOENT");
+    expect(quits).toEqual([]);
+
+    // 2026.12.1's helper started and ended at once without running a line, and the app quit.
+    writeFileSync(installer, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    await expect(runInstaller(installer, quit)).rejects.toThrow(
+      "the installer ended, exit code 0, before it took over",
     );
     expect(quits).toEqual([]);
 
-    // A harmless child in PowerShell's place.
-    writeFileSync(join(bin, "powershell.exe"), "#!/bin/sh\nexit 0\n", {
-      mode: 0o755,
-    });
-    await runInstaller(join(home, "setup.exe"), quit);
+    // Takes over as installer.nsi does: its first line in the record, then it waits for the app.
+    writeFileSync(
+      installer,
+      '#!/bin/sh\nprintf "installer: started with %s\\r\\n" "$*" >> "$(dirname "$0")/../update.log"\nsleep 1\n',
+      { mode: 0o755 },
+    );
+    await runInstaller(installer, quit);
     expect(quits).toEqual(["quit"]);
+    const lines = readFileSync(record, "utf8").split("\r\n");
+    expect(lines.at(-3)).toContain(
+      `installer: started with /S --updated ${process.argv.slice(1).join(" ")}`,
+    );
+    expect(lines.at(-2)).toMatch(
+      /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\dZ app: the installer took over; quitting$/,
+    );
   },
 );
 
@@ -1377,7 +1409,7 @@ test("the profile holds the version, and every version recorded before it, when 
   await expect.poll(() => recorded).toEqual([["2027.2.1", "2027.1.2"]]);
 });
 
-// PowerShell starts, the install does not end with the new version, and the member tries again.
+// The installer takes over, the install does not end with the new version, and the member tries again.
 test("each new try of a version replaces its earlier installer, so one installer per version stays on disk", async () => {
   const github = gitHub([stable], stable);
   const first = startUpdater(github);
