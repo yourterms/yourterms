@@ -1273,7 +1273,7 @@ test("a start removes the version the installer replaced, and says so in the rec
 // took over as installer.nsi does, with a file named for its attempt beside it, and then waits for
 // the app to stop it.
 const TAKES_OVER =
-  '#!/bin/sh\nfor arg; do case "$arg" in --attempt=*) touch "$(dirname "$0")/${arg#--attempt=}.taken";; esac; done\nexec sleep 30\n';
+  '#!/bin/sh\nfor arg; do case "$arg" in --attempt=*) touch "$(dirname "$0")/$(echo "$arg" | cut -d= -f2).taken";; esac; done\nexec sleep 30\n';
 
 describe.skipIf(process.platform === "win32")(
   "the installer's hand-off",

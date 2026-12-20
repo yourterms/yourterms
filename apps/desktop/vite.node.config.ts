@@ -26,7 +26,7 @@ export default defineConfig((env) => {
       thirdPartyNotices(`third-party-notices-${target}.txt`),
     ],
     // Electron's fs without its asar support, which Forge does not leave external (main.ts).
-    build: { rollupOptions: { external: ["original-fs"] } },
+    build: { rollupOptions: { external: ["node:original-fs"] } },
   };
 });
 

@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import originalFs from "node:original-fs";
 import path from "node:path";
-import originalFs from "original-fs";
 import { pathToFileURL } from "node:url";
 import buildStamp from "virtual:build-stamp";
 import {
