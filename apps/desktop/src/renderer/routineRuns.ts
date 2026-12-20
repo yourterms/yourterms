@@ -1,6 +1,5 @@
-// How a routine's run stands, in words: its history line (`RoutineRun`) carries codes, which only
-// these functions word, so each place says the same.
-import type { RoutineRun } from "@yourterms/protocol";
+// The routine list, details, history and chat share the words for a routine and its runs.
+import type { Agent, Routine, RoutineRun } from "@yourterms/protocol";
 import { type MessageKey, t } from "./messages.ts";
 
 type RunFacts = Pick<RoutineRun, "status" | "quiet" | "asked" | "end">;
@@ -37,4 +36,92 @@ export function runLine(
   if (run.end !== undefined) return t(ENDS[run.end]);
   if (run.status === "running" || run.status === "missed") return null;
   return run.asked || run.quiet ? runState(run) : null;
+}
+
+/**
+ * A routine's time, as its row and history say it, in the routine's own time zone: "Mon 30 Nov,
+ * 9:00".
+ */
+export function whenOf(at: number, timeZone: string, short = false): string {
+  const date = new Date(at);
+  const day = date.toLocaleDateString("en-GB", {
+    timeZone,
+    weekday: "short",
+    ...(!short && { day: "numeric", month: "short" }),
+  });
+  const time = date
+    .toLocaleTimeString("en-GB", {
+      timeZone,
+      hour: "2-digit",
+      minute: "2-digit",
+    })
+    .replace(/^0/, "");
+  return `${day}${short ? " " : ", "}${time}`;
+}
+
+/** The row and its full description must agree on which state takes priority over the next run. */
+export function routineState(
+  agent: Agent,
+  routine: Routine,
+): {
+  label: string;
+  detail: string;
+  emphasis?: "waiting" | "error";
+} {
+  const { when, nextRunAt, timeZone, failing, lastRun } = routine;
+  if (agent.archived)
+    return {
+      label: t("routines.off"),
+      detail: t("routines.whenArchived", { when, name: agent.name }),
+    };
+  if (routine.paused)
+    return {
+      label: t("routines.off"),
+      detail: t("routines.whenPaused", { when }),
+    };
+  if (routine.waiting)
+    return {
+      label: t("threads.waiting"),
+      detail: t("routines.whenWaiting", { when }),
+      emphasis: "waiting",
+    };
+  // Only a time missed for sign-in can still run after a one-off schedule ends.
+  const held = lastRun?.missed === "signIn" && lastRun.rerun === undefined;
+  if (agent.signIns > 0 && (nextRunAt !== null || held))
+    return {
+      label: t("connections.needsSignIn"),
+      detail: t("routines.whenSignIn", { when }),
+      emphasis: "waiting",
+    };
+  if (failing === 1) {
+    const label = t("routines.failedOnce");
+    return { label, detail: `${when} · ${label}`, emphasis: "error" };
+  }
+  if (failing)
+    return {
+      label: t("routines.failedRuns", { count: failing }),
+      detail: t("routines.whenFailing", { when, count: failing }),
+      emphasis: "error",
+    };
+  // A one-off time may have been missed. Only the history says how the run ended.
+  if (routine.finished)
+    return {
+      label: t("routines.ended"),
+      detail: t("routines.whenFinished", { when }),
+    };
+  if (routine.capped)
+    return {
+      label: t("routines.limit"),
+      detail: t("routines.whenCapped", { when }),
+    };
+  if (nextRunAt === null) {
+    const label = t(
+      lastRun?.status === "running" ? "routines.running" : "routines.on",
+    );
+    return { label, detail: `${when} · ${label}` };
+  }
+  return {
+    label: whenOf(nextRunAt, timeZone, true),
+    detail: t("routines.whenNext", { when, next: whenOf(nextRunAt, timeZone) }),
+  };
 }

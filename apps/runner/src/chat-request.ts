@@ -4,7 +4,6 @@
 
 import {
   type AgentFeatures,
-  DEFAULT_AGENT_FEATURES,
   type Item,
   isThreadParent,
   type Language,
@@ -51,9 +50,15 @@ export function chatRequests({
   host,
   locale,
 }: Pick<Core, "store" | "prompts" | "host"> & { locale: string }) {
+  function featuresOf(agentId: string): AgentFeatures {
+    const agent = store.agent(agentId);
+    if (agent === undefined) throw new Error(`no agent ${agentId}`);
+    return agent.features;
+  }
+
   function setupOf(agentId: string): AgentSetup {
     return {
-      features: store.agent(agentId)?.features ?? DEFAULT_AGENT_FEATURES,
+      features: featuresOf(agentId),
       instructions: store.instructions(agentId),
     };
   }
@@ -210,10 +215,7 @@ export function chatRequests({
     through?: string,
     prepared?: Prepared,
   ) {
-    const features =
-      prepared?.setup.features ??
-      store.agent(thread.agentId)?.features ??
-      DEFAULT_AGENT_FEATURES;
+    const features = prepared?.setup.features ?? featuresOf(thread.agentId);
     const { prefix, compaction } = prefixForRequest(thread.id, prepared);
     // Only the turns from the compaction's cut on are sent, so only those are read.
     const from = compaction?.cut.turnId;
@@ -244,11 +246,11 @@ export function chatRequests({
         return Buffer.from(stored.data).toString();
       },
       prompts,
+      features,
       compaction,
       model === undefined
         ? undefined
         : store.continuations(thread.id, model, from),
-      features,
     );
     return { ...request, builtAt };
   }
@@ -503,7 +505,7 @@ export function parentItem(store: Store, parent: MessageRef) {
   if (!isThreadParent(message.item, { ...header, items }))
     throw new RequestError(
       "invalid_params",
-      "Start a thread from a message in the agent's chat, with Reply in thread.",
+      "Use Continue in thread on a message in this agent’s chat or a thread.",
     );
   return message;
 }

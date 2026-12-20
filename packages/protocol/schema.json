@@ -867,6 +867,7 @@
         "chatId",
         "modelId",
         "compactAt",
+        "features",
         "primary",
         "pinned",
         "hidden",

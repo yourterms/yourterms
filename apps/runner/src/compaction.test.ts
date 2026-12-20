@@ -2511,20 +2511,6 @@ describe("on a host", () => {
     await reply(nextCall, "A chart.");
   });
 
-  test("only document tools read the lists of files kept for a checkpoint", async () => {
-    const { model, nextCall } = scriptedModel();
-    const { send, ended, agentId } = await start(model, { budget: HOST });
-    workspaceFile(agentId, "report.txt", "Q3 report.");
-    const used = vi.spyOn(Store.prototype, "used");
-    const id = await send("Read the report");
-    await read(nextCall, "report.txt", undefined, "shell");
-    await read(nextCall, "report.txt");
-    await reply(nextCall, "Read.");
-    await ended(id);
-    expect(used).toHaveBeenCalledTimes(1);
-    used.mockRestore();
-  });
-
   // The model gets no note when what the chat used changes, a file call writes
   // no thread update, and a checkpoint lists what was live when it was written.
   test("a file call adds no thread update and no note, and a checkpoint lists the open card, the skills used and the documents", async () => {

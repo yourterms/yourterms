@@ -10,7 +10,7 @@ import { type WakeMark, wakeWords } from "./wakes.ts";
 // icon in the avatar's gutter, what came kept whole and the rest cut first, the clock time of the
 // wake; for several events a button that opens to their task lines, and how many are on a page
 // not loaded yet, as OpenClaw's "Resumed · … · 3 sessions" rule opens to what it waited on. It has
-// a message's toolbar, as every system line (`systemTools`), Reply in thread on its anchor.
+// a message's toolbar, as every system line (`systemTools`), Continue in thread on its anchor.
 export function WakeMarker({
   mark,
   agent,

@@ -95,9 +95,6 @@ function AgentNavigation({
   onTab: (tab: AgentMenuTab) => void;
 }) {
   const current = useCurrentRow(tab);
-  const tabs = agent.features
-    ? sections
-    : sections.filter(({ id }) => id !== "history");
   const narrow = useSyncExternalStore(
     (onChange) => {
       narrowWidth.addEventListener("change", onChange);
@@ -106,18 +103,18 @@ function AgentNavigation({
     () => narrowWidth.matches,
   );
   function onTabKey(event: KeyboardEvent<HTMLDivElement>) {
-    const index = tabs.findIndex((other) => other.id === tab);
+    const index = sections.findIndex((other) => other.id === tab);
     const to = {
       ArrowRight: index + 1,
       ArrowLeft: index - 1,
       ArrowDown: index + 1,
       ArrowUp: index - 1,
       Home: 0,
-      End: tabs.length - 1,
+      End: sections.length - 1,
     }[event.key];
     if (to === undefined) return;
     event.preventDefault();
-    const next = tabs[(to + tabs.length) % tabs.length];
+    const next = sections[(to + sections.length) % sections.length];
     if (!next) return;
     onTab(next.id);
     event.currentTarget
@@ -148,7 +145,7 @@ function AgentNavigation({
         onKeyDown={onTabKey}
         className="flex flex-col max-[760px]:min-w-0 max-[760px]:flex-row max-[760px]:overflow-x-auto max-[760px]:[scrollbar-width:none]"
       >
-        {tabs.map((each) => (
+        {sections.map((each) => (
           <button
             key={each.id}
             type="button"
@@ -273,9 +270,9 @@ export function AgentMenu({
                   {tab === "routines" && (
                     <p className="text-fg-3 text-ui">
                       {t(
-                        agent.features?.routines === false
-                          ? "routines.disabled"
-                          : "routines.description",
+                        agent.features.routines
+                          ? "routines.description"
+                          : "routines.disabled",
                         { name: agent.name },
                       )}
                     </p>
@@ -500,12 +497,9 @@ function MemoryTab({
       }}
     >
       <p className="text-fg-3 text-ui">
-        {t(
-          agent.features?.memory === false
-            ? "memory.disabled"
-            : "memory.description",
-          { name: agent.name },
-        )}
+        {t(agent.features.memory ? "memory.description" : "memory.disabled", {
+          name: agent.name,
+        })}
       </p>
       <label htmlFor={field} className="sr-only">
         {t("memory.field")}
@@ -585,14 +579,9 @@ function SkillsTab({
   return (
     <div className="grid gap-3">
       <p ref={list} tabIndex={-1} className="text-fg-3 text-ui outline-none">
-        {t(
-          agent.features?.skills === false
-            ? "skills.disabled"
-            : "skills.description",
-          {
-            name: agent.name,
-          },
-        )}
+        {t(agent.features.skills ? "skills.description" : "skills.disabled", {
+          name: agent.name,
+        })}
       </p>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <button

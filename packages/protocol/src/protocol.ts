@@ -299,8 +299,7 @@ export const agent = z.object({
    * model's, so a client applies this one to the meter itself.
    */
   compactAt: compactAt.nullable(),
-  /** Available on hosts that support per-agent controls and standing Instructions. */
-  features: agentFeatures.optional(),
+  features: agentFeatures,
   /**
    * The member's primary agent, which a new message starts on: while the host has agents,
    * one that is not archived is, and it cannot be hidden, archived or deleted.
@@ -470,7 +469,7 @@ export const file = z.object({
 const messageRef = z.object({ threadId: id, itemId: id });
 
 /**
- * The items of a chat a thread can hang on (Reply in thread): a message, the member's or the
+ * The items of a chat a thread can hang on (Continue in thread): a message, the member's or the
  * agent's, or the item of a system line: a Compact's `compaction`, a wake's `wake`, a
  * background review's change (`isThreadParent` says which).
  */

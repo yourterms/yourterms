@@ -14,6 +14,7 @@ import {
   callTool,
   home,
   replyOf,
+  tasksOf,
   useHost,
 } from "./fixtures/host.ts";
 import {
@@ -1810,6 +1811,14 @@ describe("Activity", () => {
       command: "true",
       run_in_background: true,
     });
+    // Ended before the turn's next step, its notice goes in that step. One that ended after the
+    // turn's last step would wake the agent in a turn of its own, which takes the scripted reply
+    // meant for the failed export's wake.
+    expect(
+      await client.until(() =>
+        tasksOf(client, chatId).find(({ status }) => status !== "running"),
+      ),
+    ).toMatchObject({ status: "completed", exitCode: 0, stoppedBy: null });
     await callTool(nextCall, "shell", {
       description: "Export the invoices",
       command: "while [ ! -e go ]; do sleep 0.02; done; exit 1",

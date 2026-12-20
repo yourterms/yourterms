@@ -219,7 +219,7 @@ function playScript(
 
 const skills = {
   page: { skills: [] },
-  load: () => {},
+  load: async () => null,
   find: async () => undefined,
 };
 
