@@ -594,11 +594,16 @@ def promote(tag: str) -> None:
 
 
 def check_promotion(tag: str) -> None:
-    """promote.yml's first job: the checks, and what the founder sees before he approves, for the
-    job's summary. The proposal is text an agent wrote, so it is shown as text, never as Markdown,
+    """promote.yml's first job: the checks, a required reviewer on the environment stable, and what
+    the founder sees before he approves, for the job's summary. The proposal is text an agent wrote, so it is shown as text, never as Markdown,
     and with its colons escaped too, so no line of it is a workflow command (`::warning::`)."""
+    repo = repository()
     with tempfile.TemporaryDirectory() as temporary:
-        *_, shown = candidate(repository(), tag, Path(temporary))
+        *_, shown = candidate(repo, tag, Path(temporary))
+    # Without a required reviewer, the next job would get the approval key with no approval at all.
+    # Only a required-reviewers rule lists reviewers; a missing environment refuses as GitHub's 404.
+    if not any(rule.get("reviewers") for rule in api(f"repos/{repo}/environments/stable").get("protection_rules", [])):
+        raise Refused("the environment stable names no required reviewer, so its job would sign without an approval: docs/releasing.md#the-founders-own-key")
     print(f"<pre>\n{html.escape(shown).replace(':', '&#58;')}\n</pre>")
 
 

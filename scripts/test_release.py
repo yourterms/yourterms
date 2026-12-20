@@ -150,6 +150,8 @@ class GitHub:
             ahead = REAL_RUN(["git", "merge-base", "--is-ancestor", base, head], cwd=self.checkout).returncode == 0
             files = git(self.checkout, "diff", "--name-only", base, head).split("\n") if ahead else []
             return {"status": "ahead" if ahead else "diverged", "files": [{"filename": f} for f in files]}
+        if at[0] == "environments":
+            return s.get("environments", {}).get(at[1])
         if at[0] == "contents":
             return s["contents"].get(f"{query.get('ref')}:{'/'.join(at[1:])}")
         if at == ["releases"] and method == "POST":
@@ -272,6 +274,7 @@ class Gate(unittest.TestCase):
             "contents": {f"{self.commit}:packages/protocol/src/release-key.json": json.dumps({"latest": [self.keys["latest"]], "stable": [self.keys["stable"]]})},
             "releases": {"5": {"id": 5, "tag_name": "v2027.1.2", "draft": False, "prerelease": False, "latest": True, "immutable": True, "assets": [], "body": "### New\n"}},
             "artifacts": {"42": str(self.artifact)},
+            "environments": {"stable": {"name": "stable", "protection_rules": [{"type": "wait_timer", "wait_timer": 0}, {"type": "required_reviewers", "prevent_self_review": False, "reviewers": [{"type": "User", "reviewer": {"login": "founder"}}]}]}},
             "immutable": True,
         }
 
@@ -668,6 +671,19 @@ class Promote(Gate):
         self.assertEqual(shown.count("<"), 2, shown)
         self.assert_no_workflow_command()
         self.assertEqual(self.state["releases"], self.github["releases"])
+
+    def test_refuses_to_show_a_promotion_that_no_one_has_to_approve(self):
+        rules = [{"type": "required_reviewers", "prevent_self_review": False, "reviewers": []}, {"type": "wait_timer", "wait_timer": 0}]
+        cases = [
+            ("no protection rule", self.changed(environments={"stable": {"name": "stable", "protection_rules": []}}), "names no required reviewer"),
+            ("a reviewers rule naming no one", self.changed(environments={"stable": {"name": "stable", "protection_rules": rules}}), "names no required reviewer"),
+            ("no environment stable", self.changed(environments={}), "environments/stable failed"),
+        ]
+        for name, github, reason in cases:
+            with self.subTest(name):
+                self.assert_refused(self.gate("check-promotion", TAG, github=github), reason)
+                self.assertEqual(self.stdout.getvalue(), "")
+                self.assertEqual(self.state["releases"], self.github["releases"])
 
     def test_refuses_after_approval_when_a_newer_release_went_stable_during_the_wait(self):
         self.assertEqual(self.gate("check-promotion", TAG), (0, ""))
