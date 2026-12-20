@@ -168,9 +168,9 @@ desktop-dmg:
     for _ in $(seq 60); do
         kill -0 "$pid" 2>/dev/null || { echo "desktop-dmg: the app quit as it started" >&2; exit 1; }
         port=$(head -n 1 "$profile/DevToolsActivePort" 2>/dev/null || true)
-        pages=$([ -z "$port" ] || curl -fsS "http://127.0.0.1:$port/json/list" || true)
+        pages=$([ -z "$port" ] || curl -fsS --max-time 5 "http://127.0.0.1:$port/json/list" || true)
         if [[ $pages == *'/main_window/index.html"'* ]]; then
-            [[ $(curl -fsS "http://127.0.0.1:$port/json/version") == *" YourTerms/$version "* ]] ||
+            [[ $(curl -fsS --max-time 5 "http://127.0.0.1:$port/json/version") == *" YourTerms/$version "* ]] ||
                 { echo "desktop-dmg: the app does not report version $version" >&2; exit 1; }
             echo "desktop-dmg: $dmg opens its window and reports version $version"
             exit 0

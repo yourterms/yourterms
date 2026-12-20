@@ -93,7 +93,7 @@ function permitted(permission: string, url: string | undefined): boolean {
   return permission === "clipboard-sanitized-write" && isAppPage(url);
 }
 
-function createWindow(): void {
+function createWindow(): BrowserWindow {
   // 1280 px holds the layout's rail, conversation and docked panel (248 + 440 + 360 px) with room
   // to spare. The window opens centred on the primary screen, shrunk to fit a smaller one; the app
   // keeps no window bounds between launches.
@@ -151,6 +151,7 @@ function createWindow(): void {
   }
 
   void window.loadURL(appPage);
+  return window;
 }
 
 function debugTitle(): string {
@@ -523,14 +524,14 @@ void app.whenReady().then(() => {
   openFiles();
   setMenu();
   stampBuild();
-  createWindow();
+  const window = createWindow();
   if (
     isMac &&
     app.isPackaged &&
     YOURTERMS_DEBUG_BUILD === null &&
     !app.isInApplicationsFolder()
   )
-    void offerMove();
+    window.once("ready-to-show", () => void offerMove(window));
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
@@ -538,12 +539,12 @@ void app.whenReady().then(() => {
 
 /**
  * A Mac app opened from Downloads or its disk image runs from a temporary copy that macOS makes
- * and that cannot replace itself, so the app offers to move to the Applications folder, as
- * Electron's own call does it: it moves the app there, asking for an administrator's password
- * where needed, and opens it again from there (docs/releasing.md#the-macos-app).
+ * and that cannot replace itself, so the app offers, in a sheet that leaves the window working, to
+ * move to the Applications folder; Electron's call moves it, asking for an administrator's
+ * password where needed, and opens it again from there (docs/releasing.md#the-macos-app).
  */
-async function offerMove(): Promise<void> {
-  const { response } = await dialog.showMessageBox({
+async function offerMove(window: BrowserWindow): Promise<void> {
+  const { response } = await dialog.showMessageBox(window, {
     message: "Move YourTerms to your Applications folder?",
     detail:
       "Opened from Downloads or its disk image, it runs from a temporary copy. YourTerms moves itself there and opens again.",
