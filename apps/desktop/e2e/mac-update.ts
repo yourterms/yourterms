@@ -319,12 +319,41 @@ try {
   const statusB = await settledStatus(windowB, ["current", "failed"]);
   if (JSON.stringify(statusB) !== JSON.stringify({ state: "current" })) {
     log(`B's first status: ${JSON.stringify(statusB)}`);
-    const netlog = readFileSync(`${first.profile}.netlog.json`, "utf8");
-    for (const line of netlog
-      .split("\n")
-      .filter((each) => each.includes("releases") || each.includes("net_error"))
-      .slice(0, 40))
-      log(line.slice(0, 400));
+    const text = readFileSync(`${first.profile}.netlog.json`, "utf8").trimEnd();
+    const netlog = JSON.parse(
+      text.endsWith("]}") ? text : `${text.replace(/,$/, "")}]}`,
+    ) as {
+      constants: {
+        logEventTypes: Record<string, number>;
+        logSourceType: Record<string, number>;
+      };
+      events: {
+        type: number;
+        phase: number;
+        time: string;
+        source: { id: number; type: number };
+        params?: unknown;
+      }[];
+    };
+    const typeName = Object.fromEntries(
+      Object.entries(netlog.constants.logEventTypes).map(([k, v]) => [v, k]),
+    );
+    const sourceName = Object.fromEntries(
+      Object.entries(netlog.constants.logSourceType).map(([k, v]) => [v, k]),
+    );
+    const start = netlog.events.find((event) =>
+      JSON.stringify(event.params ?? "").includes("releases/latest"),
+    );
+    for (const event of netlog.events
+      .filter((each) => Number(each.time) >= Number(start?.time ?? 0))
+      .slice(0, 80))
+      log(
+        `${event.time} ${sourceName[event.source.type]}#${event.source.id} ${typeName[event.type]} ${event.phase} ${JSON.stringify(event.params ?? "").slice(0, 200)}`,
+      );
+    log(
+      `the stand-in answers the script: ${(await fetch(`${base}/releases/latest`)).status}`,
+    );
+    log(run("lsof", ["-nP", `-iTCP:${new URL(base).port}`]));
     await evaluate(windowB, "window.updates.check()");
     log(
       `B's status after another check: ${JSON.stringify(await settledStatus(windowB, ["current", "failed"]))}`,
