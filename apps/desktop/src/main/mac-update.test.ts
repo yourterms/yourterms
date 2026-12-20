@@ -70,13 +70,15 @@ function versionAt(bundle: string): string | null {
   return JSON.parse(readFileSync(plist, "utf8")).CFBundleShortVersionString;
 }
 
-/** macOS's ditto, codesign and plutil, each answering as it does when `fails` names it. */
+/** macOS's ditto, codesign, plutil and rm, each answering as it does when `fails` names it. */
 function system(fails: string[] = []) {
   return async (command: string, args: string[]): Promise<string> => {
     const name = basename(command);
     if (fails.includes(name)) throw new Error(`${name} exited 1`);
     if (name === "ditto")
       cpSync(args[2] as string, args[3] as string, { recursive: true });
+    if (name === "rm")
+      rmSync(args[1] as string, { recursive: true, force: true });
     if (name === "plutil") {
       const plist = JSON.parse(readFileSync(args[5] as string, "utf8"));
       return `${plist[args[1] as string]}\n`;
@@ -98,7 +100,7 @@ test("an update puts the new bundle in place, notes its version and leaves the o
   expect(versionAt(bundle)).toBe("2027.1.2");
   expect(installedOther(noteFile, "2027.1.2")).toBeNull();
 
-  await removeLeftovers(bundle);
+  await removeLeftovers(bundle, system());
   expect(readdirSync(applications)).toEqual(["YourTerms.app"]);
 });
 
@@ -186,7 +188,7 @@ test("what an update cut off midway left is removed at the next start", async ()
     "be.yourterms.desktop",
     "2027.1.2",
   );
-  await removeLeftovers(bundle);
+  await removeLeftovers(bundle, system());
   expect(readdirSync(applications)).toEqual(["YourTerms.app"]);
   expect(versionAt(bundle)).toBe("2027.1.1");
 });

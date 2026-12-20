@@ -112,7 +112,11 @@ function offer(zip: Buffer): void {
 function launch(applications: string, profile: string): ChildProcess {
   return spawn(
     path.join(applications, "YourTerms.app/Contents/MacOS/YourTerms"),
-    [`--user-data-dir=${profile}`, "--remote-debugging-port=0"],
+    [
+      `--user-data-dir=${profile}`,
+      "--remote-debugging-port=0",
+      `--log-net-log=${profile}.netlog.json`,
+    ],
     { stdio: "inherit" },
   );
 }
@@ -312,9 +316,21 @@ try {
     throw error;
   });
   // B confirms it is the version A installed: nothing failed, nothing newer on offer.
-  expect(await settledStatus(windowB, ["current", "failed"]), {
-    state: "current",
-  });
+  const statusB = await settledStatus(windowB, ["current", "failed"]);
+  if (JSON.stringify(statusB) !== JSON.stringify({ state: "current" })) {
+    log(`B's first status: ${JSON.stringify(statusB)}`);
+    const netlog = readFileSync(`${first.profile}.netlog.json`, "utf8");
+    for (const line of netlog
+      .split("\n")
+      .filter((each) => each.includes("releases") || each.includes("net_error"))
+      .slice(0, 40))
+      log(line.slice(0, 400));
+    await evaluate(windowB, "window.updates.check()");
+    log(
+      `B's status after another check: ${JSON.stringify(await settledStatus(windowB, ["current", "failed"]))}`,
+    );
+  }
+  expect(statusB, { state: "current" });
 
   // A refuses a B whose bundle was changed after signing, and keeps running as A.
   const damaged = path.join(work, "damaged");

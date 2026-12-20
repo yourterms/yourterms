@@ -4,7 +4,7 @@
 // Electron, so it runs under test: main.ts passes the bundle's path, the system commands and
 // renaming.
 import { accessSync, constants, readFileSync, rmSync } from "node:fs";
-import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 /** Runs a system command and resolves with what it printed; rejects when it fails. */
@@ -35,6 +35,12 @@ export function canReplace(bundle: string): boolean {
     return false;
   }
 }
+
+/**
+ * Removes `folder` with macOS's rm: Electron's own `fs` takes an `app.asar` inside a bundle for a
+ * folder, so its `rm` stops at the one in each bundle it removes.
+ */
+const remove = (run: Run, folder: string) => run("/bin/rm", ["-rf", folder]);
 
 /** One key of a bundle's Info.plist, as macOS's plutil reads it. */
 async function infoKey(run: Run, bundle: string, key: string): Promise<string> {
@@ -72,7 +78,7 @@ export async function installBundle({
   const old = path.join(folder, "old.app");
   let unpacked = "";
   try {
-    await rm(folder, { recursive: true, force: true });
+    await remove(run, folder);
     await mkdir(folder);
     // `ditto -c -k --keepParent` made the zip, so it holds the one bundle.
     await run("/usr/bin/ditto", ["-x", "-k", zip, path.join(folder, "new")]);
@@ -96,7 +102,7 @@ export async function installBundle({
       throw new Error(`the zip's app is ${unpackedVersion}, not ${version}`);
     await rename(bundle, old);
   } catch (error) {
-    await rm(folder, { recursive: true, force: true });
+    await remove(run, folder);
     throw error;
   }
   try {
@@ -104,7 +110,7 @@ export async function installBundle({
   } catch (error) {
     // The update folder is removed only once the bundle is back, since it holds it until then.
     await rename(old, bundle);
-    await rm(folder, { recursive: true, force: true });
+    await remove(run, folder);
     throw error;
   }
   await writeFile(noteFile, version).catch((error) =>
@@ -116,9 +122,9 @@ export async function installBundle({
  * Removes what an update left beside `bundle`: the bundle it replaced, or all of an update cut off
  * before its renames. Run at each start, in the background, since the folder can hold a whole app.
  */
-export async function removeLeftovers(bundle: string): Promise<void> {
-  await rm(updateFolder(bundle), { recursive: true, force: true }).catch(
-    (error) => console.error("updates: could not remove", error),
+export async function removeLeftovers(bundle: string, run: Run): Promise<void> {
+  await remove(run, updateFolder(bundle)).catch((error) =>
+    console.error("updates: could not remove", error),
   );
 }
 

@@ -585,7 +585,8 @@ function stampBuild(): void {
 function updateApp(): void {
   const mac = process.platform === "darwin";
   const noteFile = path.join(app.getPath("userData"), "update-installed");
-  if (mac && updatesSupported === true) void removeLeftovers(bundle);
+  if (mac && updatesSupported === true)
+    void removeLeftovers(bundle, runCommand);
   const updater = createUpdater({
     version: app.getVersion(),
     platform: mac ? "darwin" : "win32",
@@ -677,7 +678,9 @@ function runInstaller(installer: string): Promise<void> {
 // since a running program keeps the files it opened (docs/releasing.md#installing-on-macos), then
 // relaunches: Electron's relauncher waits for this process to end and starts the program at its
 // path, now the new version's, with the same arguments.
-const run = promisify(execFile);
+const execFileAsync = promisify(execFile);
+const runCommand = async (command: string, args: string[]) =>
+  (await execFileAsync(command, args)).stdout;
 async function replaceBundle(
   zip: string,
   version: string,
@@ -688,7 +691,7 @@ async function replaceBundle(
     version,
     bundle,
     noteFile,
-    run: async (command, args) => (await run(command, args)).stdout,
+    run: runCommand,
     rename,
   });
   app.relaunch();
