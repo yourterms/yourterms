@@ -33,7 +33,6 @@ import {
 } from "./host.ts";
 import { isWebLink } from "./links.ts";
 import { mcpSignIn } from "./mcp-sign-in.ts";
-import { offerMove } from "./move.ts";
 import { createRunnerLink } from "./runner-link.ts";
 
 // Set by Forge's Vite plugin: the dev server URL under `electron-forge start`, undefined when packaged.
@@ -93,7 +92,7 @@ function permitted(permission: string, url: string | undefined): boolean {
   return permission === "clipboard-sanitized-write" && isAppPage(url);
 }
 
-function createWindow(): BrowserWindow {
+function createWindow(): void {
   // 1280 px holds the layout's rail, conversation and docked panel (248 + 440 + 360 px) with room
   // to spare. The window opens centred on the primary screen, shrunk to fit a smaller one; the app
   // keeps no window bounds between launches.
@@ -151,7 +150,6 @@ function createWindow(): BrowserWindow {
   }
 
   void window.loadURL(appPage);
-  return window;
 }
 
 function debugTitle(): string {
@@ -524,8 +522,7 @@ void app.whenReady().then(() => {
   openFiles();
   setMenu();
   stampBuild();
-  const window = createWindow();
-  if (isMac) window.once("ready-to-show", () => void offerMove(window));
+  createWindow();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });

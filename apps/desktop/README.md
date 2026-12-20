@@ -26,7 +26,7 @@ packages the app with `electron-forge package` on the system it runs on and star
 - DevTools are allowed;
 - the top bar shows `Debug · <host address> · <branch> @ <commit>` after its menu button and list toggle, and the window's title (in the taskbar) `YourTerms Debug · <host address> · <branch> @ <commit>`.
 
-It carries no publisher's signature, as no build does yet: on macOS a release's app bundle is signed only ad hoc ([the macOS app](../../docs/releasing.md#the-macos-app)). On a Linux host that restricts user namespaces it needs the packaged build's AppArmor profile ([install](../../docs/install.md#linux)).
+It carries no publisher's signature; how a macOS release's app is signed is in [the macOS app](../../docs/releasing.md#the-macos-app). On a Linux host that restricts user namespaces it needs the packaged build's AppArmor profile ([install](../../docs/install.md#linux)).
 
 **The packaged binary** is what a user would get:
 

@@ -104,11 +104,14 @@ Close YourTerms and run the newer release's installer, as [installing the app](i
 
 ## The app on a Mac
 
-Until the app updates itself, replace it by hand:
+Replace the app with the newer one:
 
 1. Quit YourTerms.
 2. Download the newer `YourTerms-<version>-arm64.dmg` from the release and open it.
 3. Drag YourTerms onto the Applications folder and choose **Replace**. Then eject YourTerms in the Finder's sidebar.
 4. Open YourTerms from the Applications folder and allow it in Privacy & Security, as steps 4 and 5 of [installing the app on a Mac](installing.md#the-app-on-a-mac) show. macOS asks again for each newly downloaded version, because this release is not yet signed with an Apple developer certificate.
 
-Your app data and the agent host's address stay, so the app connects as before. macOS may also ask again for access the earlier version had, such as for its item in your keychain, because without that certificate it cannot tell that the new version comes from the same developer. Allow it: enter your Mac's login password and choose **Always Allow**.
+Your app data and the agent host's address stay, so the app connects as before. Without that certificate, macOS cannot tell that the new version comes from the same developer, so it may ask again for what the earlier version had:
+
+- **Permissions,** such as for notifications or folders: if something YourTerms did before stops working, turn YourTerms on again in System Settings, under Notifications or Privacy & Security.
+- **Its keychain item:** macOS may ask for your login password so that YourTerms can use the item it keeps in your keychain. **Allow** lets it do so this once, and **Always Allow** lets this version do so without asking again ([Apple's explanation](https://support.apple.com/guide/mac-help/allow-apps-to-access-your-keychain-kychn002/mac)). The choice is yours.

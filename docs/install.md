@@ -124,7 +124,7 @@ A Windows PC that uses YourTerms, rather than working on it, installs the deskto
 
 ### Installing on macOS
 
-A Mac that uses YourTerms installs the desktop app from its disk image ([what it is](releasing.md#the-macos-app)): a Mac with Apple Silicon and macOS 13 or later. A release's image, from GitHub Releases, installs as [the member page](../help/installing.md#the-app-on-a-mac) says, macOS's Open Anyway step included. A branch's build installs the same way: in the `full` run found as for [Windows](#installing-on-windows), Artifacts lists the image itself as `YourTerms-0.0.0-arm64.dmg`, 0.0.0 because the full tier stamps no version, which also keeps such a build from offering to move into Applications ([the move](releasing.md#the-macos-app)).
+A Mac that uses YourTerms installs the desktop app from its disk image ([what it is](releasing.md#the-macos-app)): a Mac with Apple Silicon and macOS 13 or later. A release's image, from GitHub Releases, installs as [the member page](../help/installing.md#the-app-on-a-mac) says, macOS's Open Anyway step included. A branch's build installs the same way: in the `full` run found as for [Windows](#installing-on-windows), Artifacts lists the image itself as `YourTerms-0.0.0-arm64.dmg`, 0.0.0 because the full tier stamps no version.
 
 - **Check:** YourTerms is in the Applications folder and opens with a double-click, and YourTerms › About YourTerms shows its version.
 - **Undo:** quit YourTerms, then drag it from the Applications folder to the Trash. The app's data stays in `~/Library/Application Support/YourTerms` until you delete it.

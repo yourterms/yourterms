@@ -125,7 +125,7 @@ desktop-installer:
     pnpm --filter @yourterms/desktop exec electron-forge package --platform=win32 --arch=x64
     makensis -V2 -WX -DVERSION="$(node -p 'require("./apps/desktop/package.json").version')" apps/desktop/installer.nsi
 
-# Build the desktop app for macOS on a Mac, with the version in its package.json: its disk image, apps/desktop/out/YourTerms-<version>-arm64.dmg, and the zip its updates take, YourTerms-<version>-mac-arm64.zip; then start the app from the image once to check that it opens its window and reports that version (docs/releasing.md#the-macos-app).
+# Build the desktop app for macOS on an Apple silicon Mac, with the version in its package.json: its disk image, apps/desktop/out/YourTerms-<version>-arm64.dmg, and the zip its updates take, YourTerms-<version>-mac-arm64.zip; then start the app from the image once to check that it opens its window and reports that version (docs/releasing.md#the-macos-app).
 [macos]
 desktop-dmg:
     #!/usr/bin/env bash

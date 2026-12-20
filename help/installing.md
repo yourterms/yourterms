@@ -103,14 +103,16 @@ To remove the app, open Windows Settings › Apps, find YourTerms and choose Uni
 
 The app runs on a Mac with Apple silicon and macOS 13 or later. To check, choose Apple menu › About This Mac: the **Chip** line shows an Apple chip name, such as Apple M1. An Intel Mac shows **Processor** instead.
 
+Already have YourTerms on your Mac? [Update it](updating.md#the-app-on-a-mac) instead.
+
 1. Join the owner's Tailscale network on your Mac and get the agent host's address, as in step 1 [for Windows](#the-app-on-windows).
 2. Download `YourTerms-<version>-arm64.dmg` from the release and open it.
-3. In the window that opens, drag YourTerms onto the Applications folder. Close the window and eject YourTerms in the Finder's sidebar. To replace an earlier version, follow [updating the app on a Mac](updating.md#the-app-on-a-mac) instead.
+3. In the window that opens, drag YourTerms onto the Applications folder. Close the window and eject YourTerms in the Finder's sidebar.
 4. Open YourTerms from the Applications folder. macOS does not open it and says that Apple cannot check it for malicious software. Close the message without moving YourTerms to the Trash: on macOS 15 and later, choose **Done**.
-5. Open System Settings › Privacy & Security and scroll down to Security, where it says YourTerms was blocked. Choose **Open Anyway**. When macOS asks again, choose to open YourTerms and enter your Mac's login password.
+5. Open System Settings › Privacy & Security and scroll down to Security, where it says YourTerms was blocked. Choose **Open** or **Open Anyway**, whichever is there. When macOS asks again, choose **Open Anyway** or **Open**, and enter your Mac's login password if asked.
 6. If the app asks for the address of your agent host, enter the address the owner gave you and choose **Connect**. To change it later, open YourTerms › Settings… (⌘,) and choose **Agent host**, then **Change address**.
 
-Steps 4 and 5 come the first time each newly downloaded version of YourTerms opens, because this release is not yet signed with an Apple developer certificate; after that, the version opens like any other app. **Open Anyway** shows for about an hour after step 4: if it is gone, open YourTerms from the Applications folder again and go back to Privacy & Security. Since macOS 15, Control-click › Open no longer skips these steps. On a work Mac, a policy can block the app; ask whoever manages the Mac.
+Steps 4 and 5 come the first time each newly downloaded version of YourTerms opens, because this release is not yet signed with an Apple developer certificate; after that, the version opens like any other app. The button shows for about an hour after step 4: if neither **Open** nor **Open Anyway** is there, open YourTerms from the Applications folder again and go back to Privacy & Security. Since macOS 15, Control-click › Open no longer skips these steps. On a work Mac, a policy can block the app; ask whoever manages the Mac.
 
 If you are the owner and just installed the agent host, [add a model key](model-keys.md) next, once, so your agents can answer. Everyone else can start chatting once the owner has done that.
 
