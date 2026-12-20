@@ -1478,16 +1478,18 @@ const failedWords = {
   download: "update.downloadFailed",
   verify: "update.verifyFailed",
   install: "update.installFailed",
+  unrecorded: "update.unrecorded",
+  unfinished: "update.unfinished",
 } as const;
 
 function updateLine({ checking, status }: Updates): UpdateLine {
   const { check } = window.updates;
-  const shown = ("version" in status && status.version) || "";
-  // The member's consent is for the version they see here, and for no other.
-  const install = () => window.updates.install(shown);
+  // The member's consent is for the version and action they see here, and for no other.
+  const install = () =>
+    "action" in status && window.updates.install(status.version, status.action);
   if (checking)
     return { icon: "spinner", words: t("update.checking"), action: null };
-  const version = { version: shown };
+  const version = { version: ("version" in status && status.version) || "" };
   switch (status.state) {
     case "current":
       return {
@@ -1525,10 +1527,12 @@ function updateLine({ checking, status }: Updates): UpdateLine {
         action: null,
       };
     case "failed":
-      if (status.reason === "check")
+      if (status.version === null)
         return {
           icon: "error",
-          words: t("update.checkFailed"),
+          words: t(
+            status.reason === "check" ? "update.checkFailed" : "update.unread",
+          ),
           action: { label: "runner.tryAgain", run: check },
         };
       return {

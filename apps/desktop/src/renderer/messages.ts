@@ -682,7 +682,13 @@ const en = {
     "Couldn’t check for updates. Check your internet connection and try again.",
   "update.downloadFailed": "Couldn’t download YourTerms {version}.",
   "update.installFailed":
-    "Couldn’t start the installer for YourTerms {version}, so YourTerms stayed open.",
+    "Couldn’t start the installer for YourTerms {version}.",
+  "update.unrecorded":
+    "Couldn’t get YourTerms {version} ready to install, so nothing changed. Closing other programs that may be using YourTerms’ files can help; then select Try again.",
+  "update.unfinished":
+    "The update to YourTerms {version} didn’t finish. YourTerms won’t try it again by itself: select Try again to install it.",
+  "update.unread":
+    "Updates are paused because YourTerms can’t read its update settings. It keeps trying by itself; closing other programs that may be using YourTerms’ files can help.",
   "update.verifyFailed":
     "The download of YourTerms {version} didn’t match what YourTerms signed, so it wasn’t installed.",
   "update.channel": "Release channel",

@@ -19,14 +19,14 @@ export function useUpdates(): Updates | null {
 
 // The top bar's update button, as VS Code's title bar Update and the badge Slack's top bar
 // carries: it shows while a new version is on offer or on its way, and opens Settings › Updates,
-// where the member consents. A check that failed shows only there. Below 640 px of window width,
+// where the member consents. A check, or a read of the profile, that failed shows only there. Below 640 px of window width,
 // where the search field also becomes an icon, it shows its icon alone, its words staying its
 // accessible name, so it never covers the bar's leading buttons.
 export function UpdateButton({ onOpen }: { onOpen: () => void }) {
   const updates = useUpdates();
   const status = updates?.status;
   if (!status || status.state === "current") return null;
-  if (status.state === "failed" && status.reason === "check") return null;
+  if (status.state === "failed" && status.version === null) return null;
   const look: Record<typeof status.state, [MessageKey, string]> = {
     available: [
       "update.button.available",
