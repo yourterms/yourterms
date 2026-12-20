@@ -337,7 +337,7 @@ const performers: {
     else {
       if (!g.automatic)
         broken(
-          `I6 a download of ${version} without consent while Automatic updates were off`,
+          `I3 a download of ${version} without consent, or with consent already used, while Automatic updates were off`,
         );
       if (g.blocked.includes(version))
         broken(`I5 an automatic download of ${version}, whose install failed`);
@@ -564,7 +564,10 @@ function choose(
       const save = effects.find((each) => each.type === "save");
       if (!save) return after;
       const written = { ...after, saved: save.saved };
-      return apply(written, label, { type: "saved", choices: save.saved });
+      return apply(written, "choice saved", {
+        type: "saved",
+        choices: save.saved,
+      });
     },
   ]);
   out.push([

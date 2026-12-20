@@ -1250,3 +1250,21 @@ test("switching channels never tells the window the new channel with the old cha
   );
   expect(mixed).toEqual([]);
 });
+
+// The check timer counts on the clock it was set by; the computer's clock set back meanwhile
+// makes it fire before the check is due.
+test("a check timer that fires before the check is due waits out the rest, then checks", async () => {
+  fakeTime();
+  const github = gitHub([stable], stable);
+  const { settled } = startUpdater(github);
+  const checks = () =>
+    github.requests.filter((name) => name === "latest").length;
+  await settled();
+  vi.setSystemTime(Date.now() - 60_000);
+  vi.advanceTimersByTime(4 * 60 * 60 * 1000);
+  await settled();
+  expect(checks()).toBe(1);
+  vi.advanceTimersByTime(60_000);
+  await settled();
+  expect(checks()).toBe(2);
+});
