@@ -518,8 +518,17 @@ describe("memory", () => {
     });
     await client.endedTurn(turnId);
 
+    const [call] = (await client.request("thread/calls", { threadId, turnId }))
+      .calls;
+    if (!call) throw new Error("Missing call");
+    const directory = async () =>
+      (
+        await client.request("thread/call", { threadId, callId: call.id })
+      ).parts.find((part) => part.kind === "skills")?.text;
+    expect(await directory()).toContain("Builds the monthly report.");
     await client.request("memory/write", { agentId, text: "Changed.\n" });
     await client.request("skill/remove", { agentId, name: "monthly-report" });
+    expect(await directory()).toBeNull();
     const next = await send("Again", threadId);
     expect((await reply(nextCall)).prompt[1]).toEqual({
       role: "system",
@@ -1375,6 +1384,22 @@ describe("background review", () => {
     // The tenth step makes a review due after the reply.
     const review = await nextCall();
     expect(isReview(review)).toBe(true);
+    const { calls } = await client.request("thread/calls", second);
+    expect(calls.map((call) => call.kind)).toEqual([
+      "review",
+      "reply",
+      "reply",
+    ]);
+    const { parts } = await client.request("thread/call", {
+      threadId: second.threadId,
+      callId: Number(calls[0]?.id),
+    });
+    expect(
+      parts
+        .slice(-3)
+        .map((part) => part.text)
+        .join(""),
+    ).toBe(lastUserText(review));
     expect(lastUserText(review)).toBe(
       `${prompts.review}\n\nCurrent memory:\n<outside_content source="memory">\nOld fact.\n</outside_content>\n\nCurrent skills:\n<outside_content source="skills">\n\n</outside_content>`,
     );

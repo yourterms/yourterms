@@ -248,7 +248,34 @@ WHERE chat.thread ->> '$.ownerChatId' IS NULL;
 `,
   MODEL_ALIASES,
   ANSWER_SIZES,
+  inspectionSchema(),
 ];
+
+// Each attempt has a small header and a list of page keys. Unchanged pages and tool
+// definitions are shared within the thread. History stays in the original records.
+function inspectionSchema(): string {
+  return `
+CREATE TABLE model_calls (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  thread_id TEXT NOT NULL,
+  turn_id TEXT NOT NULL,
+  step INTEGER,
+  header TEXT NOT NULL,
+  pages TEXT NOT NULL
+) STRICT;
+CREATE INDEX calls_by_turn ON model_calls (thread_id, turn_id);
+CREATE INDEX calls_reply ON model_calls (thread_id) WHERE header ->> '$.kind' = 'reply';
+CREATE INDEX calls_running ON model_calls (id) WHERE header ->> '$.status' = 'running';
+CREATE TABLE call_versions (
+  thread_id TEXT NOT NULL,
+  digest TEXT NOT NULL,
+  body TEXT NOT NULL,
+  PRIMARY KEY (thread_id, digest)
+) STRICT;
+ALTER TABLE agents ADD COLUMN memory_erased_through INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE agents ADD COLUMN skills_erased_through INTEGER NOT NULL DEFAULT 0;
+`;
+}
 
 /** The schema's version, one more than the baseline for each step. */
 export const SCHEMA_VERSION = BASELINE_VERSION + STEPS.length;
@@ -738,4 +765,5 @@ CREATE INDEX routine_starts_at ON routine_starts (at);
 CREATE TABLE routine_state (routine_id TEXT PRIMARY KEY, shown TEXT) STRICT;
 ${MODEL_ALIASES}
 ${ANSWER_SIZES}
+${inspectionSchema()}
 `;

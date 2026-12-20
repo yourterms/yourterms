@@ -141,6 +141,12 @@ export function backgroundReviews({
       const current = () =>
         request.builtAt === store.deletions &&
         store.learningBoundary(agentId).revision === revision;
+      const instruction = [
+        prompts.review,
+        await memoryAndSkills(computer, features, true),
+      ]
+        .filter(Boolean)
+        .join("\n\n");
       const changes = await runReview({
         model: patient(
           models.languageModel(turn.modelId, cacheKeyOf(threadId)),
@@ -149,6 +155,25 @@ export function backgroundReviews({
             clock,
             // A message deleted since the review read the chat ends the review unsent.
             fresh: current,
+            inspect: (params) =>
+              store.inspections.start(
+                {
+                  kind: "review",
+                  review: instruction,
+                  threadId,
+                  turnId,
+                  model,
+                  request,
+                  ...(evidence.omitted && {
+                    omit: {
+                      indices: evidence.omitted,
+                      instructionCount: evidence.instructions.length,
+                    },
+                  }),
+                },
+                params,
+                clock.now,
+              ),
           },
         ),
         entry: model,
@@ -162,12 +187,7 @@ export function backgroundReviews({
             : undefined,
         tools: hostToolsFor(features),
         features,
-        instruction: [
-          prompts.review,
-          await memoryAndSkills(computer, features, true),
-        ]
-          .filter((part) => part !== "")
-          .join("\n\n"),
+        instruction,
         agentId,
         current,
         computer: withHistory(store, agentId, computer, true),
@@ -287,9 +307,24 @@ export function threadNaming({
       ended: ended.promise,
     };
     running.set(workKey("title", threadId), work);
+    const titleModel = titleModelOf(model, models);
+    const entry = models.list.find(({ id }) => id === titleModel) ?? model;
+    const turnId = store.item(threadId, message.id)?.turnId;
     makeTitle({
       models,
-      modelId: titleModelOf(model, models),
+      modelId: titleModel,
+      inspect: (params) =>
+        store.inspections.start(
+          {
+            kind: "title",
+            threadId,
+            turnId,
+            model: entry,
+            title: { messageId: message.id, repliedTo: repliedTo?.id },
+          },
+          params,
+          clock.now,
+        ),
       prompt: prompts.title[language ?? "auto"],
       repliedTo: repliedTo?.text ?? null,
       message: wholeText(message),

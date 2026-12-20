@@ -172,6 +172,8 @@ export type AgentChat = {
   onDeleteMessage: (itemId: string) => Promise<MessageKey | null>;
   /** Forward message… on one of the conversation's messages. */
   onForward: (from: ForwardFrom) => void;
+  /** Inspect a particular reply, or the latest from the context ring. */
+  onInspect?: AgentTurns["onInspect"];
   /** One of the member's forwards sent again from itself, after its turn failed or stopped. */
   onForwardAgain: (item: UserItem) => Promise<MessageKey | null>;
   /** An empty Send: a turn without a message; resolves with why it did not, or null. */
@@ -1164,6 +1166,7 @@ function ContextRing(
       open={props.contextPanel.open}
       onOpenChange={props.contextPanel.onOpenChange}
       compaction={props.contextPanel.compaction}
+      onInspect={props.agent.onInspect}
     />
   );
 }
@@ -1240,6 +1243,7 @@ function useAgentTurns(
   );
   const onLoadServers = useStable(() => agent.requests.onLoadServers());
   const { answers, ready, servers } = agent.requests;
+  const { onInspect } = agent;
   const { name, color } = agent.agent;
   // A new function as the routines change, so the memoized turns word their lines again.
   const routineWords = useCallback(
@@ -1263,6 +1267,7 @@ function useAgentTurns(
       onOpenMenu,
       tasks: { ready, shown, output: onReadOutput, onStop: onStopTask },
       onDeleteMessage,
+      onInspect,
       onForward,
       onForwardAgain,
       onShowRequest,
@@ -1283,6 +1288,7 @@ function useAgentTurns(
       shown,
       onShowRequest,
       onDeleteMessage,
+      onInspect,
       onForward,
       onForwardAgain,
       routineWords,

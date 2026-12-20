@@ -1253,6 +1253,8 @@ describe("store", () => {
       prefix_revisions: 0,
       compactions: 0,
       usage: 0,
+      model_calls: 0,
+      call_versions: 0,
       continuations: 0,
       deliveries: 0,
       logs: 0,

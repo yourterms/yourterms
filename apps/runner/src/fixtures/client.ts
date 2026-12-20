@@ -83,6 +83,7 @@ export class Client {
   readonly wire: Streamed[] = [];
   /** Every `agent/updated`, in order. */
   readonly agents: Agent[] = [];
+  readonly sourcesErased: string[] = [];
   /** Every `model/updated`'s models, in order. */
   readonly models: Model[][] = [];
   /** Every `model/listChanged`, in order. */
@@ -142,10 +143,7 @@ export class Client {
       return;
     }
     if (message.method === "agent/updated") {
-      const { agent } = runnerNotifications["agent/updated"].parse(
-        message.params,
-      );
-      this.agents.push(agent);
+      this.#agentUpdated(message.params);
     } else if (message.method === "model/updated") {
       const { models } = runnerNotifications["model/updated"].parse(
         message.params,
@@ -189,6 +187,13 @@ export class Client {
     }
     for (const wake of this.#waiters) wake();
     this.#waiters = [];
+  }
+
+  #agentUpdated(params: unknown): void {
+    const { agent, sourcesErased } =
+      runnerNotifications["agent/updated"].parse(params);
+    this.agents.push(agent);
+    if (sourcesErased) this.sourcesErased.push(agent.id);
   }
 
   #routine(method: string, params: unknown): void {

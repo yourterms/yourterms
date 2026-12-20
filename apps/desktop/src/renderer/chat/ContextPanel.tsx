@@ -46,6 +46,7 @@ export function ContextPanel({
   open,
   onOpenChange,
   compaction,
+  onInspect,
 }: {
   /** Null while the host has not counted the chat. */
   context: Context | null;
@@ -59,9 +60,11 @@ export function ContextPanel({
   onOpenChange: (open: boolean) => void;
   /** Set while the app is connected to the runner. */
   compaction: Compaction | null;
+  onInspect?: (opener: HTMLElement | null) => void;
 }) {
   const view = context && contextView(context, compactAt);
   const heading = useRef<HTMLHeadingElement>(null);
+  const ring = useRef<HTMLButtonElement>(null);
   const percent = { percent: String(view?.percent ?? 0) };
   const used = view
     ? t("context.used", {
@@ -73,6 +76,7 @@ export function ContextPanel({
     <Popover.Root open={open} onOpenChange={onOpenChange}>
       <Popover.Trigger asChild>
         <IconButton
+          ref={ring}
           label={t("context.title")}
           aria-label={
             view
@@ -147,6 +151,18 @@ export function ContextPanel({
             {modelName ? `${used} · ${modelName}` : used}
           </p>
           {view && <Counted view={view} compaction={compaction} />}
+          {onInspect && (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenChange(false);
+                onInspect(ring.current);
+              }}
+              className="control h-8 rounded-lg px-3 font-semibold text-cue text-ui hover:bg-hover"
+            >
+              {t("inspect.latest")}
+            </button>
+          )}
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>

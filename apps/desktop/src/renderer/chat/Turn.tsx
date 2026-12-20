@@ -32,6 +32,7 @@ import {
   MemoryIcon,
   MoreIcon,
   RoutineIcon,
+  SearchIcon,
   SkillIcon,
   Spinner,
   ThreadIcon,
@@ -134,6 +135,8 @@ export type AgentTurns = RequestHandlers & {
   onDeleteMessage: (itemId: string) => Promise<MessageKey | null>;
   /** Forward message… on a message: opens the dialog for it. */
   onForward: (from: ForwardFrom) => void;
+  /** A host that kept model calls can show them for this turn. */
+  onInspect?: (opener: HTMLElement | null, turnId?: string) => void;
   /**
    * Sends one of the member's forwards again, from itself, after its turn failed or stopped;
    * resolves why it did not go, or null.
@@ -793,12 +796,23 @@ function AgentMessage({
             opener: openerOf(moreTrigger.current),
           })
       : undefined;
-  // The right-click menu is there from the reply's start, its item waiting until the reply is
-  // written, so the row is never replaced as the reply ends, which would lose its focus and place.
+  // A failure can have a call to inspect even when it left no text to forward. A result posted
+  // from another conversation belongs to that conversation, not this turn.
+  const inspect =
+    agent.onInspect && turnId && !live && !items.some(answeredElsewhere)
+      ? () => agent.onInspect?.(openerOf(moreTrigger.current), turnId)
+      : undefined;
+  // Keep the menu from the reply's start so its row is never replaced as it ends.
   const menu = (
     <>
       {thread && <ThreadItem {...thread} />}
-      <ForwardItem onForward={forward} />
+      {(forward || !inspect) && <ForwardItem onForward={forward} />}
+      {inspect && (
+        <MenuItem onSelect={inspect}>
+          <SearchIcon />
+          {t("inspect.reply")}
+        </MenuItem>
+      )}
     </>
   );
   // Busy while it is written, so a screen reader's browse mode does not read it half made.
@@ -811,13 +825,15 @@ function AgentMessage({
         menu={menu}
         mark={run && <RoutineMark name={run.name} manual={run.manual} />}
         toolbar={
-          (text !== "" || target) && (
+          (text !== "" || target || inspect) && (
             <MessageTools
               thread={thread}
               copy={text}
               onForward={forward}
               more={
-                forward && <MoreActions items={menu} trigger={moreTrigger} />
+                (forward || inspect) && (
+                  <MoreActions items={menu} trigger={moreTrigger} />
+                )
               }
             />
           )

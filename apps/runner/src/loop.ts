@@ -92,6 +92,7 @@ import { recordInstall, withHistory } from "./learning.ts";
 import {
   brokeOff,
   failureOf,
+  type Inspect,
   outOfCredit,
   patient,
   RETRIES,
@@ -973,6 +974,26 @@ function shownOf(
   };
 }
 
+function inspectReply(
+  run: TurnRun,
+  state: TurnState,
+  request: () => Sent | undefined,
+): Inspect {
+  return (params) =>
+    run.store.inspections.start(
+      {
+        kind: "reply",
+        threadId: run.threadId,
+        turnId: run.turnId,
+        step: state.step + 1,
+        model: state.model,
+        request: request()?.request,
+      },
+      params,
+      run.now,
+    );
+}
+
 /**
  * Streams the reply into items. Returns why the model finished, such as `length` at its output
  * limit or when the turn reached the most it keeps, or null when the stream ended without a finish.
@@ -1117,6 +1138,7 @@ async function streamIntoItems(
         retries: RETRIES,
         clock: { now: run.now, setTimeout: run.setTimeout },
         fresh: () => sent?.request.builtAt === store.deletions,
+        inspect: inspectReply(run, state, () => sent),
       }),
       middleware: {
         wrapStream: watched(

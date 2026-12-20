@@ -252,7 +252,15 @@ export type Request = {
  * Where a message of a chat's request is: its turn, and its place among that turn's messages; in
  * a request, also the ID of the first item it holds (not kept in a stored cut).
  */
-export type Position = { turnId: string; index: number; itemId?: string };
+export type Position = {
+  turnId: string;
+  index: number;
+  itemId?: string;
+  texts?: string[];
+  delivery?: number;
+  // Generated text that replaces an answer or accompanies a tool's image.
+  notice?: "answer" | "image" | "omittedImage";
+};
 
 /**
  * A tool result as a request sends it: the call's ID as the model was sent it (`callId`), the
@@ -287,6 +295,8 @@ export type ChatRequest = Request & {
   positions: (Position | null)[];
   /** Each tool result it sends, in the order sent (`resultsInOrder` finds a part's). */
   results: SentResult[];
+  /** A checkpoint may still repeat the previous input after a newer message arrives. */
+  repeated?: number;
   /** Whether its first message is a compaction's checkpoint. */
   checkpoint: boolean;
   /**
@@ -403,6 +413,7 @@ export function assembleRequest(
         itemId: compaction.latestId,
         text: compaction.latest,
       };
+      request.repeated = request.latest.index;
       add({ role: "user", content: compaction.latest }, null);
     }
     noticesFrom =
@@ -422,7 +433,7 @@ export function assembleRequest(
     // keeps its place among them; a resumed turn's stands where the member's message would.
     for (const notice of startNotice(turn, claimed, runnerNotices, from !== 0))
       add({ role: "user", content: notice }, null);
-    const { messages, itemIds, results, inputs } = turnMessages(
+    const { messages, itemIds, results, inputs, sources } = turnMessages(
       turn,
       toolResults,
       claimed,
@@ -442,6 +453,7 @@ export function assembleRequest(
         turnId: turn.id,
         index,
         ...(itemId !== undefined && { itemId }),
+        ...sources.get(index),
       });
       request.results.push(...(results[index] ?? []));
     }
@@ -674,9 +686,14 @@ function turnMessages(
   messages: ModelMessage[];
   itemIds: (string | undefined)[];
   results: SentResult[][];
+  sources: Map<number, Pick<Position, "texts" | "delivery" | "notice">>;
   inputs: { index: number; itemId: string; text: string }[];
 } {
   const messages: ModelMessage[] = [];
+  const sources = new Map<
+    number,
+    Pick<Position, "texts" | "delivery" | "notice">
+  >();
   /** The ID of the first item each message holds; none for a delivery, which is no item. */
   const itemIds: (string | undefined)[] = [];
   /** The results each message sends: a tool message's, in its parts' order. */
@@ -693,6 +710,7 @@ function turnMessages(
   };
   let assistant: Exclude<AssistantModelMessage["content"], string> = [];
   let assistantId = "";
+  let texts: string[] = [];
   /** Fields of the assistant message being built that its items' rows give (`ContinuationData`). */
   let assistantFields: Record<string, JSONValue> | undefined;
   let results: ToolModelMessage["content"] = [];
@@ -704,6 +722,8 @@ function turnMessages(
   const flush = () => {
     // A call that ended with its reasoning alone said nothing: a message of reasoning only, or
     // none once a summary request drops reasoning, is one a provider may refuse.
+    if (texts.length > 0) sources.set(messages.length, { texts });
+    texts = [];
     if (assistant.some(({ type }) => type !== "reasoning"))
       push(
         {
@@ -718,7 +738,13 @@ function turnMessages(
       );
     if (results.length > 0)
       push({ role: "tool", content: results }, resultsId, resultsSent);
-    for (const image of images) push(image.message, image.itemId);
+    for (const image of images) {
+      sources.set(messages.length, {
+        notice:
+          typeof image.message.content === "string" ? "omittedImage" : "image",
+      });
+      push(image.message, image.itemId);
+    }
     assistant = [];
     assistantFields = undefined;
     results = [];
@@ -735,8 +761,10 @@ function turnMessages(
     const claimed = anchored.get(after);
     if (claimed === undefined) return;
     flush();
-    for (const { itemId, text, words } of claimed) {
+    for (const { itemId, text, words, n, pointer } of claimed) {
       if (words) inputs.push({ index: messages.length, itemId, text });
+      if (pointer) sources.set(messages.length, { notice: "answer" });
+      else if (n !== undefined) sources.set(messages.length, { delivery: n });
       push({ role: "user", content: text }, undefined);
     }
   };
@@ -827,6 +855,7 @@ function turnMessages(
     } else if (item.type === "agentMessage" && item.text !== "") {
       endCall();
       addContinuation(item);
+      texts.push(item.id);
       addToAssistant({ type: "text", text: item.text }, item.id);
       addContinuation(item, true);
     } else if (item.type === "reasoning" && continuations.has(item.id)) {
@@ -839,7 +868,7 @@ function turnMessages(
   }
   flush();
   for (const message of silentReply(turn)) push(message, undefined);
-  return { messages, itemIds, results: sent, inputs };
+  return { messages, itemIds, results: sent, inputs, sources };
 }
 
 /**
@@ -946,7 +975,7 @@ function routineSummary(
  * reply sent to the chat as well or a result the thread's agent posted; or one that started a
  * thread. Undefined for any other.
  */
-function runnerWorded(
+export function runnerWorded(
   item: Turn["items"][number],
   wholeText: (file: AgentFile) => string,
   conversationSearch: boolean,
@@ -1034,6 +1063,25 @@ function callOf(
   if (item.type === "toolCall") return item;
   throw new Error(`no call for request ${item.id}`);
 }
+
+/** The most characters of each message the title call is sent, as Hermes's. */
+const INPUT_CHARACTERS = 1000;
+
+/**
+ * What the title call is sent: the message the thread replies to, when there is one, then the
+ * member's message, each cut at 1,000 characters and wrapped as outside content, so neither can
+ * end its wrapper or pass for the prompt's own words (`outsideContent`).
+ */
+export function titleInput(repliedTo: string | null, message: string): string {
+  return [
+    ...(repliedTo === null
+      ? []
+      : [outsideContent("the message replied to", cut(repliedTo))]),
+    outsideContent("the user's message", cut(message)),
+  ].join("\n\n");
+}
+
+const cut = (text: string) => text.trim().slice(0, INPUT_CHARACTERS);
 
 /**
  * The user's text, and where the files sent with it now are in the agent's computer: their names

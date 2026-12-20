@@ -73,3 +73,16 @@ Changing an alias affects everyone in the workspace who uses it. Choose **Edit a
 The new provider may receive earlier messages, the agent’s instructions, memory, skills and earlier routine results. Even a thread started without earlier messages can include material the agent finds in files and other chats. Your agent may also send information to the provider to write titles and summaries or update its memory and skills.
 
 If the new model has less room for context, the previous model may summarise earlier messages first. Images the model can’t read stay in the chat.
+
+## Inspect a reply
+
+Inspect a reply to see which provider and model your agent used and what it sent.
+
+Open the **Context** ring beside **Send** and choose **Inspect latest reply…**. For an earlier reply, open its **More actions** menu and choose **Inspect reply…**. For a result posted from a thread, open the original thread first.
+
+Your agent may call the model several times for one reply. **Reply context** lists the latest call first.
+
+- Open a call to check the provider, model and reasoning effort. **Requested** shows what the agent asked for. **Confirmed** shows what the provider reported back.
+- The size beside a call is the total size of the material in the request. Each entry under **Sources, actions and results** shows its own size.
+- Under **Tokens**, **Cache read** counts input tokens the provider reused and **Cache write** counts those it saved for reuse. **Not reported** means the provider didn’t supply that detail.
+- Expand an entry to read the text or see what a tool returned. **Omitted** means the request left out some or all of the original material. **Text unavailable** means the app can’t show the text, for example after you delete a message.

@@ -1652,6 +1652,21 @@ test("an upgrade delivers an oversized pending answer by card ID, readable past 
   const answer = await reply(nextCall, "Thanks.");
   expect(resultTexts(answer.prompt).at(-1)).toContain("February 2026");
   expect(await client.endedTurn(woken)).toMatchObject({ modelId: "small" });
+  const { calls } = await client.request("thread/calls", {
+    threadId,
+    turnId: woken,
+  });
+  const first = calls
+    .filter((c) => c.kind === "reply")
+    .sort((a, b) => a.id - b.id)[0];
+  if (!first) throw new Error("Missing first call");
+  const detail = await client.request("thread/call", {
+    threadId,
+    callId: first.id,
+  });
+  expect(detail.parts.find((part) => part.kind === "cut")?.text).toContain(
+    `read_chat_item using ID ${requestId}`,
+  );
   await setModel(client, agentId, "scripted");
   await send(client, agentId, "Check the month again.");
   const back = await reply(nextCall);

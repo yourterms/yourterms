@@ -5,8 +5,10 @@ import { posix } from "node:path";
 import { type LearningChange, MAX_FILE_BYTES } from "@yourterms/protocol";
 import type { Computer } from "./computer-types.ts";
 import { fromHome, HOME, inHome, readIfAny, writeTogether } from "./home.ts";
+import { MEMORY_FILE } from "./memory.ts";
 import { RequestError } from "./request-error.ts";
 import type { Clock } from "./runner.ts";
+import { skillRead } from "./skills.ts";
 import type { Store } from "./store.ts";
 
 type Version = { path: string; before: string | null; after: string | null };
@@ -39,6 +41,20 @@ function preview(data: Uint8Array | null, room: number): string | null {
   return text.length <= room && data.length <= room * 3
     ? text
     : `${text.slice(0, room)}\n[… preview, ${data.length} bytes in full …]`;
+}
+
+/** Only clearing the index or removing a skill's SKILL.md is an erasure. Restoring
+ * another version, or removing an auxiliary file, leaves earlier snapshots visible. */
+function erasedSources(files: Map<string, Uint8Array | null>) {
+  const memory = files.get(MEMORY_FILE);
+  return {
+    memory:
+      memory === null ||
+      (memory !== undefined && !new TextDecoder().decode(memory).trim()),
+    skills: [...files].some(
+      ([path, data]) => data === null && skillRead(path) !== undefined,
+    ),
+  };
 }
 
 /** Called under the agent's oneAtATime lock, from the first read through publication. */
@@ -81,7 +97,7 @@ async function save(
   }
   if (!(await publish())) return false;
   if (versions.length > 0) {
-    store.transaction(() =>
+    store.knowledgeChanged(agentId, erasedSources(writes), () =>
       store.saveLearning(agentId, automatic, files, JSON.stringify(versions)),
     );
   }
@@ -161,5 +177,7 @@ export async function undoLearning(
       "learning_conflict",
       "A file has changed since this save. Nothing was undone.",
     );
-  store.transaction(() => store.markUndone(agentId, id));
+  store.knowledgeChanged(agentId, erasedSources(files), () =>
+    store.markUndone(agentId, id),
+  );
 }

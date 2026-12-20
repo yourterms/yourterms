@@ -29,8 +29,8 @@ import { mediaTypeOf } from "./tools.ts";
 import type { TurnWakes } from "./turns.ts";
 import { Secret } from "./vault.ts";
 
-/** What this host can do that an older host lacks (the protocol's Versions). */
-const CAPABILITIES: string[] = ["agentSettings"];
+/** Features a client can use on this host. */
+const CAPABILITIES: string[] = ["agentSettings", "contextInspection"];
 
 /**
  * Whether the app release `version` is older than `minimum`, both `YYYY.M.N`. A checkout's app
@@ -161,7 +161,7 @@ function knowledgeMethods({
       await oneAtATime(agentId, async () => {
         requireAgent(agentId);
         await writeMemory(await computerOf(agentId), text);
-        store.transaction(() => store.fenceLearning(agentId));
+        store.knowledgeChanged(agentId, { memory: !text.trim() });
       });
       return {};
     },
@@ -188,7 +188,7 @@ function knowledgeMethods({
           requireAgent(agentId);
           const computer = await computerOf(agentId);
           const result = await addSkill(computer, Buffer.from(data, "base64"));
-          store.transaction(() => store.fenceLearning(agentId));
+          store.knowledgeChanged(agentId);
           return result;
         });
         return { skill: added.skill };
@@ -204,7 +204,7 @@ function knowledgeMethods({
         requireAgent(agentId);
         if (!(await removeSkill(await computerOf(agentId), name)))
           throw new RequestError("not_found", "No skill with that name.");
-        store.transaction(() => store.fenceLearning(agentId));
+        store.knowledgeChanged(agentId, { skills: true });
       });
       return {};
     },

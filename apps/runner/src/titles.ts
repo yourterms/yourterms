@@ -9,8 +9,8 @@ import { streamText } from "ai";
 import { leastEffort } from "./catalogue.ts";
 import { config } from "./config.ts";
 import type { ConfiguredModel } from "./counting.ts";
-import { patient } from "./model-call.ts";
-import { outsideContent } from "./prompt.ts";
+import { type Inspect, patient } from "./model-call.ts";
+import { titleInput } from "./prompt.ts";
 import type { Clock, Models } from "./runner.ts";
 
 /** The model's title for small talk, which stays a placeholder a later message may replace. */
@@ -29,9 +29,6 @@ export const GREETINGS: Record<Language, string> = {
  */
 export const TITLE_TRIES = 3;
 
-/** The most characters of each message the title call is sent, as Hermes's. */
-const INPUT_CHARACTERS = 1000;
-
 /** The most words of a title the prompt asks for, and the fewest but for `GREETING`. */
 const MOST_WORDS = 6;
 const FEWEST_WORDS = 3;
@@ -45,22 +42,6 @@ export function titleModelOf(model: ConfiguredModel, models: Models): string {
     config.titleModels[model.provider.id as keyof typeof config.titleModels];
   return models.list.some(({ id }) => id === small) ? small : model.id;
 }
-
-/**
- * What the title call is sent: the message the thread replies to, when there is one, then the
- * member's message, each cut at 1,000 characters and wrapped as outside content, so neither can
- * end its wrapper or pass for the prompt's own words (`outsideContent`).
- */
-function titleInput(repliedTo: string | null, message: string): string {
-  return [
-    ...(repliedTo === null
-      ? []
-      : [outsideContent("the message replied to", cut(repliedTo))]),
-    outsideContent("the user's message", cut(message)),
-  ].join("\n\n");
-}
-
-const cut = (text: string) => text.trim().slice(0, INPUT_CHARACTERS);
 
 /** A word that ends with a full stop and is no sentence's end: "Ltd.", "S.A.", "nr.". */
 const ABBREVIATION =
@@ -150,6 +131,7 @@ export async function makeTitle({
   cacheKey,
   clock,
   fresh,
+  inspect,
   signal,
 }: {
   models: Models;
@@ -160,6 +142,7 @@ export async function makeTitle({
   cacheKey: string;
   clock: Clock;
   fresh: () => boolean;
+  inspect?: Inspect;
   signal: AbortSignal;
 }): Promise<{ reply: string; finish: string; title: string | null }> {
   const result = streamText({
@@ -167,6 +150,7 @@ export async function makeTitle({
       retries: 2,
       clock,
       fresh,
+      inspect,
     }),
     maxRetries: 0,
     instructions: prompt,

@@ -79,7 +79,7 @@ export function reviewEvidence(
   threadId: string,
   request: ChatRequest,
   through: number,
-): Request | null {
+): (Request & { omitted?: Set<number> }) | null {
   if (through === 0) return request;
   const start = request.positions.findIndex(
     (position, index) =>
@@ -91,6 +91,7 @@ export function reviewEvidence(
   return {
     instructions: request.instructions.slice(0, 1),
     messages: request.messages.slice(start),
+    omitted: new Set(Array(start).keys()),
   };
 }
 

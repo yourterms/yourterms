@@ -385,7 +385,7 @@ test("a branch and its child inherit a routine's work without its instructions o
 // Claude 5.5 shows no thinking by default: its blocks come empty, signed, and may come in a row.
 // Anthropic's check refuses a block sent anywhere else than after what it came after.
 test("Anthropic's API: thinking blocks without text, several in a row, and one that ends a reply all go back in their places", async () => {
-  const { send } = await start();
+  const { send, client, threadId } = await start();
   await send(ANTHROPIC.a, "Look up alpha.", [
     {
       reasoning: ["", "Alpha it is.", ""],
@@ -400,6 +400,21 @@ test("Anthropic's API: thinking blocks without text, several in a row, and one t
   ]);
   await send(ANTHROPIC.a, "Thanks.", [{ text: "You are welcome." }]);
   const [first, alpha, last, ending] = server.signatures;
+  const [call] = (
+    await client.request("thread/calls", { threadId: threadId() })
+  ).calls;
+  expect(call?.confirmed).toMatchObject({
+    model: ANTHROPIC.a,
+    provider: null,
+    effort: null,
+  });
+  if (!call || !alpha) throw new Error("Missing call");
+  const context = await client.request("thread/call", {
+    threadId: threadId(),
+    callId: call.id,
+  });
+  expect(JSON.stringify(context)).not.toContain(alpha);
+  expect(JSON.stringify(context)).not.toContain("Alpha it is.");
   expect(sentBack(ANTHROPIC, server.requests[2])).toEqual([
     [first, alpha, last],
     [ending],

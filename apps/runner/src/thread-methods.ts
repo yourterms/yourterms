@@ -180,6 +180,16 @@ export function threadMethods({
   return {
     "thread/list": (params) => ({ threads: store.threads(params.archived) }),
 
+    "thread/calls": (params) => {
+      requireThread(params.threadId);
+      return store.inspections.calls(params);
+    },
+
+    "thread/call": (params) => {
+      requireThread(params.threadId);
+      return store.inspections.call(params);
+    },
+
     // The replay of a subscription happens in `subscribe`, after this result is sent. A client
     // too far behind gets a fresh snapshot instead, which costs the same at any gap.
     "thread/subscribe": ({ threadId, afterSeq }) => {

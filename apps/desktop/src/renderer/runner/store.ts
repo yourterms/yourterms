@@ -84,6 +84,8 @@ export type RunnerState = {
   gone: Record<string, true>;
   /** The member's messages deleted while the window ran, by item, so a search match lets go of one. */
   deleted: Record<string, true>;
+  /** Clearing memory or removing a skill invalidates open inspections for that agent. */
+  sourceErasures: Record<string, number>;
   activity: ActivityState;
   /**
    * The last turn of each conversation heard ending live with a message that counts toward
@@ -115,6 +117,7 @@ const empty = {
   cardDrafts: {},
   gone: {},
   deleted: {},
+  sourceErasures: {},
   endedLive: {},
   activity: {
     rows: [],
@@ -297,9 +300,20 @@ export function createRunnerStore(
 
   function onNotification(notification: RunnerNotification): void {
     switch (notification.method) {
-      case "agent/updated":
-        setAgent(notification.params.agent);
+      case "agent/updated": {
+        const { agent, sourcesErased } = notification.params;
+        if (sourcesErased) {
+          const { sourceErasures } = state;
+          update({
+            sourceErasures: {
+              ...sourceErasures,
+              [agent.id]: (sourceErasures[agent.id] ?? 0) + 1,
+            },
+          });
+        }
+        setAgent(agent);
         break;
+      }
       case "model/updated":
         onModels(notification.params.models);
         break;
