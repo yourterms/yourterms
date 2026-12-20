@@ -10,7 +10,7 @@ import {
   type Thread,
 } from "@yourterms/protocol";
 import type { RunnerBridge } from "../../preload/bridge.ts";
-import { failure, type MessageKey } from "../messages.ts";
+import { failure, type MessageKey, modelChangeFailure } from "../messages.ts";
 import { type OpenThread, withThreads } from "./projection.ts";
 import type { RunnerState } from "./store.ts";
 
@@ -40,13 +40,6 @@ export function createChanges(
     params: ClientParams<M>,
   ): Promise<Agent | MessageKey> {
     const reply = await bridge.request(method, params);
-    // Only a new model refuses an update as too long: an answer waiting for the agent is longer
-    // than that model reads at once.
-    if (
-      reply.outcome === "error" &&
-      reply.error.code === errorCodes.text_too_long
-    )
-      return "settings.modelReadsLess";
     // New agent names no model, so the host has none an agent can be given: none at all, or none
     // switched on.
     if (
@@ -59,7 +52,8 @@ export function createChanges(
         ? "runner.modelNotReady"
         : "newAgent.modelOff";
     }
-    if (reply.outcome !== "result") return failure(reply);
+    if (reply.outcome !== "result")
+      return modelChangeFailure(reply, params.selection, get());
     setAgent(reply.result.agent);
     return reply.result.agent;
   }
@@ -145,6 +139,37 @@ export function createChanges(
   }
 
   return {
+    // The host publishes the new aliases to every window in model/listChanged before it replies.
+    async alias<
+      M extends
+        | "model/createAlias"
+        | "model/updateAlias"
+        | "model/deleteAlias"
+        | "model/previewAlias"
+        | "model/upgradeAlias",
+    >(
+      method: M,
+      params: ClientParams<M>,
+    ): Promise<ClientResult<M> | MessageKey> {
+      const reply = await bridge.request(method, params);
+      if (reply.outcome === "result") return reply.result;
+      if (reply.outcome === "error") {
+        switch (reply.error.code) {
+          case errorCodes.alias_name_taken:
+            return "alias.nameTaken";
+          case errorCodes.alias_in_use:
+            return "alias.inUse";
+          case errorCodes.alias_limit:
+            return "alias.limit";
+          case errorCodes.submission_conflict:
+            return "alias.reviewAgain";
+        }
+      }
+      const target = "alias" in params ? params.alias : params;
+      return "modelId" in target
+        ? modelChangeFailure(reply, target, get())
+        : failure(reply);
+    },
     /**
      * A page of a thread's turns apart from its projection (`thread/turns`), such as the page that
      * ends with a search match's turn; resolves it, or the catalogue key of why not.
@@ -160,6 +185,13 @@ export function createChanges(
         setOpen(withThreads(open, reply.result.threads));
       }
       return reply.result;
+    },
+    /** Reopen a local branch draft with the model of the conversation it continues. */
+    async threadHeader(threadId: string) {
+      const reply = await bridge.request("thread/headers", {
+        threadIds: [threadId],
+      });
+      return reply.outcome === "result" ? reply.result.threads[0] : undefined;
     },
     /** A page of the Threads list of the chat `chatId` (`thread/onChat`), or why not. */
     async threadsOnChat(
@@ -254,6 +286,19 @@ export function createChanges(
     resumeTurn,
     /** Deletes a thread on a message; resolves as `deleteAgent`. */
     deleteThread,
+    /** A model change, like a rename, arrives in the thread header. */
+    async setThreadModel(
+      threadId: string,
+      selection: ClientParams<"thread/setModel">["selection"],
+    ): Promise<MessageKey | null> {
+      const reply = await bridge.request("thread/setModel", {
+        threadId,
+        selection,
+      });
+      return reply.outcome === "result"
+        ? null
+        : modelChangeFailure(reply, selection, get());
+    },
     /**
      * Rename thread… (`title`) or Mark as unread (`unread`) on a thread on a message; resolves as
      * `deleteAgent`. The change arrives as the thread's `thread/updated`.

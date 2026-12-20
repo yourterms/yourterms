@@ -1,26 +1,32 @@
 // The protocol's methods for the runner, its models, the agents and what each has: memory, skills,
 // MCP servers, routines and files; and the Activity tab.
 
+import { randomUUID } from "node:crypto";
 import {
   MAX_FILE_BYTES,
+  MAX_MODEL_ALIASES,
   MAX_TEXT_LENGTH,
   MIN_PROTOCOL_VERSION,
+  type ModelSelection,
   PROTOCOL_VERSION,
+  selectionOf,
 } from "@yourterms/protocol";
 import packageJson from "../package.json" with { type: "json" };
 import { agentName } from "./agents.ts";
+import type { Meters } from "./background-work.ts";
 import type { Broadcasting, Handlers } from "./clients.ts";
 import { appKeyEndpoints, config } from "./config.ts";
 import { oneAtATime } from "./home.ts";
 import { undoLearning } from "./learning.ts";
 import { readMemory, writeMemory } from "./memory.ts";
-import type { ModelRules } from "./model-rules.ts";
+import { type ModelRules, sameSelection } from "./model-rules.ts";
 import { keyedQueue } from "./queue.ts";
 import { RequestError } from "./request-error.ts";
 import type { Core, Lookups, Parts } from "./runner.ts";
 import { attachmentFile } from "./sends.ts";
 import { addSkill, InvalidSkill, listSkills, removeSkill } from "./skills.ts";
 import { mediaTypeOf } from "./tools.ts";
+import type { TurnWakes } from "./turns.ts";
 import { Secret } from "./vault.ts";
 
 /** What this host can do that an older host lacks (the protocol's Versions). */
@@ -38,116 +44,108 @@ function olderThanMinimum(version: string, minimum: string): boolean {
   return differs !== -1 && (parts[differs] ?? 0) < (floor[differs] ?? 0);
 }
 
-export function agentMethods({
-  store,
-  models,
-  agents,
-  mcp,
-  routines,
-  requireAgent,
-  computerOf,
-  notifyAll,
-  requireAnswersFit,
-  listedModels,
-  requireAssignable,
-  newAgentModel,
-  processId,
-  runnerId,
-  firstAgent,
-}: Pick<Core, "store" | "models"> &
-  Pick<Parts, "agents" | "mcp" | "routines"> &
-  Pick<Lookups, "requireAgent" | "computerOf"> &
-  Pick<Broadcasting, "notifyAll"> &
-  Pick<
-    ModelRules,
-    "requireAnswersFit" | "listedModels" | "requireAssignable" | "newAgentModel"
-  > & {
-    processId: string;
-    runnerId: string;
-    /** Makes the host's first agent when it has none and a model for one (`prepareHost`). */
-    firstAgent: () => Promise<void>;
-  }) {
-  // Key changes one at a time, each with its provider's check and any first agent, so they apply
-  // in the order they were sent and two keys saved at once make one first agent.
-  const keyChanges = keyedQueue();
-  return {
-    "runner/status": ({ appVersion, protocolVersion }) => {
-      if (
-        (protocolVersion !== undefined &&
-          protocolVersion < MIN_PROTOCOL_VERSION) ||
-        (appVersion !== undefined &&
-          olderThanMinimum(appVersion, config.minAppVersion))
-      )
-        throw new RequestError(
-          "app_outdated",
-          "This app is older than the agent host accepts. Update the app.",
-        );
-      return {
-        protocolVersion: PROTOCOL_VERSION,
-        runnerVersion: packageJson.version,
-        capabilities: CAPABILITIES,
-        runnerId,
-        processId,
-        modelReady: models.ready,
-      };
-    },
+type ModelList = Pick<Core, "store" | "models"> &
+  Pick<ModelRules, "listedModels">;
 
-    "runner/setLanguage": (params, connection) => {
-      connection.language = params.language;
+function modelList({ store, models, listedModels }: ModelList) {
+  return {
+    models: listedModels(models.list),
+    defaultModelId: models.defaultModelId,
+    providers: models.providers,
+    aliases: store.modelAliases(),
+  };
+}
+
+export function notifyModelList(
+  host: ModelList & Pick<Broadcasting, "notifyAll">,
+): void {
+  host.notifyAll({
+    method: "model/listChanged",
+    params: { ...modelList(host), modelReady: host.models.ready },
+  });
+}
+
+export function checkAliasName(
+  store: Core["store"],
+  name: string,
+  id?: string,
+): void {
+  const aliases = store.modelAliases();
+  if (id === undefined && aliases.length >= MAX_MODEL_ALIASES)
+    throw new RequestError(
+      "alias_limit",
+      "Remove an alias before adding another.",
+    );
+  const key = name.normalize().toLowerCase();
+  if (
+    aliases.some(
+      (alias) =>
+        alias.id !== id && alias.name.normalize().toLowerCase() === key,
+    )
+  )
+    throw new RequestError(
+      "alias_name_taken",
+      "An alias already has that name.",
+    );
+}
+
+function aliasMethods(
+  catalogue: ModelList & Pick<Broadcasting, "notifyAll">,
+  requireSelection: ModelRules["requireSelection"],
+) {
+  const { store } = catalogue;
+  function requireAlias(id: string) {
+    const alias = store.modelAlias(id);
+    if (alias === undefined)
+      throw new RequestError("not_found", "No model alias with that ID.");
+    return alias;
+  }
+  return {
+    "model/createAlias": (params) => {
+      requireSelection(params);
+      checkAliasName(store, params.name);
+      const alias = { ...params, id: randomUUID() };
+      store.saveModelAlias(alias);
+      notifyModelList(catalogue);
+      return { alias };
+    },
+    "model/updateAlias": ({ id, name, description }) => {
+      const alias = { ...requireAlias(id), name, description };
+      checkAliasName(store, name, id);
+      store.saveModelAlias(alias);
+      notifyModelList(catalogue);
+      return { alias };
+    },
+    "model/deleteAlias": ({ id }) => {
+      requireAlias(id);
+      if (store.modelAliasInUse(id))
+        throw new RequestError(
+          "alias_in_use",
+          "Change the agents, threads and routines using this alias before removing it.",
+        );
+      store.deleteModelAlias(id);
+      notifyModelList(catalogue);
       return {};
     },
+  } satisfies Partial<Handlers>;
+}
 
-    "model/list": () => ({
-      models: listedModels(models.list),
-      defaultModelId: models.defaultModelId,
-      providers: models.providers,
-    }),
+function agentSelection(
+  modelId?: string,
+  selection?: ModelSelection,
+): ModelSelection | undefined {
+  if (modelId === undefined) return selection;
+  if (selection !== undefined)
+    throw new RequestError("invalid_params", "Choose one model.");
+  return { modelId };
+}
 
-    // The models follow the keys at once (`configuredModels`); a host that had no model for an
-    // agent gets its first agent now, as it would at its next start. The key is saved whether or
-    // not that agent's computer can be made: a failure is logged as a start's is, and the app
-    // shows the host without an agent, as after such a start.
-    "provider/setKey": ({ providerId, key }) =>
-      keyChanges("keys", async () => {
-        const endpoint = appKeyEndpoints.find((each) => each === providerId);
-        if (endpoint === undefined)
-          throw new RequestError(
-            "invalid_params",
-            "That provider's key cannot be set in the app.",
-          );
-        const sealed = key === null ? null : new Secret(key);
-        // A key is saved only once its provider accepted it.
-        if (sealed !== null)
-          requireAccepted(await models.checkKey(endpoint, sealed));
-        store.saveModelKey(endpoint, sealed);
-        notifyAll({
-          method: "model/listChanged",
-          params: {
-            models: listedModels(models.list),
-            defaultModelId: models.defaultModelId,
-            providers: models.providers,
-            modelReady: models.ready,
-          },
-        });
-        if (key !== null)
-          await firstAgent().catch((error: unknown) => console.error(error));
-        return {};
-      }),
-
-    "model/setShown": ({ modelIds, shown }) => {
-      const named = new Set(modelIds);
-      const listed = models.list.filter((model) => named.has(model.id));
-      if (listed.length < named.size)
-        throw new RequestError(
-          "model_unavailable",
-          "That model is not on this runner.",
-        );
-      store.saveShownModels([...named], shown);
-      const changed = listedModels(listed);
-      notifyAll({ method: "model/updated", params: { models: changed } });
-      return { models: changed };
-    },
-
+function knowledgeMethods({
+  store,
+  requireAgent,
+  computerOf,
+}: Pick<Core, "store"> & Pick<Lookups, "requireAgent" | "computerOf">) {
+  return {
     "instructions/read": ({ agentId }) => ({
       text: store.instructions(requireAgent(agentId).id),
     }),
@@ -210,6 +208,187 @@ export function agentMethods({
       });
       return {};
     },
+  } satisfies Partial<Handlers>;
+}
+
+export function agentMethods({
+  store,
+  models,
+  agents,
+  mcp,
+  routines,
+  requireAgent,
+  requireThread,
+  computerOf,
+  notifyAll,
+  requireQueueFits,
+  withModel,
+  wake,
+  wakeWaiting,
+  listedModels,
+  requireSelection,
+  requireModel,
+  newAgentModel,
+  processId,
+  runnerId,
+  firstAgent,
+}: Pick<Core, "store" | "models"> &
+  Pick<Parts, "agents" | "mcp" | "routines"> &
+  Pick<Lookups, "requireAgent" | "requireThread" | "computerOf"> &
+  Pick<Meters, "withModel"> &
+  TurnWakes &
+  Pick<Broadcasting, "notifyAll"> &
+  Pick<
+    ModelRules,
+    | "requireQueueFits"
+    | "listedModels"
+    | "requireSelection"
+    | "requireModel"
+    | "newAgentModel"
+  > & {
+    processId: string;
+    runnerId: string;
+    /** Makes the host's first agent when it has none and a model for one (`prepareHost`). */
+    firstAgent: () => Promise<void>;
+  }) {
+  // Key changes one at a time, each with its provider's check and any first agent, so they apply
+  // in the order they were sent and two keys saved at once make one first agent.
+  const keyChanges = keyedQueue();
+  const catalogue = { store, models, listedModels, notifyAll };
+
+  function checkModelChange(
+    agentId: string,
+    chosen: ModelSelection,
+    archived?: boolean,
+  ): void {
+    const agent = requireAgent(agentId);
+    if (!sameSelection(chosen, agent)) {
+      if (archived ?? agent.archived)
+        throw new RequestError(
+          "thread_archived",
+          "The agent is archived. Restore the agent first, then change its model.",
+        );
+      requireQueueFits(agent.chatId, requireSelection(chosen));
+    }
+  }
+
+  return {
+    "runner/status": ({ appVersion, protocolVersion }) => {
+      if (
+        (protocolVersion !== undefined &&
+          protocolVersion < MIN_PROTOCOL_VERSION) ||
+        (appVersion !== undefined &&
+          olderThanMinimum(appVersion, config.minAppVersion))
+      )
+        throw new RequestError(
+          "app_outdated",
+          "This app is older than the agent host accepts. Update the app.",
+        );
+      return {
+        protocolVersion: PROTOCOL_VERSION,
+        runnerVersion: packageJson.version,
+        capabilities: CAPABILITIES,
+        runnerId,
+        processId,
+        modelReady: models.ready,
+      };
+    },
+
+    "runner/setLanguage": (params, connection) => {
+      connection.language = params.language;
+      return {};
+    },
+
+    "model/list": () => modelList(catalogue),
+
+    ...aliasMethods(catalogue, requireSelection),
+
+    "thread/setModel": ({ threadId, selection }) => {
+      const current = requireThread(threadId);
+      const agent = requireAgent(current.agentId);
+      if (threadId === agent.chatId)
+        throw new RequestError(
+          "invalid_params",
+          "Change the agent's default or start a thread to use another model.",
+        );
+      if (current.archived)
+        throw new RequestError("thread_archived", "The thread is archived.");
+      requireQueueFits(threadId, requireSelection(selection));
+      const thread = withModel(current, selection);
+      if (thread !== current) {
+        store.transaction(() =>
+          store.append(threadId, { type: "thread/updated", thread }),
+        );
+        wake(threadId);
+        if (thread.routineId !== undefined) routines.notify(thread.routineId);
+      }
+      return { thread: requireThread(threadId) };
+    },
+
+    "routine/setModel": ({ routineId, selection }) => {
+      const routine = routines.requireRoutine(routineId);
+      const agent = requireAgent(routine.agentId);
+      if (agent.archived)
+        throw new RequestError("thread_archived", "The agent is archived.");
+      const model =
+        selection === null ? requireModel(agent) : requireSelection(selection);
+      store.transaction(() => {
+        if (routine.threadId !== null) {
+          const current = requireThread(routine.threadId);
+          requireQueueFits(current.id, model);
+          const thread = withModel(current, selection ?? agent);
+          if (thread !== current)
+            store.append(thread.id, { type: "thread/updated", thread });
+        }
+        store.saveRoutine({ ...routine, selection: selection ?? undefined });
+      });
+      if (routine.threadId !== null) wake(routine.threadId);
+      routines.notify(routineId);
+      return { routine: routines.requireRoutine(routineId) };
+    },
+
+    // The models follow the keys at once (`configuredModels`); a host that had no model for an
+    // agent gets its first agent now, as it would at its next start. The key is saved whether or
+    // not that agent's computer can be made: a failure is logged as a start's is, and the app
+    // shows the host without an agent, as after such a start.
+    "provider/setKey": ({ providerId, key }) =>
+      keyChanges("keys", async () => {
+        const endpoint = appKeyEndpoints.find((each) => each === providerId);
+        if (endpoint === undefined)
+          throw new RequestError(
+            "invalid_params",
+            "That provider's key cannot be set in the app.",
+          );
+        const sealed = key === null ? null : new Secret(key);
+        // A key is saved only once its provider accepted it.
+        if (sealed !== null)
+          requireAccepted(await models.checkKey(endpoint, sealed));
+        const wasAvailable = models.list.some(
+          ({ provider }) => provider.id === endpoint,
+        );
+        store.saveModelKey(endpoint, sealed);
+        notifyModelList(catalogue);
+        if (sealed === null) return {};
+        if (!wasAvailable) wakeWaiting(endpoint);
+        await firstAgent().catch((error: unknown) => console.error(error));
+        return {};
+      }),
+
+    "model/setShown": ({ modelIds, shown }) => {
+      const named = new Set(modelIds);
+      const listed = models.list.filter((model) => named.has(model.id));
+      if (listed.length < named.size)
+        throw new RequestError(
+          "model_unavailable",
+          "That model is not on this runner.",
+        );
+      store.saveShownModels([...named], shown);
+      const changed = listedModels(listed);
+      notifyAll({ method: "model/updated", params: { models: changed } });
+      return { models: changed };
+    },
+
+    ...knowledgeMethods({ store, requireAgent, computerOf }),
 
     // The agent's MCP servers (mcp.ts). Listing still answers while the agent is being deleted.
     "mcpServer/list": ({ agentId }) => {
@@ -261,21 +440,28 @@ export function agentMethods({
       return { unread };
     },
 
-    "agent/create": async ({ name, color, modelId, instructions }) => {
-      // The model it gets, the default included, must be one an agent can be given now; with
-      // none, the default is refused with the reason.
-      const effective =
-        modelId ??
+    "agent/create": async ({
+      name,
+      color,
+      modelId,
+      selection,
+      instructions,
+    }) => {
+      const explicit = agentSelection(modelId, selection);
+      const id =
+        explicit?.modelId ??
         newAgentModel() ??
         models.defaultModelId ??
         models.list[0]?.id;
-      if (effective !== undefined) requireAssignable(effective);
+      const effective =
+        explicit ?? (id === undefined ? undefined : { modelId: id });
+      if (effective !== undefined) requireSelection(effective);
       return {
         agent: await agents.createAgent({
           name: agentName(name),
           ...(instructions !== undefined && { instructions }),
           ...(color !== undefined && { color }),
-          ...(effective !== undefined && { modelId: effective }),
+          ...(effective !== undefined && { selection: effective }),
         }),
       };
     },
@@ -283,31 +469,33 @@ export function agentMethods({
     // Archiving archives the agent's threads, which stops their background tasks, so it waits
     // for a restart's recovery of them (`stopAll`), as archiving a thread does. `primary` moves the
     // primary agent to this one from the one before it (`takePrimary`).
-    "agent/update": async ({ agentId, name, unread, ...change }) => {
-      const agent = requireAgent(agentId);
-      // Reading or marking unread touches this agent's chat alone, as `agent/open` does, so the
-      // app's read of a reply it showed does not settle every agent's primary flag.
+    "agent/update": async ({
+      agentId,
+      name,
+      unread,
+      modelId,
+      selection,
+      ...change
+    }) => {
+      const chosen = agentSelection(modelId, selection);
+      // Reading or marking unread touches this agent alone, as `agent/open` does, so the app's
+      // read of a reply it showed does not settle every agent's primary flag.
       if (
+        chosen === undefined &&
         unread !== undefined &&
         name === undefined &&
         Object.keys(change).length === 0
       )
         return { agent: agents.readChat(agentId, unread) };
-      if (change.modelId !== undefined && change.modelId !== agent.modelId) {
-        if (agent.archived && change.archived !== false)
-          throw new RequestError(
-            "thread_archived",
-            "The agent is archived. Restore the agent first, then change its model.",
-          );
-        requireAssignable(change.modelId);
-        requireAnswersFit(agentId, change.modelId);
-      }
-      // Every part is checked before any is written, so a refusal of one changes nothing: Mark as
-      // unread first, which writes only once the rest is saved.
-      if (unread === true) agents.requireMarkable(agentId);
       const update = async () => {
+        if (chosen !== undefined)
+          checkModelChange(agentId, chosen, change.archived);
+        // Every part is checked before any is written, so a refusal of one changes nothing: Mark as
+        // unread first, which writes only once the rest is saved.
+        if (unread === true) agents.requireMarkable(agentId);
         await agents.saveAgent(agentId, {
           ...change,
+          ...(chosen !== undefined && selectionOf(chosen)),
           ...(name !== undefined && { name: agentName(name) }),
         });
         if (unread !== undefined) agents.readChat(agentId, unread);

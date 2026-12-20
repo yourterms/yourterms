@@ -30,6 +30,7 @@ import {
   MAX_TARGET_LENGTH,
   MAX_TITLE_LENGTH,
   MAX_TOOL_ID,
+  type ReasoningEffort,
   type RequestItem,
   type Thread,
   type Turn,
@@ -188,6 +189,7 @@ type TurnRun = {
   turnId: string;
   /** The turn's model. */
   modelId: string;
+  effort?: ReasoningEffort;
   /** The runner's models, with their budgets. */
   models: Models;
   /** The agent's `compactAt` as it is now, read before each model call. */
@@ -217,7 +219,7 @@ type TurnRun = {
   /**
    * For a fork that has made no model call yet: the request it inherits, the chat's at its
    * message, for `model`. Its first call runs the pointer pass when that alone is at or above half
-   * the limit, sends it unchanged below, and never waits for a summary.
+   * the limit. Only a smaller model that still cannot fit it needs a summary.
    */
   inherited?: (model: string) => ChatRequest;
   /** Aborted by Stop. */
@@ -352,8 +354,7 @@ type TurnState = {
   /**
    * What the turn's first call is: `idle` after more than an hour without a model call, which
    * runs the pointer pass, until its request is prepared; `fork` a fork's first, which checks
-   * the half of the limit once and then is `forkSent`; a fork's first runs no summary, which
-   * its reply would wait for, until a call succeeds. Null after.
+   * the half of the limit once and then is `forkSent`. Null after a call succeeds.
    */
   first: "idle" | "fork" | "forkSent" | null;
   /**
@@ -663,6 +664,7 @@ function summariseChat(
       run.models,
       run.cacheKey,
       { now: run.now, setTimeout: run.setTimeout },
+      run.effort,
     ),
     tools: sdkTools(run.host.tools),
     toolCharacters: state.toolCharacters,
@@ -764,6 +766,35 @@ function reprefixed(
 /** A model call's request, as sent and as measured before it was sent. */
 type Sent = { request: ChatRequest; measured: Measure };
 
+async function rewriteFork(
+  run: TurnRun,
+  state: TurnState,
+  step: ChatRequest,
+  measured: Measure,
+): Promise<boolean> {
+  // At the token limit or, behind OpenRouter, its character trigger, whichever comes first.
+  // A fork's first call measures against its model's capacity, not the agent's lower threshold,
+  // so it keeps what it inherits for the chat's cache.
+  const { toolCharacters, model } = state;
+  const atLimit = fullness(measured, model, null) >= 1;
+  const passed = forkPass(run, state, step, atLimit);
+  if (!atLimit || run.store.prefixModel(run.threadId) === model.id)
+    return passed;
+  // A branch can override its source with a smaller model. Ask the previous model to
+  // condense older history only when even the pointers won't fit the new window.
+  const request = passed ? run.request(model.id) : step;
+  if (
+    passed &&
+    fullness(measure(request, toolCharacters, model, undefined), model, null) <
+      1
+  )
+    return true;
+  const summary = await summariseChat(run, state, request, false);
+  run.signal.throwIfAborted();
+  state.compactionFailed = summary.outcome !== "compacted";
+  return passed || summary.outcome === "compacted";
+}
+
 /**
  * At the limit, or at a turn's first model call after an hour without one, the pointer
  * pass; at the limit, a summary when the chat is still above half of it. Returns
@@ -776,11 +807,7 @@ async function rewrite(
   measured: Measure,
 ): Promise<boolean> {
   const { toolCharacters, model } = state;
-  // At the token limit or, behind OpenRouter, its character trigger, whichever comes first.
-  // A fork's first call measures against its model's capacity, not the agent's lower threshold,
-  // so it keeps what it inherits for the chat's cache.
-  if (state.first === "fork")
-    return forkPass(run, state, step, fullness(measured, model, null) >= 1);
+  if (state.first === "fork") return rewriteFork(run, state, step, measured);
   const compactAt = run.compactAt();
   const atLimit = fullness(measured, model, compactAt) >= 1;
   const idle = state.first === "idle";
@@ -820,8 +847,7 @@ async function rewrite(
 /**
  * A fork's first call: what it inherits, the chat's request at its message, measured alone;
  * at or above half the limit the pointer pass, and with the thread's message and notice at the
- * limit every output a pointer, the newest too. Never a summary: a thread whose smaller model
- * still cannot take it fails as too long (`recover`), and its member picks a larger one.
+ * limit every output a pointer, the newest too.
  */
 function forkPass(
   run: TurnRun,
@@ -870,7 +896,12 @@ function callSucceeded(
     estimate: sent.measured.estimate,
     usage,
   });
-  const baseline = baselineOf(sent.measured, model, usage.inputTokens);
+  const baseline = baselineOf(
+    sent.measured,
+    model,
+    usage.inputTokens,
+    run.effort,
+  );
   run.store.transaction(() =>
     run.store.saveUsage(run.threadId, {
       baseline,
@@ -1108,7 +1139,7 @@ async function streamIntoItems(
     messages: base.messages,
     // A change during the chat, such as a new day, is a system message where it happened.
     allowSystemInMessages: true,
-    ...callSettings(state.model),
+    ...callSettings(state.model, run.effort),
     abortSignal: AbortSignal.any([run.signal, limit.signal]),
     // The SDK would print the whole error, request included; the turn records a safe summary.
     onError: () => {},

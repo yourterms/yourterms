@@ -14,7 +14,18 @@ test("the settings' change is what the edited fields change of the agent as save
   expect(changeOf(agent, { name: " Researcher " })).toBeNull();
   expect(changeOf(agent, { name: "Analyst" })).toEqual({ name: "Analyst" });
   expect(changeOf(agent, { color: "sea" })).toEqual({ color: "sea" });
-  expect(changeOf(agent, { modelId: "small" })).toEqual({ modelId: "small" });
+  expect(changeOf(agent, { selection: { modelId: "small" } })).toEqual({
+    selection: { modelId: "small" },
+  });
+});
+
+test("switching alias or effort alone is an edit and survives an earlier save", () => {
+  const saved = { selection: { modelId: "large", effort: "high" as const } };
+  const edited = { selection: { ...saved.selection, aliasId: "writing" } };
+  expect(changeOf(agent, saved)).toEqual(saved);
+  expect(changeOf({ ...agent, ...saved.selection }, edited)).toEqual(edited);
+  expect(afterSave(edited, saved)).toEqual(edited);
+  expect(afterSave(edited, { selection: { ...edited.selection } })).toBeNull();
 });
 
 // When full is null, an amount a number of tokens; choosing When full again changes nothing.

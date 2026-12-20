@@ -1071,6 +1071,28 @@ describe("Compact", () => {
     expect(await ended(turnId)).toMatchObject({ status: "completed" });
   });
 
+  test("Compact refuses a removed effort and uses the new selection once the member switches models", async () => {
+    await savedHighChat();
+    const { model, nextCall } = scriptedModel();
+    const { client, agentId, ended, threadId } = await start(model, {
+      // The old model's smaller output cap distinguishes it from the replacement.
+      entry: { efforts: ["low"], maxTokens: 1_000 },
+    });
+    const chat = { threadId: threadId() };
+    await expect(client.request("thread/compact", chat)).rejects.toMatchObject({
+      code: errorCodes.model_unavailable,
+    });
+    await setModel(client, agentId, "twin");
+    const { turnId } = await client.request("thread/compact", chat);
+    const summary = await reply(nextCall, headed("Three messages."));
+    expect(summary.maxOutputTokens).toBe(SMALL.maxTokens);
+    expect(summary.effort).toBeUndefined();
+    expect(await ended(turnId)).toMatchObject({
+      status: "completed",
+      modelId: "twin",
+    });
+  });
+
   test("a summary that fails twice ends the Compact turn failed and stores nothing", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const { model, nextCall } = scriptedModel();
@@ -1114,6 +1136,20 @@ async function longChat(
   const last = await send(big("3", 2500));
   await reply(nextCall, "Three.");
   await ended(last);
+}
+
+/** A long chat ready to compact, saved by a runner that supported high effort. */
+async function savedHighChat() {
+  const { model, nextCall } = scriptedModel();
+  const { client, agentId, send, ended, runner } = await start(model, {
+    entry: { efforts: ["high"] },
+  });
+  await client.request("agent/update", {
+    agentId,
+    selection: { modelId: "scripted", effort: "high" },
+  });
+  await longChat(send, nextCall, ended);
+  await runner.close();
 }
 
 /** What a summary after `longChat` is asked to cover. */
@@ -1181,6 +1217,23 @@ async function chatWithThread({
 }
 
 describe("the summary after a pause", () => {
+  test("a pause waits through a restart without the selected effort and resumes when support returns", async () => {
+    await savedHighChat();
+    const { runner, clock, client } = await start(scriptedModel().model);
+    clock.advance(IDLE_MS);
+    // Let a summary that fails before its first call settle the pause before shutdown.
+    await client.request("runner/status", {});
+    await runner.close();
+
+    const { model, nextCall } = scriptedModel();
+    await start(model, { clock, entry: { efforts: ["high"] } });
+    expect(clock.pending()).toContain(0);
+    clock.advance(0);
+    const summary = await reply(nextCall, headed("Three messages."));
+    expect(isSummaryRequest(summary)).toBe(true);
+    expect(summary.effort).toBe("high");
+  });
+
   test("a pause cannot send an old memory snapshot after the member disables memory", async () => {
     const { model, nextCall } = scriptedModel();
     const { client, agentId, send, ended, clock } = await start(model);
@@ -1675,8 +1728,7 @@ describe("the meter", () => {
     expect(counted.tokens).toBeGreaterThan(13_100);
   });
 
-  // The model is the agent's, so an archived thread on a message moves with it.
-  test("a shown thread archived, moved to another model and restored has its meter counted for the new model", async () => {
+  test("an archived thread keeps its own meter through a default change and recounts on a direct switch", async () => {
     const { model, nextCall } = scriptedModel();
     const { client, send, ended, agentId } = await start(model);
     const first = await send("Hello.");
@@ -1698,9 +1750,21 @@ describe("the meter", () => {
             : [],
         )
         .at(-1);
+    const previous = header()?.context;
     await client.request("thread/update", { threadId: id, archived: true });
     await setModel(client, agentId, "large");
+    await expect(
+      client.request("thread/setModel", {
+        threadId: id,
+        selection: { modelId: "large" },
+      }),
+    ).rejects.toMatchObject({ code: errorCodes.thread_archived });
     await client.request("thread/update", { threadId: id, archived: false });
+    expect(header()).toMatchObject({ modelId: "scripted", context: previous });
+    await client.request("thread/setModel", {
+      threadId: id,
+      selection: { modelId: "large" },
+    });
     const counted = await client.until(() =>
       header()?.context?.window === 10_000_000 ? header() : undefined,
     );

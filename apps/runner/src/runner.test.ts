@@ -20,6 +20,7 @@ import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import type { Computers } from "./computer-types.ts";
 import { config, configuredModels } from "./config.ts";
+import type { ConfiguredModel } from "./counting.ts";
 import { Client, manualClock, NOW } from "./fixtures/client.ts";
 import { home, useHost } from "./fixtures/host.ts";
 import { localComputers } from "./fixtures/local-computers.ts";
@@ -1321,12 +1322,13 @@ test("runner/status refuses an app below the host's protocol window or minimum a
   });
 });
 
-test("model/list names each model's provider and published window, and model/setShown switches models on and off for every connection and across a restart", async () => {
-  const models = [
+test("model/list names each model's provider, window and available efforts, and model/setShown switches models on and off for every connection and across a restart", async () => {
+  const models: ConfiguredModel[] = [
     testModel("own", "Own", 400_000),
     {
       ...testModel("aggregated", "Aggregated", 400_000),
       publishedWindow: 500_000,
+      efforts: ["none", "high"],
       provider: { id: "openrouter", name: "OpenRouter" },
       readsImages: false,
       retiresOn: "2027-01-12",
@@ -1344,6 +1346,7 @@ test("model/list names each model's provider and published window, and model/set
         id,
         contextWindow,
         provider,
+        efforts,
         readsImages,
         retiresOn,
         shown,
@@ -1352,6 +1355,7 @@ test("model/list names each model's provider and published window, and model/set
         id,
         contextWindow,
         provider,
+        efforts,
         readsImages,
         retiresOn,
         shown,
@@ -1363,6 +1367,7 @@ test("model/list names each model's provider and published window, and model/set
       id: "own",
       contextWindow: 400_000,
       provider: { id: "test", name: "Test" },
+      efforts: undefined,
       readsImages: true,
       retiresOn: null,
       shown: true,
@@ -1373,6 +1378,7 @@ test("model/list names each model's provider and published window, and model/set
       // The window as its maker publishes it, where the route takes less.
       contextWindow: 500_000,
       provider: { id: "openrouter", name: "OpenRouter" },
+      efforts: ["none", "high"],
       readsImages: false,
       retiresOn: "2027-01-12",
       shown: false,

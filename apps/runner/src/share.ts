@@ -3,7 +3,13 @@
 // thread with Start a thread, which the chat holds as the thread's top.
 
 import { randomUUID } from "node:crypto";
-import type { Item, Thread, Turn } from "@yourterms/protocol";
+import {
+  type Item,
+  type ModelSelection,
+  selectionOf,
+  type Thread,
+  type Turn,
+} from "@yourterms/protocol";
 import type { Clock } from "./runner.ts";
 import { lastMessage, type Store } from "./store.ts";
 
@@ -32,15 +38,15 @@ export function chatSharing({
     now: number,
     submissionId: string = randomUUID(),
     work: Item[] = [],
-    startedAt = now,
+    source?: ModelSelection & { startedAt?: number },
   ): void {
     const chat = requireThread(chatId);
     const turn: Turn = {
       id: randomUUID(),
       submissionId,
-      modelId: chat.modelId,
+      ...selectionOf(source ?? chat),
       items: item.type === "userMessage" ? [item] : [],
-      startedAt,
+      startedAt: source?.startedAt ?? now,
       status: "inProgress",
     };
     store.append(chat.id, { type: "turn/started", turn });
@@ -114,17 +120,20 @@ export function chatSharing({
    * A result the thread's agent posts to its chat with `post_to_chat`: the agent's message
    * there, naming the call `itemId` in the thread.
    */
-  function post(threadId: string, text: string, itemId: string): void {
+  function post(thread: Thread, text: string, itemId: string): void {
     store.transaction(() =>
       toChat(
-        chatOf(requireThread(threadId)),
+        chatOf(thread),
         {
           type: "agentMessage",
           id: randomUUID(),
           text,
-          fromThread: { threadId, itemId },
+          fromThread: { threadId: thread.id, itemId },
         },
         clock.now(),
+        undefined,
+        [],
+        thread,
       ),
     );
   }

@@ -65,6 +65,8 @@ export type ScriptedCall = {
   definitions: Record<string, { description?: string; inputSchema: unknown }>;
   /** The output cap the request set, if any. */
   maxOutputTokens: number | undefined;
+  /** The effort requested for this call. */
+  effort: StreamOptions["reasoning"];
   text: (delta: string) => void;
   /**
    * Streams reasoning; with `metadata`, as a provider's signature, it ends the reasoning block
@@ -146,7 +148,13 @@ export function scriptedModel(): {
   const waiting: ((call: ScriptedCall) => void)[] = [];
   const titles: (string | Promise<string>)[] = [];
   const model = new MockLanguageModelV4({
-    doStream: async ({ prompt, tools, abortSignal, maxOutputTokens }) => {
+    doStream: async ({
+      prompt,
+      tools,
+      abortSignal,
+      maxOutputTokens,
+      reasoning,
+    }) => {
       if (isTitleCall({ prompt })) {
         // Aborted as a provider's call is, while its reply is still to come.
         const aborted = new Promise<never>((_, reject) =>
@@ -225,6 +233,7 @@ export function scriptedModel(): {
           ]),
         ),
         maxOutputTokens,
+        effort: reasoning,
         text: (text) => delta("text", text),
         reasoning: (text, metadata) => {
           delta("reasoning", text);

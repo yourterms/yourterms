@@ -5,7 +5,7 @@
 // the prompt with the current memory, skills and date. This file holds the rules; the loop
 // (loop.ts) decides when they run and the store keeps what they decide.
 import { randomUUID } from "node:crypto";
-import type { Thread } from "@yourterms/protocol";
+import type { ReasoningEffort, Thread } from "@yourterms/protocol";
 import {
   APICallError,
   type LanguageModel,
@@ -25,6 +25,7 @@ import {
   countsOf,
   estimate,
   logCall,
+  supportsEffort,
   tokensOf,
 } from "./counting.ts";
 import { failureOf, patient, refusedForCredit } from "./model-call.ts";
@@ -243,7 +244,12 @@ export type SummaryRun = {
   /** The turn's model, whose limit sizes the kept part. */
   model: ConfiguredModel;
   /** The model of the chat's latest reply, which writes the summary. */
-  summarizer: { model: LanguageModel; entry: ConfiguredModel };
+  summarizer: {
+    model: Exclude<LanguageModel, string>;
+    entry: ConfiguredModel;
+    effort?: ReasoningEffort;
+    clock: Clock;
+  };
   /** The tools as last sent, without `execute`, so a call the model makes runs nothing. */
   tools: ToolSet | undefined;
   /** Their characters as JSON. */
@@ -282,8 +288,10 @@ export type SummaryOutcome =
 
 /**
  * Who writes the chat's summary: the model of its latest reply, so a smaller model switched to
- * mid-chat is not given the history it cannot hold, else the chat's `model`. A stall fails the
- * attempt; each attempt is one request on the wire.
+ * mid-chat is not given the history it cannot hold. A new fork has its inherited prefix and
+ * no call yet. Keep the previous model's effort when asking it for the summary, so a change of
+ * model never carries the destination's effort back to the source. If that model or its effort
+ * disappeared, use the selection the member made for this conversation.
  */
 export function summarizerOf(
   store: Store,
@@ -292,17 +300,21 @@ export function summarizerOf(
   models: Models,
   cacheKey: string,
   clock: Clock,
+  effort?: ReasoningEffort,
 ): SummaryRun["summarizer"] {
+  const previous = store.usage(threadId)?.baseline;
+  const previousId = previous?.modelId ?? store.prefixModel(threadId);
   const entry =
     models.list.find(
-      ({ id }) => id === store.usage(threadId)?.baseline?.modelId,
+      (candidate) =>
+        candidate.id === previousId &&
+        supportsEffort(candidate, previous?.effort),
     ) ?? model;
   return {
-    model: patient(models.languageModel(entry.id, cacheKey), {
-      retries: 0,
-      clock,
-    }),
+    model: models.languageModel(entry.id, cacheKey),
+    clock,
     entry,
+    effort: entry.id === model.id ? effort : previous?.effort,
   };
 }
 
@@ -454,7 +466,7 @@ async function attempt(
   { headings, end }: { headings: string[]; end: () => void },
 ): Promise<unknown> {
   try {
-    const summary = await summaryOf(run, summaryRequest, headings);
+    const summary = await summaryOf(run, request, summaryRequest, headings);
     return summary !== null &&
       (await keep(run, request, start, summary, end, summaryRequest.leftOut))
       ? null
@@ -824,16 +836,21 @@ function leftOutNote({ from, to, firstItemId }: LeftOut): string {
  */
 async function summaryOf(
   run: SummaryRun,
+  chat: ChatRequest,
   request: Request,
   headings: string[],
 ): Promise<string | null> {
   const result = streamText({
-    model: run.summarizer.model,
+    model: patient(run.summarizer.model, {
+      retries: 0,
+      clock: run.summarizer.clock,
+      fresh: () => chat.builtAt === run.store.deletions,
+    }),
     instructions: request.instructions,
     messages: request.messages,
     allowSystemInMessages: true,
     ...(run.tools !== undefined && { tools: run.tools }),
-    ...callSettings(run.summarizer.entry),
+    ...callSettings(run.summarizer.entry, run.summarizer.effort),
     // Each attempt is one request on the wire; the contract allows two.
     maxRetries: 0,
     abortSignal: run.signal,

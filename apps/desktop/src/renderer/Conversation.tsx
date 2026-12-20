@@ -9,7 +9,9 @@ import {
   type FollowUpItem,
   type Item,
   MAX_ATTACHMENTS,
+  type ModelSelection,
   type Thread,
+  type Turn,
 } from "@yourterms/protocol";
 import {
   useCallback,
@@ -21,8 +23,14 @@ import {
 } from "react";
 import type { RunnerReply } from "../preload/bridge.ts";
 import type { useAgentParts } from "./App.tsx";
+import { effortIssue, selectionIssue } from "./agent/models.ts";
 import { type AgentChat, ChatPane, type ThreadPane } from "./chat/ChatPane.tsx";
 import { type FileRead, fromBase64, toBase64 } from "./chat/Files.tsx";
+import {
+  ModelChoice,
+  ThreadModels,
+  useThreadModel,
+} from "./chat/ModelChoice.tsx";
 import type { BackgroundWork } from "./chat/Tasks.tsx";
 import type { ChatThreads } from "./chat/Threads.tsx";
 import type { NewMessage } from "./chat/ToField.tsx";
@@ -262,7 +270,26 @@ function placeOf(inThread: boolean, agentName: string): string {
 export type PaneOf = Omit<ThreadPane, "alsoToChat" | "onAlsoToChat"> & {
   /** Local draft until accepted. */
   draft?: ThreadDraft;
+  source?: Thread;
+  selection?: ModelSelection;
+  onSelect: (selection: ModelSelection) => void;
 };
+
+// A saved model may be hidden from the picker and still work. A withdrawn effort
+// needs a new choice, including when a draft inherits it from its source.
+function conversationModelIssue(
+  state: RunnerState,
+  agent: Agent,
+  thread: Thread | null,
+  pane?: PaneOf,
+) {
+  if (pane?.selection)
+    return selectionIssue(pane.selection, state.models, state.aliases);
+  const current = thread ?? pane?.source ?? agent;
+  const model = state.models.find(({ id }) => id === current.modelId);
+  const issue = effortIssue(current, model);
+  return !pane && issue ? "modelPicker.agentEffort" : issue;
+}
 
 // A conversation keeps its own draft, files, sends, Stop and cards. The first send turns a
 // local draft into a thread, with or without a message to continue from.
@@ -444,6 +471,7 @@ export function Conversation({
           text,
           ...(files.length > 0 && { attachments: files.map(({ id }) => id) }),
           ...(target.parentRef && { parent: target.parentRef }),
+          ...(target.selection && { selection: target.selection }),
         },
         files,
       );
@@ -456,12 +484,13 @@ export function Conversation({
 
   // Move before uploading so the first send, any failure, and the next keystroke all belong to
   // the new draft, even if the member opens another thread while the host is accepting it.
-  function fresh(text: string, send: boolean) {
+  function fresh(text: string, send: boolean, selection?: ModelSelection) {
     if (!threads || !runnerId || attachments.sending(key)) return false;
     const target: ThreadDraft = {
       id: crypto.randomUUID(),
       chatId: agent.chatId,
       parentRef: null,
+      selection,
     };
     const to = drafts.move(key, runnerId, target, text);
     if (to === null) {
@@ -474,7 +503,39 @@ export function Conversation({
     return withFiles((files) => startNew(text, files, target, to), to);
   }
 
-  return (
+  const choices = useMemo(
+    () => ({ agent, models: state.models, aliases: state.aliases }),
+    [agent, state.models, state.aliases],
+  );
+
+  // The target stays fixed during a send, including uploads before the host accepts it.
+  function modelChoice(running: Turn | undefined) {
+    if (!thread && pane?.draft?.parentRef && (!pane.source || pane.sourceIssue))
+      return null;
+    return (
+      <ModelChoice
+        key={draftId}
+        pane={pane}
+        thread={thread}
+        running={running}
+        disabled={
+          !ready ||
+          !state.modelsVerified ||
+          view.syncing ||
+          sendingFiles ||
+          !!pending?.stoppable ||
+          pending?.state === "starting" ||
+          agent.archived
+        }
+        onDraft={
+          pane?.onSelect ?? ((selection) => fresh(draft, false, selection))
+        }
+        onSwitch={store.setThreadModel}
+      />
+    );
+  }
+
+  const conversation = (
     // Where the conversation is, for the viewer's header.
     <ConversationPlace.Provider value={placeOf(Boolean(pane), agent.name)}>
       <ChatPane
@@ -536,6 +597,8 @@ export function Conversation({
           ready && connection.runner.modelReady && state.defaultModelId !== null
         }
         models={catalogue(state)}
+        modelChoice={modelChoice}
+        modelIssue={conversationModelIssue(state, agent, thread, pane)}
         draft={draft}
         draftBox={{
           revision,
@@ -575,7 +638,7 @@ export function Conversation({
           attachments.dropAside(key);
         }}
         onSend={send}
-        onStartThread={threads && fresh}
+        onStartThread={threads && ((text, send) => fresh(text, send))}
         threadDrafts={threadDrafts}
         followUps={followUpActions(
           store,
@@ -601,6 +664,7 @@ export function Conversation({
       />
     </ConversationPlace.Provider>
   );
+  return <ThreadModels value={choices}>{conversation}</ThreadModels>;
 }
 
 // What a conversation shows of the thread `threadId`: its projection, the send on its way and one
@@ -821,6 +885,7 @@ function DraftRow({
   open: (draft: ThreadDraft) => void;
 }) {
   const key = draftKey(runnerId, entry.id);
+  const model = useThreadModel(entry.selection);
   const text = useSyncExternalStore(drafts.subscribe, () => drafts.get(key));
   const file = useSyncExternalStore(
     attachments.subscribe,
@@ -834,14 +899,17 @@ function DraftRow({
     <button
       type="button"
       onClick={() => open(entry)}
-      className="control min-w-0 truncate rounded-lg px-2 py-1 text-start hover:bg-hover"
+      className="control flex min-w-0 items-center gap-2 rounded-lg px-2 py-1 text-start hover:bg-hover"
     >
-      {(
-        text.trim() ||
-        file ||
-        pending?.request.params.text ||
-        t("thread.newThread")
-      ).slice(0, 120)}
+      <span className="truncate">
+        {(
+          text.trim() ||
+          file ||
+          pending?.request.params.text ||
+          t("thread.newThread")
+        ).slice(0, 120)}
+      </span>
+      {model?.label}
     </button>
   );
 }

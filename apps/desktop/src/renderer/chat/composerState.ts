@@ -77,6 +77,7 @@ function statusLabel(
 function blockedReason({
   connection,
   modelReady,
+  modelIssue,
   models,
   syncing,
   turns,
@@ -97,5 +98,5 @@ function blockedReason({
   if (syncing) return turns === null ? "chat.loading" : "chat.restoring";
   if (pending?.state === "checking" || pending?.state === "unconfirmed")
     return "composer.unconfirmed";
-  return null;
+  return modelIssue ?? null;
 }

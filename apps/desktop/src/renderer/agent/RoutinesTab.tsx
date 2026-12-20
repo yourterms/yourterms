@@ -1,4 +1,10 @@
-import type { Agent, Routine, RoutineRun } from "@yourterms/protocol";
+import type {
+  Agent,
+  Model,
+  ModelAlias,
+  Routine,
+  RoutineRun,
+} from "@yourterms/protocol";
 import { useEffect, useId, useRef, useState } from "react";
 import { IconButton } from "../IconButton.tsx";
 import {
@@ -17,6 +23,8 @@ import { Problem } from "../Problem.tsx";
 import { runLine, runState } from "../routineRuns.ts";
 import type { AgentMenuState, AgentMenu as Menu } from "../runner/agentMenu.ts";
 import { ConfirmDialog } from "../sidebar/ConfirmDialog.tsx";
+import { ModelField, ModelPicker, selectionLabel } from "./ModelPicker.tsx";
+import { sameSelection } from "./models.ts";
 import {
   type Failure,
   LoadState,
@@ -56,7 +64,14 @@ function whenOf(at: number, timeZone: string, short = false): string {
 
 // Open the routine named by Activity or the oldest one. Only the selected
 // routine loads its runs, and the list stays in place while they scroll.
+type Catalogue = {
+  models: Model[];
+  aliases: ModelAlias[];
+  modelsVerified: boolean;
+};
+
 export function RoutinesTab({
+  catalogue,
   agent,
   opened,
   ready,
@@ -68,6 +83,7 @@ export function RoutinesTab({
   actions,
 }: {
   agent: Agent;
+  catalogue: Catalogue;
   /** The routine shown opened at first, as a failure's Activity row names it. */
   opened?: string | undefined;
   ready: boolean;
@@ -147,6 +163,7 @@ export function RoutinesTab({
         className="overflow-y-auto px-6 pt-5 pb-6 max-[760px]:p-4"
       >
         <RoutineDetails
+          catalogue={catalogue}
           agent={agent}
           routine={active}
           ready={ready}
@@ -190,8 +207,8 @@ export function routineLineWords(
 /**
  * When the routine runs, in its row's words: paused while its agent is archived, worded
  * from the agent's state, paused by the member, waiting on a card, held while a connection
- * of the agent needs a sign-in, failing, finished
- * once its one time ran, or its next time, in the routine's own zone.
+ * of the agent needs a sign-in, failing, out of scheduled runs once its one time has passed,
+ * or its next time, in the routine's own zone.
  */
 function routineState(agent: Agent, routine: Routine): string {
   const when = routine.when;
@@ -223,9 +240,69 @@ function heldBy(
   return routine.waiting ? "routines.waiting" : null;
 }
 
+function RoutineModel({
+  agent,
+  routine,
+  ready,
+  menu,
+  catalogue: { models, aliases, modelsVerified },
+}: {
+  agent: Agent;
+  routine: Routine;
+  ready: boolean;
+  menu: Menu;
+  catalogue: Catalogue;
+}) {
+  const modelLabel = useId();
+  const selection = routine.selection ?? agent;
+  const current = routine.threadSelection ?? selection;
+  return (
+    <div className="grid min-w-0 justify-items-start gap-1 py-3">
+      <dt id={modelLabel} className="font-medium">
+        {t("settings.model")}
+        {!routine.selection && ` · ${t("modelPicker.routineDefault")}`}
+      </dt>
+      <dd className="grid min-w-0 max-w-full gap-1">
+        <ModelPicker
+          value={routine.selection ?? null}
+          kept={selection.modelId}
+          models={models}
+          aliases={aliases}
+          from={[selection, current]}
+          note={t("modelPicker.routine")}
+          inherit={{
+            selection: agent,
+            onPick: () => menu.setRoutineModel(routine.id, null),
+          }}
+          onChange={(choice) => menu.setRoutineModel(routine.id, choice)}
+        >
+          <ModelField
+            model={models.find(({ id }) => id === selection.modelId)}
+            alias={aliases.find(({ id }) => id === selection.aliasId)}
+            selection={selection}
+            valueId={`${modelLabel}-value`}
+            disabled={!ready || !modelsVerified}
+            aria-labelledby={modelLabel}
+            aria-describedby={`${modelLabel}-value`}
+            className="min-w-0 w-72 max-w-full"
+          />
+        </ModelPicker>
+        {!sameSelection(selection, current) && (
+          <p className="text-fg-2 text-small">
+            {t("modelPicker.routineThread", {
+              selection: selectionLabel(current, models, aliases),
+            })}
+          </p>
+        )}
+      </dd>
+    </div>
+  );
+}
+
 // A routine opened: its instruction and when it runs, then Pause or Resume, Test, Edit and Delete
 // routine, then its run history, read as it opens and kept current from `routine/updated`.
 function RoutineDetails({
+  catalogue,
   agent,
   routine,
   ready,
@@ -236,6 +313,7 @@ function RoutineDetails({
   afterDelete,
 }: {
   agent: Agent;
+  catalogue: Catalogue;
   routine: Routine;
   ready: boolean;
   menu: Menu;
@@ -372,6 +450,15 @@ function RoutineDetails({
       )}
       {problem && <Problem title={problem.title} reason={problem.reason} />}
       <RoutineSchedule routine={routine} />
+      <dl>
+        <RoutineModel
+          agent={agent}
+          ready={ready}
+          routine={routine}
+          catalogue={catalogue}
+          menu={menu}
+        />
+      </dl>
       <section
         ref={history}
         className="mt-3 grid grid-cols-[minmax(0,1fr)] gap-2"

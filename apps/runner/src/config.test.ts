@@ -4,11 +4,13 @@
 import { once } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { ReasoningEffort } from "@yourterms/protocol";
 import { streamText, type ToolSet, tool } from "ai";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { z } from "zod";
 import { cacheLifetime, catalogue } from "./catalogue.ts";
 import { checkKey, configuredModels, ERROR_BODY_LIMIT } from "./config.ts";
+import { callSettings } from "./counting.ts";
 import { type ModelServer, startModelServer } from "./fixtures/model-server.ts";
 import { hostTools, sdkTools } from "./tools.ts";
 import { Secret } from "./vault.ts";
@@ -155,6 +157,63 @@ test.each([
     }).consumeStream();
     redirect.close();
     expect(server.keys).toEqual([]);
+  },
+);
+
+test.each([
+  ["gpt-6.3-astra", "xhigh", { reasoning_effort: "xhigh" }],
+  ["openai/gpt-6.3-astra", "max", { reasoning_effort: "max" }],
+  ["deepseek/deepseek-v4.1-flash-1017", "none", { reasoning_effort: "none" }],
+  ["gemini-4-neon", "low", { reasoning_effort: "low" }],
+  ["mistral-large-4-0", "medium", { reasoning_effort: "medium" }],
+  [
+    "claude-opus-5-5",
+    "max",
+    { output_config: { effort: "max" }, thinking: { type: "adaptive" } },
+  ],
+] as const)(
+  "on %s a tool-using request sends the chosen effort and a switch to Default leaves it to the provider",
+  async (id, effort, expected) => {
+    const models = configuredModels({
+      CLIPROXY_API_KEY: "k",
+      OPENROUTER_API_KEY: "k",
+      ANTHROPIC_API_KEY: "k",
+      GOOGLE_API_KEY: "k",
+      MISTRAL_API_KEY: "k",
+      YOURTERMS_MODEL_BASE_URL: server.url,
+    });
+    const entry = models.list.find((model) => model.id === id);
+    if (entry === undefined) throw new Error(`no ${id}`);
+    const send = (override?: ReasoningEffort) =>
+      streamText({
+        model: models.languageModel(id, "chat-1"),
+        prompt: "Hello",
+        tools: {
+          read_file: tool({ inputSchema: z.object({ path: z.string() }) }),
+        },
+        ...callSettings(entry, override),
+      }).consumeStream();
+    await send(effort);
+    await send();
+    const [chosen, plain] = server.requests;
+    expect(chosen).toMatchObject(expected);
+    expect(plain).not.toHaveProperty("reasoning_effort");
+    expect(plain).not.toHaveProperty("reasoning");
+    expect(plain).not.toHaveProperty("output_config.effort");
+  },
+);
+
+test.each([
+  ["gpt-6-luna@openai", "high"],
+  ["openai/gpt-6.3-astra", "none"],
+  ["deepseek/deepseek-v4.1-flash-1017", "medium"],
+  ["mistralai/mistral-large-4-0", "medium"],
+] as const)(
+  "a stored %s selection cannot send unsupported effort %s",
+  (id, effort) => {
+    const entry = catalogue.find((model) => model.id === id);
+    if (entry === undefined) throw new Error(`no ${id}`);
+    expect(() => callSettings(entry, effort)).toThrow("unsupported effort");
   },
 );
 

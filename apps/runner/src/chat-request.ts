@@ -17,7 +17,7 @@ import type { SystemModelMessage } from "ai";
 import { type Catalogue, connectorNotice } from "./bridge.ts";
 import type { Rebuilt } from "./compaction.ts";
 import type { Computer } from "./computer-types.ts";
-import type { ConfiguredModel } from "./counting.ts";
+import { type ConfiguredModel, stepAllowance } from "./counting.ts";
 import { memoryBlock } from "./memory.ts";
 import {
   assembleRequest,
@@ -31,6 +31,7 @@ import type { Core } from "./runner.ts";
 import { checkpointSkill, skillDirectory } from "./skills.ts";
 import { stateForCheckpoint, withoutCheckpointSkills } from "./state.ts";
 import type { Store, TurnInContext } from "./store.ts";
+import { imageTooLarge } from "./tools.ts";
 
 export type ChatRequests = ReturnType<typeof chatRequests>;
 
@@ -47,10 +48,11 @@ type Prepared = {
 
 export function chatRequests({
   store,
+  models,
   prompts,
   host,
   locale,
-}: Pick<Core, "store" | "prompts" | "host"> & { locale: string }) {
+}: Pick<Core, "store" | "models" | "prompts" | "host"> & { locale: string }) {
   function setupOf(agentId: string): AgentSetup {
     return {
       features: store.agent(agentId)?.features ?? DEFAULT_AGENT_FEATURES,
@@ -196,6 +198,20 @@ export function chatRequests({
     return { prefix: prepared.prefix, compaction };
   }
 
+  /** Skip incompatible images in this request, leaving each original in the store. */
+  function resultsFor(
+    threadId: string,
+    from: string | undefined,
+    reader: ConfiguredModel | undefined,
+  ) {
+    const results = store.toolResults(threadId, from, reader?.readsImages);
+    if (reader?.readsImages)
+      for (const result of results.values())
+        if (result.image && imageTooLarge(result.image.data, reader.image))
+          result.image = null;
+    return results;
+  }
+
   /**
    * The request for the thread's chat as it is now, from its stored prefix, or its newest
    * compaction's (`preparePrefix` first), with what `model` returned for continuing it when the
@@ -233,11 +249,16 @@ export function chatRequests({
         : (turnId) => store.runNotice(turnId),
     );
     const builtAt = store.deletions;
+    // Render each answer for this reader. The original delivery stays available even if a turn
+    // failed before its first request, or the member switches back to the larger model.
+    const reader = models.list.find(
+      ({ id }) => id === (model ?? thread.modelId),
+    );
     const request = assembleRequest(
       prefix,
       inheritedOnly ? turns.filter(({ inherited }) => inherited) : turns,
-      store.toolResults(thread.id, from),
-      store.claimedDeliveries(thread.id, from),
+      resultsFor(thread.id, from, reader),
+      store.claimedDeliveries(thread.id, from, reader && stepAllowance(reader)),
       (file) => {
         const stored = store.storedFile(file.id);
         if (stored === undefined) throw new Error(`no file ${file.id}`);

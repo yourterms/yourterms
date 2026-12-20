@@ -72,6 +72,7 @@ export function Composer({
   notes,
   hint,
   tools,
+  modelChoice,
   attach,
   slash,
   placeholder: idle,
@@ -111,6 +112,7 @@ export function Composer({
   hint: MessageKey | null;
   /** Before the action, at the trailing end of the row under the editor: the context ring. */
   tools: ReactNode;
+  modelChoice?: ReactNode;
   /** In an agent's chat: the files added to the draft, and adding and removing them. */
   attach?: Attachments;
   /** The `/` menu's commands and skills. */
@@ -261,8 +263,12 @@ export function Composer({
             />
           </div>
         </div>
-        <div className="flex h-12 flex-none items-center gap-2 px-2 [@media(max-height:760px)]:h-10">
-          {attach && <AddFiles onAdd={attach.onAdd} />}
+        {/* Below the standard pane width, keep the model legible when Stop joins Send. */}
+        <div className="flex min-h-12 items-center gap-2 px-2 @max-[441px]:gap-1 @max-[441px]:px-1 @max-[350px]:flex-wrap @max-[350px]:py-1 [@media(max-height:760px)]:min-h-10">
+          <div className="flex min-w-0 items-center gap-[inherit] @max-[350px]:w-full">
+            {attach && <AddFiles onAdd={attach.onAdd} />}
+            {modelChoice}
+          </div>
           <span className="ms-auto" />
           {tools}
           {action !== "send" && (

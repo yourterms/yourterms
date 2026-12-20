@@ -109,6 +109,10 @@ describe("submissionPayload", () => {
 
   test.each([
     ["another agent", { agentId: "a2" }],
+    [
+      "a model choice",
+      { selection: { modelId: "m", effort: "high" as const } },
+    ],
     ["an attached file", { attachments: ["f1"] }],
     ["a message to hang on", { parent: { threadId: "c1", itemId: "i1" } }],
     ["also to the chat", { alsoToChat: true as const }],

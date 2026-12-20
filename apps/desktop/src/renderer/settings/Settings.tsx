@@ -6,7 +6,9 @@ import {
   language as languageSchema,
   MAX_API_KEY_LENGTH,
   type Model,
+  type ModelAlias,
   type ModelProvider,
+  type ModelSelection,
 } from "@yourterms/protocol";
 import {
   type KeyboardEvent,
@@ -22,14 +24,22 @@ import {
 import { flushSync } from "react-dom";
 import type { Connection, Updates } from "../../preload/bridge.ts";
 import { Avatar, ColorChoice, NameHint, nameCheck } from "../Avatar.tsx";
-import { Badge, ModelPicker, retirementDay } from "../agent/ModelPicker.tsx";
+import {
+  Badge,
+  effortLabel,
+  ModelPicker,
+  retirementDay,
+  selectionLabel,
+} from "../agent/ModelPicker.tsx";
 import {
   bulkTargets,
   MAX_ROWS,
   PAGE,
   providerSections,
   retiring,
+  sameSelection,
   searchModels,
+  selectionIssue,
 } from "../agent/models.ts";
 import { Switch } from "../agent/tabParts.tsx";
 import type { ListedAgent } from "../agents.ts";
@@ -56,10 +66,12 @@ import { dialogOverlay, primaryButton, secondaryButton } from "../look.ts";
 import { menuItem, selectContent } from "../menu.ts";
 import { type MessageKey, t } from "../messages.ts";
 import { type Profile, saveProfile, useProfile } from "../profile.ts";
+import type { RunnerStore } from "../runner/store.ts";
 import { narrowWidth } from "../Shell.tsx";
 import type { AgentChange } from "../sidebar/AgentRow.tsx";
 import { ConfirmDialog } from "../sidebar/ConfirmDialog.tsx";
 import { useUpdates } from "../UpdateButton.tsx";
+import { Aliases } from "./Aliases.tsx";
 
 export type SettingsSection =
   | "profile"
@@ -89,6 +101,8 @@ export type SettingsProps = {
   agents: ListedAgent[] | null;
   /** The host's models: the last known ones until it confirms them (`modelsVerified`). */
   models: Model[];
+  aliases: ModelAlias[];
+  onAlias: RunnerStore["alias"];
   modelsVerified: boolean;
   onUpdateAgent: (
     agentId: string,
@@ -164,21 +178,23 @@ export const Settings = memo(function Settings(props: SettingsProps) {
   // Model changes on their way and the host's refusals, kept while Settings shows other sections.
   const [changes, setChanges] = useState<Record<string, Change>>({});
   // Resolves whether the host took it.
-  async function changeModel(agentId: string, modelId: string) {
-    // A model switched off since it was picked, as before Try again, is not sent.
-    const model = props.models.find(({ id }) => id === modelId);
-    if (model && (!model.shown || !model.forAgents)) {
+  async function changeModel(agentId: string, selection: ModelSelection) {
+    const error = selectionIssue(selection, props.models, props.aliases);
+    if (error) {
       setChanges((all) => ({
         ...all,
-        [agentId]: { modelId, state: "failed", error: "settings.modelOff" },
+        [agentId]: { selection, state: "failed", error },
       }));
       return false;
     }
-    setChanges((all) => ({ ...all, [agentId]: { modelId, state: "saving" } }));
-    const result = await props.onUpdateAgent(agentId, { modelId });
+    setChanges((all) => ({
+      ...all,
+      [agentId]: { selection, state: "saving" },
+    }));
+    const result = await props.onUpdateAgent(agentId, { selection });
     setChanges(({ [agentId]: _done, ...rest }) =>
       typeof result === "string"
-        ? { ...rest, [agentId]: { modelId, state: "failed", error: result } }
+        ? { ...rest, [agentId]: { selection, state: "failed", error: result } }
         : rest,
     );
     return typeof result !== "string";
@@ -545,8 +561,8 @@ function SelectMenu<Value extends string>({
 
 /** A model change on its way to the host, or why the host refused it. */
 type Change =
-  | { modelId: string; state: "saving" }
-  | { modelId: string; state: "failed"; error: MessageKey };
+  | { selection: ModelSelection; state: "saving" }
+  | { selection: ModelSelection; state: "failed"; error: MessageKey };
 
 /** Why Change model… waits, if it does: no host, no agents listed yet, or no models confirmed. */
 function agentsWaiting(
@@ -572,6 +588,7 @@ function agentsWaiting(
 function AgentsSection({
   agents,
   models,
+  aliases,
   modelsVerified,
   connection,
   changes,
@@ -580,7 +597,10 @@ function AgentsSection({
   boundary,
 }: SettingsProps & {
   changes: Record<string, Change>;
-  onChangeModel: (agentId: string, modelId: string) => Promise<boolean>;
+  onChangeModel: (
+    agentId: string,
+    selection: ModelSelection,
+  ) => Promise<boolean>;
   onManage: () => void;
   boundary: HTMLDivElement | null;
 }) {
@@ -588,6 +608,7 @@ function AgentsSection({
   // A pick for several agents waiting on Change models: the model and the agents it changes.
   const [asking, setAsking] = useState<{
     model: Model;
+    selection: ModelSelection;
     agentIds: string[];
   } | null>(null);
   const changeButton = useRef<HTMLButtonElement>(null);
@@ -602,11 +623,11 @@ function AgentsSection({
   const waiting = agentsWaiting(ready, agents, modelsVerified);
   const ofSelected = listed.filter(({ id }) => selected.has(id));
   // The picker marks the selected agents' model when they share one.
-  const shared = ofSelected.every(
-    ({ modelId }) => modelId === ofSelected[0]?.modelId,
-  )
-    ? (ofSelected[0]?.modelId ?? null)
-    : null;
+  const first = ofSelected[0];
+  const shared =
+    first && ofSelected.every((agent) => sameSelection(agent, first))
+      ? first
+      : null;
   const all = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (all.current)
@@ -615,10 +636,10 @@ function AgentsSection({
   });
 
   // Resolves whether the host took every change; the agents it changed leave the selection.
-  async function changeAgents(agentIds: string[], modelId: string) {
+  async function changeAgents(agentIds: string[], selection: ModelSelection) {
     const taken = await Promise.all(
       agentIds.map(
-        async (agentId) => [agentId, await change(agentId, modelId)] as const,
+        async (agentId) => [agentId, await change(agentId, selection)] as const,
       ),
     );
     const done = new Set(
@@ -630,12 +651,14 @@ function AgentsSection({
     return done.size === agentIds.length;
   }
 
-  function pick(modelId: string) {
-    const model = models.find(({ id }) => id === modelId);
-    const agentIds = bulkTargets(listed, selected, modelId).map(({ id }) => id);
+  function pick(selection: ModelSelection) {
+    const model = models.find(({ id }) => id === selection.modelId);
+    const agentIds = bulkTargets(listed, selected, selection).map(
+      ({ id }) => id,
+    );
     if (model === undefined || agentIds.length === 0) return;
-    if (agentIds.length === 1) void changeAgents(agentIds, modelId);
-    else setAsking({ model, agentIds });
+    if (agentIds.length === 1) void changeAgents(agentIds, selection);
+    else setAsking({ model, selection, agentIds });
   }
 
   const head = (
@@ -704,6 +727,8 @@ function AgentsSection({
         <ModelPicker
           value={shared}
           models={models}
+          aliases={aliases}
+          from={ofSelected}
           onChange={pick}
           onManage={onManage}
           boundary={boundary}
@@ -732,8 +757,10 @@ function AgentsSection({
       <ul>
         {listed.map((agent) => {
           const pending = changes[agent.id];
-          const modelId =
-            pending?.state === "saving" ? pending.modelId : agent.modelId;
+          const selection =
+            pending?.state === "saving" ? pending.selection : agent;
+          const { modelId, effort, aliasId } = selection;
+          const alias = aliases.find(({ id }) => id === aliasId);
           const model = models.find(({ id }) => id === modelId);
           return (
             <li key={agent.id} className="border-line border-b">
@@ -770,6 +797,7 @@ function AgentsSection({
                   <span className="truncate">
                     {model ? (
                       <>
+                        {alias && `${alias.name} · `}
                         {model.displayName}
                         <span className="text-fg-2 tabular-nums">
                           {` · ${windowLabel(model.contextWindow)}`}
@@ -782,6 +810,7 @@ function AgentsSection({
                   {model && (
                     <span className="truncate text-fg-3 text-small">
                       {model.provider.name}
+                      {effort && ` · ${effortLabel(effort)}`}
                     </span>
                   )}
                 </span>
@@ -798,7 +827,7 @@ function AgentsSection({
                   <span className="min-w-0 flex-1">{t(pending.error)}</span>
                   <button
                     type="button"
-                    onClick={() => void change(agent.id, pending.modelId)}
+                    onClick={() => void change(agent.id, pending.selection)}
                     className={secondaryButton}
                   >
                     {t("runner.tryAgain")}
@@ -817,19 +846,22 @@ function AgentsSection({
           model: asking?.model.displayName ?? "",
         })}
         description={t("appSettings.bulkDescription", {
-          model: asking?.model.displayName ?? "",
-          provider: asking?.model.provider.name ?? "",
+          model: asking
+            ? selectionLabel(asking.selection, models, aliases)
+            : "",
         })}
         confirm="appSettings.bulkConfirm"
         working="appSettings.bulkChanging"
         // Holds until the host answered for every agent; a refusal stays here and under its row.
         onConfirm={async () => {
           if (asking === null) return null;
+          const issue = selectionIssue(asking.selection, models, aliases);
+          if (issue) return issue;
           // Agents archived or deleted since it asked drop out; a new count shows before it sends.
           const agentIds = bulkTargets(
             listed,
             new Set(asking.agentIds),
-            asking.model.id,
+            asking.selection,
           ).map(({ id }) => id);
           if (agentIds.length < asking.agentIds.length) {
             setAsking(agentIds.length > 0 ? { ...asking, agentIds } : null);
@@ -837,7 +869,7 @@ function AgentsSection({
               ? "appSettings.bulkTargetsChanged"
               : null;
           }
-          return (await changeAgents(agentIds, asking.model.id))
+          return (await changeAgents(agentIds, asking.selection))
             ? null
             : "appSettings.bulkRefused";
         }}
@@ -862,14 +894,15 @@ const PROVIDER_SEARCH_FROM = 10;
 // every member of the host (per host until firms and their settings exist). Reads images filters
 // every provider's rows: the one capability the host reports. A switch the host refuses says why
 // under its provider.
-function ModelsSection({
-  models,
-  modelsVerified,
-  providers,
-  connection,
-  onSetModelsShown,
-  onSetModelKey,
-}: SettingsProps) {
+function ModelsSection(props: SettingsProps) {
+  const {
+    models,
+    modelsVerified,
+    providers,
+    connection,
+    onSetModelsShown,
+    onSetModelKey,
+  } = props;
   const [readsImages, setReadsImages] = useState(false);
   const ready = connection.state === "ready";
   const waiting = !ready
@@ -886,6 +919,7 @@ function ModelsSection({
           {t(waiting)}
         </p>
       )}
+      <Aliases {...props} />
       <label className="mt-4 flex min-h-8 w-fit items-center gap-2 font-medium">
         <input
           type="checkbox"

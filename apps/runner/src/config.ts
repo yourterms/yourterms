@@ -271,7 +271,7 @@ export function configuredModels(
             "x-anthropic-beta": "thinking-binding-controls-2026-08-01",
           },
         }),
-        ...(extractor !== undefined && { metadataExtractor: extractor }),
+        metadataExtractor: extractor ?? reportedSettings,
       }).chatModel(routeModelId(model));
     },
   };
@@ -345,10 +345,8 @@ function claudeOnOpenRouter(model: CatalogueEntry): boolean {
  * A body as OpenAI's own Chat Completions takes it from its reasoning models: the output cap as
  * `max_completion_tokens`, because they refuse `max_tokens`, and with tools reasoning off, because
  * they take function tools there only with `reasoning_effort` "none", which GPT-6.2 Sol refuses
- * (all measured, 30 Nov 2026), as GPT-6.3 Astra does (published). So a host's turn on this route,
- * which has tools, runs without reasoning, against the rule that every model runs at its default
- * effort, and fails on Sol and Astra, until the route moves to the Responses API; a local turn has
- * no tools and runs at the model's default.
+ * (all measured, 30 Nov 2026), as GPT-6.3 Astra does (published). This route offers no effort
+ * choice for agents. Luna requires `none` here, and Sol and Astra cannot run with tools.
  */
 function forOpenAI({
   max_tokens,
@@ -515,7 +513,7 @@ const messageFields: Partial<
  * the assistant message's fields kept.
  */
 function extractor(
-  start: () => {
+  start?: () => {
     take: (choice: Record<string, JSONValue>) => void;
     fields: () => Record<string, JSONValue> | undefined;
   },
@@ -530,23 +528,39 @@ function extractor(
   };
   return {
     extractMetadata: async ({ parsedBody }) => {
-      const kept = start();
+      const kept = start?.();
       const message = choiceOf(parsedBody, "message");
-      if (message !== undefined) kept.take(message);
-      return metadata(kept.fields());
+      if (message !== undefined) kept?.take(message);
+      return metadata(kept?.fields());
     },
     createStreamExtractor: () => {
-      const kept = start();
+      const kept = start?.();
+      const reported: Record<string, string> = {};
       return {
         processChunk: (chunk) => {
+          const fields = fieldsOf(chunk);
+          for (const name of ["provider", "reasoning_effort"]) {
+            const value = fields?.[name];
+            if (
+              typeof value === "string" &&
+              value.length > 0 &&
+              value.length <= 256
+            )
+              reported[name] = value;
+          }
           const delta = choiceOf(chunk, "delta");
-          if (delta !== undefined) kept.take(delta);
+          if (delta !== undefined) kept?.take(delta);
         },
-        buildMetadata: () => metadata(kept.fields()),
+        buildMetadata: () => ({
+          ...metadata(kept?.fields()),
+          ...(Object.keys(reported).length > 0 && { reported }),
+        }),
       };
     },
   };
 }
+
+const reportedSettings = extractor();
 
 /**
  * Adds a streamed piece of OpenRouter's reasoning details to `details`. A stream's pieces may all

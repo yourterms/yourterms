@@ -11,6 +11,7 @@ import {
   type Language,
   language,
   type Model,
+  type ModelAlias,
   type ModelProvider,
   type RunnerNotification,
   type Thread,
@@ -59,6 +60,7 @@ export type RunnerState = {
   /** The host's agents, oldest first; null until the host has listed them for this runner store. */
   agents: Agent[] | null;
   models: Model[];
+  aliases: ModelAlias[];
   defaultModelId: string | null;
   /** The providers whose key the owner sets in Settings › Models, with where each key is from. */
   providers: ModelProvider[];
@@ -101,6 +103,7 @@ const empty = {
   threads: [],
   agents: null,
   models: [],
+  aliases: [],
   defaultModelId: null,
   providers: [],
   modelsVerified: false,
@@ -268,7 +271,11 @@ export function createRunnerStore(
     });
     void bridge.request("model/list", {}).then((reply) => {
       if (reply.outcome === "result")
-        update({ ...reply.result, modelsVerified: true });
+        update({
+          ...reply.result,
+          aliases: reply.result.aliases ?? [],
+          modelsVerified: true,
+        });
     });
     void activity.loadActivity(null);
   }
@@ -297,11 +304,12 @@ export function createRunnerStore(
         onModels(notification.params.models);
         break;
       case "model/listChanged": {
-        // A key saved or removed: the whole list anew, and whether a model can run now.
+        // A key or alias changed: the whole list anew, and whether a model can run now.
         const { modelReady, ...lists } = notification.params;
         const { connection } = state;
         update({
           ...lists,
+          aliases: lists.aliases ?? [],
           ...(connection.state === "ready" && {
             connection: {
               ...connection,

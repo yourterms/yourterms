@@ -2,7 +2,7 @@
 
 Choose **New agent**, enter a name and choose a colour. Give the agent a job in **Instructions** or leave the field empty. Choose **Create agent**.
 
-To open the agent’s details later, select its name above the chat. In **Settings** you can change the model and choose when the agent summarises earlier messages under **Compact automatically at**. Choose **Save changes** when you’re done.
+To open the agent’s details later, select its name above the chat. In **Settings** you can [change the model](model-keys.md#change-a-model) and choose when the agent summarises earlier messages under **Compact automatically at**. Choose **Save changes** when you’re done.
 
 ## Give the agent a standing job
 

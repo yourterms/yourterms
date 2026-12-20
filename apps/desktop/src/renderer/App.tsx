@@ -362,6 +362,8 @@ function AgentsView({
     onLanguage,
     agents: whenListed(state.agents, recipientList),
     models: state.models,
+    aliases: state.aliases,
+    onAlias: store.alias,
     modelsVerified: state.modelsVerified,
     onUpdateAgent: store.updateAgent,
     onSetModelsShown: store.setModelsShown,
@@ -1531,6 +1533,7 @@ export function useAgentParts(
         menu={agentMenu}
         onUpdateAgent={store.updateAgent}
         models={state.models}
+        aliases={state.aliases}
         modelsVerified={state.modelsVerified}
         onManageModels={onManageModels}
         routineActions={{

@@ -16,7 +16,7 @@ To find a particular run, select the agent’s name above the chat and open **Ro
 
 ## Manage a routine
 
-In **Routines**, select a routine to check its instructions and time zone.
+In **Routines**, select a routine to check its instructions, time zone and [model](model-keys.md#change-a-model).
 
 - Choose **Edit in chat** to start a message. Say what you want to change and send it. If the button is missing, turn on **Manage routines in chat**.
 - Check **Instruction** before choosing **Test**. A test does real work and can change files or use services listed under **Connections**.

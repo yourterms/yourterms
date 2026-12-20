@@ -2,11 +2,15 @@ import type { Agent, Model } from "@yourterms/protocol";
 import { expect, test } from "vitest";
 import {
   bulkTargets,
+  effortIssue,
   folded,
   pickable,
   providerSections,
   retiring,
   searchModels,
+  selectionIssue,
+  selectionOf,
+  switchWarnings,
 } from "./models.ts";
 
 const proxy = { id: "proxy", name: "ChatGPT subscription" };
@@ -102,12 +106,106 @@ test("a bulk change reaches the selected agents on another model", () => {
     agent("c", terra.id),
   ];
   expect(
-    bulkTargets(agents, new Set(["a", "b"]), sol.id).map(({ id }) => id),
+    bulkTargets(agents, new Set(["a", "b"]), { modelId: sol.id }).map(
+      ({ id }) => id,
+    ),
   ).toEqual(["b"]);
-  expect(bulkTargets(agents, new Set(), sol.id)).toEqual([]);
+  expect(bulkTargets(agents, new Set(), { modelId: sol.id })).toEqual([]);
   expect(
-    bulkTargets(agents, new Set(["a", "b", "c"]), luna.id).map(({ id }) => id),
+    bulkTargets(agents, new Set(["a", "b", "c"]), { modelId: luna.id }).map(
+      ({ id }) => id,
+    ),
   ).toEqual(["a", "b", "c"]);
+});
+
+test("a bulk change distinguishes aliases, direct choices and effort on one model", () => {
+  const direct = { ...agent("a", sol.id), effort: "high" as const };
+  const named = { ...direct, id: "b", aliasId: "research" };
+  const auto = agent("c", sol.id);
+  const selected = new Set(["a", "b", "c"]);
+  expect(bulkTargets([direct, named, auto], selected, direct)).toEqual([
+    named,
+    auto,
+  ]);
+});
+
+test("only the same direct route retains its effort, while an alias supplies its own", () => {
+  const route = { ...sol, efforts: ["low" as const, "high" as const] };
+  const prior = { modelId: sol.id, effort: "high" as const };
+  const alias = {
+    id: "writing",
+    name: "Drafts",
+    description: "",
+    modelId: sol.id,
+    effort: "low" as const,
+  };
+  expect(selectionOf(route, prior)).toEqual(prior);
+  expect(selectionOf({ ...route, id: routedSol.id }, prior)).toEqual({
+    modelId: routedSol.id,
+  });
+  expect(selectionOf(route, prior, alias)).toEqual({
+    modelId: sol.id,
+    aliasId: "writing",
+    effort: "low",
+  });
+  expect(selectionOf(route, { ...prior, aliasId: "research" })).toEqual({
+    modelId: sol.id,
+  });
+  expect(selectionOf(sol, prior)).toEqual({ modelId: sol.id });
+});
+
+test("unsaved choices tolerate an alias rename but catch a new provider, removal or a model turned off", () => {
+  const alias = {
+    id: "reports",
+    name: "Writing",
+    description: "",
+    modelId: sol.id,
+  };
+  const choice = { aliasId: alias.id, modelId: sol.id };
+  expect(
+    selectionIssue(choice, models, [{ ...alias, name: "Invoices" }]),
+  ).toBeNull();
+  expect(
+    selectionIssue(choice, models, [{ ...alias, modelId: routedSol.id }]),
+  ).toBe("alias.reselect");
+  expect(selectionIssue(choice, models, [])).toBe("alias.reselect");
+  expect(selectionIssue({ modelId: routedSol.id }, models, [])).toBe(
+    "settings.modelOff",
+  );
+  expect(
+    selectionIssue({ modelId: sol.id }, [{ ...sol, forAgents: false }], []),
+  ).toBe("modelPicker.notForAgentsWhy");
+});
+
+test("a withdrawn effort blocks the saved choice, including an alias, until reselected", () => {
+  const high = { modelId: sol.id, effort: "high" as const };
+  const alias = { ...high, name: "Writing", description: "", id: "draft" };
+  const route = { ...sol, efforts: ["low" as const] };
+  expect(selectionIssue(high, [route], [])).toBe(
+    "modelPicker.unavailableEffort",
+  );
+  expect(selectionIssue({ ...high, aliasId: alias.id }, [route], [alias])).toBe(
+    "modelPicker.unavailableEffort",
+  );
+  expect(effortIssue(high, sol)).toBe("modelPicker.unavailableEffort");
+  expect(effortIssue(high, { ...sol, efforts: ["high"] })).toBeNull();
+  expect(selectionIssue(selectionOf(route, high), [route], [])).toBeNull();
+});
+
+test("a mixed selection discloses a provider change and lost capabilities even for identical model names", () => {
+  const smaller = { ...routedSol, contextLimit: 8000, readsImages: false };
+  const saved = [{ modelId: routedSol.id }, { modelId: sol.id }];
+  expect(switchWarnings([sol, smaller], saved, smaller)).toEqual({
+    provider: openRouter.name,
+    smallerContext: true,
+    losesImages: true,
+  });
+  expect(switchWarnings([smaller], saved, smaller).provider).toBe(
+    openRouter.name,
+  );
+  expect(
+    switchWarnings([sol, terra], [{ modelId: sol.id }], terra).provider,
+  ).toBeUndefined();
 });
 
 // A retiring model in use names the agents on it, so the notice can select them.

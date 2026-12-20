@@ -1,5 +1,11 @@
 import * as Menu from "@radix-ui/react-dropdown-menu";
-import type { Agent, AgentFeatures, Model } from "@yourterms/protocol";
+import type {
+  Agent,
+  AgentFeatures,
+  Model,
+  ModelAlias,
+  ModelSelection,
+} from "@yourterms/protocol";
 import { useId, useRef, useState } from "react";
 import { ColorChoice, NameHint, nameCheck } from "../Avatar.tsx";
 import { shortTokens } from "../chat/context.ts";
@@ -10,6 +16,7 @@ import { type MessageKey, t } from "../messages.ts";
 import type { AgentMenu } from "../runner/agentMenu.ts";
 import type { AgentChange } from "../sidebar/AgentRow.tsx";
 import { ModelField, ModelPicker } from "./ModelPicker.tsx";
+import { sameSelection, selectionIssue } from "./models.ts";
 import { Instructions, LoadState, Switch, useLoad } from "./tabParts.tsx";
 
 /**
@@ -17,9 +24,11 @@ import { Instructions, LoadState, Switch, useLoad } from "./tabParts.tsx";
  * meanwhile, such as the model in another window, is not sent back as it was.
  */
 export type SettingsDraft = Partial<
-  Pick<Agent, "name" | "color" | "modelId" | "compactAt">
+  Pick<Agent, "name" | "color" | "compactAt">
 > &
-  Pick<AgentChange, "instructions" | "features">;
+  Pick<AgentChange, "instructions" | "features"> & {
+    selection?: ModelSelection;
+  };
 
 const advanced = [
   "memory",
@@ -64,8 +73,8 @@ export function changeOf(
     ...(name !== undefined && name !== agent.name && { name }),
     ...(draft.color !== undefined &&
       draft.color !== agent.color && { color: draft.color }),
-    ...(draft.modelId !== undefined &&
-      draft.modelId !== agent.modelId && { modelId: draft.modelId }),
+    ...(draft.selection &&
+      !sameSelection(draft.selection, agent) && { selection: draft.selection }),
     ...(draft.compactAt !== undefined &&
       draft.compactAt !== agent.compactAt && { compactAt: draft.compactAt }),
   };
@@ -91,8 +100,11 @@ export function afterSave(
       draft.name.trim() !== saved.name && { name: draft.name }),
     ...(draft.color !== undefined &&
       draft.color !== saved.color && { color: draft.color }),
-    ...(draft.modelId !== undefined &&
-      draft.modelId !== saved.modelId && { modelId: draft.modelId }),
+    ...(draft.selection &&
+      (!saved.selection ||
+        !sameSelection(draft.selection, saved.selection)) && {
+        selection: draft.selection,
+      }),
     ...(draft.compactAt !== undefined &&
       draft.compactAt !== saved.compactAt && { compactAt: draft.compactAt }),
   };
@@ -111,6 +123,7 @@ export function SettingsTab({
   onSave,
   onSaved,
   models,
+  aliases,
   modelsVerified,
   onManageModels,
 }: {
@@ -120,6 +133,7 @@ export function SettingsTab({
   ready: boolean;
   /** The host's models: the last known ones until it confirms them (`modelsVerified`). */
   models: Model[];
+  aliases: ModelAlias[];
   modelsVerified: boolean;
   /** The fields the member edited, or null while it is the agent as saved. */
   draft: SettingsDraft | null;
@@ -133,7 +147,7 @@ export function SettingsTab({
   const shown = {
     name: agent.name,
     color: agent.color,
-    modelId: agent.modelId,
+    selection: agent,
     compactAt: agent.compactAt,
     ...draft,
   };
@@ -143,6 +157,10 @@ export function SettingsTab({
   const field = useId();
   const hint = useId();
   const change = changeOf(agent, shown, instructions);
+  const { valid, problem } = nameCheck(shown.name, draft?.name !== undefined);
+  const issue = selectionIssue(change?.selection, models, aliases);
+  const warning = issue ?? error;
+  const disabled = change === null || !valid || !ready || saving || !!issue;
   const load = useLoad(
     () =>
       ready && agent.features
@@ -152,21 +170,13 @@ export function SettingsTab({
   );
   const features = agent.features;
   const advancedId = useId();
-  const { valid, problem } = nameCheck(shown.name, draft?.name !== undefined);
 
   return (
     <form
       className="flex h-full flex-col"
       onSubmit={async (event) => {
         event.preventDefault();
-        if (change === null || !valid || !ready || saving) return;
-        // A model switched off since it was picked, here or in another window, is not saved.
-        const model = models.find(({ id }) => id === change.modelId);
-        if (model && (!model.shown || !model.forAgents)) {
-          setError("settings.modelOff");
-          setSaved(false);
-          return;
-        }
+        if (disabled) return;
         setSaving(true);
         const saved = await onSave(change);
         setSaving(false);
@@ -223,16 +233,20 @@ export function SettingsTab({
           </div>
         )}
         <ModelChoice
-          value={shown.modelId}
-          saved={agent.modelId}
+          value={shown.selection}
+          saved={agent}
           models={models}
+          aliases={aliases}
           verified={modelsVerified}
-          onChange={(modelId) => onDraft({ ...draft, modelId })}
+          onChange={(selection) => onDraft({ ...draft, selection })}
           onManage={onManageModels}
         />
         <CompactChoice
           value={shown.compactAt}
-          limit={models.find(({ id }) => id === shown.modelId)?.contextLimit}
+          limit={
+            models.find(({ id }) => id === shown.selection.modelId)
+              ?.contextLimit
+          }
           onChange={(compactAt) => onDraft({ ...draft, compactAt })}
         />
         {features && (
@@ -275,16 +289,16 @@ export function SettingsTab({
       {/* Save changes and the host's refusal stay in view below the scrolling fields, as Add
           connection's actions do. */}
       <div className="grid gap-3 border-line border-t bg-window px-6 py-4 max-[760px]:px-4">
-        {error && (
+        {warning && (
           <p role="alert" className="flex items-start gap-2 text-ui">
             <ErrorIcon />
-            {t(error)}
+            {t(warning)}
           </p>
         )}
         <div className="flex flex-row-reverse items-center gap-3">
           <button
             type="submit"
-            aria-disabled={change === null || !valid || !ready || saving}
+            aria-disabled={disabled}
             className={primaryButton}
           >
             {saving && <Spinner />}
@@ -306,15 +320,17 @@ function ModelChoice({
   value,
   saved,
   models,
+  aliases,
   verified,
   onChange,
   onManage,
 }: {
-  value: string;
-  saved: string;
+  value: ModelSelection;
+  saved: ModelSelection;
   models: Model[];
+  aliases: ModelAlias[];
   verified: boolean;
-  onChange: (modelId: string) => void;
+  onChange: (selection: ModelSelection) => void;
   onManage: (from: HTMLElement | null) => void;
 }) {
   const label = useId();
@@ -326,15 +342,18 @@ function ModelChoice({
       </span>
       <ModelPicker
         value={value}
-        kept={saved}
+        kept={saved.modelId}
         models={models}
+        aliases={aliases}
+        from={[saved]}
         onChange={onChange}
         onManage={() => onManage(control.current)}
       >
         <ModelField
           ref={control}
-          model={models.find(({ id }) => id === value)}
-          value={value}
+          model={models.find(({ id }) => id === value.modelId)}
+          alias={aliases.find(({ id }) => id === value.aliasId)}
+          selection={value}
           valueId={`${label}-value`}
           disabled={!verified}
           aria-labelledby={label}

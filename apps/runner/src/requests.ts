@@ -67,7 +67,7 @@ export function receipt(item: RequestItem): string {
 type Settlement =
   | {
       status: "answered";
-      /** The answer as given, which the model reads whole. */
+      /** The answer as given, including the full contents of a saved answer. */
       given: RequestAnswer;
       /** What the item keeps: for a long text answer its preview and the file it is saved as. */
       kept: RequestItem["answer"];
@@ -116,6 +116,7 @@ export function settleCard(
     // at its start so the cached tool definitions hold.
     serverId: given?.type === "server" ? given.serverId : null,
     words: item.request.kind !== "connect" && given !== null,
+    answerSize: given?.type === "text" ? given.text.length : undefined,
     held: saved !== undefined,
     language,
   });

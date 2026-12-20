@@ -7,6 +7,7 @@ import {
   type AgentFeatures,
   MAX_BODY_LENGTH,
   type Model,
+  type ReasoningEffort,
 } from "@yourterms/protocol";
 import type { LanguageModelUsage, ModelMessage } from "ai";
 import type { Request } from "./prompt.ts";
@@ -88,15 +89,22 @@ export function stepAllowance(model: ConfiguredModel): number {
   return Math.min(100_000, (model.contextWindow - model.maxTokens) / 2);
 }
 
+/** A saved choice can outlive a provider's support for it. Never silently change that choice. */
+export function supportsEffort(
+  model: ConfiguredModel,
+  effort?: ReasoningEffort,
+): boolean {
+  return effort === undefined || model.efforts?.includes(effort) === true;
+}
+
 /**
- * What every model call the runner makes, a turn's, a summary's or a background review's, sends
- * of the model's numbers: its output cap, which bounds the call's cost and which the limit's
- * reserve assumes.
+ * The output cap assumed by the reserve, and the effort chosen for this call. The SDK maps
+ * `reasoning` to Chat Completions' `reasoning_effort` or Anthropic's `output_config.effort`.
  */
-export function callSettings(model: ConfiguredModel): {
-  maxOutputTokens: number;
-} {
-  return { maxOutputTokens: model.maxTokens };
+export function callSettings(model: ConfiguredModel, effort?: ReasoningEffort) {
+  if (!supportsEffort(model, effort))
+    throw new Error(`unsupported effort ${effort} for ${model.id}`);
+  return { maxOutputTokens: model.maxTokens, reasoning: effort };
 }
 
 /**
@@ -184,6 +192,8 @@ export function fullness(
 export type Baseline = {
   /** The model that made the call. */
   modelId: string;
+  /** Its effort if it needs to summarise the chat for a different model. */
+  effort?: ReasoningEffort;
   /** The input tokens the provider reported for it; null when it reported none, never zero. */
   input: number | null;
   /** That request's estimate with the ratios. */
@@ -298,9 +308,11 @@ export function baselineOf(
   measured: Measure,
   model: ConfiguredModel,
   input: number | undefined,
+  effort?: ReasoningEffort,
 ): Baseline {
   return {
     modelId: model.id,
+    effort,
     input: input ?? null,
     estimated: measured.estimated,
     messages: measured.messages,

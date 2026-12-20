@@ -9,13 +9,14 @@
 // a newer one takes the slot. Each draft has a revision, which tells two moments of it apart by
 // identity, never by their words.
 
-import type { MessageRef } from "@yourterms/protocol";
+import type { MessageRef, ModelSelection } from "@yourterms/protocol";
 
 /** A thread before its first send. Keep references here and fetch the source when reopening. */
 export type ThreadDraft = {
   id: string;
   chatId: string;
   parentRef: MessageRef | null;
+  selection?: ModelSelection;
 };
 
 export function threadDraftsKey(runnerId: string, chatId: string) {

@@ -130,7 +130,21 @@ Its parts sit beside it in `runner/`, each working on the store's state: `projec
 
 **Earlier turns.** A snapshot holds only the latest page of turns, and `open.earlier` is the cursor for older ones. `loadEarlier` sets `open.loadingEarlier` and puts the page before them in front. A failure keeps the cursor and records why in `open.earlierError` (the window shows it with Try again); the next attempt clears it. A page that arrives after a fresh snapshot replaced the turns is dropped, so no hole opens between the two. `loadTurns` passes `thread/turns` through for a page apart from the projection, such as the page that ends with a search match's turn, and `searchMessages` and `searchThreads` pass `message/search` and `thread/search` through, each resolving the result or the catalogue key of why not. `onHeader` calls a listener with each thread header the host sends (`thread/updated`) once it applies, for a list that holds copies of headers, such as the Threads tab's pages and the search's results.
 
-**Models.** `modelsVerified` is false from a disconnect until `model/list` answers again, so the models shown meanwhile are the last known ones. The model is the agent's setting: every chat and thread of the agent runs on its `modelId`, and no send names a model. An agent's model is chosen in its details' Settings tab ([The agent's menu](#the-agents-details)), several agents' at once in Settings › Agents, and a new agent starts on the model the host picks for it ([New agent](#the-agents-list)). Settings › Models switches models on and off for the pickers; `model/updated` brings another window's switches into `models`. `providers` are the providers whose key Settings › Models sets, each with its key's source ([`model/list`](../../packages/protocol/README.md#client-requests)); `setModelKey` sends `provider/setKey`, and `model/listChanged`, from this window or another, replaces `models`, `defaultModelId` and `providers` and sets the connection's `modelReady`, which the runner link also keeps for a window that opens or reloads later.
+**Models.** `modelsVerified` is false from a disconnect until `model/list` answers again, so the models shown meanwhile are the last known ones. A [model selection](../../packages/protocol/README.md#model-selections) can name a workspace alias or choose a model directly. An agent's model is chosen in its details' Settings tab ([The agent's menu](#the-agents-details)), several agents' at once in Settings › Agents, and a new agent starts on the model the host picks for it ([New agent](#the-agents-list)). Settings › Models switches models on and off for the pickers; `model/updated` brings another window's switches into `models`. `providers` are the providers whose key Settings › Models sets, each with its key's source ([`model/list`](../../packages/protocol/README.md#client-requests)); `setModelKey` sends `provider/setKey`, and `model/listChanged`, from this window or another, replaces `models`, `aliases`, `defaultModelId` and `providers` and sets the connection's `modelReady`, which the runner link also keeps for a window that opens or reloads later.
+
+[ModelChoice.tsx](src/renderer/chat/ModelChoice.tsx) shows the selection for the next reply below the editor. `runningTurn` finds the turn by `activeTurnId` because a shared item can follow it. **Next reply** appears when that turn still uses another selection.
+
+The effect of a [model choice](#the-composer) depends on where the member makes it.
+
+| Conversation | What changes |
+|---|---|
+| Main chat | A different choice moves the draft and files into a fresh thread. The agent keeps its default. |
+| Thread draft | Fresh drafts start with the agent default, branches with the source conversation’s selection. Only an explicit override travels with `thread/start`. |
+| Saved thread | `thread/setModel` changes the thread’s selection and keeps its history. Changes to the agent default leave it alone. |
+
+An unsent thread draft or unsaved agent setting keeps the model and effort the member chose. If an alias disappears or changes either value, the member must choose again before sending or saving. The app also checks that the [chosen model](#the-agents-details) is still available for agents.
+
+**Routines** show their saved choice or the agent default, and the ongoing thread’s selection when it differs. A switch in the thread changes only that thread. The routine’s picker sends `routine/setModel` to change both. Use agent default clears the routine override and gives its thread the agent’s current choice.
 
 **Changes to a chat.** A `thread/deleted` from the runner removes a thread from the list, closes its pane and drops its draft, recovery copies and files. Resetting a chat also removes its unsent thread drafts and their local index. `compactThread` sends `thread/compact` and resolves null once the compaction turn starts, or returns the key for the reason it could not start (`context.busy` while a turn runs). The turn arrives as the thread's events.
 
@@ -244,7 +258,7 @@ A divider labelled New marks later replies that were unread on opening, without 
 
 ### The composer
 
-When idle, the editor names the agent in its placeholder, or says Reply… in a thread. The Add files button sits below the text. The context ring and split Send button sit at the other end. During a reply, **Stop reply** appears between them.
+When idle, the editor names the agent in its placeholder, or says Reply… in a thread. Add files and the [model choice](#the-runner-store) sit below the text. The model or alias comes first in the picker button. While a switch is pending, “Next reply” distinguishes the new choice from the model still working. The context ring and split Send button sit at the other end. During a reply, **Stop reply** appears between them. In narrow panes the controls wrap to keep the selection and Send reachable.
 
 The editor grows with the draft. In short windows its minimum height and toolbar shrink together. Attachments, queued messages and [requests](#requests) can scroll so the member can still type and navigate the transcript. The whole box takes the focus outline while editing.
 
@@ -263,7 +277,7 @@ A `/thread` prefix leaves only the two thread actions. Unavailable actions stay 
 
 **The keys** are matched by their exact chord (`chordOf`): Enter alone sends, Ctrl+Enter (⌘Return) sends after the running reply, Ctrl+Alt+Enter (⌘⌥Return) starts a thread, Shift+Enter breaks the line, and Alt+Enter is no chord. AltGr+Enter is Enter on a layout's third level, so it sends as Enter: Chromium reports AltGr as AltGraph, on Linux without Ctrl or Alt (checked under Xvfb with the German layout and XTest, 6 Dec 2026), and the composer reads AltGraph as Enter alone wherever Ctrl and Alt come with it, as on Windows. No layout types a character with AltGr and Enter, so no typing breaks.
 
-**While the agent works**, `WorkingPlaceholder` in [ChatPane.tsx](src/renderer/chat/ChatPane.tsx) shows the current tool’s activity or Working… where the next words will appear. It reserves space for the [delayed spinner](#motion-and-focus). Stopping… or Confirming send… replaces the working label when needed. `runningTurn` finds the turn by `activeTurnId` because a shared item can follow it.
+**While the agent works**, `WorkingPlaceholder` in [ChatPane.tsx](src/renderer/chat/ChatPane.tsx) shows the current tool’s activity or Working… where the next words will appear. It reserves space for the [delayed spinner](#motion-and-focus). Stopping… or Confirming send… replaces the working label when needed.
 
 Elapsed time has room for 59m 59s. `origins` keeps one start time per submission for the session, so acceptance or switching chats never resets the clock. It uses the window’s send time for a local message and the host’s turn start for a wake or remote send.
 
@@ -371,11 +385,11 @@ Switching sections keeps the edit. Escape, Close or clicking outside asks before
 
 Select all shows a mixed state for a partial selection. Change model… opens the [model picker](#the-agents-details) inside Settings, marking a common selection if there is one. Manage models… moves focus to the Models heading. A change waits for a selection, a connection and a verified catalogue.
 
-`bulkTargets` in [models.ts](src/renderer/agent/models.ts) skips agents already using that model. One change sends `agent/update` immediately. Several need confirmation naming the selection and number of agents. If targets disappear or become ineligible, the dialog drops them and asks again for any remaining targets.
+`bulkTargets` in [models.ts](src/renderer/agent/models.ts) skips agents already using that model, alias and effort. One change sends `agent/update` immediately. Several need confirmation naming the selection and number of agents. If targets disappear or become ineligible, the dialog drops them and asks again for any remaining targets.
 
 The confirmation waits for every answer. A pending row shows a spinner and blocks another bulk change. A refusal stays under the row with Try again, which checks the model is still on and available for agents. Pending changes and errors survive switching sections, and only successfully changed agents leave the selection.
 
-**Models** manages [provider keys](#the-chats-parts). Each provider has an enabled count and a table with model name, marketed context, supported inputs and an On switch. The local ChatGPT proxy has its own section apart from the OpenAI API.
+**Models** manages [workspace aliases and provider keys](#the-chats-parts). Each provider has an enabled count and a table with model name, marketed context, supported inputs and an On switch. The local ChatGPT proxy has its own section apart from the OpenAI API.
 
 **Reads images** filters every provider. Providers with more than ten models have their own search and initially show only enabled models.
 
@@ -483,7 +497,7 @@ The pane starts at 400 px. Its leading [resize handle](#the-frame) widens it wit
 
 Below 1,100 px the pane replaces the chat until closed. Choosing an agent, New message or a chat result in search or Activity brings the chat back. Close thread returns focus to the chat editor or, when another tab covers Messages, to that selected tab.
 
-**Drafts.** The host creates a thread on the first send. A fresh request omits `parent`. A branch names the exact source thread and item. Each draft gets its own ID, even on the same message. The Threads tab offers unfinished drafts for this agent in pages of 20. The local index keeps the source reference. The original message comes from `thread/turns` when reopening a draft and from the snapshot once saved. On acceptance, any next message, files and recovery copies follow the draft to its thread's ID. If the thread already holds a draft or the move fails, the original stays under Drafts. The editor keeps its caret. Another window's thread on the same message leaves this draft alone.
+**Drafts.** The host creates a thread on the first send. A fresh request omits `parent`. A branch names the exact source thread and item. Each draft gets its own ID, even on the same message. The Threads tab offers unfinished drafts for this agent in pages of 20. The local index keeps the source reference and any model choice. The original message comes from `thread/turns` when reopening a draft and from the snapshot once saved. On acceptance, any next message, files and recovery copies follow the draft to its thread's ID. If the thread already holds a draft or the move fails, the original stays under Drafts. The editor keeps its caret. Another window's thread on the same message leaves this draft alone.
 
 **Upgrading older drafts.** Earlier versions stored the reply box by source message. When the chat loads that message, its page identifies the threads on it. Opening a thread first checks the same links with `thread/headers` if an old draft exists. The text and recovery copies move together to the only matching thread with an empty box. If several threads share the message, none does, or the destination already holds a draft, the reply stays separate under Drafts. An unconfirmed first send keeps its own draft there until the host confirms it. Send again uses the saved submission ID and request.
 
@@ -498,6 +512,8 @@ A branch draft checks the original again on reopen and reconnect. If the message
 ### Thread links
 
 A message links to its most recently active branches, up to `MAX_THREAD_LINKS`. Each line opens that branch. It gives the title, overlapping 24 px avatars of the latest repliers and a count starting with “1 reply”. After three repliers a +N tile represents the rest.
+
+When parallel drafts share a title, an override helps the member find the right version. A link and its row in Threads show the model or alias when it differs from the agent default. Unsent drafts show explicit overrides too. The full selection is available on hover and to screen readers.
 
 A dot in the text colour means unread replies. The host tracks the first unread reply in `Thread.unreadFrom`, so the dot survives a reconnect independently of [Activity](#activity).
 
@@ -593,7 +609,9 @@ A failure also shows where its work lives, such as "Failing (N in a row)" on the
 | A routine run failed or could not start, not one the member stopped | Failure | The routine's owner | 1 failed run or Failing (N in a row), scheduled runs only | One per run, a failed Test's or Run now's included; Pause routine from 3 |
 | A new version of the app, and its update failing | Silent | The member at this app | The top bar's [update button](#updates), until the update installs or a check finds nothing to offer | None, because it concerns this app on this computer, not a conversation |
 | A provider's API key saved, replaced or removed (`model/listChanged`) | Silent | – | None | None |
+| A change of model, alias or reasoning effort | Silent | – | A pending switch shows Next reply until the running turn ends | None |
 | Every other silent event | Silent | – | None | None |
+
 
 ## Activity
 
@@ -626,6 +644,12 @@ Mark all as read appears in the header while any rows are unread. In a narrow li
 **The assistant's language.** Settings › General has Assistant language, a menu with Automatic, where the assistant helps in the language that seems most helpful, or Dutch, French or English, the languages the first version supports. The window keeps it in `localStorage`, and the store sends it with `runner/setLanguage` on every Ready and when it changes, because a runner keeps it per connection; it reaches every chat at its next turn.
 
 **The host's address.** While the host link is unavailable with `noAddress`, the window is one form (`HostAddress.tsx`): Connect to your agent host, a Host address field and Connect, which `window.host.setAddress` checks, saves and connects to; text that is not `<host>:<port>` says how to write it under the field, whose edge turns the error colour (Slack's errors attach to the input). Change address, in Settings › Agent host, opens the same field in place, with the address in use, Connect and Cancel (`AddressForm`). An unreachable host shows the connection banner, with Open settings to reach Change address.
+
+**Workspace aliases.** In Settings › Models, Add alias saves a shared name for a model, provider and reasoning effort. Members can describe when to use it. Edit alias lets them rename it, change the description or delete an unused alias. The store loads aliases with `model/list` and replaces them on `model/listChanged`, so each window sees changes made elsewhere.
+
+Changing the model or effort opens Review changes (`settings/Aliases.tsx`). The member pages through the agents, routines and threads using this alias, including inherited choices and archived work. The preview explains what a new provider may receive, what the model can no longer read and how pending messages will be handled. Existing threads are included by default. Excluded threads and work that cannot switch keep their current model and effort as direct choices. Other aliases and direct choices stay as they were.
+
+Apply changes sends the last preview page’s revision so the host can refuse an outdated review. A running reply finishes on its original model.
 
 **Model keys.** An installed host has no model until its owner adds a key here. Settings › Models has, under each provider of `model/list`'s `providers` ([protocol](../../packages/protocol/README.md#client-requests)), its API key (`ProviderKey`), by the key's source:
 
@@ -711,11 +735,11 @@ The **Instructions** field holds the member's standing directions, up to `MAX_IN
 
 **Save changes** stays below the scrolling fields. It sends only changed fields and switches in `agent/update` (`changeOf`). The fields wait for the host, whose refusal stays beside the button. A successful save clears only edits that still match what was sent (`afterSave`). The dialog keeps settings and memory drafts across tabs. Closing it, including to follow a routine into chat, asks before dropping edits. Keep editing restores the previous focus.
 
-The **model picker** (`agent/ModelPicker.tsx`, with selection rules in `agent/models.ts`) shows a section per provider. The search covers model and provider names and accepts part of a provider name. The same model from two providers has two entries. Settings shows the marketed model name, context size and provider. A missing model shows by ID. Models switched off in Settings stay visible for work already using them.
+The **model picker** (`agent/ModelPicker.tsx`, with selection rules in `agent/models.ts`) shows workspace aliases and a section per provider. The search covers model and provider names, alias names and descriptions. The same model from two providers has two entries. Settings shows the marketed model name, context size and provider, plus the alias and effort when set. A missing model shows by ID. Models switched off in Settings stay visible for work already using them.
 
-The provider sections show their first three models and the chosen one. Show more reveals 50 more at a time up to 200, then search narrows the list. The arrow keys move the highlight. Enter expands a section or selects a model and closes the picker. The details show its context size, what it reads, any retirement date and why an unsupported model is unavailable. Manage models… opens the Models settings. Escape closes the picker.
+The provider sections show their first three models and the chosen one. Show more reveals 50 more at a time up to 200, then search narrows the list. The arrow keys move the highlight. Enter opens a fold or moves focus to the highlighted model’s controls. The details show its context size, what it reads, any retirement date and why an unsupported model is unavailable. Manage models… opens the Models settings. Escape closes the picker.
 
-The picker waits for the host to confirm the catalogue. The agent’s Settings tab holds the choice in its draft until Save changes. If someone switches off that model before the member saves, the member must choose again.
+Use model applies the choice. A direct choice offers only efforts the host advertises for that route, with Default leaving effort to the provider. A different route starts at Default. An alias supplies its own effort. Before switching, the picker explains what a different provider may receive, when the previous model may summarise history and whether the new model loses image support. The agent’s Settings tab holds the choice in its draft until Save changes.
 
 **Compact automatically at**: When full (default), or 100K, 200K, 400K, 600K or 800K tokens, each only below where the chosen model compacts by default (`contextLimit` in `model/list`; `COMPACT_AMOUNTS`), a token amount as Claude Code's `/autocompact` takes, saved as the agent's `compactAt`; a saved amount the model's limit comes before, after a switch to a smaller model, stays chosen, and the hint says the model compacts at its own limit first. The model's control and the compaction menu carry their value in their accessible description.
 

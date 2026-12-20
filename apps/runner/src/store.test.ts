@@ -1274,6 +1274,7 @@ describe("store", () => {
       removals: 0,
       // The host's, of no chat.
       shown_models: 0,
+      model_aliases: 0,
       // The agent's routine, its run's line and its start, which the hourly cap counts.
       routines: 1,
       routine_runs: 1,
@@ -2017,6 +2018,31 @@ describe("store", () => {
     store.close();
   });
 
+  test("waiting threads page by ID across claims without loading delivery bodies or chat history", () => {
+    const store = open();
+    store.transaction(() => {
+      store.saveDelivery("a", delivery("one"));
+      store.saveDelivery("a", delivery("two"));
+      store.saveDelivery("b", delivery("held", { held: true }));
+      store.saveDelivery("c", delivery("three"));
+      store.saveDelivery("d", delivery("four"));
+    });
+    expect(store.waitingThreads("", 2)).toEqual(["a", "c"]);
+    store.transaction(() =>
+      claimDeliveries(store, "a", "turn", {
+        atStart: true,
+        room: 20,
+        first: true,
+      }),
+    );
+    const { rows, plans } = readsOf(() =>
+      expect(store.waitingThreads("c", 2)).toEqual(["d"]),
+    );
+    expect(rows).toEqual([{ thread_id: "d" }]);
+    expect(plans.filter((line) => /SCAN |TEMP B-TREE/.test(line))).toEqual([]);
+    store.close();
+  });
+
   // A turn's claims, a long answer's release and a restart's reads once read every delivery or
   // item ever stored, so their cost grew with the runner's age.
   test("claims, releases and a restart's reads of deliveries and tasks search an index, and a claim reads no body past the first that does not fit", () => {
@@ -2240,9 +2266,13 @@ describe("store", () => {
         conversationSearch: true,
       });
       expect(store.instructions(assistant?.id ?? "")).toBe("");
+      expect(store.modelAliases()).toEqual([]);
+      expect(assistant?.modelId).toBe("scripted");
+      expect(store.thread(assistant?.chatId ?? "")?.modelId).toBe("scripted");
       expect(store.latestTurns(assistant?.chatId ?? "").turns).toEqual([
         expect.objectContaining({
           status: "completed",
+          modelId: "scripted",
           items: expect.arrayContaining([
             expect.objectContaining({ type: "userMessage", text: "Hello." }),
             expect.objectContaining({ type: "agentMessage", text: "Hi." }),
@@ -3064,6 +3094,41 @@ describe("store", () => {
     store.close();
   });
 
+  test("a pending answer from before model upgrades is counted in UTF-16 units without changing it", () => {
+    databaseAt(FIXTURE_VERSION);
+    const db = new DatabaseSync(join(home, "runner.db"));
+    db.prepare(
+      "INSERT INTO deliveries (thread_id, item_id, text, words, held) VALUES ('old', 'card', ?, 1, 0)",
+    ).run("A🌍");
+    db.close();
+    const store = open();
+    expect(store.longestUnsentAnswer("old")).toBe(3);
+    expect(store.nextDelivery("old", true)?.text).toBe("A🌍");
+    store.close();
+  });
+
+  test("an alias preview reads assigned headers by alias and ID without scanning unrelated work", () => {
+    const store = open();
+    store.saveAgent(agent("a"));
+    const selection = { modelId: "scripted", aliasId: "writing" };
+    store.saveRoutine(routine({ selection }));
+    store.transaction(() =>
+      store.append("t", {
+        type: "thread/updated",
+        thread: { ...thread("t"), ...selection },
+      }),
+    );
+    const { plans, rows } = readsOf(() => {
+      store.aliasUses("writing", "thread", "t", 1);
+      store.aliasUses("writing", "routine", "routine", 1);
+    });
+    expect(rows.map(({ id }) => id)).toEqual(["t", "routine"]);
+    expect(plans.join("\n")).toContain("threads_by_alias");
+    expect(plans.join("\n")).toContain("routines_by_alias");
+    expect(plans.join("\n")).not.toMatch(/SCAN |TEMP B-TREE/);
+    store.close();
+  });
+
   // Code review of 4 Dec 2026: the fit check of a new model read every delivery ever sent.
   test("the fit check of a new model reads the unsent deliveries' index, past a large sent history", () => {
     const store = open();
@@ -3086,10 +3151,10 @@ describe("store", () => {
     db.close();
     const again = open();
     const { plans, rows } = readsOf(() =>
-      expect(again.longestUnsentAnswer(["t"])).toBe(80),
+      expect(again.longestUnsentAnswer("t")).toBe(80),
     );
     again.close();
-    expect(plans.join("\n")).toContain("deliveries_unsent");
+    expect(plans.join("\n")).toContain("deliveries_by_size");
     expect(rows).toHaveLength(1);
   });
 
@@ -3106,9 +3171,9 @@ describe("store", () => {
       if (pending === undefined) throw new Error("no delivery");
       store.claimDelivery(pending.n, "failed", pending.text);
     });
-    expect(store.longestUnsentAnswer(["t"])).toBe(90);
+    expect(store.longestUnsentAnswer("t")).toBe(90);
     store.transaction(() => store.markSent("t"));
-    expect(store.longestUnsentAnswer(["t"])).toBe(0);
+    expect(store.longestUnsentAnswer("t")).toBe(0);
     store.close();
   });
 
