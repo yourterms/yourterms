@@ -229,7 +229,7 @@ Members on 2026.12.1 and 2026.12.2 install a newer release by hand once, because
 1. **An update:** B comes up in A's place, on A's profile and the same arguments, with B registered; B removes `YourTerms.old`; the app's and the installer's lines in the record, each in their order.
 2. **Windows not starting B** (new files may not be run): A comes back on its profile and arguments, registered and complete, showing the update failed, and the record says Windows did not start B.
 3. **An installer after one was cut off** (A moved to `YourTerms.old`, an unfinished copy in its place): a run of B as an update records that it put A back first, then installs B.
-4. **A second installer while one writes:** the second, run as an update without `USERNAME` in its environment, records that another installer was running, exits 2 and leaves A beside B.
+4. **A second installer while one writes:** the second, run as an update with another `USERNAME` in its environment, records that another installer was running, exits 2 and leaves A beside B.
 5. **B starting while A runs from the copy kept** (two profiles): B leaves `YourTerms.old` and records why, A keeps running, and a later start of B removes it.
 6. **Windows starting neither** (A's files, as B's, may no longer be run): the record says Windows did not start B, nor A, and A stays installed.
 7. **A held mark** (`YourTerms.old`'s uninstaller held open): the next installer records that the mark is held, exits 2, and leaves both copies complete.

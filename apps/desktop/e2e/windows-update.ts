@@ -611,8 +611,9 @@ async function check(): Promise<void> {
           () => (existsSync(earlier) ? true : undefined),
           20,
         );
-        // Started without USERNAME, which named the mutex once: the folder names it now.
-        const { USERNAME: _, ...env } = process.env;
+        // With another USERNAME, which named the mutex once: the folder names it now. (Node puts
+        // a missing USERNAME back from its own environment, so it is changed, not left out.)
+        const env = { ...process.env, USERNAME: "someone else" };
         const second = updateByHand("second", env);
         expect(second.run(), 2);
         expect(second.record(), [
