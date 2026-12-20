@@ -1,6 +1,6 @@
 ---
 name: release
-description: "Runs YourTerms' releases on GitHub as an agent: cuts and publishes a Latest release under the release rules, raises or lifts a release-blocker, files a regression against a published release, and proposes a release for Stable. Use only when explicitly invoked: `/release` in Claude Code, `$release` in Codex; in opencode, when the release skill is asked for by name. Not for building an installer or host archive to try a branch, nor for the founder's promotion to Stable."
+description: "Runs YourTerms' releases on GitHub as an agent: cuts and publishes a Latest release under the release rules, raises or lifts a release-blocker, files a regression against a published release, and proposes a release for Stable. Use only when explicitly invoked: the founder asks for the release skill by name, because a release published by mistake cannot be taken back. Not for building an installer or host archive to try a branch, nor for the founder's promotion to Stable."
 ---
 
 # Release

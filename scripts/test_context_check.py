@@ -67,7 +67,8 @@ class Expected(unittest.TestCase):
 
     def test_each_harness_expects_what_it_sends_at_session_start(self):
         # Claude Code and Codex hide explicit-only skills from the model; Codex lists skills by
-        # path and defers its agent tools; opencode lists every skill and agent.
+        # path and defers its agent tools; opencode lists every skill and agent, and whether it hides an
+        # explicit-only one is not checked.
         cases = {
             "claude": {
                 "AGENTS.md": LINES,
@@ -80,7 +81,6 @@ class Expected(unittest.TestCase):
                 "AGENTS.md": LINES,
                 **NOTES,
                 ".agents/skills/alpha/SKILL.md": ["Alpha does things."],
-                ".agents/skills/beta/SKILL.md": ["Use only when explicitly invoked: beta."],
                 ".agents/agents/reviewer.md": ["Reviews one change."],
             },
         }
@@ -90,7 +90,7 @@ class Expected(unittest.TestCase):
 
 
     def test_an_explicit_only_skill_that_arrives_fails_where_it_must_be_left_out(self):
-        # Claude Code and Codex must keep explicit-only skills from the model; opencode lists them.
+        # Claude Code and Codex must keep explicit-only skills from the model; opencode is not checked for them.
         sent = ["Alpha does things.", "/alpha/SKILL.md", "Reviews one change.", *LINES, *NOTES_LINES]
         leaked = cc.request_text([json.dumps({"input": [*sent, "Use only when explicitly invoked: beta.", "/beta/SKILL.md"]}).encode()])
         cases = {
@@ -103,18 +103,68 @@ class Expected(unittest.TestCase):
                 self.assertEqual(cc.compare(self.place, harness, leaked), problems)
 
 
-class SharedAgents(unittest.TestCase):
-    def test_a_place_using_these_conventions_expects_their_agents_too(self):
-        own = {".agents/agents/own.md": "---\nname: own\ndescription: Own job.\n---\nprompt\n"}
-        shared = [(cc.ROOT / p).as_posix() for p in cc.sync.shared_sources() if p.startswith(".agents/agents/")]
-        self.assertTrue(shared)
-        borrowing = place_with(self, {"AGENTS.md": AGENTS, **own})
-        alone = place_with(self, {"AGENTS.md": AGENTS, "scripts/sync-agents.py": "", **own})
-        self.assertEqual(cc.context_files(borrowing)["agent definition"], [".agents/agents/own.md", *shared])
-        self.assertEqual(cc.context_files(alone)["agent definition"], [".agents/agents/own.md"])
-        # A request without a shared agent's description fails.
-        problems = cc.compare(borrowing, "claude", cc.request_text([json.dumps({"input": ["Own job."]}).encode()]))
-        self.assertTrue(any(p.startswith(shared[0]) for p in problems), problems)
+class LinkedRepositories(unittest.TestCase):
+    """A place that lists other repositories expects their skills and agents, as their pinned files say."""
+
+    def setUp(self):
+        self.place = place_with(self, {
+            "AGENTS.md": AGENTS,
+            ".agents/agents/own.md": "---\nname: own\ndescription: Own job.\n---\nprompt\n",
+        })
+        other = self.place / ".other"
+        files = {
+            ".agents/skills/tidy/SKILL.md": "---\nname: tidy\ndescription: Tidies code.\n---\nbody\n",
+            ".agents/skills/ship/SKILL.md": '---\nname: ship\ndescription: "Use only when explicitly invoked: ships."\n---\n',
+            ".agents/skills/ship/agents/openai.yaml": "policy:\n  allow_implicit_invocation: false\n",
+            ".agents/agents/check.md": "---\nname: check\ndescription: Checks one change.\n---\nprompt\n",
+        }
+        for path, text in files.items():
+            (other / path).parent.mkdir(parents=True, exist_ok=True)
+            (other / path).write_text(text)
+        env = cc.sync.git_env(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="t",
+                              GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com")
+        for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "x"]):
+            subprocess.run(["git", *args], cwd=other, env=env, check=True, capture_output=True)
+        commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=other, env=env, check=True, capture_output=True,
+                                text=True).stdout.strip()
+        (self.place / ".agents/repos.txt").write_text(f"# name folder commit\nother other {commit}\n")
+
+    def test_the_pinned_skills_and_agents_are_expected_even_when_their_copies_are_missing(self):
+        # No copy exists in the place: the expectation still holds them, so a sync that lost them fails.
+        files = {kind: [path for path, _ in entries] for kind, entries in cc.context_files(self.place).items()}
+        self.assertEqual(files["skill"], [".codex/skills/tidy/SKILL.md"])
+        self.assertEqual(files["explicit-only skill"], [".codex/skills/ship/SKILL.md"])
+        self.assertEqual(files["agent definition"], [".agents/agents/own.md", ".claude/agents/check.md"])
+        self.assertEqual(cc.expected(self.place, "claude")[".codex/skills/tidy/SKILL.md"], ["Tidies code."])
+        problems = cc.compare(self.place, "claude", cc.request_text([json.dumps({"input": [AGENTS, *NOTES_LINES]}).encode()]))
+        self.assertIn(".codex/skills/tidy/SKILL.md: its marker missing, first: 'Tidies code.'", problems)
+
+    def test_a_list_with_only_comments_lists_nothing(self):
+        # A developer's own .codex/skills are then not this repository's to check.
+        (self.place / ".agents/repos.txt").write_text("# name folder commit\n")
+        (self.place / ".codex/skills/mine").mkdir(parents=True)
+        (self.place / ".codex/skills/mine/SKILL.md").write_text("---\nname: mine\ndescription: Mine.\n---\n")
+        files = {kind: [path for path, _ in entries] for kind, entries in cc.context_files(self.place).items()}
+        self.assertEqual((files["skill"], files["explicit-only skill"]), ([], []))
+        self.assertEqual(files["agent definition"], [".agents/agents/own.md"])
+        self.assertEqual(cc.compare(self.place, "claude", cc.request_text([json.dumps(
+            {"input": [AGENTS, *NOTES_LINES, "Own job."]}).encode()])), [])
+
+
+class IndexIsNoProof(unittest.TestCase):
+    def test_a_skill_named_only_in_the_root_index_counts_as_missing(self):
+        index = "- Use the `tidy` skill (`.agents/skills/tidy/SKILL.md`) for a request it fits: Tidies code.\n"
+        place = place_with(self, {
+            "AGENTS.md": AGENTS + index,
+            "scripts/sync-agents.py": "",
+            ".agents/skills/tidy/SKILL.md": "---\nname: tidy\ndescription: Tidies code.\n---\nbody\n",
+        })
+        only_root = cc.request_text([json.dumps({"input": [AGENTS + index, *NOTES_LINES]}).encode()])
+        listed = cc.request_text([json.dumps({"input": [AGENTS + index, *NOTES_LINES, "tidy: Tidies code. (r0/tidy/SKILL.md)"]}).encode()])
+        for harness in ("claude", "codex", "opencode"):
+            with self.subTest(harness):
+                self.assertEqual([p.split(":")[0] for p in cc.compare(place, harness, only_root)], [".agents/skills/tidy/SKILL.md"])
+                self.assertEqual(cc.compare(place, harness, listed), [])
 
 
 class Places(unittest.TestCase):

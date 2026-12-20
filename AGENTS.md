@@ -45,7 +45,7 @@ We want the simplest, most elegant solution for each task, because every extra l
 - **Doing more than asked:** extra features, "while I'm here" refactors, future-proofing for needs nobody has stated.
 - **Abstraction too early:** interfaces, factories, wrappers or generic helpers with a single use. Repeat a few lines until a second real use exists.
 - **Options nobody asked for:** flags, settings, modes, extension points, plugin systems.
-- **Defensive code for cases that can't happen:** try/catch around code that can't throw, fallbacks that hide a failure, re-validating what the types already guarantee. Let real failures surface. Untrusted data (safety rules above) is checked where it enters; our own code is trusted inside.
+- **Defensive code for cases that can't happen:** try/catch around code that can't throw, fallbacks that hide a failure, re-validating what the types already guarantee. Let real failures surface: a check that fails because of the environment is reported as such; never change git config, hooks or the environment to make it pass. Untrusted data (safety rules above) is checked where it enters; our own code is trusted inside.
 - **New parts without a reason:** a new package, layer, file or dependency without a one-line reason in the pull request. Prefer the platform and what the repository already uses.
 - **Keeping the old next to the new:** compatibility shims, deprecated paths and "legacy" modes for code only we call. Change it and delete the old.
 - **Clever over clear:** fewer lines and fewer concepts win only when they read just as plainly. Elegant means a reader understands it on first sight.
@@ -87,7 +87,7 @@ When you notice something outside your task, note it in your summary and carry o
 
 ## Instruction index
 
-Claude Code loads these on its own; Codex and opencode rely on this list.
+Before changing a file, read what this list names for it; before acting on a request a skill fits, use that skill. The list is the same for every harness.
 
 <!-- BEGIN GENERATED INDEX -->
 <!-- Written by `just sync` from the files listed; do not edit by hand. -->
@@ -96,4 +96,7 @@ Claude Code loads these on its own; Codex and opencode rely on this list.
 - Read `.agents/rules/prompts.md` before changing files matching `AGENTS.md`, `**/AGENTS.md`, `.agents/**`, `**/BRIEF.md`, `**/*brief.md`, `apps/*/prompts/**`, `apps/*/evals/**`.
 - Read `.agents/rules/scripts.md` before changing files matching `scripts/**`, `tools/**`, `.githooks/**`, `justfile`.
 - Read `.agents/rules/tests.md` before changing files matching `apps/**`, `packages/**`, `scripts/**`, `tools/**`, `**/*.test.ts`, `**/*.test.tsx`, `**/tests/**`, `**/test_*.py`.
+- Use the `create-skill` skill (`.agents/skills/create-skill/SKILL.md`) for a request it fits: Writes a new skill or changes an existing one in .agents/skills/, after checking that the guidance belongs in a skill rather than an agent, an AGENTS.md line, a rule or a doc. Use when asked to write, add or change a skill. Not for editing AGENTS.md files, rules or agent definitions on their own.
+- Use the `refactor` skill (`.agents/skills/refactor/SKILL.md`) for a request it fits: Runs a cleanup pass after a batch of features: simplifies code and tests, removes duplication and questions whether recently added things are still needed, on a named area or on everything since the last pass. Use when asked to refactor, clean up or simplify code, or for a cleanup pass. Not for a quick question about one function, and not for bug hunting.
+- Use the `upgrade` skill (`.agents/skills/upgrade/SKILL.md`) for a request it fits: Upgrades npm packages, Rust crates, GitHub Actions and tool pins to their newest releases at least 7 days old: checks open security advisories first, reads each changelog against our code, and opens pull requests with one commit per package; given an advisory ID, triages and fixes that advisory. Use when asked to upgrade or update dependencies, or to fix a security advisory or a Dependabot alert. Not for adding a new dependency.
 <!-- END GENERATED INDEX -->

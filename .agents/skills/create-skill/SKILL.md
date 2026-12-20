@@ -1,6 +1,6 @@
 ---
 name: create-skill
-description: "Writes a new skill or changes an existing one in .agents/skills/, after checking that the guidance belongs in a skill rather than an agent, an AGENTS.md line, a rule or a doc. Use only when explicitly invoked by name. Not for editing AGENTS.md files, rules or agent definitions on their own."
+description: "Writes a new skill or changes an existing one in .agents/skills/, after checking that the guidance belongs in a skill rather than an agent, an AGENTS.md line, a rule or a doc. Use when asked to write, add or change a skill. Not for editing AGENTS.md files, rules or agent definitions on their own."
 ---
 
 # Create a skill
@@ -11,7 +11,7 @@ If the guidance turns out not to be a skill, put it where it belongs and say so 
 
 ## 1. Decide whether it is a skill
 
-Every skill's description is loaded into every session, so each skill costs context even when unused; keep the set small. Decide with "Where each instruction goes" and "Skill or agent?" in `docs/prompting.md`; a deterministic check or transform is a script in `scripts/` instead.
+A skill's description is loaded into sessions (where, per harness: "Expected context" in `docs/harness-compatibility.md`), so each skill costs context even when unused; keep the set small. Decide with "Where each instruction goes" and "Skill or agent?" in `docs/prompting.md`; a deterministic check or transform is a script in `scripts/` instead.
 
 ## 2. Write it
 
