@@ -10,35 +10,40 @@
 import { expect, test } from "vitest";
 import type { UpdateChannel, UpdateStatus } from "../preload/bridge.ts";
 import {
+  CHECK_EVERY_MS,
   checkDue,
   type Effect,
   type Event,
   initial,
   isNewer,
+  polls,
   type Saved,
   type State,
   step,
   view,
 } from "./update-core.ts";
 
-/** How many events the walk applies after each start. */
-const DEPTH = 6;
 const RUNNING = "2027.1.1";
 const A = "2027.1.2";
 const B = "2027.2.1";
 const AWAY = 600;
+const MONTH = 30 * 24 * 60 * 60 * 1000;
 
 /** An operation the updater started whose result has not come. */
 type Pending =
   | { kind: "release"; g: number }
   | { kind: "list"; g: number; version: string }
   | { kind: "transfer"; job: number }
-  | { kind: "handedOver"; job: number }
-  | { kind: "cleanedUp" };
+  /** `before` is what the profile held before the handover wrote it; `added` the version it added. */
+  | { kind: "handedOver"; job: number; before: Saved; added: string | null }
+  | { kind: "cleanedUp" }
+  | { kind: "load" };
 
 /** What the walk has observed, from events and effects only. */
 type Ghost = {
   supported: boolean;
+  /** The updater has read the profile. */
+  loaded: boolean;
   started: boolean;
   channel: UpdateChannel;
   automatic: boolean;
@@ -98,13 +103,18 @@ const labelOf = (status: UpdateStatus) =>
       ? "Restart now"
       : "Try again";
 
+/** The versions a profile holds back for a start as RUNNING: the newer ones it records. */
+const pendingOn = (saved: Saved) =>
+  saved.unresolved.filter((each) => isNewer(each, RUNNING));
+
 function seed(saved: Saved, supported = true): Node {
-  const state = initial(RUNNING, supported, saved);
+  const state = initial(RUNNING, supported);
   const ghost: Ghost = {
     supported,
+    loaded: false,
     started: false,
-    channel: saved.channel,
-    automatic: saved.automatic,
+    channel: "stable",
+    automatic: false,
     filesHeld: false,
     live: null,
     verified: null,
@@ -116,7 +126,7 @@ function seed(saved: Saved, supported = true): Node {
     failure: null,
     handing: null,
     done: false,
-    blocked: saved.unresolved.filter((each) => each !== RUNNING),
+    blocked: pendingOn(saved),
     maxG: 0,
   };
   const start: Node = {
@@ -201,6 +211,12 @@ function withdraw(g: Ghost): void {
 const observers: {
   [T in Event["type"]]?: (g: Ghost, event: Of<Event, T>, before: Node) => void;
 } = {
+  loaded(g, { saved }) {
+    if (!saved) return;
+    g.loaded = true;
+    g.channel = saved.channel;
+    g.automatic = saved.automatic;
+  },
   cleanedUp(g) {
     g.started = true;
   },
@@ -267,9 +283,9 @@ const observers: {
       if (g.grant?.job === job.id) g.grant = null;
     }
   },
-  handedOver(g, { ok }) {
+  handedOver(g, { result }) {
     g.handing = null;
-    g.done = ok;
+    g.done = result === "started";
   },
   // The window takes a click on the action it shows; Try again only while no check is under way.
   click(g, { version, action }, before) {
@@ -321,6 +337,9 @@ const performers: {
   save(next, { saved }, broken) {
     if (next.ghost.blocked.some((each) => !saved.unresolved.includes(each)))
       broken("I5 a save dropped an unresolved version");
+  },
+  load(next) {
+    next.pending.push({ kind: "load" });
   },
   cleanUp(next) {
     next.pending.push({ kind: "cleanedUp" });
@@ -396,12 +415,15 @@ const performers: {
     }
     if (!saved.unresolved.includes(version))
       broken("I5 a handover that does not record its version first");
+    if (g.blocked.some((each) => !saved.unresolved.includes(each)))
+      broken("I5 a handover's record dropped an unresolved version");
+    const added = g.blocked.includes(version) ? null : version;
+    next.pending.push({ kind: "handedOver", job, before: next.saved, added });
     next.saved = saved;
     g.blocked = [...new Set([...g.blocked, version])];
     g.handing = job;
     g.live = null;
     g.retry = null;
-    push(next, { kind: "handedOver", job });
   },
 };
 
@@ -409,6 +431,8 @@ function perform(next: Node, effect: Effect, broken: Broke): void {
   const g = next.ghost;
   if (!g.supported && effect.type !== "save")
     broken(`I11 an app that does not update itself ran ${effect.type}`);
+  if (!g.loaded && effect.type !== "load")
+    broken(`I12 ${effect.type} before the profile was read`);
   if (g.handing !== null || g.done)
     broken(`I7 ${effect.type} while the installer was handed over`);
   (performers[effect.type] as (n: Node, e: Effect, b: Broke) => void)(
@@ -447,13 +471,28 @@ function promises(
   const idle = g.started && g.supported && g.handing === null && !g.done;
   if (idle && !g.live && checkDue(next.state) === null)
     broken("I8 no check under way and no check timer");
-  const due = checkDue(before.state);
-  const fired = event.type === "due" && due !== null && before.t >= due;
+  readsAgain(next, broken);
+  const fired = event.type === "due" && isDue(before);
   if (fired && !effects.some((each) => each.type === "fetchRelease"))
     broken("I9 the check timer fired and no check started");
+  if (fired) noteFired(before);
+}
+
+function noteFired(before: Node): void {
   const failed = view(before.state).status;
-  if (fired && failed.state === "failed" && failed.reason === "install")
+  if (failed.state === "failed" && failed.reason === "install")
     reached.add("the check timer fired after an install failed");
+  if ((checkDue(before.state) ?? 0) > before.t)
+    reached.add("the check timer fired after the clock was set back");
+}
+
+/** While the profile could not be read, the updater keeps reading it again. */
+function readsAgain(next: Node, broken: Broke): void {
+  const { status } = view(next.state);
+  if (status.state !== "failed" || status.reason !== "unread") return;
+  reached.add("the profile could not be read");
+  if (!polls(next.state))
+    broken("I8 the profile could not be read, and nothing reads it again");
 }
 
 function waitingWhileAway({ ghost: g, away }: Node): boolean {
@@ -487,17 +526,23 @@ function window(next: Node, broken: (rule: string) => never): void {
     broken(
       `I10 the window shows ${version}, which is not the verified version`,
     );
-  if (
+  const recorded =
     status.state === "failed" &&
-    status.reason === "install" &&
-    !g.blocked.includes(status.version)
-  )
+    (status.reason === "install" || status.reason === "unfinished");
+  if (recorded && !g.blocked.includes(status.version))
     broken("I10 an install failure shown for a version not recorded");
-  if ("action" in status) {
-    const shown = { ...status, label: labelOf(status) };
-    if (next.shown[0]?.action !== shown.action)
-      next.shown = [shown, ...next.shown].slice(0, 2);
-  }
+  if (status.state === "failed" && status.reason === "unrecorded")
+    reached.add("a handover whose version could not be recorded");
+  remember(next, status);
+}
+
+/** Keeps the last two actions the window showed, each by its id and its button. */
+function remember(next: Node, status: UpdateStatus): void {
+  if (!("action" in status)) return;
+  const shown = { ...status, label: labelOf(status) };
+  const last = next.shown[0];
+  if (last?.action !== shown.action || last.label !== shown.label)
+    next.shown = [shown, ...next.shown].slice(0, 2);
 }
 
 function trace(node: Node): string[] {
@@ -517,10 +562,27 @@ function moves(node: Node): Move[] {
   const add = (label: string, event: Event, from: Node = node) =>
     out.push([label, () => apply(from, label, event)]);
   add("check now", { type: "checkNow" });
+  // The shell's timer waits until the deadline, and never longer than an interval.
   const due = checkDue(node.state);
-  if (due !== null)
-    add("timer fires", { type: "due" }, { ...node, t: Math.max(node.t, due) });
+  if (due !== null) {
+    const fires = Math.min(due, node.t + CHECK_EVERY_MS[node.state.channel]);
+    add(
+      "timer fires",
+      { type: "due" },
+      { ...node, t: Math.max(node.t, fires) },
+    );
+  }
   add("stale timer callback", { type: "due" });
+  out.push([
+    "clock set back a month",
+    () => ({
+      ...node,
+      t: node.t - MONTH,
+      effects: [],
+      parent: node,
+      label: "clock set back a month",
+    }),
+  ]);
   add("30-second look", { type: "poll" });
   const presence = node.away ? "member returns" : "member leaves";
   out.push([
@@ -545,11 +607,18 @@ function moves(node: Node): Move[] {
     add(`${labelOf(status)} on ${version}`, { type: "click", version, action });
   }
   const late = node.shown.find(
-    (each) => !("action" in status) || each.action !== status.action,
+    (each) =>
+      !("action" in status) ||
+      each.action !== status.action ||
+      each.label !== labelOf(status),
   );
   if (late) {
     const { version, action } = late;
-    add(`late ${late.label} on ${version}`, { type: "click", version, action });
+    const label = `late ${late.label} on ${version}`;
+    out.push([
+      label,
+      () => lateClick(node, label, { type: "click", version, action }),
+    ]);
   }
   out.push(["restart", () => restart(node)]);
   for (const pending of node.pending) completions(node, pending, out);
@@ -585,10 +654,15 @@ function choose(
 }
 
 /** Each result an operation under way can give, by label. */
-function results(pending: Pending): [string, Event][] {
+function results(pending: Pending, saved: Saved): [string, Event][] {
   switch (pending.kind) {
     case "cleanedUp":
       return [["folder cleaned", { type: "cleanedUp" }]];
+    case "load":
+      return [
+        ["record read", { type: "loaded", saved }],
+        ["record unreadable", { type: "loaded", saved: null }],
+      ];
     case "release":
       return RELEASES.map((r) => [
         `release list: ${r ?? "none"}`,
@@ -619,11 +693,15 @@ function results(pending: Pending): [string, Event][] {
       return [
         [
           "installer started",
-          { type: "handedOver", job: pending.job, ok: true },
+          { type: "handedOver", job: pending.job, result: "started" },
         ],
         [
           "installer did not start",
-          { type: "handedOver", job: pending.job, ok: false },
+          { type: "handedOver", job: pending.job, result: "failed" },
+        ],
+        [
+          "record not written",
+          { type: "handedOver", job: pending.job, result: "unrecorded" },
         ],
       ];
   }
@@ -636,11 +714,41 @@ function completions(node: Node, pending: Pending, out: Move[]): void {
     ...node,
     pending: node.pending.filter((each) => each !== pending),
   };
-  for (const [label, event] of results(pending))
+  for (const [label, event] of results(pending, node.saved))
     out.push([
       `${label}${suffix}`,
-      () => apply(from, `${label}${suffix}`, event),
+      () => apply(unwritten(from, pending, event), `${label}${suffix}`, event),
     ]);
+}
+
+/**
+ * A handover whose record could not be written left the profile as it was, and holds back
+ * nothing it added. The shell reports that within the same step, so nothing came between.
+ */
+function unwritten(node: Node, pending: Pending, event: Event): Node {
+  if (pending.kind !== "handedOver" || event.type !== "handedOver") return node;
+  if (event.result !== "unrecorded") return node;
+  const { added } = pending;
+  const blocked = node.ghost.blocked.filter((each) => each !== added);
+  return { ...node, saved: pending.before, ghost: { ...node.ghost, blocked } };
+}
+
+/** A click on an action the window no longer shows: it must change nothing. */
+function lateClick(node: Node, label: string, event: Event): Node {
+  const next = apply(node, label, event);
+  if (next.effects.length > 0 || !same(node.state, next.state))
+    throw new Broken(
+      `I3 a click on an action the window no longer shows acted\n  after: ${trace(next).join(" → ")}`,
+    );
+  reached.add("a late click");
+  return next;
+}
+
+/** Whether the check timer is due: its deadline passed, or lies more than an interval ahead. */
+function isDue({ state, t }: Node): boolean {
+  const due = checkDue(state);
+  if (due === null) return false;
+  return due <= t || due - t > CHECK_EVERY_MS[state.channel];
 }
 
 /**
@@ -667,11 +775,19 @@ const ID =
 
 function key(node: Node): string {
   const { state, ghost, pending, saved, away, shown, t } = node;
+  const early = state.deadline === null ? null : state.deadline - t;
+  const every = CHECK_EVERY_MS[state.channel];
   const due =
-    state.deadline === null ? null : state.deadline > t ? "later" : "due";
+    early === null
+      ? null
+      : early <= 0
+        ? "due"
+        : early > every
+          ? "far"
+          : "later";
   const json = JSON.stringify([state, due, ghost, pending, saved, away, shown])
     // The deadline itself is in `due`.
-    .replace(/"deadline":\d+/, '"deadline":0');
+    .replace(/"deadline":-?\d+/, '"deadline":0');
   const ids = [...new Set([...json.matchAll(ID)].map((m) => Number(m[2])))];
   const rank = new Map(ids.sort((x, y) => x - y).map((id, i) => [id, i]));
   return json.replace(ID, (_, name, id) => `"${name}":${rank.get(Number(id))}`);
@@ -732,15 +848,33 @@ const last = (nodes: Node[]) => nodes.at(-1) as Node;
 // depth goes further: a Try again after a failed download is 5 events after a found release. The
 // starts are split in three, so each walk stays well within a test's time.
 const FOUND = [
+  "record read",
   "folder cleaned",
   `release list: ${A}`,
   `signed list of ${A}: sum 1`,
 ];
 const found = (saved: Saved) => last(replay(saved, FOUND));
 
+const REACHED = [
+  "Try again's check verified the failed version",
+  "a handover whose version could not be recorded",
+  "a late click",
+  "a late list",
+  "a late release",
+  "a late transfer",
+  "a restart with an unresolved version",
+  "a version whose install failed verified again",
+  "an automatic install",
+  "the check timer fired after an install failed",
+  "the check timer fired after the clock was set back",
+  "the profile could not be read",
+  "the same version verified with another sum",
+];
+
 test.each([
   {
     from: "each start",
+    depth: 8,
     seeds: () => [
       ...SEEDS.map((saved) => seed(saved)),
       seed({ channel: "stable", automatic: true, unresolved: [] }, false),
@@ -748,30 +882,22 @@ test.each([
   },
   {
     from: "a release found, Automatic updates off",
+    depth: 6,
     seeds: () => SEEDS.filter((saved) => !saved.automatic).map(found),
   },
   {
     from: "a release found, Automatic updates on",
+    depth: 6,
     seeds: () => SEEDS.filter((saved) => saved.automatic).map(found),
   },
 ])(
-  "the updater keeps its rules in every order of events from $from, up to the walk's depth",
-  ({ seeds }) => {
+  "the updater keeps its rules in every order of events from $from, up to $depth events",
+  ({ seeds, depth }) => {
     reached.clear();
-    const { states, transitions } = explore(seeds(), DEPTH);
-    expect(states).toBeGreaterThan(5000);
+    const { states, transitions } = explore(seeds(), depth);
+    expect(states).toBeGreaterThan(3000);
     expect(transitions).toBeGreaterThan(states);
-    expect([...reached].sort()).toEqual([
-      "Try again's check verified the failed version",
-      "a late list",
-      "a late release",
-      "a late transfer",
-      "a restart with an unresolved version",
-      "a version whose install failed verified again",
-      "an automatic install",
-      "the check timer fired after an install failed",
-      "the same version verified with another sum",
-    ]);
+    expect([...reached].sort()).toEqual(REACHED);
   },
 );
 
@@ -860,12 +986,16 @@ test("Restart now whose install fails needs Try again: files attached, checks, A
     "check now",
     "release list: none",
     "restart",
+    "record read",
     "folder cleaned",
     `release list: ${A}`,
     `signed list of ${A}: sum 1`,
   ]);
   expect(started(nodes)).toEqual({ downloads: [], installs: [] });
-  expect(status(nodes)).toMatchObject({ state: "failed", reason: "install" });
+  expect(status(nodes)).toMatchObject({
+    state: "failed",
+    reason: "unfinished",
+  });
   const again = replay(last(nodes), [
     `Try again on ${A}`,
     `release list: ${A}`,
@@ -903,6 +1033,7 @@ test("Try again whose check the member's switch of channel replaced installs not
 // What the profile keeps: each version whose install failed, until the app runs as it.
 const LATEST_ON: Saved = { channel: "latest", automatic: true, unresolved: [] };
 const installsB = [
+  "record read",
   "folder cleaned",
   `release list: ${B}`,
   `signed list of ${B}: sum 1`,
@@ -954,9 +1085,11 @@ test.each([
     first: [],
     events: [
       "restart",
+      "record read",
       "folder cleaned",
       "release list: unknown",
       "restart",
+      "record read",
       "folder cleaned",
       "release list: unknown",
       ...checkFinds(B),
@@ -981,9 +1114,11 @@ test("an install that started and did not end with the app running as its versio
   const handed = replay(LATEST_ON, [...installsB, "installer started"]);
   const nodes = replay(last(handed), [
     "restart",
+    "record read",
     "folder cleaned",
     "release list: unknown",
     "restart",
+    "record read",
     "folder cleaned",
     "release list: unknown",
     ...checkFinds(B),
@@ -992,7 +1127,7 @@ test("an install that started and did not end with the app running as its versio
   expect(status(nodes)).toMatchObject({
     state: "failed",
     version: B,
-    reason: "install",
+    reason: "unfinished",
   });
 });
 
@@ -1006,4 +1141,61 @@ test("a failed install blocks only its own version: a newer one installs by itse
   ]);
   const nodes = replay(last(failed), [...checkFinds(B), "download: ready"]);
   expect(started(nodes)).toEqual({ downloads: [B], installs: [B] });
+});
+
+test("a late Restart now, after Automatic updates were turned off made it Update now, does nothing", () => {
+  const ready = replay(ON, [...FOUND, "download: ready"]);
+  const nodes = replay(last(ready), [
+    "Automatic off",
+    `late Restart now on ${A}`,
+  ]);
+  expect(started(nodes)).toEqual({ downloads: [], installs: [] });
+  expect(status(nodes)).toMatchObject({ state: "available", version: A });
+});
+
+test("a handover whose version could not be written says so, and holds nothing back after a restart", () => {
+  const handed = replay(ON, [
+    ...FOUND,
+    "download: ready",
+    "member leaves",
+    "30-second look",
+    "record not written",
+  ]);
+  expect(status(handed)).toMatchObject({ reason: "unrecorded" });
+  expect(last(handed).saved.unresolved).toEqual([]);
+  const nodes = replay(last(handed), ["restart", ...FOUND, "download: ready"]);
+  expect(started(nodes)).toEqual({ downloads: [A], installs: [A] });
+});
+
+test("while the profile cannot be read, the updater only reads it again: no check, no save, no cleaning", () => {
+  const unread: Saved = { channel: "stable", automatic: true, unresolved: [A] };
+  const nodes = replay(unread, [
+    "record unreadable",
+    "check now",
+    "record unreadable",
+    "Automatic on",
+    "30-second look",
+    "record read",
+  ]);
+  const before = nodes.slice(0, -1).flatMap((node) => node.effects);
+  expect(new Set(before.map((each) => each.type))).toEqual(new Set(["load"]));
+  expect(last(nodes).effects.map((each) => each.type)).toEqual(["cleanUp"]);
+});
+
+// Fast at every size: what a step copies or reads does not grow with the versions recorded.
+test("an event that does not change the record does not read it", () => {
+  let reads = 0;
+  const unresolved = new Proxy(["2027.1.2", "2027.2.1", "2027.3.1"], {
+    get(target, key) {
+      reads++;
+      return Reflect.get(target, key);
+    },
+  });
+  const running: State = {
+    ...initial(RUNNING, true),
+    run: "running",
+    unresolved,
+  };
+  step(running, { type: "filesHeld", held: true }, { now: 0, idle: 0 });
+  expect(reads).toBe(0);
 });

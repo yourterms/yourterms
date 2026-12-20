@@ -1478,6 +1478,8 @@ const failedWords = {
   download: "update.downloadFailed",
   verify: "update.verifyFailed",
   install: "update.installFailed",
+  unrecorded: "update.unrecorded",
+  unfinished: "update.unfinished",
 } as const;
 
 function updateLine({ checking, status }: Updates): UpdateLine {
@@ -1525,10 +1527,12 @@ function updateLine({ checking, status }: Updates): UpdateLine {
         action: null,
       };
     case "failed":
-      if (status.reason === "check")
+      if (status.version === null)
         return {
           icon: "error",
-          words: t("update.checkFailed"),
+          words: t(
+            status.reason === "check" ? "update.checkFailed" : "update.unread",
+          ),
           action: { label: "runner.tryAgain", run: check },
         };
       return {

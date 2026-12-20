@@ -70,6 +70,7 @@ function release(
     latest = "latest" as string | null,
     stable = null as string | null,
     listsVersion = version,
+    withInstaller = true,
   } = {},
 ) {
   const installer = `installer of ${version}`;
@@ -90,10 +91,13 @@ function release(
       draft: false,
       prerelease,
       body: notes,
-      assets: Object.keys(files).map((file) => ({
-        name: file,
-        browser_download_url: `${base}/${file}`,
-      })),
+      // Without its installer, the release still lists the installer's sum.
+      assets: Object.keys(files)
+        .filter((file) => withInstaller || file !== name)
+        .map((file) => ({
+          name: file,
+          browser_download_url: `${base}/${file}`,
+        })),
     },
     files: new Map(Object.entries(files).map(([f, b]) => [`${base}/${f}`, b])),
   };
@@ -242,6 +246,8 @@ function startUpdater(
   } = {},
 ) {
   const installed: string[] = [];
+  /** The versions the profile held unresolved at each launch. */
+  const recorded: unknown[] = [];
   const told: Updates[] = [];
   /** Fails the launch that hangs, as PowerShell's start reporting an error later. */
   let failLaunch = () => {};
@@ -262,6 +268,7 @@ function startUpdater(
       if (start === "fails")
         return Promise.reject(new Error("spawn powershell.exe ENOENT"));
       installed.push(readFileSync(file, "utf8"));
+      recorded.push(JSON.parse(readFileSync(settingsFile, "utf8")).unresolved);
       return Promise.resolve();
     },
     onChange: (updates) => {
@@ -302,6 +309,7 @@ function startUpdater(
     told,
     consent,
     failLaunch: () => failLaunch(),
+    recorded,
   };
 }
 
@@ -1097,7 +1105,7 @@ test("an install that failed is not tried again by itself after the app restarts
   expect(await next.settled()).toEqual({
     state: "failed",
     version: "2027.1.2",
-    reason: "install",
+    reason: "unfinished",
   });
   expect(
     github.downloads.filter((name) => name === installerOf("2027.1.2")),
@@ -1141,24 +1149,28 @@ test("an installer handed over outlives the app opening again, until the app run
   await expect.poll(downloaded).toEqual([]);
 });
 
-test("the installer's launch quits the app once PowerShell has started, and leaves it open when PowerShell cannot start", async () => {
-  const bin = join(home, "bin");
-  mkdirSync(bin);
-  vi.stubEnv("PATH", bin);
-  const quits: string[] = [];
-  const quit = () => quits.push("quit");
-  await expect(runInstaller(join(home, "setup.exe"), quit)).rejects.toThrow(
-    "ENOENT",
-  );
-  expect(quits).toEqual([]);
+// The stand-in for PowerShell is a shell script, which Windows does not run as `powershell.exe`.
+test.skipIf(process.platform === "win32")(
+  "the installer's launch quits the app once PowerShell has started, and leaves it open when PowerShell cannot start",
+  async () => {
+    const bin = join(home, "bin");
+    mkdirSync(bin);
+    vi.stubEnv("PATH", bin);
+    const quits: string[] = [];
+    const quit = () => quits.push("quit");
+    await expect(runInstaller(join(home, "setup.exe"), quit)).rejects.toThrow(
+      "ENOENT",
+    );
+    expect(quits).toEqual([]);
 
-  // A harmless child in PowerShell's place.
-  writeFileSync(join(bin, "powershell.exe"), "#!/bin/sh\nexit 0\n", {
-    mode: 0o755,
-  });
-  await runInstaller(join(home, "setup.exe"), quit);
-  expect(quits).toEqual(["quit"]);
-});
+    // A harmless child in PowerShell's place.
+    writeFileSync(join(bin, "powershell.exe"), "#!/bin/sh\nexit 0\n", {
+      mode: 0o755,
+    });
+    await runInstaller(join(home, "setup.exe"), quit);
+    expect(quits).toEqual(["quit"]);
+  },
+);
 
 test("a launch that fails after the next check was due checks once at once, then at the usual pace", async () => {
   fakeTime();
@@ -1264,6 +1276,111 @@ test("a check timer that fires before the check is due waits out the rest, then 
   await settled();
   expect(checks()).toBe(1);
   vi.advanceTimersByTime(60_000);
+  await settled();
+  expect(checks()).toBe(2);
+});
+
+// What another program holds for a moment, as an antivirus scan, cannot be read: the updater
+// waits and reads it again, and never takes it for an empty profile.
+test("a profile that cannot be read for a moment keeps the handed-over installer and every recorded version, and nothing is written over it", async () => {
+  choose({ channel: "stable", automatic: true });
+  const github = gitHub([stable], stable);
+  const idle = { seconds: 10 * 60 };
+  const first = startUpdater(github, { idle });
+  await expect.poll(() => first.installed).toHaveLength(1);
+  const settings = join(home, "updates.json");
+  chmodSync(settings, 0o000);
+
+  const reopened = startUpdater(github, { idle });
+  await expect.poll(reopened.status).toEqual({
+    state: "failed",
+    version: null,
+    reason: "unread",
+  });
+  reopened.updater.setAutomatic(false);
+  expect(downloaded()).toEqual([installerOf("2027.1.2")]);
+  chmodSync(settings, 0o600);
+  expect(JSON.parse(readFileSync(settings, "utf8"))).toEqual({
+    channel: "stable",
+    automatic: true,
+    unresolved: ["2027.1.2"],
+  });
+
+  reopened.updater.check();
+  expect(await reopened.settled()).toMatchObject({ reason: "unfinished" });
+  reopened.updater.setAutomatic(false);
+  reopened.updater.setAutomatic(true);
+  await reopened.settled();
+  expect(
+    github.downloads.filter((name) => name === installerOf("2027.1.2")),
+  ).toHaveLength(1);
+  expect(JSON.parse(readFileSync(settings, "utf8")).unresolved).toEqual([
+    "2027.1.2",
+  ]);
+});
+
+test("a handover whose version cannot be written to the profile starts no installer, and says so", async () => {
+  choose({ channel: "stable", automatic: true });
+  // Writing the profile goes through this name, which a folder now holds.
+  mkdirSync(join(home, "updates.json.tmp"));
+  const { installed, status } = startUpdater(gitHub([stable], stable), {
+    idle: { seconds: 10 * 60 },
+  });
+  await expect.poll(status).toEqual({
+    state: "failed",
+    version: "2027.1.2",
+    reason: "unrecorded",
+  });
+  expect(installed).toEqual([]);
+  expect(JSON.parse(readFileSync(join(home, "updates.json"), "utf8"))).toEqual({
+    channel: "stable",
+    automatic: true,
+  });
+});
+
+test("the profile holds the version, and every version recorded before it, when the installer starts", async () => {
+  choose({ channel: "stable", automatic: true, unresolved: ["2027.2.1"] });
+  const { recorded } = startUpdater(gitHub([stable], stable), {
+    idle: { seconds: 10 * 60 },
+  });
+  await expect.poll(() => recorded).toEqual([["2027.2.1", "2027.1.2"]]);
+});
+
+// PowerShell starts, the install does not end with the new version, and the member tries again.
+test("each new try of a version replaces its earlier installer, so one installer per version stays on disk", async () => {
+  const github = gitHub([stable], stable);
+  const first = startUpdater(github);
+  await first.settled();
+  first.consent("2027.1.2");
+  await expect.poll(() => first.installed).toHaveLength(1);
+
+  const second = startUpdater(github);
+  expect(await second.settled()).toMatchObject({ reason: "unfinished" });
+  second.consent("2027.1.2");
+  await expect.poll(() => second.installed).toHaveLength(1);
+
+  const third = startUpdater(github);
+  await third.settled();
+  third.consent("2027.1.2");
+  await expect.poll(() => third.installed).toHaveLength(1);
+  expect(downloaded()).toEqual([installerOf("2027.1.2")]);
+});
+
+test("a release whose signed list names its installer but which lacks the file is not offered", async () => {
+  const next = release("2027.1.2", { stable: "stable", withInstaller: false });
+  const { settled } = startUpdater(gitHub([next], next));
+  expect(await settled()).toEqual({ state: "current" });
+});
+
+test("a clock set back a month after a check checks again within the interval", async () => {
+  fakeTime();
+  const github = gitHub([stable], stable);
+  const { settled } = startUpdater(github);
+  const checks = () =>
+    github.requests.filter((name) => name === "latest").length;
+  await settled();
+  vi.setSystemTime(Date.now() - 30 * 24 * 60 * 60 * 1000);
+  vi.advanceTimersByTime(4 * 60 * 60 * 1000);
   await settled();
   expect(checks()).toBe(2);
 });

@@ -49,14 +49,20 @@ export function isNewer(a: string, b: string): boolean {
 export type Choices = { channel: UpdateChannel; automatic: boolean };
 
 /**
- * What the profile keeps in `updates.json`: the member's choices, and each version whose install
- * this profile started and has not yet seen running. Such a version installs again only with the
- * member's consent, so an install that fails is never retried by itself, across restarts too; the
- * app starting as that version clears it.
+ * What the profile keeps in `updates.json`: the member's choices, and each version newer than the
+ * running one whose installer this profile started and has not yet seen running. Such a version
+ * installs again only with the member's Try again, across restarts too; the app starting as that
+ * version, or a newer one, clears it. So it holds at most the few versions released after the
+ * running one whose install was tried.
  */
 export type Saved = Choices & { unresolved: string[] };
 
-type Failure = "download" | "verify" | "install";
+/**
+ * Why the offer's update failed: `install` when its installer could not be started, `unrecorded`
+ * when its version could not be written to the profile first, so nothing was started, `unfinished`
+ * when an earlier install of it has not ended with the app running as it.
+ */
+type Failure = "download" | "verify" | "install" | "unrecorded" | "unfinished";
 
 /**
  * Where the offer stands. `id` is new each time the phase changes: the window's action on it
@@ -68,7 +74,8 @@ type Phase =
   /** `granted`: the member's consent, which the install of this download uses up. */
   | { kind: "downloading"; id: number; granted: boolean }
   | { kind: "ready"; id: number; job: number }
-  | { kind: "handingOver"; id: number; job: number }
+  /** `added`: this handover added the version to `unresolved`, which taking it back undoes. */
+  | { kind: "handingOver"; id: number; job: number; added: boolean }
   | { kind: "failed"; id: number; reason: Failure };
 
 /** A release on offer: the version the last check verified, with its installer's signed SHA-256. */
@@ -93,8 +100,12 @@ export type State = {
   /** The running version. */
   version: string;
   supported: boolean;
-  /** Startup's cleaning of the download folder has ended, so checks may start. */
-  started: boolean;
+  /**
+   * Where startup stands: reading `updates.json`; `unread` when that failed, so nothing it could
+   * forbid happens and nothing is written until it is read; cleaning the download folder; then
+   * running, when checks may start. Until the file is read, the choices are the defaults.
+   */
+  run: "loading" | "unread" | "cleaning" | "running";
   channel: UpdateChannel;
   automatic: boolean;
   unresolved: string[];
@@ -111,8 +122,10 @@ export type State = {
 };
 
 export type Event =
-  /** The updater starts: the shell has read `Saved`. */
+  /** The updater starts. */
   | { type: "started" }
+  /** What `load` read from `updates.json`, or null when it could not read it. */
+  | { type: "loaded"; saved: Saved | null }
   /** The download folder is clean, whether or not removing went well. */
   | { type: "cleanedUp" }
   /** Check for updates, waking from sleep, or Try again after a failed check. */
@@ -145,13 +158,22 @@ export type Event =
   | { type: "filesHeld"; held: boolean }
   /** The half-minute look whether a waiting download may install. */
   | { type: "poll" }
-  /** Whether handing over job `job`'s installer started it. */
-  | { type: "handedOver"; job: number; ok: boolean };
+  /**
+   * How handing over job `job`'s installer went: `started`, `failed` to start once its version was
+   * written, or `unrecorded` when the version could not be written, so nothing was started.
+   */
+  | {
+      type: "handedOver";
+      job: number;
+      result: "started" | "failed" | "unrecorded";
+    };
 
 /** When an event happens, and how long the member has been away from the computer then. */
 export type Sample = { now: number; idle: number };
 
 export type Effect =
+  /** Read `updates.json`, then report it with `loaded`. */
+  | { type: "load" }
   /** Write `Saved`; once written, the shell reports the choices with `saved`. */
   | { type: "save"; saved: Saved }
   /** Empty the download folder, keeping the installers of `keep`, which an installer may still use. */
@@ -162,21 +184,17 @@ export type Effect =
   | { type: "download"; job: number; version: string; url: string; sum: string }
   /** Stop job `job` and remove its files once it has ended. */
   | { type: "discard"; job: number }
-  /** Write `Saved`, then start job `job`'s installer; neither happens if writing fails. */
+  /** Write `Saved`, then start job `job`'s installer, which is not started if writing fails. */
   | { type: "handOver"; job: number; saved: Saved };
 
-export function initial(
-  version: string,
-  supported: boolean,
-  saved: Saved,
-): State {
+export function initial(version: string, supported: boolean): State {
   return {
     version,
     supported,
-    started: false,
-    channel: saved.channel,
-    automatic: saved.automatic,
-    unresolved: saved.unresolved,
+    run: "loading",
+    channel: "stable",
+    automatic: false,
+    unresolved: [],
     filesHeld: false,
     checkFailed: false,
     check: null,
@@ -224,16 +242,16 @@ function download(d: Draft, offer: Offer, granted: boolean): void {
 function handOver(d: Draft, offer: Offer, job: number): void {
   const { s } = d;
   s.check = null;
-  if (!s.unresolved.includes(offer.version))
-    s.unresolved = [...s.unresolved, offer.version];
-  offer.phase = { kind: "handingOver", id: fresh(d), job };
+  const added = !s.unresolved.includes(offer.version);
+  if (added) s.unresolved = [...s.unresolved, offer.version];
+  offer.phase = { kind: "handingOver", id: fresh(d), job, added };
   d.effects.push({ type: "handOver", job, saved: record(s) });
 }
 
 // A check that would start while one is on its way does not start, so that one's answer stands.
 function startCheck(d: Draft, retry: Check["retry"] = null): void {
   const { s } = d;
-  if (!s.supported || !s.started || s.check || handingOver(s)) return;
+  if (s.run !== "running" || s.check || handingOver(s)) return;
   const g = fresh(d);
   s.check = { g, candidate: null, retry };
   s.deadline = d.at.now + CHECK_EVERY_MS[s.channel];
@@ -258,7 +276,7 @@ function offerVerified(d: Draft, version: string, sum: string, url: string) {
     sum,
     url,
     phase: blocked
-      ? { kind: "failed", id: fresh(d), reason: "install" }
+      ? { kind: "failed", id: fresh(d), reason: "unfinished" }
       : { kind: "available", id: fresh(d) },
   };
   s.offer = offer;
@@ -286,33 +304,57 @@ type Handlers = {
   [T in Event["type"]]: (d: Draft, event: Extract<Event, { type: T }>) => void;
 };
 
+// While `updates.json` could not be read, the updater reads it again on each chance it gets: Check
+// for updates, waking, Try again and the half-minute look.
+function load(d: Draft): void {
+  if (d.s.run !== "unread") return;
+  d.s.run = "loading";
+  d.effects.push({ type: "load" });
+}
+
 const on: Handlers = {
   started(d) {
+    if (d.s.supported) d.effects.push({ type: "load" });
+  },
+  loaded(d, { saved }) {
     const { s } = d;
-    if (!s.supported) return;
-    if (s.unresolved.includes(s.version)) {
-      s.unresolved = s.unresolved.filter((each) => each !== s.version);
-      d.effects.push({ type: "save", saved: record(s) });
+    if (s.run !== "loading") return;
+    if (!saved) {
+      s.run = "unread";
+      return;
     }
-    const keep = s.unresolved.filter((each) => isNewer(each, s.version));
-    d.effects.push({ type: "cleanUp", keep });
+    s.channel = saved.channel;
+    s.automatic = saved.automatic;
+    // The running version and older ones are no longer pending: they ran, or are no update.
+    s.unresolved = saved.unresolved.filter((each) => isNewer(each, s.version));
+    if (s.unresolved.length < saved.unresolved.length)
+      d.effects.push({ type: "save", saved: record(s) });
+    s.run = "cleaning";
+    d.effects.push({ type: "cleanUp", keep: s.unresolved });
   },
   cleanedUp(d) {
-    d.s.started = true;
+    if (d.s.run !== "cleaning") return;
+    d.s.run = "running";
     startCheck(d);
   },
   checkNow(d) {
+    load(d);
     startCheck(d);
   },
+  // A deadline further away than a whole interval means the clock was set back since: it is due.
   due(d) {
-    if (d.s.deadline !== null && d.at.now >= d.s.deadline) startCheck(d);
+    const { s, at } = d;
+    if (s.deadline === null) return;
+    const early = s.deadline - at.now;
+    if (early <= 0 || early > CHECK_EVERY_MS[s.channel]) startCheck(d);
   },
   choose(d, { choice }) {
     const { s } = d;
     const next = { channel: s.channel, automatic: s.automatic, ...choice };
     if (next.channel === s.channel && next.automatic === s.automatic) return;
-    // Once the installer is handed over, nothing changes until it has started or failed.
-    if (handingOver(s)) return;
+    // Once the installer is handed over, nothing changes until it has started or failed; and a
+    // file that could not be read is never written over.
+    if (handingOver(s) || s.run === "loading" || s.run === "unread") return;
     d.effects.push({
       type: "save",
       saved: { ...next, unresolved: s.unresolved },
@@ -320,6 +362,10 @@ const on: Handlers = {
   },
   saved(d, { choices }) {
     const { s } = d;
+    // Restart now becomes Update now and back: a new action, so a click on the old one does nothing.
+    const phase = s.offer?.phase;
+    if (choices.automatic !== s.automatic && phase?.kind === "ready")
+      phase.id = fresh(d);
     s.automatic = choices.automatic;
     // Another channel drops everything of the old one, its check included, and checks at once.
     if (choices.channel !== s.channel) {
@@ -392,14 +438,22 @@ const on: Handlers = {
     d.s.filesHeld = held;
     autoInstall(d);
   },
-  poll: autoInstall,
-  handedOver(d, { job, ok }) {
-    const offer = d.s.offer;
+  poll(d) {
+    load(d);
+    autoInstall(d);
+  },
+  handedOver(d, { job, result }) {
+    const { s } = d;
+    const offer = s.offer;
     if (offer?.phase.kind !== "handingOver" || offer.phase.job !== job) return;
-    // Started, the installer takes over and this app quits; else the app stays, and the version,
-    // recorded as unresolved, waits for the member's Try again.
-    if (ok) return;
-    offer.phase = { kind: "failed", id: fresh(d), reason: "install" };
+    const phase = offer.phase;
+    // Started, the installer takes over and this app quits. Not started once recorded, the version
+    // waits for the member's Try again; not recorded, nothing was tried, so nothing is held back.
+    if (result === "started") return;
+    if (result === "unrecorded" && phase.added)
+      s.unresolved = s.unresolved.filter((each) => each !== offer.version);
+    const reason = result === "failed" ? "install" : "unrecorded";
+    offer.phase = { kind: "failed", id: fresh(d), reason };
     d.effects.push({ type: "discard", job });
   },
 };
@@ -409,23 +463,36 @@ export function step(
   event: Event,
   at: Sample,
 ): { state: State; effects: Effect[] } {
-  const d: Draft = { s: JSON.parse(JSON.stringify(before)), effects: [], at };
+  // A copy of what the step may change; `unresolved` is replaced, never changed, so it is shared.
+  const check = before.check && { ...before.check };
+  const offer = before.offer && {
+    ...before.offer,
+    phase: { ...before.offer.phase },
+  };
+  const s: State = { ...before, check, offer };
+  const d: Draft = { s, effects: [], at };
   (on[event.type] as (d: Draft, event: Event) => void)(d, event);
   return { state: d.s, effects: d.effects };
 }
 
 /** When the check timer fires: none before start, during a check or once the installer is handed over. */
 export function checkDue(s: State): number | null {
-  if (!s.supported || !s.started || s.check || handingOver(s)) return null;
+  if (s.run !== "running" || s.check || handingOver(s)) return null;
   return s.deadline;
 }
 
-/** Whether a checked download waits for the member to be away, which the shell looks at every 30 seconds. */
+/**
+ * Whether the shell looks every 30 seconds: while a checked download waits for the member to be
+ * away, and while `updates.json` could not be read.
+ */
 export const polls = (s: State) =>
-  s.offer?.phase.kind === "ready" && automaticMay(s, s.offer.version);
+  s.run === "unread" ||
+  (s.offer?.phase.kind === "ready" && automaticMay(s, s.offer.version));
 
 function status(s: State): UpdateStatus {
   const offer = s.offer;
+  if (s.run === "unread")
+    return { state: "failed", version: null, reason: "unread" };
   if (!offer)
     return s.checkFailed
       ? { state: "failed", version: null, reason: "check" }
@@ -460,7 +527,9 @@ export function view(s: State): Updates {
     supported: s.supported,
     channel: s.channel,
     automatic: s.automatic,
-    checking: s.check !== null || (s.supported && !s.started),
+    checking:
+      s.check !== null ||
+      (s.supported && (s.run === "loading" || s.run === "cleaning")),
     filesHeld: s.filesHeld,
     status: status(s),
   };

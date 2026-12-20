@@ -178,20 +178,22 @@ export type UpdateStatus =
   /** The app is closing for the installer, which opens the new version when it ends. */
   | { state: "installing"; version: string }
   /**
-   * The release list or its signed list could not be read, and no newer version is known. A
-   * release whose signed list its channel refuses is not offered.
+   * `check`: the release list or its signed list could not be read, and no newer version is known.
+   * A release whose signed list its channel refuses is not offered. `unread`: the profile's
+   * `updates.json` could not be read, so updates wait until it can be.
    */
-  | { state: "failed"; version: null; reason: "check" }
+  | { state: "failed"; version: null; reason: "check" | "unread" }
   /**
    * The update of `version` failed: `download` when the installer could not be fetched, `verify`
    * when it does not match the signed list, so it is never installed, `install` when the installer
-   * could not be started, or an install of this version that the app started earlier has not
-   * ended with it running. Only Try again, which checks the release again first, tries it again.
+   * could not be started, `unrecorded` when the version could not be written to the profile first,
+   * so the installer was not started, `unfinished` when an install of it started earlier has not
+   * ended with the app running as it. Try again checks the release again first.
    */
   | {
       state: "failed";
       version: string;
-      reason: "download" | "verify" | "install";
+      reason: "download" | "verify" | "install" | "unrecorded" | "unfinished";
       action: number;
     };
 

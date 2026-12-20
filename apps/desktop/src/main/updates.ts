@@ -7,13 +7,20 @@
 // the fetch, the folders and what installing does.
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { mkdir, open, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { readSignedSums } from "@yourterms/protocol/release";
 import type { UpdateChannel, Updates } from "../preload/bridge.ts";
 import {
+  CHECK_EVERY_MS,
   checkDue,
   type Effect,
   type Event,
@@ -144,26 +151,36 @@ async function signedInstallerSum(
 
 /**
  * The member's choices and unresolved installs, saved in `file`: Stable and asking first until
- * they choose otherwise. A file of 2026.12.1, which held the choices only, reads with none
- * unresolved; one that cannot be read gives the defaults, Automatic updates off included, so
- * nothing installs by itself while what it held is unknown.
+ * they choose otherwise, and none unresolved when there is no file yet. Null when the file is
+ * there and cannot be read, as while another program holds it: the updater then waits and reads
+ * it again, and never writes over it. A file that is there but is not whole JSON was cut off by
+ * 2026.12.1, the first release, whose writes were not whole and which recorded no installs, so it
+ * reads as the defaults; a file of 2026.12.1 holds the choices only and reads with none unresolved.
  */
-function readSaved(file: string): Saved {
+function readSaved(file: string): Saved | null {
+  let text: string;
   try {
-    const saved = JSON.parse(readFileSync(file, "utf8")) as Partial<Saved>;
-    return {
-      channel: saved.channel === "latest" ? "latest" : "stable",
-      automatic: saved.automatic === true,
-      unresolved: Array.isArray(saved.unresolved)
-        ? saved.unresolved.filter(
-            (each): each is string =>
-              typeof each === "string" && isRelease(each),
-          )
-        : [],
-    };
-  } catch {
-    return { channel: "stable", automatic: false, unresolved: [] }; // none saved yet
+    text = readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      console.error("updates: could not read", file, error);
+      return null;
+    }
+    text = "{}";
   }
+  let saved: Partial<Saved> = {};
+  try {
+    saved = JSON.parse(text);
+  } catch {}
+  return {
+    channel: saved.channel === "latest" ? "latest" : "stable",
+    automatic: saved.automatic === true,
+    unresolved: Array.isArray(saved.unresolved)
+      ? saved.unresolved.filter(
+          (each): each is string => typeof each === "string" && isRelease(each),
+        )
+      : [],
+  };
 }
 
 /** Writes `saved` whole under a temporary name and puts it in place, so a cut write leaves the last one. */
@@ -321,11 +338,9 @@ export function createUpdater(options: {
   install: (installer: string) => Promise<void>;
   onChange: (updates: Updates) => void;
 }) {
-  let state: State = initial(
-    options.version,
-    options.supported,
-    readSaved(options.settingsFile),
-  );
+  let state: State = initial(options.version, options.supported);
+  /** Where the installer goes when it is handed over: one file per version, which a new start keeps. */
+  const handover = path.join(options.folder, "handover");
   const queue: Event[] = [];
   let busy = false;
   let published = "";
@@ -362,10 +377,12 @@ export function createUpdater(options: {
       clearTimeout(timer?.handle);
       timer = null;
       if (at !== null) {
+        // Never longer than an interval, whichever way the clock moved since the check started.
+        const delay = Math.min(at - Date.now(), CHECK_EVERY_MS[state.channel]);
         const handle = setTimeout(() => {
           timer = null;
           dispatch({ type: "due" });
-        }, at - Date.now());
+        }, delay);
         timer = { at, handle };
       }
     }
@@ -388,6 +405,9 @@ export function createUpdater(options: {
 
   function perform(effect: Effect): void {
     switch (effect.type) {
+      case "load":
+        dispatch({ type: "loaded", saved: readSaved(options.settingsFile) });
+        break;
       case "save":
         if (writeSaved(options.settingsFile, effect.saved))
           dispatch({ type: "saved", choices: effect.saved });
@@ -423,15 +443,16 @@ export function createUpdater(options: {
     dispatch({ type: "release", g, result });
   }
 
-  // An installer that was handed over stays until the app runs as its version, or as a newer
-  // one, since PowerShell may still be waiting to run it when the app is opened again.
+  // A download of an earlier start is of no use now; an installer it handed over stays while its
+  // version is recorded and newer than this one, as PowerShell may still be waiting to run it when
+  // the app is opened again. What cannot be listed is not removed.
   async function cleanUp(keep: string[]): Promise<void> {
     const kept = new Set(keep.map(installerName));
-    const entries = await readdir(options.folder).catch(() => []);
-    for (const entry of entries) {
-      const folder = path.join(options.folder, entry);
-      const files = await readdir(folder).catch(() => []);
-      if (!files.some((file) => kept.has(file))) await remove(folder);
+    for (const entry of await readdir(options.folder).catch(() => [])) {
+      if (entry !== "handover") await remove(path.join(options.folder, entry));
+    }
+    for (const file of await readdir(handover).catch(() => [...kept])) {
+      if (!kept.has(file)) await remove(path.join(handover, file));
     }
   }
 
@@ -449,6 +470,15 @@ export function createUpdater(options: {
   }
 
   function download(effect: Extract<Effect, { type: "download" }>): void {
+    // A new attempt ends the one before it: one installer per version at most. At once, so it
+    // can never remove the installer this attempt moves there later.
+    try {
+      rmSync(path.join(handover, installerName(effect.version)), {
+        force: true,
+      });
+    } catch (error) {
+      console.error("updates: could not remove the earlier installer", error);
+    }
     const job: Job = {
       folder: path.join(options.folder, randomUUID()),
       abort: new AbortController(),
@@ -488,27 +518,35 @@ export function createUpdater(options: {
     const job = jobs.get(id);
     jobs.delete(id);
     if (job) await remove(job.folder);
+    if (job?.file) await remove(job.file);
   }
 
   // The version is recorded before the installer starts, so an install that fails, or that the
-  // app never sees running, waits for the member's Try again, after a restart too.
+  // app never sees running, waits for the member's Try again, after a restart too; the installer
+  // moves to `handover`, where the next start keeps it. All in one turn, before the launch.
   function handOver(id: number, saved: Saved): void {
-    const file = jobs.get(id)?.file;
-    if (!file || !writeSaved(options.settingsFile, saved)) {
-      dispatch({ type: "handedOver", job: id, ok: false });
+    const job = jobs.get(id);
+    const handed = (result: "started" | "failed" | "unrecorded") =>
+      dispatch({ type: "handedOver", job: id, result });
+    if (!job?.file || !writeSaved(options.settingsFile, saved)) {
+      handed("unrecorded");
       return;
     }
     let started: Promise<void>;
     try {
+      mkdirSync(handover, { recursive: true });
+      const file = path.join(handover, path.basename(job.file));
+      renameSync(job.file, file);
+      job.file = file;
       started = options.install(file);
     } catch (error) {
       started = Promise.reject(error);
     }
     started.then(
-      () => dispatch({ type: "handedOver", job: id, ok: true }),
+      () => handed("started"),
       (error: unknown) => {
         console.error("updates: could not start the installer", error);
-        dispatch({ type: "handedOver", job: id, ok: false });
+        handed("failed");
       },
     );
   }
