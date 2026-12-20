@@ -26,6 +26,9 @@ from collections.abc import Callable
 from pathlib import Path
 
 SERVICE = "yourterms-host.service"
+# The host's update (app/apps/runner/src/update.ts), which the release ships beside the host: its
+# service, which the timer starts, and the nightly timer, off until the owner enables it.
+UPDATE_UNITS = ("yourterms-host-update.service", "yourterms-host-update.timer")
 VARIABLE = "YOURTERMS_HOST_INTERFACE"
 # How long the host has, from its restart, to pass the start-up check; every query counts.
 START_SECONDS = 30
@@ -47,7 +50,10 @@ class Machine:
         self.key = root / "etc/yourterms/vault.key"
         self.opt = root / "opt/yourterms"
         self.home = root / "var/lib/yourterms/runner"
-        self.unit = root / "etc/systemd/system" / SERVICE
+        self.units = root / "etc/systemd/system"
+        self.unit = self.units / SERVICE
+        # The owner's update command, a link into the release `current` points at.
+        self.update = root / "usr/local/sbin/yourterms-host-update"
         # The one setting this installer writes: the drop-in with the machine's Tailscale address.
         self.address = root / "etc/systemd/system" / f"{SERVICE}.d" / "address.conf"
 
@@ -129,7 +135,7 @@ def unit_is_ours(unit: Path, opt: Path) -> bool:
     if not unit.exists():
         return True
     text = unit.read_bytes()
-    return any(text == shipped.read_bytes() for shipped in opt.glob(f"*/{SERVICE}"))
+    return any(text == shipped.read_bytes() for shipped in opt.glob(f"*/{unit.name}"))
 
 
 def make_key(key: Path, home: Path) -> None:
@@ -187,11 +193,26 @@ def place_release(here: Path, opt: Path, version: str) -> Path:
             path = os.path.join(folder, name)
             if not os.path.islink(path):
                 os.chmod(path, 0o755 if os.stat(path).st_mode & 0o111 else 0o644)
-    link = opt / ".current.new"
-    link.unlink(missing_ok=True)
-    link.symlink_to(dest)
-    link.rename(opt / "current")
+    point(opt / "current", dest)
     return dest
+
+
+def put_unit(shipped: Path, unit: Path) -> None:
+    """Writes the unit beside its place and renames it there, so a write that fails, such as on a
+    full disk, leaves the unit as it was rather than cut off, which every later install would take
+    for the owner's edit and leave in place."""
+    new = unit.with_name(f".{unit.name}.new")
+    shutil.copyfile(shipped, new)
+    new.chmod(0o644)
+    new.rename(unit)
+
+
+def point(link: Path, target: Path) -> None:
+    """Makes `link` a symbolic link to `target` in one rename, so it never is missing meanwhile."""
+    new = link.with_name(f".{link.name}.new")
+    new.unlink(missing_ok=True)
+    new.symlink_to(target)
+    new.rename(link)
 
 
 def status(family: int, address: str | tuple[str, int], deadline: float, clock: Clock) -> dict | None:
@@ -269,7 +290,7 @@ def install(script: Path, root: Path, clock: Clock, sleep: Sleep) -> None:
         check_machine()
         # Before the installer replaces or reloads anything, so these are what the owner set.
         environment, environment_files = address_settings()
-        replace_unit = unit_is_ours(machine.unit, machine.opt)
+        ours = [name for name in (SERVICE, *UPDATE_UNITS) if unit_is_ours(machine.units / name, machine.opt)]
         # Applied only when its table is not loaded: reapplying restarts its unit, which drops the
         # table before it loads it again, and a development host may have agents behind it.
         if output("nft", "list", "table", "inet", "yourterms_agents") is None:
@@ -283,9 +304,10 @@ def install(script: Path, root: Path, clock: Clock, sleep: Sleep) -> None:
         dest = place_release(here, machine.opt, version)
         run("chown", "root:root", str(machine.opt))
         machine.opt.chmod(0o755)
-        if replace_unit:
-            shutil.copy(dest / SERVICE, machine.unit)
-            machine.unit.chmod(0o644)
+        for name in ours:
+            put_unit(dest / name, machine.units / name)
+        machine.update.parent.mkdir(parents=True, exist_ok=True)
+        point(machine.update, machine.opt / "current/app/apps/runner/src/update.ts")
         tailnet = (output("tailscale", "ip", "-4") or "").split("\n")[0] or None
         keep_or_write_address(machine.address, environment, environment_files, tailnet)
         run("systemctl", "daemon-reload")

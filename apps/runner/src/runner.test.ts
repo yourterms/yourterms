@@ -1148,6 +1148,59 @@ describe("runner", () => {
     ]);
   });
 
+  test("a drain lets a running turn finish, and stops one still running when it ends", async () => {
+    const time = manualClock();
+    const { model, nextCall } = scriptedModel();
+    const runner = await start(model, time);
+    const client = await Client.connect(runner.socketPath);
+    const finishing = await client.request(
+      "turn/start",
+      await firstMessage(client),
+    );
+    const call = await nextCall();
+    call.text("Partial");
+    const closing = runner.close(45_000);
+    await vi.waitFor(() => expect(time.pending()).toContain(45_000));
+    call.text(" and the rest");
+    call.finish();
+    await closing;
+
+    const again = await start(model, time);
+    const other = await Client.connect(again.socketPath);
+    const cut = await other.request("turn/start", await firstMessage(other));
+    (await nextCall()).text("Partial");
+    const stopping = again.close(45_000);
+    await vi.waitFor(() => expect(time.pending()).toContain(45_000));
+    time.advance(45_000);
+    await stopping;
+
+    const last = await start(scriptedModel().model);
+    const after = await Client.connect(last.socketPath);
+    const { snapshot } = await after.request("thread/subscribe", {
+      threadId: cut.threadId,
+      afterSeq: null,
+    });
+    expect(snapshot?.turns).toMatchObject([
+      {
+        id: finishing.turnId,
+        status: "completed",
+        items: [
+          { type: "userMessage" },
+          { type: "agentMessage", text: "Partial and the rest" },
+        ],
+      },
+      {
+        id: cut.turnId,
+        status: "interrupted",
+        reason: "process_lost",
+        items: [
+          { type: "userMessage" },
+          { type: "agentMessage", text: "Partial" },
+        ],
+      },
+    ]);
+  });
+
   test("stops 60 seconds after the last client leaves, but never while a turn runs", async () => {
     const { model, nextCall } = scriptedModel();
     const time = manualClock();
@@ -2057,6 +2110,115 @@ describe("host", () => {
     const after = await Client.connect(again.socketPath);
     const { agents } = await after.request("agent/list", {});
     expect(agents.map(({ id }) => id)).not.toContain(agent.id);
+  });
+
+  // A drain once started its minute only after the accepted requests had ended, past the service's
+  // stop timeout, and a close without a drain meanwhile left the minute to run.
+  test("a drain's time counts from the close, also while an accepted request runs, and a close without one ends it", async () => {
+    const time = manualClock();
+    const held = heldComputers();
+    const { model, nextCall } = scriptedModel();
+    const runner = await startHost(model, time, held.computers);
+    const client = await Client.connect(runner.socketPath);
+    const [primary] = (await client.request("agent/list", {})).agents;
+    const { threadId, turnId } = await client.request(
+      "turn/start",
+      nextMessage(primary?.chatId ?? "", "Hello"),
+    );
+    (await nextCall()).text("Partial");
+    const { agent } = await client.request("agent/create", { name: "Leaving" });
+    void client.request("agent/delete", { agentId: agent.id }).catch(() => {});
+    await held.removing;
+
+    const closing = runner.close(45_000);
+    expect(time.pending()).toContain(45_000);
+    void runner.close();
+    expect(time.pending()).not.toContain(45_000);
+    held.release();
+    await closing;
+
+    const again = await startHost(scriptedModel().model);
+    const after = await Client.connect(again.socketPath);
+    const { snapshot } = await after.request("thread/subscribe", {
+      threadId,
+      afterSeq: null,
+    });
+    expect(snapshot?.turns.at(-1)).toMatchObject({
+      id: turnId,
+      status: "interrupted",
+      reason: "process_lost",
+      items: [
+        { type: "userMessage" },
+        { type: "agentMessage", text: "Partial" },
+      ],
+    });
+  });
+
+  // A drain once waited past its minute for an accepted deletion, into the service's stop timeout.
+  test("a drain bounds an accepted request too: at its end the host closes without waiting for it", async () => {
+    const time = manualClock();
+    const held = heldComputers();
+    const { model, nextCall } = scriptedModel();
+    const runner = await startHost(model, time, held.computers);
+    const client = await Client.connect(runner.socketPath);
+    const [primary] = (await client.request("agent/list", {})).agents;
+    const { threadId, turnId } = await client.request(
+      "turn/start",
+      nextMessage(primary?.chatId ?? "", "Hello"),
+    );
+    (await nextCall()).text("Partial");
+    const { agent } = await client.request("agent/create", { name: "Leaving" });
+    void client.request("agent/delete", { agentId: agent.id }).catch(() => {});
+    await held.removing;
+
+    const closing = runner.close(45_000);
+    time.advance(45_000);
+    await closing;
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    held.release();
+
+    const again = await startHost(scriptedModel().model);
+    const after = await Client.connect(again.socketPath);
+    const { snapshot } = await after.request("thread/subscribe", {
+      threadId,
+      afterSeq: null,
+    });
+    expect(snapshot?.turns.at(-1)).toMatchObject({
+      id: turnId,
+      status: "interrupted",
+      reason: "process_lost",
+      items: [
+        { type: "userMessage" },
+        { type: "agentMessage", text: "Partial" },
+      ],
+    });
+    // The deletion it cut off left the agent, for the member to delete again.
+    const { agents } = await after.request("agent/list", {});
+    expect(agents.map(({ id }) => id)).toContain(agent.id);
+    logged.mockRestore();
+  });
+
+  // Running work once went on while a close without a drain waited for an accepted request.
+  test("a close without a drain stops running work before it waits for an accepted request", async () => {
+    const held = heldComputers();
+    const { model, nextCall } = scriptedModel();
+    const runner = await startHost(model, manualClock(), held.computers);
+    const client = await Client.connect(runner.socketPath);
+    const [primary] = (await client.request("agent/list", {})).agents;
+    await client.request(
+      "turn/start",
+      nextMessage(primary?.chatId ?? "", "Hello"),
+    );
+    const call = await nextCall();
+    call.text("Partial");
+    const { agent } = await client.request("agent/create", { name: "Leaving" });
+    void client.request("agent/delete", { agentId: agent.id }).catch(() => {});
+    await held.removing;
+
+    const closing = runner.close();
+    await vi.waitFor(() => expect(call.aborted()).toBe(true));
+    held.release();
+    await closing;
   });
 
   // The agent host is reached over TCP with the socket's messages; both reach the same runner.
