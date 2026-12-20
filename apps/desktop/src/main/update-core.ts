@@ -78,12 +78,17 @@ type Phase =
   | { kind: "handingOver"; id: number; job: number; added: boolean }
   | { kind: "failed"; id: number; reason: Failure };
 
-/** A release on offer: the version the last check verified, with its installer's signed SHA-256. */
+/**
+ * A release on offer: the version the last check verified, with its installer's signed SHA-256.
+ * `held`: its version is in `unresolved`, so Automatic updates leave it to the member; kept here so
+ * the events of a waiting download do not read the record.
+ */
 type Offer = {
   id: number;
   version: string;
   sum: string;
   url: string;
+  held: boolean;
   phase: Phase;
 };
 
@@ -210,9 +215,8 @@ const record = (s: State): Saved => ({
   unresolved: s.unresolved,
 });
 
-/** Whether Automatic updates may download and install `version`: not after its install failed. */
-const automaticMay = (s: State, version: string) =>
-  s.automatic && !s.unresolved.includes(version);
+/** Whether Automatic updates may download and install the offer: not one recorded as unresolved. */
+const automaticMay = (s: State, offer: Offer) => s.automatic && !offer.held;
 
 const handingOver = (s: State) => s.offer?.phase.kind === "handingOver";
 
@@ -242,8 +246,9 @@ function download(d: Draft, offer: Offer, granted: boolean): void {
 function handOver(d: Draft, offer: Offer, job: number): void {
   const { s } = d;
   s.check = null;
-  const added = !s.unresolved.includes(offer.version);
+  const added = !offer.held;
   if (added) s.unresolved = [...s.unresolved, offer.version];
+  offer.held = true;
   offer.phase = { kind: "handingOver", id: fresh(d), job, added };
   d.effects.push({ type: "handOver", job, saved: record(s) });
 }
@@ -269,18 +274,19 @@ function offerVerified(d: Draft, version: string, sum: string, url: string) {
   // The same version with the same sum stays as it is, its download included.
   if (s.offer && s.offer.sum === sum) return s.offer;
   withdraw(d);
-  const blocked = s.unresolved.includes(version);
+  const held = s.unresolved.includes(version);
   const offer: Offer = {
     id: fresh(d),
     version,
     sum,
     url,
-    phase: blocked
+    held,
+    phase: held
       ? { kind: "failed", id: fresh(d), reason: "unfinished" }
       : { kind: "available", id: fresh(d) },
   };
   s.offer = offer;
-  if (!blocked && s.automatic) download(d, offer, false);
+  if (automaticMay(s, offer)) download(d, offer, false);
   return offer;
 }
 
@@ -293,7 +299,7 @@ function autoInstall(d: Draft): void {
   const offer = s.offer;
   if (
     offer?.phase.kind === "ready" &&
-    automaticMay(s, offer.version) &&
+    automaticMay(s, offer) &&
     !s.filesHeld &&
     d.at.idle >= AWAY_S
   )
@@ -305,11 +311,10 @@ type Handlers = {
 };
 
 // While `updates.json` could not be read, the updater reads it again on each chance it gets: Check
-// for updates, waking, Try again and the half-minute look.
+// for updates, waking, Try again and the half-minute look. It stays `unread` meanwhile, so the
+// window keeps saying so.
 function load(d: Draft): void {
-  if (d.s.run !== "unread") return;
-  d.s.run = "loading";
-  d.effects.push({ type: "load" });
+  if (d.s.run === "unread") d.effects.push({ type: "load" });
 }
 
 const on: Handlers = {
@@ -318,7 +323,7 @@ const on: Handlers = {
   },
   loaded(d, { saved }) {
     const { s } = d;
-    if (s.run !== "loading") return;
+    if (s.run !== "loading" && s.run !== "unread") return;
     if (!saved) {
       s.run = "unread";
       return;
@@ -375,7 +380,7 @@ const on: Handlers = {
       startCheck(d);
     }
     const offer = s.offer;
-    if (offer?.phase.kind === "available" && automaticMay(s, offer.version))
+    if (offer?.phase.kind === "available" && automaticMay(s, offer))
       download(d, offer, false);
     autoInstall(d);
   },
@@ -409,7 +414,7 @@ const on: Handlers = {
     if (check.retry?.offer === offer.id && check.retry.failure === phase.id)
       download(d, offer, true);
     // Automatic updates download again only after a check that started after the failure.
-    else if (phase.id < g && automaticMay(d.s, offer.version))
+    else if (phase.id < g && automaticMay(d.s, offer))
       download(d, offer, false);
   },
   transfer(d, { job, result }) {
@@ -424,14 +429,16 @@ const on: Handlers = {
       autoInstall(d);
     }
   },
+  // A click acts only on the action the window offers now, and it offers none while it checks.
   click(d, { version, action }) {
+    const shown = offered(d.s);
     const offer = d.s.offer;
-    if (offer?.version !== version || offer.phase.id !== action) return;
+    if (!offer || shown?.version !== version || shown.action !== action) return;
     const phase = offer.phase;
     if (phase.kind === "available") download(d, offer, true);
     else if (phase.kind === "ready") handOver(d, offer, phase.job);
-    // Try again checks the release again first; a check already on its way was not asked by it.
-    else if (phase.kind === "failed" && !d.s.check)
+    // Try again checks the release again first.
+    else if (phase.kind === "failed")
       startCheck(d, { offer: offer.id, failure: phase.id });
   },
   filesHeld(d, { held }) {
@@ -450,8 +457,10 @@ const on: Handlers = {
     // Started, the installer takes over and this app quits. Not started once recorded, the version
     // waits for the member's Try again; not recorded, nothing was tried, so nothing is held back.
     if (result === "started") return;
-    if (result === "unrecorded" && phase.added)
+    if (result === "unrecorded" && phase.added) {
       s.unresolved = s.unresolved.filter((each) => each !== offer.version);
+      offer.held = false;
+    }
     const reason = result === "failed" ? "install" : "unrecorded";
     offer.phase = { kind: "failed", id: fresh(d), reason };
     d.effects.push({ type: "discard", job });
@@ -487,7 +496,14 @@ export function checkDue(s: State): number | null {
  */
 export const polls = (s: State) =>
   s.run === "unread" ||
-  (s.offer?.phase.kind === "ready" && automaticMay(s, s.offer.version));
+  (s.offer?.phase.kind === "ready" && automaticMay(s, s.offer));
+
+/** The version and action the window offers now: none while it checks or starts. */
+function offered(s: State): { version: string; action: number } | null {
+  if (s.check || s.run !== "running") return null;
+  const shown = status(s);
+  return "action" in shown ? shown : null;
+}
 
 function status(s: State): UpdateStatus {
   const offer = s.offer;

@@ -12,6 +12,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { mkdir, open, readdir, rename, rm } from "node:fs/promises";
@@ -153,9 +154,11 @@ async function signedInstallerSum(
  * The member's choices and unresolved installs, saved in `file`: Stable and asking first until
  * they choose otherwise, and none unresolved when there is no file yet. Null when the file is
  * there and cannot be read, as while another program holds it: the updater then waits and reads
- * it again, and never writes over it. A file that is there but is not whole JSON was cut off by
- * 2026.12.1, the first release, whose writes were not whole and which recorded no installs, so it
- * reads as the defaults; a file of 2026.12.1 holds the choices only and reads with none unresolved.
+ * it again, and never writes over it. Whatever the file holds that is not this updater's object,
+ * anything from text cut off by 2026.12.1 (the first release, whose writes were not whole and which
+ * recorded no installs) to valid JSON of another shape, such as `null`, reads as the defaults: this
+ * updater only ever writes that object whole, so such a file holds no record of its to lose. A
+ * field of the wrong type reads as its default.
  */
 function readSaved(file: string): Saved | null {
   let text: string;
@@ -168,10 +171,14 @@ function readSaved(file: string): Saved | null {
     }
     text = "{}";
   }
-  let saved: Partial<Saved> = {};
+  let parsed: unknown = {};
   try {
-    saved = JSON.parse(text);
+    parsed = JSON.parse(text);
   } catch {}
+  const saved: Record<string, unknown> =
+    typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
   return {
     channel: saved.channel === "latest" ? "latest" : "stable",
     automatic: saved.automatic === true,
@@ -304,11 +311,21 @@ export function runInstaller(
 const POLL_MS = 30_000;
 
 /** A download under way or done, with what it needs to stop and remove it. */
+/**
+ * A download under way or done, with what it needs to stop and remove it. What owns each file:
+ * `Updates/<id>/` belongs to the one download that made it, and goes once that download has ended
+ * and the core dropped it. `Updates/handover/<installer>` belongs to the attempt that last handed
+ * that version over (`handed`, with the file's identity): it goes when that attempt's launch fails,
+ * only if it is still that attempt's file; when a new download of the version starts, as the
+ * attempt before is over; or at a later start, once its version is no longer recorded.
+ */
 type Job = {
   folder: string;
   abort: AbortController;
   /** The checked installer, once there. */
   file?: string;
+  /** Where its installer was handed over, and that file's identity. */
+  handed?: { file: string; ino: number };
   ended: boolean;
   /** The core dropped it: its folder goes once it has ended. */
   discarded: boolean;
@@ -517,8 +534,18 @@ export function createUpdater(options: {
   async function forget(id: number): Promise<void> {
     const job = jobs.get(id);
     jobs.delete(id);
-    if (job) await remove(job.folder);
-    if (job?.file) await remove(job.file);
+    if (!job) return;
+    // At once, before any later attempt can put its own installer there.
+    if (job.handed) removeHanded(job.handed);
+    await remove(job.folder);
+  }
+
+  function removeHanded({ file, ino }: { file: string; ino: number }): void {
+    try {
+      if (statSync(file).ino === ino) rmSync(file);
+    } catch (error) {
+      console.error("updates: could not remove", file, error);
+    }
   }
 
   // The version is recorded before the installer starts, so an install that fails, or that the
@@ -537,7 +564,7 @@ export function createUpdater(options: {
       mkdirSync(handover, { recursive: true });
       const file = path.join(handover, path.basename(job.file));
       renameSync(job.file, file);
-      job.file = file;
+      job.handed = { file, ino: statSync(file).ino };
       started = options.install(file);
     } catch (error) {
       started = Promise.reject(error);

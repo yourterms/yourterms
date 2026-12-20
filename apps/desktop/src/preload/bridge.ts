@@ -187,8 +187,8 @@ export type UpdateStatus =
    * The update of `version` failed: `download` when the installer could not be fetched, `verify`
    * when it does not match the signed list, so it is never installed, `install` when the installer
    * could not be started, `unrecorded` when the version could not be written to the profile first,
-   * so the installer was not started, `unfinished` when an install of it started earlier has not
-   * ended with the app running as it. Try again checks the release again first.
+   * so the installer was not started, `unfinished` when the app decided to install it earlier and
+   * has not run it since. Try again checks the release again first.
    */
   | {
       state: "failed";
@@ -224,7 +224,8 @@ export type AppUpdates = {
   setChannel(channel: UpdateChannel): void;
   /**
    * Saves the choice; turned on, a version on offer downloads and installs once the member is away,
-   * unless its install failed, which waits for Try again.
+   * unless the app decided to install it earlier, which waits for Try again
+   * (docs/releasing.md#what-the-updates-promise).
    */
   setAutomatic(on: boolean): void;
   /** Checks the release list now. */
@@ -232,8 +233,9 @@ export type AppUpdates = {
   /**
    * The member's consent to `version` and `action`, the ones the window shows: Update now and
    * Restart now download it, check it and install it at once, without waiting for the member to be
-   * away; Try again checks the release again first. It is for one attempt: a failed one needs the
-   * member's consent again. One the window no longer shows changes nothing.
+   * away; Try again checks the release again first. It is for one attempt; what may follow a
+   * failed one is rule 5 of docs/releasing.md#what-the-updates-promise. A click on an action the
+   * window does not offer now, as while it checks, changes nothing.
    */
   install(version: string, action: number): void;
   /**
