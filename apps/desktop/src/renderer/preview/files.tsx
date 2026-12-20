@@ -90,7 +90,7 @@ export function FilesPreview() {
           }}
           onRead={read}
         />
-        <div className="max-w-2xl rounded-2xl border border-line-strong bg-card shadow-composer">
+        <div className="max-w-2xl rounded-xl border border-line-strong bg-card">
           <AttachmentChips
             attachments={chips}
             onAdd={() => {}}

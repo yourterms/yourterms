@@ -17,7 +17,7 @@ export const MarkdownTokens = memo(function MarkdownTokens({
   tokens: Token[];
 }) {
   return (
-    <div className="grid select-text gap-3 text-body [overflow-wrap:anywhere]">
+    <div className="message-text grid select-text gap-2 [overflow-wrap:anywhere]">
       {blocks(tokens)}
     </div>
   );
@@ -44,7 +44,7 @@ function block(token: Tokens.Generic, key: number): ReactNode {
       return (
         <blockquote
           key={key}
-          className="grid gap-3 border-line-strong border-s-2 ps-3 text-fg-2"
+          className="grid gap-2 border-line-strong border-s-2 ps-3 text-fg-2"
         >
           {blocks((token as Tokens.Blockquote).tokens)}
         </blockquote>
@@ -81,7 +81,7 @@ function heading(token: Tokens.Heading, key: number): ReactNode {
 function list(token: Tokens.List, key: number): ReactNode {
   const items = token.items.map((item, index) => (
     // biome-ignore lint/suspicious/noArrayIndexKey: a parsed item's place is its identity; Markdown gives it no other
-    <li key={index} className="ps-1">
+    <li key={index}>
       {item.loose ? (
         <div className="grid gap-2">{blocks(item.tokens)}</div>
       ) : (
@@ -97,12 +97,12 @@ function list(token: Tokens.List, key: number): ReactNode {
     <ol
       key={key}
       start={token.start === "" ? undefined : token.start}
-      className="grid list-decimal gap-1.5 ps-6 marker:font-semibold marker:text-fg-2"
+      className="grid list-decimal ps-6 marker:font-semibold marker:text-fg-2"
     >
       {items}
     </ol>
   ) : (
-    <ul key={key} className="grid list-disc gap-1.5 ps-6 marker:text-fg-3">
+    <ul key={key} className="grid list-disc ps-5">
       {items}
     </ul>
   );
@@ -111,16 +111,16 @@ function list(token: Tokens.List, key: number): ReactNode {
 function table(token: Tokens.Table, key: number): ReactNode {
   const align = (index: number) => token.align[index] ?? undefined;
   return (
-    <div key={key} className="overflow-x-auto">
-      <table className="w-full border-collapse text-ui">
+    <div key={key} className="my-1 overflow-x-auto">
+      <table className="border-collapse text-body tabular-nums [overflow-wrap:normal] @max-[441px]:text-ui">
         <thead>
-          <tr className="border-line border-b bg-sunk">
+          <tr className="border-line border-b">
             {token.header.map((cell, index) => (
               <th
                 // biome-ignore lint/suspicious/noArrayIndexKey: a parsed cell's place is its identity; Markdown gives it no other
                 key={index}
                 style={{ textAlign: align(index) }}
-                className="px-2.5 py-1.5 text-start font-semibold"
+                className="h-8 py-1 pe-6 text-start align-baseline font-semibold text-fg-2 text-small last:pe-0 @max-[641px]:pe-3"
               >
                 {inline(cell.tokens)}
               </th>
@@ -130,13 +130,13 @@ function table(token: Tokens.Table, key: number): ReactNode {
         <tbody>
           {token.rows.map((row, rowIndex) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: a parsed row's place is its identity; Markdown gives it no other
-            <tr key={rowIndex} className="border-line border-b">
+            <tr key={rowIndex} className="border-line border-b last:border-b-0">
               {row.map((cell, index) => (
                 <td
                   // biome-ignore lint/suspicious/noArrayIndexKey: a parsed cell's place is its identity; Markdown gives it no other
                   key={index}
                   style={{ textAlign: align(index) }}
-                  className="px-2.5 py-1.5 align-top"
+                  className="h-8 py-1 pe-6 align-baseline last:pe-0 @max-[641px]:pe-3"
                 >
                   {inline(cell.tokens)}
                 </td>
@@ -152,7 +152,7 @@ function table(token: Tokens.Table, key: number): ReactNode {
 function CodeBlock({ text, lang }: Tokens.Code) {
   const language = lang?.split(/\s/)[0];
   return (
-    <div className="min-w-0 overflow-hidden rounded-lg border border-line bg-sunk">
+    <div className="min-w-0 overflow-hidden rounded-xl border border-line-strong bg-sunk">
       <div className="flex h-8 select-none items-center justify-between ps-3 pe-1 text-fg-2 text-small">
         <span className="font-mono">{language}</span>
         {/* Its tooltip goes left, into the header, off the code's first line. */}
@@ -213,7 +213,7 @@ function inlineToken(token: Token, key: number): ReactNode {
           type="checkbox"
           checked={(token as Tokens.Checkbox).checked}
           disabled
-          className="me-1.5 align-middle"
+          className="me-2 align-middle"
         />
       );
     default:
@@ -230,7 +230,7 @@ function link(token: Tokens.Link, key: number): ReactNode {
       href={token.href}
       target="_blank"
       rel="noreferrer"
-      className="underline decoration-line-contrast underline-offset-2 hover:decoration-fg"
+      className="font-medium text-cue underline underline-offset-3 hover:decoration-2"
     >
       {inline(token.tokens)}
     </a>

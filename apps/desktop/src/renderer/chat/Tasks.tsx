@@ -9,8 +9,14 @@ import {
   useRef,
   useState,
 } from "react";
-import { BackgroundIcon, ChevronIcon, ErrorIcon, Spinner } from "../icons.tsx";
-import { workLine } from "../look.ts";
+import {
+  BackgroundIcon,
+  ChevronIcon,
+  ErrorIcon,
+  Spinner,
+  StopTaskIcon,
+} from "../icons.tsx";
+import { secondaryButton, workLine } from "../look.ts";
 import { clearOfToolbar } from "../Message.tsx";
 import { type MessageKey, t } from "../messages.ts";
 import { CopyButton } from "./CopyButton.tsx";
@@ -92,7 +98,9 @@ export function TaskLine({
   }
   return (
     <div className="grid gap-1">
-      <div className={`flex min-w-0 items-center gap-x-1 ${clearOfToolbar}`}>
+      <div
+        className={`flex min-w-0 items-center gap-x-2 ${after ? "" : clearOfToolbar}`}
+      >
         <button
           type="button"
           aria-expanded={open}
@@ -100,12 +108,12 @@ export function TaskLine({
           className={
             inRun
               ? workLine
-              : "control -ms-1.5 flex min-w-0 items-center gap-2 rounded-md px-1.5 py-[3px] text-start text-ui hover:bg-hover"
+              : "control -ms-2 flex h-8 min-w-0 items-center gap-2 rounded-row px-2 text-start hover:bg-hover focus-visible:-outline-offset-2"
           }
         >
           {shownStopping ? <Spinner /> : <TaskMark item={item} />}
           <span
-            className={`min-w-0 shrink truncate text-fg ${inRun ? "" : "font-semibold"}`}
+            className={`min-w-0 shrink truncate text-fg ${inRun ? "" : "font-medium"}`}
           >
             {item.title}
           </span>
@@ -115,7 +123,7 @@ export function TaskLine({
             <TaskState item={item} />
           )}
           <span
-            className={`flex-none text-fg-3 [&>svg]:size-3 ${open ? "rotate-90" : ""}`}
+            className={`flex-none text-fg-3 transition-transform duration-150 ease-out ${open ? "rotate-90" : ""}`}
           >
             <ChevronIcon />
           </span>
@@ -127,8 +135,9 @@ export function TaskLine({
             aria-label={t("task.stopNamed", { title: item.title })}
             title={work.ready ? undefined : t("host.notConnected")}
             onClick={() => work.ready && void stop()}
-            className="control h-7 flex-none rounded-md px-2 font-semibold text-ui hover:bg-hover aria-disabled:text-fg-3 aria-disabled:hover:bg-transparent"
+            className="control inline-flex h-8 flex-none items-center gap-2 rounded-lg px-3 font-semibold text-ui hover:bg-hover aria-disabled:text-fg-3 aria-disabled:hover:bg-transparent"
           >
+            <StopTaskIcon />
             {t("task.stop")}
           </button>
         )}
@@ -139,7 +148,11 @@ export function TaskLine({
           {t("task.stopFailed")}: {t(error)}
         </p>
       )}
-      {open && <TaskOutput item={item} work={work} />}
+      {open && (
+        <div className="ms-6 overflow-hidden rounded-xl border border-line-strong bg-card p-4">
+          <TaskOutput item={item} work={work} />
+        </div>
+      )}
     </div>
   );
 }
@@ -152,7 +165,7 @@ export function TaskState({ item }: { item: TaskItem }) {
     item.status === "completed" ||
     item.status === "failed";
   return (
-    <span className="flex min-w-0 shrink-[2] items-center text-fg-2">
+    <span className="flex min-w-0 shrink-[2] items-center text-fg-2 text-small">
       <span className="min-w-0 truncate">
         {t(taskState(item), { code: String(item.exitCode) })}
       </span>
@@ -239,7 +252,7 @@ function CommandOutput({ item, work }: { item: TaskItem; work: TaskWork }) {
               element.scrollHeight - element.scrollTop - element.clientHeight <=
               48;
           }}
-          className="max-h-[calc(12lh+2px)] select-text overflow-auto whitespace-pre-wrap font-mono text-small leading-relaxed [overflow-wrap:anywhere]"
+          className="max-h-[calc(12lh+2px)] select-text overflow-auto whitespace-pre-wrap font-mono text-small [overflow-wrap:anywhere]"
         >
           {text}
         </pre>
@@ -263,34 +276,30 @@ function Failed({
       role="alert"
       className={`flex flex-wrap items-center gap-x-2 ${className}`}
     >
-      <span className="inline-flex items-center gap-1.5 text-error-fg">
+      <span className="inline-flex items-center gap-2 text-error-fg">
         <ErrorIcon />
         {t(message)}
       </span>
-      <button
-        type="button"
-        onClick={onRetry}
-        className="control rounded-sm font-medium underline-offset-2 hover:underline"
-      >
+      <button type="button" onClick={onRetry} className="link">
         {t("runner.tryAgain")}
       </button>
     </p>
   );
 }
 
-/** The output's box: a 30 px head with Output and, once there is some, Copy output. */
+/** The output's box, with Output and, once there is some, Copy output. */
 function OutputBox({ text, children }: { text: string; children: ReactNode }) {
   return (
-    <div className="ms-6 overflow-hidden rounded-lg border border-line motion-safe:animate-fade-in">
-      <div className="flex h-[30px] items-center gap-2 bg-sidebar ps-3 pe-1">
-        <h3 className="flex-1 text-fg-2 text-small">
+    <div className="grid gap-1">
+      <div className="flex h-8 items-center gap-2">
+        <h3 className="flex-1 font-semibold text-fg-2 text-small">
           {t("background.output")}
         </h3>
         {text !== "" && (
           <CopyButton label={t("tool.copyOutput")} text={text} side="left" />
         )}
       </div>
-      <div className="p-3">{children}</div>
+      {children}
     </div>
   );
 }
@@ -364,9 +373,9 @@ export function BackgroundPage({
       aria-label={t("background.title")}
       className="h-full overflow-y-auto"
     >
-      <div className="mx-auto grid max-w-[760px] gap-3 px-(--column-pad) pb-6">
-        <div className="flex h-11 items-center gap-2">
-          <h2 className="font-semibold text-h3">{t("background.title")}</h2>
+      <div className="reading-column grid gap-3 pb-6">
+        <div className="flex h-12 items-center gap-2">
+          <h2 className="title">{t("background.title")}</h2>
           {running > 0 && <Count n={running} />}
           {stoppable && (
             <button
@@ -378,9 +387,9 @@ export function BackgroundPage({
                 setStopError(await work.stop(null));
                 setStopping(false);
               }}
-              className="control ms-auto inline-flex h-8 items-center gap-1.5 rounded-md border border-line-strong px-3 font-medium hover:bg-hover aria-disabled:text-fg-3 aria-disabled:hover:bg-transparent"
+              className={`${secondaryButton} ms-auto`}
             >
-              {stopping && <Spinner />}
+              {stopping ? <Spinner /> : <StopTaskIcon />}
               {t("tasks.stopAll")}
             </button>
           )}
@@ -418,7 +427,7 @@ export function BackgroundPage({
                       <button
                         type="button"
                         onClick={() => onShow(turnId, item.id)}
-                        className="control ms-auto h-7 flex-none rounded-md px-2 text-fg-2 text-ui hover:bg-hover hover:text-fg"
+                        className="link ms-auto h-8 flex-none"
                       >
                         {t("background.showInChat")}
                       </button>
@@ -433,7 +442,7 @@ export function BackgroundPage({
           <button
             type="button"
             onClick={() => more(next)}
-            className="control h-8 justify-self-start rounded-md px-2 font-medium hover:bg-hover"
+            className="link h-8 justify-self-start"
           >
             {t("background.more")}
           </button>
@@ -517,7 +526,7 @@ export function withOlderPage(shown: TaskPage, older: TaskPage): TaskPage {
 /** A count in a pill: 18 px, on surface 2, as on the Background work tab. */
 export function Count({ n }: { n: number }) {
   return (
-    <span className="inline-grid h-[18px] min-w-[18px] place-items-center rounded-full bg-surface-2 px-1.5 text-fg-2 text-small tabular-nums">
+    <span className="inline-grid h-4.5 min-w-4.5 place-items-center rounded-full bg-surface-2 px-1 font-semibold text-fg-2 text-small tabular-nums">
       {n}
     </span>
   );

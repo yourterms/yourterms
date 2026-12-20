@@ -172,7 +172,7 @@ export function AgentMenu({
             event.preventDefault();
             opener.focus();
           }}
-          className="fixed top-1/2 left-1/2 z-50 flex h-[min(560px,calc(100vh-64px))] w-[min(640px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-line bg-card text-fg shadow-xl data-[state=closed]:animate-fade-out data-[state=open]:animate-fade-in"
+          className="fixed top-1/2 left-1/2 z-50 flex h-[min(560px,calc(100vh-64px))] w-[min(640px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-line bg-card text-fg shadow-xl"
         >
           {agent && (
             <>
@@ -185,7 +185,7 @@ export function AgentMenu({
                     size="lg"
                   />
                   <div className="grid min-w-0">
-                    <Dialog.Title className="truncate font-semibold text-h1">
+                    <Dialog.Title className="title truncate">
                       {agent.name}
                     </Dialog.Title>
                     <p className="flex min-w-0 items-center gap-1.5 text-fg-2 text-small">

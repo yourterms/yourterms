@@ -1,25 +1,17 @@
 import type { ReactNode } from "react";
 
-/**
- * A sidebar row's fill: the hover and press fills, or selected with a darker fill pointed at and
- * held down.
- */
+/** Selection stays visible while pointing at the open row. */
 export function rowFill(selected: boolean): string {
-  return selected
-    ? "bg-selected hover:bg-selected-hover active:bg-selected-press"
-    : "hover:bg-hover active:bg-press";
+  return selected ? "bg-selected" : "hover:bg-hover active:bg-press";
 }
 
-/**
- * A list row's frame, for the element that holds a `ListRow` (a button, an option): padded 6 × 8
- * px, rounded, with the row's fill (`rowFill`).
- */
+/** Two lines in the agent list, including in the shorter layout. */
 export function listRowFrame(selected: boolean): string {
-  return `relative w-full rounded-md px-2 py-1.5 text-start ${rowFill(selected)}`;
+  return `relative h-12 w-full rounded-row px-2 text-start focus-visible:-outline-offset-2 [@media(max-height:745px)]:h-11 ${rowFill(selected)} ${selected ? "font-medium" : ""}`;
 }
 
 // One row of a list of people or agents, drawn the same for both, as Slack's sidebar row: the
-// avatar at the leading edge, 10 px from two lines, or the two lines alone (a thread's row). The
+// avatar at the leading edge, 8 px from two lines, or the two lines alone (a thread's row). The
 // first holds the name, its marks after it (the primary star or pin, and an agent's live marks, as
 // Slack's status emoji and huddle headphones) and, at the trailing end, the time or a control. The
 // second, small and quieter, holds the preview, which is cut at its end, and at its trailing end
@@ -47,7 +39,7 @@ export function ListRow({
   marks?: ReactNode;
   /** At the first line's trailing end: the time, or a control. */
   trailing?: ReactNode;
-  preview: string;
+  preview: ReactNode;
   /** At the second line's trailing end: how many things wait for the member (`CountBadge`). */
   badge?: ReactNode;
   unread: boolean;
@@ -58,26 +50,26 @@ export function ListRow({
 }) {
   return (
     <span
-      className={`grid ${avatar === undefined ? "" : "grid-cols-[auto_minmax(0,1fr)]"} gap-2.5 ${text === undefined ? "items-center" : "items-start"}`}
+      className={`grid ${avatar === undefined ? "" : "grid-cols-[auto_minmax(0,1fr)]"} gap-2 ${text === undefined ? "items-center" : "items-start"}`}
     >
       {avatar}
       <span className="grid min-w-0">
-        <span className="flex min-w-0 items-center gap-1.5">
+        <span className="flex min-w-0 items-center gap-2">
           <span
-            className={`min-w-0 truncate ${unread ? "font-bold" : "font-medium"} ${nameClass}`}
+            className={`min-w-0 truncate text-body ${unread || text !== undefined ? "font-semibold" : ""} ${nameClass}`}
           >
             {name}
           </span>
           {marks}
           {trailing !== undefined && (
-            <span className="ms-auto flex-none ps-1 text-fg-3 text-small">
+            <span className="ms-auto flex-none ps-1 font-normal text-fg-3 text-small tabular-nums [[aria-current]_&]:text-fg-2">
               {trailing}
             </span>
           )}
         </span>
         {(text === undefined || preview !== "") && (
           <span
-            className={`flex min-w-0 items-center gap-1.5 text-small ${unread ? "text-fg" : "text-fg-2"}`}
+            className={`flex min-h-4.5 min-w-0 items-center gap-2 font-normal text-small tabular-nums ${unread ? "text-fg" : "text-fg-2"}`}
           >
             <span className="min-w-0 flex-1 truncate">{preview}</span>
             {badge}
@@ -92,13 +84,18 @@ export function ListRow({
   );
 }
 
-/**
- * How many things wait for the member, as Slack's mention badge: the count in the window's ground
- * on an ink pill, 16 px tall.
- */
-export function CountBadge({ count }: { count: number }) {
+/** Requests use rust, plain unread counts use the text colour. */
+export function CountBadge({
+  count,
+  waiting = true,
+}: {
+  count: number | string;
+  waiting?: boolean;
+}) {
   return (
-    <span className="h-4 min-w-4 flex-none rounded-full bg-fg px-1 text-center font-bold text-initials text-window leading-4">
+    <span
+      className={`inline-block h-4.5 min-w-4.5 flex-none rounded-full px-1 text-center font-semibold text-small tabular-nums ${waiting ? "bg-waiting text-window" : "bg-surface-2 text-fg"}`}
+    >
       {count}
     </span>
   );

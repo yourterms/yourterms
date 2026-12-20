@@ -1,11 +1,12 @@
 import type { FollowUpItem } from "@yourterms/protocol";
 import { useState } from "react";
 import { ForwardIcon } from "../icons.tsx";
+import { secondaryButton } from "../look.ts";
 import { type MessageKey, t } from "../messages.ts";
 import type { Submission } from "../runner/sends.ts";
 
 const row =
-  "flex min-h-11 items-center gap-2.5 rounded-lg border border-line bg-sunk py-1.5 ps-3 pe-1.5";
+  "flex flex-wrap items-center gap-2 rounded-xl border border-line-strong bg-card py-2 ps-3 pe-2";
 
 // The member's messages that wait for the running reply, above the input field, in the order sent:
 // a message sent with Enter, which joins the reply at its next step, with Withdraw until it
@@ -59,15 +60,15 @@ export function FollowUps({
       type="button"
       aria-disabled={busy}
       onClick={onClick}
-      className="control inline-flex h-8 flex-none items-center rounded-lg border border-line-strong bg-card px-3 font-medium hover:bg-hover aria-disabled:text-fg-3 aria-disabled:hover:bg-card"
+      className={secondaryButton}
     >
       {t(label)}
     </button>
   );
 
   return (
-    <div className="mt-2 grid gap-1.5">
-      <ul aria-label={t("followUp.list")} className="grid gap-1.5">
+    <div className="mt-2 grid gap-2">
+      <ul aria-label={t("followUp.list")} className="grid gap-2">
         {unsent.map((submission) => (
           <li key={submission.id} className={row}>
             <span className="flex-none font-medium">
@@ -133,7 +134,7 @@ function labelOf(item: FollowUpItem): MessageKey {
  */
 function Words({ text, forward }: { text: string; forward: boolean }) {
   return (
-    <span className="flex min-w-0 flex-1 items-center gap-1.5 text-fg-2 [&>svg]:size-3.5 [&>svg]:flex-none">
+    <span className="flex min-w-0 grow basis-24 items-center gap-2 text-fg-2">
       {forward && <ForwardIcon />}
       {forward && (
         <span className="flex-none text-fg">{t("forward.queued")}</span>

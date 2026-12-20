@@ -1,13 +1,14 @@
 /* PDF.js's text layer over each page (from pdfjs-dist's web/pdf_viewer.css): transparent text placed
    over the drawn glyphs, so the page's words can be selected, found and read aloud. A selection
-   shows on the paper in the brand's sky, since pages stay white in dark too. */
+   uses the light selection colour on paper, which stays white in dark mode. */
 .textLayer {
   color-scheme: only light;
   position: absolute;
   text-align: initial;
   inset: 0;
   overflow: clip;
-  opacity: 1;
+  /* The page draws the letters. Multiply the marks over the paper so the letters stay dark. */
+  mix-blend-mode: multiply;
   line-height: 1;
   letter-spacing: normal;
   word-spacing: normal;
@@ -50,7 +51,7 @@
   }
 
   ::selection {
-    background: rgb(47 111 196 / 0.3);
+    background: var(--color-fog);
     color: transparent;
   }
 
@@ -72,11 +73,16 @@
   }
 }
 
-/* Find's matches and the current one, marked as the chat's search marks its words (theme.css). On a
-   page the glyphs are drawn beneath, so the mark is a translucent fill. */
+/* Use the same marks as Find in a chat. PDF.js draws the letters under the text layer. */
 ::highlight(viewer-find) {
-  background-color: rgb(230 181 93 / 0.45);
+  background-color: var(--color-find);
 }
 ::highlight(viewer-find-current) {
-  background-color: rgb(230 181 93 / 0.85);
+  background-color: var(--color-find-current);
+  color: var(--color-on-find-current);
+  text-decoration: underline 2px var(--color-on-find-current);
+  text-underline-offset: 3px;
+}
+.textLayer ::highlight(viewer-find-current) {
+  color: transparent;
 }

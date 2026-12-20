@@ -77,11 +77,9 @@ export function AgentDialog({
             if (!created.current) return returnFocus.current?.focus();
             requestAnimationFrame(() => afterCreate.current?.focus());
           }}
-          className="fixed top-1/2 left-1/2 z-50 w-[min(420px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 rounded-xl border border-line bg-card p-5 text-fg shadow-xl data-[state=closed]:animate-fade-out data-[state=open]:animate-fade-in"
+          className="fixed top-1/2 left-1/2 z-50 w-[min(420px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 rounded-xl border border-line bg-card p-5 text-fg shadow-xl"
         >
-          <Dialog.Title className="font-semibold text-h1">
-            {t("agent.newTitle")}
-          </Dialog.Title>
+          <Dialog.Title className="title">{t("agent.newTitle")}</Dialog.Title>
           <Dialog.Description className="mt-1 text-fg-2">
             {t("agent.dialogDescription")}
           </Dialog.Description>

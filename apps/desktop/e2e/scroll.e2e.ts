@@ -201,14 +201,16 @@ test("a send attaches the view to the reply, a turn of the wheel up detaches it 
   // A window made taller that brings the detached view up to the end leaves it detached: the
   // reply's first words come below it and the button shows. From the keyboard, so the pointer
   // stays where it rests, the button attaches the view again.
-  await window.setViewportSize({ width: 1280, height: 1150 });
+  // Fit all 30 earlier paragraphs even after the taller layout increases their line height.
+  await window.setViewportSize({ width: 1280, height: 1450 });
   await settled(transcript);
   expect(await below(transcript)).toBeLessThan(1);
   await reply.write(
     `# ${heading}\n\nSee [the docs][docs] for more.\n\n<pre>\nfirst\n\nsecond\n</pre>\n\n${plan(1, 12)}`,
   );
   await expect(jump).toBeVisible();
-  await window.setViewportSize({ width: 1280, height: 800 });
+  // The streamed paragraphs alone must fill the transcript at the shorter line spacing.
+  await window.setViewportSize({ width: 1280, height: 700 });
   await jump.press("Enter");
   await expect(jump).toBeHidden();
 
@@ -639,7 +641,7 @@ test("a new thread's reply leaves no room under it once its placeholder has give
   await reply.write("Done: the figures add up, and the movers come on Friday.");
   const last = paneTranscript.getByText(/Friday\.$/);
   await expect(last).toBeVisible();
-  const stop = pane.getByRole("button", { name: "Stop" });
+  const stop = pane.getByRole("button", { name: "Stop reply" });
   await expect(stop).toBeVisible();
   await reply.close();
   await expect(stop).toBeHidden();

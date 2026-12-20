@@ -26,7 +26,7 @@ import {
 } from "./chat/Find.tsx";
 import type { OnHeader } from "./chat/Threads.tsx";
 import { SearchIcon, Spinner, ThreadIcon } from "./icons.tsx";
-import { ListRow } from "./ListRow.tsx";
+import { ListRow, listRowFrame, rowFill } from "./ListRow.tsx";
 import { dialogOverlay, secondaryButton } from "./look.ts";
 import type { Sender } from "./Message.tsx";
 import { type MessageKey, t } from "./messages.ts";
@@ -89,7 +89,7 @@ export type SearchDialogProps = {
 // no longer has the words, or that is deleted, leaves them, and one whose title now has them joins
 // (`titleResults`); each Ready asks again, for what changed while the host was away. A message
 // shows its agent, You when the member wrote it, when, and the words around the match with them
-// marked. The arrow keys move through the results, the active one marked at its leading edge, and
+// marked. The arrow keys move the selection through the results and
 // Enter or a click opens one; an agent opens its chat, a message its thread at the message. A
 // result opens once the dialog has closed and let go of focus; Escape closes it and gives focus
 // back to where it was.
@@ -108,7 +108,7 @@ export function SearchDialog(props: SearchDialogProps) {
             if (open === null) props.onCancel();
             else open();
           }}
-          className="fixed top-[12vh] left-1/2 z-50 flex max-h-[76vh] w-[min(640px,calc(100vw-32px))] -translate-x-1/2 flex-col overflow-hidden rounded-xl border border-line bg-card text-fg shadow-xl data-[state=closed]:animate-fade-out data-[state=open]:animate-fade-in"
+          className="fixed top-[12vh] left-1/2 z-50 flex max-h-[76vh] w-[min(640px,calc(100vw-32px))] -translate-x-1/2 flex-col overflow-hidden rounded-xl border border-line-strong bg-card text-fg shadow-xl"
         >
           <Dialog.Title className="sr-only">{t("search.open")}</Dialog.Title>
           <Results
@@ -215,7 +215,11 @@ function Results({
       onClick={() => choose(item)}
       onMouseMove={() => setActive(options.indexOf(item))}
       aria-label={labelOf(item, profile)}
-      className={`relative rounded-md aria-selected:bg-selected aria-selected:before:absolute aria-selected:before:inset-y-2 aria-selected:before:start-0 aria-selected:before:w-[3px] aria-selected:before:rounded-full aria-selected:before:bg-fg ${item.kind === "message" ? "px-3 py-2" : "px-2 py-1.5"}`}
+      className={
+        item.kind === "message"
+          ? `rounded-row p-2 ${rowFill(item === current)}`
+          : `grid items-center ${listRowFrame(item === current)}`
+      }
     >
       <OptionContent
         option={item}
@@ -246,7 +250,7 @@ function Results({
             setActive(0);
           }}
           onKeyDown={onKeyDown}
-          className="h-12 w-full rounded-t-xl bg-transparent ps-11 pe-4 text-body outline-none focus:focus-ring focus:outline-offset-[-2px]"
+          className="h-12 w-full rounded-t-xl bg-transparent ps-10 pe-4 placeholder:text-fg-3 focus:focus-ring focus:-outline-offset-2"
         />
       </div>
       <div className="min-h-0 overflow-y-auto p-2">
@@ -285,7 +289,7 @@ function Results({
         </div>
         <p
           role="status"
-          className="flex items-center gap-2 px-2 py-1.5 text-fg-2 empty:hidden"
+          className="flex items-center gap-2 p-2 text-fg-2 text-ui empty:hidden"
         >
           <Status
             status={status}
@@ -477,17 +481,19 @@ function OptionContent({
   if (option.kind === "thread") {
     const { agent, thread } = option;
     return (
-      <span className="flex min-w-0 items-center gap-2.5">
-        <span className="grid size-8 flex-none place-items-center rounded-md bg-surface-2 text-fg-2">
+      <span className="flex min-w-0 items-center gap-2">
+        <span className="grid size-6 flex-none place-items-center rounded-md bg-surface-2 text-fg-2">
           <ThreadIcon />
         </span>
         <span className="grid min-w-0 flex-1">
-          <span className="truncate font-medium">
+          <span className="truncate">
             <Marked text={thread.title} words={words} />
           </span>
-          <span className="truncate text-fg-2 text-small">{agent.name}</span>
+          <span className="truncate font-normal text-fg-2 text-small">
+            {agent.name}
+          </span>
         </span>
-        <span className="flex-none self-start text-fg-3 text-small">
+        <span className="flex-none self-start font-normal text-fg-3 text-small tabular-nums">
           {timeOf(thread.lastActivityAt, Date.now())}
         </span>
       </span>
@@ -497,7 +503,7 @@ function OptionContent({
   const sender = senderOf(match, agent, profile);
   return (
     <span className="grid gap-1">
-      <span className="flex min-w-0 items-center gap-1.5 text-fg-2 text-small [&>svg]:size-3.5">
+      <span className="flex min-w-0 items-center gap-2 text-fg-2 text-small [&>svg]:size-3">
         {match.thread === null ? (
           <Avatar
             name={agent.name}
@@ -509,18 +515,13 @@ function OptionContent({
           <ThreadIcon />
         )}
         <span className="min-w-0 truncate">{whereOf(match, agent)}</span>
-        <span className="ms-auto flex-none ps-1 text-fg-3">
+        <span className="ms-auto flex-none ps-1 text-fg-3 tabular-nums">
           {timeOf(match.at, Date.now())}
         </span>
       </span>
       <ListRow
         avatar={
-          <Avatar
-            name={sender.name}
-            color={sender.color}
-            kind={sender.kind}
-            size="sm"
-          />
+          <Avatar name={sender.name} color={sender.color} kind={sender.kind} />
         }
         name={match.author === "member" ? memberName(profile) : agent.name}
         marks={sender.kind === "agent" && <AgentLabel />}
@@ -571,11 +572,11 @@ function Group({ label, children }: { label: string; children: ReactNode }) {
   const id = useId();
   return (
     // biome-ignore lint/a11y/useSemanticElements: a group of a listbox's options, which a fieldset cannot hold
-    <div role="group" aria-labelledby={id} className="grid gap-px pb-2">
+    <div role="group" aria-labelledby={id} className="grid grid-cols-1 pb-2">
       <div
         id={id}
         role="presentation"
-        className="px-2 pt-1 pb-1 font-medium text-fg-2 text-small"
+        className="flex h-7 items-center px-2 font-semibold text-fg-2 text-small"
       >
         {label}
       </div>

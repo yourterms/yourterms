@@ -12,7 +12,6 @@ import {
   type KeyboardEvent,
   memo,
   type ReactNode,
-  type Ref,
   type RefObject,
   useEffect,
   useId,
@@ -39,12 +38,18 @@ import { unavailableReason } from "../connection.ts";
 import { AddressForm } from "../HostAddress.tsx";
 import { IconButton } from "../IconButton.tsx";
 import {
+  AgentsIcon,
   ArrowLeftIcon,
   CheckIcon,
   ChevronDownIcon,
   CloseIcon,
+  DownloadIcon,
   ErrorIcon,
+  GearIcon,
+  PersonIcon,
   SearchIcon,
+  ServerIcon,
+  SkillIcon,
   Spinner,
 } from "../icons.tsx";
 import { dialogOverlay, primaryButton, secondaryButton } from "../look.ts";
@@ -64,14 +69,15 @@ export type SettingsSection =
   | "host"
   | "updates";
 
-const sections: { id: SettingsSection; label: MessageKey }[] = [
-  { id: "profile", label: "appSettings.profile" },
-  { id: "general", label: "appSettings.general" },
-  { id: "agents", label: "appSettings.agents" },
-  { id: "models", label: "appSettings.models" },
-  { id: "host", label: "appSettings.host" },
-  { id: "updates", label: "appSettings.updates" },
-];
+const sections: { id: SettingsSection; label: MessageKey; icon: ReactNode }[] =
+  [
+    { id: "profile", label: "appSettings.profile", icon: <PersonIcon /> },
+    { id: "general", label: "appSettings.general", icon: <GearIcon /> },
+    { id: "agents", label: "appSettings.agents", icon: <AgentsIcon /> },
+    { id: "models", label: "appSettings.models", icon: <SkillIcon /> },
+    { id: "host", label: "appSettings.host", icon: <ServerIcon /> },
+    { id: "updates", label: "appSettings.updates", icon: <DownloadIcon /> },
+  ];
 
 export type SettingsProps = {
   /** The section shown; null while Settings is closed. */
@@ -109,11 +115,8 @@ export type SettingsProps = {
   returnFocus: RefObject<HTMLElement | null>;
 };
 
-// Settings, the modal with its sections at its side that Slack's Preferences, Claude's and
-// ChatGPT's Settings share, 760 by 560 px with a 200 px column of sections: Profile, General with
-// the assistant's language, Agents with every agent's model, Models with each provider's key and
-// the models switched on per provider, Agent host with its address and connection, and Updates. It opens on the section a caller names or the one shown last (on Models with
-// focus on its heading, as Manage models… opens it); the arrow keys move between the sections.
+// Settings opens on the section a caller names or the one shown last. The arrow keys move
+// between sections. Only the fields scroll, keeping the heading and Close in view.
 // Memoized, so a streamed reply's renders of the window pass it by.
 export const Settings = memo(function Settings(props: SettingsProps) {
   const { section, onSection } = props;
@@ -134,11 +137,11 @@ export const Settings = memo(function Settings(props: SettingsProps) {
   const closeButton = useRef<HTMLButtonElement>(null);
   // The dialog, which the model picker of Agents stays inside.
   const [dialog, setDialog] = useState<HTMLDivElement | null>(null);
-  const modelsHeading = useRef<HTMLHeadingElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   // Manage models… in the picker of Agents: Models, with focus on its heading.
   function manageModels() {
     flushSync(() => onSection("models"));
-    modelsHeading.current?.focus();
+    heading.current?.focus();
   }
   const editingFrom = useRef<HTMLElement | null>(null);
   const [wasOpen, setWasOpen] = useState(section !== null);
@@ -195,7 +198,7 @@ export const Settings = memo(function Settings(props: SettingsProps) {
         boundary={dialog}
       />
     ),
-    models: <ModelsSection {...props} heading={modelsHeading} />,
+    models: <ModelsSection {...props} />,
     host: <HostSection {...props} />,
     updates: <UpdatesSection />,
   };
@@ -228,7 +231,7 @@ export const Settings = memo(function Settings(props: SettingsProps) {
           onOpenAutoFocus={(event) => {
             if (shown !== "models") return;
             event.preventDefault();
-            modelsHeading.current?.focus();
+            heading.current?.focus();
           }}
           onCloseAutoFocus={(event) => {
             const opener = props.returnFocus.current;
@@ -236,13 +239,13 @@ export const Settings = memo(function Settings(props: SettingsProps) {
             event.preventDefault();
             opener.focus();
           }}
-          className="fixed top-1/2 left-1/2 z-50 flex h-[min(560px,calc(100vh-64px))] w-[min(760px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-xl bg-window text-fg shadow-xl data-[state=closed]:animate-fade-out data-[state=open]:animate-fade-in"
+          className="fixed inset-x-3 top-12 bottom-3 z-50 m-auto flex max-h-[692px] max-w-[964px] overflow-hidden rounded-xl bg-window text-fg shadow-xl max-[760px]:inset-2"
         >
           {showList && (
             <div
-              className={`flex flex-col gap-3 bg-sidebar px-2 py-4 ${narrow ? "flex-1" : "w-[200px] flex-none border-line border-e"}`}
+              className={`flex flex-col gap-3 bg-sidebar pb-3 ${narrow ? "flex-1 px-2 pt-4" : "w-[220px] flex-none border-line border-e px-3 pt-5"}`}
             >
-              <Dialog.Title className="px-2 font-semibold text-h2">
+              <Dialog.Title className="title px-3 max-[760px]:px-2">
                 {t("appSettings.title")}
               </Dialog.Title>
               <div
@@ -251,7 +254,7 @@ export const Settings = memo(function Settings(props: SettingsProps) {
                 aria-orientation="vertical"
                 aria-label={t("appSettings.title")}
                 onKeyDown={onKeyDown}
-                className="grid gap-px"
+                className="grid overflow-y-auto"
               >
                 {sections.map((each) => (
                   <button
@@ -267,8 +270,9 @@ export const Settings = memo(function Settings(props: SettingsProps) {
                       onSection(each.id);
                       setListing(false);
                     }}
-                    className="flex h-[30px] items-center rounded-md px-2 text-start hover:bg-hover aria-selected:bg-selected aria-selected:font-semibold aria-selected:hover:bg-selected-hover"
+                    className="flex min-h-8 items-center gap-2 rounded-row px-3 py-1 text-start hover:bg-hover focus-visible:-outline-offset-2 aria-selected:bg-selected aria-selected:font-medium max-[760px]:px-2 [&>svg]:text-fg-2"
                   >
+                    {each.icon}
                     {t(each.label)}
                   </button>
                 ))}
@@ -281,7 +285,7 @@ export const Settings = memo(function Settings(props: SettingsProps) {
               role="tabpanel"
               aria-labelledby={narrow ? undefined : `${id}-${shown}`}
               aria-label={narrow ? t(labelOf(shown)) : undefined}
-              className="min-w-0 flex-1 overflow-y-auto px-6 py-5"
+              className="flex min-w-0 flex-1 flex-col"
             >
               {narrow && (
                 <>
@@ -299,21 +303,31 @@ export const Settings = memo(function Settings(props: SettingsProps) {
                         )
                         ?.focus();
                     }}
-                    className="control -ms-2 mb-3 inline-flex h-7 items-center gap-1.5 rounded-md px-2 font-medium text-fg-2 hover:bg-hover hover:text-fg"
+                    className="control ms-2 mt-3 inline-flex h-8 flex-none items-center gap-2 self-start rounded-lg px-2 font-semibold text-fg-2 text-ui hover:bg-hover hover:text-fg"
                   >
                     <ArrowLeftIcon />
                     {t("appSettings.back")}
                   </button>
                 </>
               )}
-              {pages[shown]}
+              <div className="px-6 pt-5 pb-3 max-[760px]:px-4 max-[760px]:pt-3">
+                <h2 className="title pe-10" ref={heading} tabIndex={-1}>
+                  {t(labelOf(shown))}
+                </h2>
+              </div>
+              <div
+                key={shown}
+                className="flex-1 overflow-y-auto px-6 pt-1 pb-6 max-[760px]:px-4 max-[760px]:pb-4"
+              >
+                {pages[shown]}
+              </div>
             </div>
           )}
           <Dialog.Close asChild>
             <IconButton
               ref={closeButton}
               label={t("appSettings.close")}
-              className="absolute end-3 top-3"
+              className="absolute end-4 top-4 max-[760px]:end-3 max-[760px]:top-3"
             >
               <CloseIcon />
             </IconButton>
@@ -341,25 +355,6 @@ export const Settings = memo(function Settings(props: SettingsProps) {
 function labelOf(section: SettingsSection): MessageKey {
   return (
     sections.find(({ id }) => id === section)?.label ?? "appSettings.title"
-  );
-}
-
-function Heading({
-  children,
-  ref,
-}: {
-  children: ReactNode;
-  /** A heading focus moves to, such as Models' after Manage models…. */
-  ref?: Ref<HTMLHeadingElement>;
-}) {
-  return (
-    <h2
-      ref={ref}
-      tabIndex={ref ? -1 : undefined}
-      className="mb-4 pe-8 font-semibold text-h2 outline-none"
-    >
-      {children}
-    </h2>
   );
 }
 
@@ -395,56 +390,59 @@ function ProfileSection({
     setSaved(false);
   }
   return (
-    <>
-      <Heading>{t("appSettings.profile")}</Heading>
-      <form
-        className="grid max-w-md gap-5"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!valid || change === null) return;
-          saveProfile(change);
-          onDraft(null);
-          setSaved(true);
-        }}
-      >
-        <Avatar name={trimmed} color={color} kind="person" size="lg" />
-        <div className="grid gap-1.5">
+    <form
+      className="grid gap-6"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!valid || change === null) return;
+        saveProfile(change);
+        onDraft(null);
+        setSaved(true);
+      }}
+    >
+      <Avatar name={trimmed} color={color} kind="person" size="lg" />
+      <div className={fieldRow}>
+        <div className="grid gap-1">
           <label htmlFor={field} className="font-medium">
             {t("appSettings.name")}
           </label>
-          <input
-            id={field}
-            value={name}
-            aria-describedby={hint}
-            aria-invalid={problem !== null}
-            onChange={(event) => edit({ name: event.target.value })}
-            className="h-9 rounded-lg border border-line-contrast bg-window px-3 text-body aria-invalid:border-error-edge"
-          />
           <NameHint id={hint} problem={problem}>
             {t("appSettings.nameDescription")}
           </NameHint>
         </div>
-        <ColorChoice
-          value={color}
-          onChange={(next) => edit({ color: next })}
-          kind="person"
+        <input
+          id={field}
+          value={name}
+          aria-describedby={hint}
+          aria-invalid={problem !== null}
+          onChange={(event) => edit({ name: event.target.value })}
+          className="h-8 w-64 max-w-full rounded-lg border border-line-strong bg-window px-3 text-body aria-invalid:border-error-edge"
         />
-        <div className="flex items-center gap-3">
-          <button
-            type="submit"
-            aria-disabled={!valid || change === null}
-            className={primaryButton}
-          >
-            {t("dialog.save")}
-          </button>
-          <span role="status" className="text-fg-2 text-small">
-            {saved && t("dialog.saved")}
-          </span>
-        </div>
-      </form>
-    </>
+      </div>
+      <ColorChoice
+        value={color}
+        onChange={(next) => edit({ color: next })}
+        kind="person"
+      />
+      <div className="flex items-center gap-2">
+        <button
+          type="submit"
+          aria-disabled={!valid || change === null}
+          className={primaryButton}
+        >
+          {t("dialog.save")}
+        </button>
+        <span role="status" className="text-fg-2 text-ui">
+          {saved && t("dialog.saved")}
+        </span>
+      </div>
+    </form>
   );
 }
+
+// On smaller screens the field moves under its label, keeping room for both to be read.
+const fieldRow =
+  "grid grid-cols-[1fr_auto] items-center gap-6 border-line border-y py-3 max-[901px]:grid-cols-1 max-[901px]:gap-2";
 
 /** The language menu's choices; the empty value lets the assistant choose. */
 const languages = [
@@ -461,21 +459,18 @@ function GeneralSection({
   onLanguage,
 }: Pick<SettingsProps, "language" | "onLanguage">) {
   return (
-    <>
-      <Heading>{t("appSettings.general")}</Heading>
-      <SelectMenu
-        label="language.title"
-        value={language ?? ""}
-        options={languages}
-        onChange={(value) =>
-          onLanguage(languageSchema.safeParse(value).data ?? null)
-        }
-      />
-    </>
+    <SelectMenu
+      label="language.title"
+      value={language ?? ""}
+      options={languages}
+      onChange={(value) =>
+        onLanguage(languageSchema.safeParse(value).data ?? null)
+      }
+    />
   );
 }
 
-/** A setting's choice of a few, under its label: a menu of them with the chosen one ticked. */
+/** A setting's choice of a few, with the chosen one ticked. */
 function SelectMenu<Value extends string>({
   label,
   value,
@@ -487,20 +482,23 @@ function SelectMenu<Value extends string>({
   value: Value;
   options: readonly { value: Value; label: MessageKey }[];
   onChange: (value: Value) => void;
-  /** Under the menu, such as what the chosen option means. */
+  /** Under the label, such as what the chosen option means. */
   children?: ReactNode;
 }) {
   const labelId = useId();
   const chosen = options.find((option) => option.value === value);
   return (
-    <div className="grid justify-items-start gap-1.5">
-      <span id={labelId} className="font-medium">
-        {t(label)}
-      </span>
+    <div className={fieldRow}>
+      <div className="grid gap-1">
+        <span id={labelId} className="font-medium">
+          {t(label)}
+        </span>
+        {children}
+      </div>
       <Menu.Root modal={false}>
         <Menu.Trigger
           aria-labelledby={labelId}
-          className="control flex h-9 min-w-60 items-center gap-2 rounded-lg border border-line-contrast bg-window px-3 text-body hover:bg-hover data-[state=open]:bg-hover"
+          className="control flex h-8 w-64 max-w-full items-center gap-2 rounded-lg border border-line-strong bg-window px-3 text-body hover:bg-hover data-[state=open]:bg-hover [&>svg]:text-fg-2"
         >
           <span className="min-w-0 flex-1 truncate text-start">
             {chosen && t(chosen.label)}
@@ -541,7 +539,6 @@ function SelectMenu<Value extends string>({
           </Menu.Content>
         </Menu.Portal>
       </Menu.Root>
-      {children}
     </div>
   );
 }
@@ -643,12 +640,11 @@ function AgentsSection({
 
   const head = (
     <>
-      <Heading>{t("appSettings.agents")}</Heading>
-      <p id={hint} className="mb-4 text-fg-2">
+      <p id={hint} className="mb-6 text-fg-3 text-ui">
         {t("appSettings.modelHint")}
       </p>
       {waiting && (
-        <p role="status" className="mb-4 text-fg-2 text-small">
+        <p role="status" className="mb-4 text-fg-2 text-ui">
           {t(waiting)}
         </p>
       )}
@@ -662,7 +658,7 @@ function AgentsSection({
       {retiring(models, listed).map(({ model, retiresOn, agentIds }) => (
         <div
           key={model.id}
-          className="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-line-strong bg-sunk px-3 py-2.5"
+          className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-line-strong bg-window p-4"
         >
           <p className="min-w-0 flex-1">
             {t(
@@ -685,8 +681,8 @@ function AgentsSection({
           </button>
         </div>
       ))}
-      <div className="flex min-h-11 items-center gap-3 border-line border-b pb-3">
-        <label className="flex min-w-0 flex-1 items-center gap-3 font-semibold">
+      <div className="flex flex-wrap items-center gap-2 border-line border-b pb-3">
+        <label className="flex min-h-8 flex-wrap items-center gap-2 font-semibold">
           <input
             ref={all}
             type="checkbox"
@@ -700,7 +696,7 @@ function AgentsSection({
           />
           {t("appSettings.selectAll")}
           {selected.size > 0 && (
-            <span className="font-normal text-fg-2">
+            <span className="font-normal text-fg-2 text-small tabular-nums">
               {t("appSettings.selected", { count: String(selected.size) })}
             </span>
           )}
@@ -727,7 +723,7 @@ function AgentsSection({
               if (event.currentTarget.getAttribute("aria-disabled") === "true")
                 event.preventDefault();
             }}
-            className={secondaryButton}
+            className={`ms-auto ${secondaryButton}`}
           >
             {t("appSettings.changeModel")}
           </button>
@@ -741,7 +737,7 @@ function AgentsSection({
           const model = models.find(({ id }) => id === modelId);
           return (
             <li key={agent.id} className="border-line border-b">
-              <label className="flex min-h-12 items-center gap-3 py-1.5">
+              <label className="flex min-h-12 items-center gap-2 py-1 hover:bg-hover">
                 <input
                   type="checkbox"
                   checked={selected.has(agent.id)}
@@ -770,12 +766,12 @@ function AgentsSection({
                 {model?.retiresOn != null && (
                   <Badge>{t("modelPicker.retiring")}</Badge>
                 )}
-                <span className="grid w-[200px] min-w-0 flex-none text-end">
+                <span className="grid w-1/2 min-w-0 max-w-64 text-end">
                   <span className="truncate">
                     {model ? (
                       <>
                         {model.displayName}
-                        <span className="text-fg-2">
+                        <span className="text-fg-2 tabular-nums">
                           {` · ${windowLabel(model.contextWindow)}`}
                         </span>
                       </>
@@ -784,7 +780,7 @@ function AgentsSection({
                     )}
                   </span>
                   {model && (
-                    <span className="truncate text-fg-2 text-small">
+                    <span className="truncate text-fg-3 text-small">
                       {model.provider.name}
                     </span>
                   )}
@@ -796,14 +792,14 @@ function AgentsSection({
               {pending?.state === "failed" && (
                 <p
                   role="alert"
-                  className="flex items-start gap-2 pb-2 text-small [&>svg]:mt-px"
+                  className="flex items-start gap-2 pb-2 text-ui [&>svg]:mt-px"
                 >
                   <ErrorIcon />
                   <span className="min-w-0 flex-1">{t(pending.error)}</span>
                   <button
                     type="button"
                     onClick={() => void change(agent.id, pending.modelId)}
-                    className="control flex-none rounded-md px-1.5 font-medium hover:bg-hover"
+                    className={secondaryButton}
                   >
                     {t("runner.tryAgain")}
                   </button>
@@ -873,8 +869,7 @@ function ModelsSection({
   connection,
   onSetModelsShown,
   onSetModelKey,
-  heading,
-}: SettingsProps & { heading: RefObject<HTMLHeadingElement | null> }) {
+}: SettingsProps) {
   const [readsImages, setReadsImages] = useState(false);
   const ready = connection.state === "ready";
   const waiting = !ready
@@ -884,17 +879,14 @@ function ModelsSection({
       : null;
   return (
     <>
-      <Heading ref={heading}>{t("appSettings.models")}</Heading>
-      <p className="mb-2 text-fg-2">{t("appSettings.modelsHint")}</p>
-      <p className="mb-4 text-fg-2 text-small">
-        {t("appSettings.modelsOrigin")}
-      </p>
+      <p className="mb-1 text-fg-3 text-ui">{t("appSettings.modelsHint")}</p>
+      <p className="mb-4 text-fg-3 text-ui">{t("appSettings.modelsOrigin")}</p>
       {waiting && (
-        <p role="status" className="mb-4 text-fg-2 text-small">
+        <p role="status" className="mb-4 text-fg-2 text-ui">
           {t(waiting)}
         </p>
       )}
-      <label className="mb-2 flex items-center gap-2">
+      <label className="mt-4 flex min-h-8 w-fit items-center gap-2 font-medium">
         <input
           type="checkbox"
           checked={readsImages}
@@ -991,13 +983,13 @@ function ProviderKey({
   if (provider.key === null || replacing)
     return (
       <form
-        className="mt-3 grid max-w-md gap-2"
+        className="mt-3 grid gap-2"
         onSubmit={(event) => {
           event.preventDefault();
           void save();
         }}
       >
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <input
             type="password"
             // biome-ignore lint/a11y/noAutofocus: Replace opens the field on purpose
@@ -1013,7 +1005,7 @@ function ProviderKey({
             aria-busy={busy}
             value={text}
             onChange={(event) => setText(event.target.value)}
-            className="h-8 min-w-0 flex-1 rounded-md border border-line-contrast bg-window px-2 text-ui aria-invalid:border-error-edge"
+            className="h-8 min-w-0 grow basis-48 rounded-lg border border-line-strong bg-window px-3 text-body aria-invalid:border-error-edge"
           />
           {replacing && (
             <button
@@ -1043,7 +1035,7 @@ function ProviderKey({
           <p
             id={errorId}
             role="alert"
-            className="flex items-start gap-2 text-small"
+            className="flex items-start gap-2 text-ui"
           >
             <ErrorIcon />
             {t(error, { provider: name })}
@@ -1054,7 +1046,7 @@ function ProviderKey({
   return (
     <div className="mt-3 grid gap-2">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="me-1 flex items-center gap-2 text-fg-2">
+        <span className="me-auto flex items-center gap-2 text-fg-2 text-ui">
           <CheckIcon />
           {t(
             provider.key === "saved"
@@ -1151,57 +1143,58 @@ function ProviderModels({
   }
   const ids = models.map(({ id }) => id);
   const action =
-    "control h-7 rounded-md px-2 font-medium text-ui hover:bg-hover aria-disabled:text-fg-3 aria-disabled:hover:bg-transparent";
+    "control h-8 rounded-lg px-3 font-semibold text-ui hover:bg-hover aria-disabled:text-fg-3 aria-disabled:hover:bg-transparent";
   return (
-    <section aria-labelledby={heading} className="mt-5">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-line border-b pb-2">
-        <h3 id={heading} className="font-semibold text-h3">
+    <section aria-labelledby={heading} className="mt-6">
+      <div className="flex flex-wrap items-center gap-2 border-line border-b pb-2">
+        <h3 id={heading} className="font-semibold text-body">
           {name}
         </h3>
-        <span className="min-w-0 flex-1 text-fg-2 text-small">
-          {models.length > 0 &&
-            t("appSettings.modelsOn", { on: String(on), total })}
-        </span>
         {models.length > 0 && (
           <>
-            <button
-              type="button"
-              aria-disabled={disabled || busy || on === models.length}
-              onClick={() =>
-                !disabled &&
-                !busy &&
-                on < models.length &&
-                void setShown(ids, true)
-              }
-              aria-label={t("appSettings.allOnOf", {
-                count: total,
-                provider: name,
-              })}
-              className={action}
-            >
-              {t("appSettings.allOn", { count: total })}
-            </button>
-            <button
-              type="button"
-              aria-disabled={disabled || busy || on === 0}
-              onClick={() =>
-                !disabled && !busy && on > 0 && void setShown(ids, false)
-              }
-              aria-label={t("appSettings.allOffOf", {
-                count: total,
-                provider: name,
-              })}
-              className={action}
-            >
-              {t("appSettings.allOff", { count: total })}
-            </button>
+            <span className="text-fg-3 text-small tabular-nums">
+              {t("appSettings.modelsOn", { on: String(on), total })}
+            </span>
+            <div className="ms-auto flex gap-2">
+              <button
+                type="button"
+                aria-disabled={disabled || busy || on === models.length}
+                onClick={() =>
+                  !disabled &&
+                  !busy &&
+                  on < models.length &&
+                  void setShown(ids, true)
+                }
+                aria-label={t("appSettings.allOnOf", {
+                  count: total,
+                  provider: name,
+                })}
+                className={action}
+              >
+                {t("appSettings.allOn", { count: total })}
+              </button>
+              <button
+                type="button"
+                aria-disabled={disabled || busy || on === 0}
+                onClick={() =>
+                  !disabled && !busy && on > 0 && void setShown(ids, false)
+                }
+                aria-label={t("appSettings.allOffOf", {
+                  count: total,
+                  provider: name,
+                })}
+                className={action}
+              >
+                {t("appSettings.allOff", { count: total })}
+              </button>
+            </div>
           </>
         )}
       </div>
       {children}
       {long && (
         <div className="relative mt-2">
-          <span className="pointer-events-none absolute inset-y-0 start-2.5 grid place-items-center text-fg-2">
+          <span className="pointer-events-none absolute inset-y-0 start-3 grid place-items-center text-fg-2">
             <SearchIcon />
           </span>
           <input
@@ -1213,51 +1206,51 @@ function ProviderModels({
               setQuery(event.target.value);
               setLimit(PAGE);
             }}
-            className="h-8 w-full max-w-sm rounded-md border border-line-contrast bg-window ps-8 pe-2 text-ui"
+            className="h-8 w-full rounded-lg border border-line-strong bg-window ps-9 pe-3 text-body"
           />
         </div>
       )}
       {error && (
-        <p role="alert" className="mt-2 flex items-start gap-2 text-small">
+        <p role="alert" className="mt-2 flex items-start gap-2 text-ui">
           <ErrorIcon />
           {t(error)}
         </p>
       )}
       {rows.length > 0 && (
-        <table className="mt-1 w-full text-ui">
-          <thead className="text-fg-2 text-small">
+        <table className="mt-2 w-full text-body">
+          <thead className="text-fg-3 text-small">
             <tr>
-              <th className="py-1.5 text-start font-normal">
+              <th className="py-2 text-start font-semibold">
                 {t("appSettings.modelName")}
               </th>
-              <th className="w-20 py-1.5 text-start font-normal">
+              <th className="w-20 py-2 text-start font-semibold max-[440px]:w-14">
                 {t("modelPicker.context")}
               </th>
-              <th className="w-28 py-1.5 text-start font-normal">
+              <th className="w-28 py-2 text-start font-semibold max-[440px]:w-20">
                 {t("modelPicker.reads")}
               </th>
-              <th className="w-12 py-1.5 text-end font-normal">
+              <th className="w-12 py-2 text-end font-semibold">
                 {t("appSettings.modelOn")}
               </th>
             </tr>
           </thead>
           <tbody>
             {rows.map((model) => (
-              <tr key={model.id} className="border-line border-t">
-                <td className="max-w-0 truncate py-1.5 pe-3">
+              <tr key={model.id} className="h-8 border-line border-t">
+                <td className="max-w-0 truncate pe-3" title={model.displayName}>
                   {model.displayName}
                 </td>
-                <td className="py-1.5 text-fg-2 tabular-nums">
+                <td className="text-fg-2 tabular-nums">
                   {windowLabel(model.contextWindow)}
                 </td>
-                <td className="py-1.5 text-fg-2">
+                <td className="text-fg-2">
                   {t(
                     model.readsImages
                       ? "modelPicker.textImages"
                       : "modelPicker.text",
                   )}
                 </td>
-                <td className="py-1.5">
+                <td>
                   <span className="flex justify-end">
                     <Switch
                       label={model.displayName}
@@ -1277,7 +1270,7 @@ function ProviderModels({
           {t("modelPicker.none")}
         </p>
       )}
-      <div className="mt-1 flex flex-wrap items-center gap-1">
+      <div className="mt-2 flex flex-wrap items-center gap-2">
         {listed.length > rows.length && limit < MAX_ROWS && (
           <button
             type="button"
@@ -1331,12 +1324,11 @@ function HostSection({
   const [changing, setChanging] = useState(false);
   const reason = unavailableReason(connection);
   return (
-    <>
-      <Heading>{t("appSettings.host")}</Heading>
-      <div className="grid max-w-md gap-5">
-        <div className="grid gap-1.5">
-          <span className="font-medium">{t("hostAddress.field")}</span>
-          {changing ? (
+    <div className="border-line border-b">
+      <div className={fieldRow}>
+        <span className="font-medium">{t("hostAddress.field")}</span>
+        {changing ? (
+          <div className="w-64 max-w-full">
             <AddressForm
               address={address}
               onSave={async (text) => {
@@ -1346,21 +1338,25 @@ function HostSection({
               }}
               onCancel={() => setChanging(false)}
             />
-          ) : (
-            <div className="flex flex-wrap items-center gap-3">
-              <span className="select-text font-mono">{address}</span>
-              <button
-                type="button"
-                onClick={() => setChanging(true)}
-                className={secondaryButton}
-              >
-                {t("hostAddress.change")}
-              </button>
-            </div>
-          )}
-        </div>
-        <div className="grid gap-1.5">
-          <span className="font-medium">{t("appSettings.status")}</span>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="select-text font-mono wrap-anywhere">
+              {address}
+            </span>
+            <button
+              type="button"
+              onClick={() => setChanging(true)}
+              className={secondaryButton}
+            >
+              {t("hostAddress.change")}
+            </button>
+          </div>
+        )}
+      </div>
+      <div className="flex min-h-14 flex-wrap items-center justify-between gap-2 py-3">
+        <span className="font-medium">{t("appSettings.status")}</span>
+        <div className="flex flex-wrap items-center gap-2">
           <p role="status" className="flex items-center gap-2">
             {connection.state === "ready" ? (
               <CheckIcon />
@@ -1375,25 +1371,27 @@ function HostSection({
                 : (reason ?? "runner.connecting"),
             )}
           </p>
-          {/* While another address is typed, the status says which address it is of. */}
-          {changing && (
-            <span className="text-fg-2 text-small">
-              {t("appSettings.addressInUse")}{" "}
-              <span className="select-text font-mono">{address}</span>
-            </span>
-          )}
           {reason && (
             <button
               type="button"
               onClick={onReconnect}
-              className={`${secondaryButton} justify-self-start`}
+              className={secondaryButton}
             >
               {t("runner.tryAgain")}
             </button>
           )}
         </div>
+        {/* While another address is typed, the status says which address it is of. */}
+        {changing && (
+          <span className="w-full text-fg-3 text-ui">
+            {t("appSettings.addressInUse")}{" "}
+            <span className="select-text font-mono wrap-anywhere">
+              {address}
+            </span>
+          </span>
+        )}
       </div>
-    </>
+    </div>
   );
 }
 
@@ -1408,54 +1406,50 @@ const channels = [
 // does not update itself, such as a checkout, shows its version and says so.
 function UpdatesSection() {
   const updates = useUpdates();
+  if (!updates) return null;
   return (
     <>
-      <Heading>{t("appSettings.updates")}</Heading>
-      {updates && (
-        <div className="grid max-w-md gap-5">
-          <div className="grid justify-items-start gap-1.5">
-            <span className="font-medium">
-              {t("update.version", { version: updates.version })}
+      <div className="mb-6 grid justify-items-start gap-1">
+        <span className="font-semibold tabular-nums">
+          {t("update.version", { version: updates.version })}
+        </span>
+        {updates.supported ? (
+          <UpdateState updates={updates} />
+        ) : (
+          <p className="text-fg-3 text-ui">{t("update.unsupported")}</p>
+        )}
+      </div>
+      {updates.supported && (
+        <>
+          <SelectMenu
+            label="update.channel"
+            value={updates.channel}
+            options={channels}
+            onChange={(channel) => window.updates.setChannel(channel)}
+          >
+            <span className="text-fg-3 text-ui">
+              {t(
+                updates.channel === "stable"
+                  ? "update.stableHint"
+                  : "update.latestHint",
+              )}
             </span>
-            {updates.supported ? (
-              <UpdateState updates={updates} />
-            ) : (
-              <p className="text-fg-2">{t("update.unsupported")}</p>
-            )}
+          </SelectMenu>
+          <div className="flex items-center justify-between gap-6 border-line border-b py-3">
+            <div className="grid gap-1">
+              <span className="font-medium">{t("update.automatic")}</span>
+              <span className="text-fg-3 text-ui">
+                {t("update.automaticHint")}
+              </span>
+            </div>
+            <Switch
+              label={t("update.automatic")}
+              on={updates.automatic}
+              disabled={false}
+              onChange={(on) => window.updates.setAutomatic(on)}
+            />
           </div>
-          {updates.supported && (
-            <>
-              <SelectMenu
-                label="update.channel"
-                value={updates.channel}
-                options={channels}
-                onChange={(channel) => window.updates.setChannel(channel)}
-              >
-                <span className="text-fg-2 text-small">
-                  {t(
-                    updates.channel === "stable"
-                      ? "update.stableHint"
-                      : "update.latestHint",
-                  )}
-                </span>
-              </SelectMenu>
-              <div className="flex items-start justify-between gap-4">
-                <div className="grid gap-0.5">
-                  <span className="font-medium">{t("update.automatic")}</span>
-                  <span className="text-fg-2 text-small">
-                    {t("update.automaticHint")}
-                  </span>
-                </div>
-                <Switch
-                  label={t("update.automatic")}
-                  on={updates.automatic}
-                  disabled={false}
-                  onChange={(on) => window.updates.setAutomatic(on)}
-                />
-              </div>
-            </>
-          )}
-        </div>
+        </>
       )}
     </>
   );
@@ -1547,7 +1541,10 @@ function UpdateState({ updates }: { updates: Updates }) {
   const { icon, words, action } = updateLine(updates);
   return (
     <>
-      <p role="status" className="flex items-start gap-2 [&>svg]:mt-0.5">
+      <p
+        role="status"
+        className="flex items-start gap-2 text-fg-2 text-ui [&>svg]:mt-px"
+      >
         {icon === "check" && <CheckIcon />}
         {icon === "spinner" && <Spinner />}
         {icon === "error" && <ErrorIcon />}
@@ -1557,13 +1554,13 @@ function UpdateState({ updates }: { updates: Updates }) {
         <button
           type="button"
           onClick={() => action.run()}
-          className={action.primary ? primaryButton : secondaryButton}
+          className={`mt-1 ${action.primary ? primaryButton : secondaryButton}`}
         >
           {t(action.label)}
         </button>
       )}
       {action?.restarts && updates.filesHeld && (
-        <span className="text-fg-2 text-small">{t("update.filesLost")}</span>
+        <span className="text-fg-3 text-ui">{t("update.filesLost")}</span>
       )}
     </>
   );

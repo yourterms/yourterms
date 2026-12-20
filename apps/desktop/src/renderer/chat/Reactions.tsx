@@ -22,7 +22,7 @@ export function Reactions({
   const byEmoji = Map.groupBy(reactions, ({ emoji }) => emoji);
   if (byEmoji.size === 0) return null;
   return (
-    <div className="flex flex-wrap gap-1 pt-0.5">
+    <div className="flex flex-wrap gap-2 pt-1">
       {[...byEmoji].map(([emoji, each]) => {
         const label = t("chat.reacted", {
           names: names.format(each.map(nameOf)),
@@ -63,9 +63,9 @@ function Pill({
           <button
             type="button"
             aria-label={label}
-            className="flex h-6 items-center gap-1 rounded-full border border-line bg-sunk px-2 text-small font-medium text-fg-2"
+            className="control flex h-8 items-center gap-1 rounded-full border border-line-strong bg-sunk px-2 font-semibold text-fg-2 text-small tabular-nums hover:bg-hover"
           >
-            <span aria-hidden className="text-[15px] leading-none">
+            <span aria-hidden className="text-[16px] leading-none">
               {emoji}
             </span>
             <span aria-hidden>{count}</span>
@@ -75,7 +75,7 @@ function Pill({
           <Tooltip.Content
             side="top"
             sideOffset={4}
-            className="z-50 rounded-md bg-fg px-2 py-1 text-small text-window data-[state=closed]:animate-fade-out data-[state=delayed-open]:animate-fade-in"
+            className="z-50 animate-fade-in rounded-lg bg-fg px-3 py-1 font-medium text-ui text-window"
           >
             {label}
           </Tooltip.Content>

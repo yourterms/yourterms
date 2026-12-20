@@ -15,7 +15,11 @@ import {
   CloseIcon,
   DownloadIcon,
   ErrorIcon,
+  FileIcon,
   ForwardIcon,
+  Icon,
+  ImageIcon,
+  MailIcon,
   PaperclipIcon,
   Spinner,
 } from "../icons.tsx";
@@ -124,7 +128,7 @@ export function FileError({
   return (
     <span role="status" className="text-small">
       {error && (
-        <span className="inline-flex items-center gap-1 text-error-fg">
+        <span className="inline-flex items-center gap-2 text-error-fg">
           <ErrorIcon />
           {t(error.failed)} {error.reason && t(error.reason)}
           {/* The control stays, so a loss of the host can be tried again. */}
@@ -244,7 +248,7 @@ export function AttachmentChips({ attachments, onRemove }: Attachments) {
       className="flex max-h-[148px] flex-wrap gap-2 overflow-y-auto px-3 pt-3"
     >
       {attachments.map((chip) => (
-        <li key={chip.id} className="group/chip relative">
+        <li key={chip.id} className="group/chip relative max-w-full">
           {"file" in chip &&
           chip.file !== undefined &&
           showsAsImage(chip.name) ? (
@@ -257,9 +261,11 @@ export function AttachmentChips({ attachments, onRemove }: Attachments) {
             aria-label={t("attach.remove", { name: chip.name })}
             title={t("attach.remove", { name: chip.name })}
             onClick={() => onRemove(chip.id)}
-            className={`-top-1.5 -end-1.5 absolute grid size-5 place-items-center rounded-full border-2 border-card bg-fg text-window transition-opacity duration-100 hover:opacity-80 focus-visible:opacity-100 group-hover/chip:opacity-100 [&>svg]:size-3 [&>svg]:stroke-[2.5] ${chip.state === "failed" ? "" : "opacity-0"}`}
+            className={`-top-2 -end-2 absolute grid size-8 place-items-center rounded-full text-window transition-opacity duration-100 hover:opacity-80 focus-visible:opacity-100 group-hover/chip:opacity-100 ${chip.state === "failed" ? "" : "opacity-0"}`}
           >
-            <CloseIcon />
+            <span className="rounded-full border-2 border-card bg-fg p-1">
+              <CloseIcon />
+            </span>
           </button>
         </li>
       ))}
@@ -285,7 +291,7 @@ function FileChip({ chip }: { chip: Attachment }) {
   return (
     <div
       title={chip.name}
-      className={`flex h-14 w-60 items-center gap-2.5 rounded-lg border p-2 pe-3 ${chip.state === "failed" ? "border-error-edge bg-error-bg" : "border-line bg-card"}`}
+      className={`flex h-14 w-60 max-w-full items-center gap-2 rounded-xl border p-2 pe-6 ${chip.state === "failed" ? "border-error-edge bg-error-bg" : "border-line-strong bg-card"}`}
     >
       <span className="relative">
         <FileTypeIcon
@@ -295,9 +301,9 @@ function FileChip({ chip }: { chip: Attachment }) {
         {chip.state === "uploading" && <Busy />}
       </span>
       <span className="grid min-w-0">
-        <span className="truncate font-medium text-ui">{chip.name}</span>
+        <span className="truncate font-medium">{chip.name}</span>
         <span
-          className={`flex min-w-0 items-center gap-1 text-small ${chip.state === "failed" ? "text-error-fg" : "text-fg-2"}`}
+          className={`flex min-w-0 items-center gap-2 text-small tabular-nums ${chip.state === "failed" ? "text-error-fg" : "text-fg-2"}`}
         >
           {chip.state === "failed" && <ErrorIcon />}
           <span className="truncate">{line}</span>
@@ -316,7 +322,7 @@ function ImageChip({ chip, image }: { chip: Attachment; image: File }) {
   return (
     <span
       title={name}
-      className="relative block size-14 overflow-hidden rounded-lg border border-line bg-sunk"
+      className="relative block size-14 overflow-hidden rounded-xl border border-line-strong bg-card"
     >
       {thumbnail && (
         <img
@@ -334,7 +340,7 @@ function ImageChip({ chip, image }: { chip: Attachment; image: File }) {
 // A turning spinner over a thumbnail or a type icon while it uploads or is drawn.
 function Busy() {
   return (
-    <span className="absolute inset-0 grid place-items-center rounded-[inherit] bg-card/70 text-fg">
+    <span className="absolute inset-0 grid place-items-center text-fg [&>svg]:rounded-full [&>svg]:bg-card">
       <Spinner />
     </span>
   );
@@ -359,12 +365,12 @@ export function SentFiles({
   return (
     <ul aria-label={t("attach.sent")} className="flex flex-wrap gap-2">
       {images.map((file) => (
-        <li key={file.id}>
+        <li key={file.id} className="max-w-full">
           <ImageThumbnail file={file} shared={shared} onRead={onRead} />
         </li>
       ))}
       {others.map((file) => (
-        <li key={file.id} className="flex basis-full">
+        <li key={file.id} className="flex min-w-0 basis-full">
           <FileCard file={file} shared={shared} onRead={onRead} />
         </li>
       ))}
@@ -394,7 +400,7 @@ function ImageThumbnail({
       title={file.name}
       data-file-id={file.id}
       onClick={(event) => open(file, event.currentTarget)}
-      className="control relative block h-40 overflow-hidden rounded-lg border border-line bg-sunk after:absolute after:inset-0 after:rounded-[inherit] after:transition-colors after:duration-100 hover:after:bg-[rgb(0_0_0/0.06)] active:after:bg-[rgb(0_0_0/0.12)]"
+      className="control relative block h-40 max-w-full overflow-hidden rounded-xl border border-line-strong bg-card after:absolute after:inset-0 after:rounded-[inherit] after:transition-colors after:duration-100 hover:after:bg-hover active:after:bg-press"
       style={{
         width: thumbnail
           ? Math.round(Math.min(320, Math.max(96, 160 * thumbnail.ratio)))
@@ -443,7 +449,7 @@ function FileCard({
     setDownloading(false);
   }
   return (
-    <div className="group/card grid w-[min(360px,100%)] gap-1">
+    <div className="group/card grid w-[min(360px,100%)] min-w-0 grid-cols-[minmax(0,1fr)] gap-1">
       <div className="relative">
         <button
           type="button"
@@ -451,18 +457,18 @@ function FileCard({
           title={file.name}
           data-file-id={file.id}
           onClick={(event) => open(file, event.currentTarget)}
-          className={`control flex w-full items-center gap-3 rounded-lg border border-line bg-card p-2 text-start transition-colors duration-100 hover:border-line-strong hover:bg-hover ${share ? "pe-19" : "pe-11"}`}
+          className={`control flex w-full items-center gap-2 rounded-xl border border-line-strong bg-card p-2 text-start transition-colors duration-100 hover:bg-hover ${share ? "pe-22" : "pe-12"}`}
         >
           <FileTypeIcon name={file.name} mediaType={file.mediaType ?? ""} />
           <span className="grid min-w-0">
-            <span className="truncate font-medium text-ui">{file.name}</span>
-            <span className="truncate text-fg-2 text-small">
+            <span className="truncate font-medium">{file.name}</span>
+            <span className="truncate text-fg-2 text-small tabular-nums">
               {fileLine(file)}
             </span>
           </span>
         </button>
         <div
-          className={`-translate-y-1/2 absolute end-2 top-1/2 flex gap-1 transition-opacity duration-100 focus-within:opacity-100 group-hover/card:opacity-100 ${downloading ? "" : "opacity-0"}`}
+          className={`-translate-y-1/2 absolute end-2 top-1/2 flex gap-2 transition-opacity duration-100 focus-within:opacity-100 group-hover/card:opacity-100 ${downloading ? "" : "opacity-0"}`}
         >
           {share && (
             <IconButton
@@ -557,15 +563,9 @@ export function FileTypeIcon({
 }) {
   return (
     <span
-      className={`grid flex-none place-items-center border border-line bg-sunk text-fg-2 ${large ? "size-16 rounded-xl [&>svg]:size-8" : "size-10 rounded-lg [&>svg]:size-5"}`}
+      className={`grid flex-none place-items-center border border-line bg-sunk text-fg-2 ${large ? "size-16 rounded-xl [&>svg]:size-8" : "size-10 rounded-lg"}`}
     >
-      <svg
-        viewBox="0 0 24 24"
-        aria-hidden="true"
-        className="fill-none stroke-current stroke-[1.5] [stroke-linecap:round] [stroke-linejoin:round]"
-      >
-        {glyphs[familyOf(name, mediaType)]}
-      </svg>
+      {glyphs[familyOf(name, mediaType)]}
     </span>
   );
 }
@@ -574,9 +574,11 @@ const page =
   "M13.5 3.5H7.5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V8.5z M13.5 3.5v5h5";
 
 const glyphs: Record<Family, ReactNode> = {
-  file: <path d={page} />,
+  file: <FileIcon />,
+  image: <ImageIcon />,
+  mail: <MailIcon />,
   pdf: (
-    <>
+    <Icon>
       <path d={page} />
       <text
         x="12"
@@ -588,54 +590,53 @@ const glyphs: Record<Family, ReactNode> = {
       >
         PDF
       </text>
-    </>
+    </Icon>
   ),
-  doc: <path d={`${page} M9 12.5h6M9 15.5h6M9 18h3.5`} />,
-  text: <path d="M5 6.5h14M5 10.5h14M5 14.5h14M5 18.5h8.5" />,
-  code: <path d="M9 7.5 4.5 12 9 16.5M15 7.5l4.5 4.5-4.5 4.5" />,
+  doc: (
+    <Icon>
+      <path d={`${page} M9 12.5h6M9 15.5h6M9 18h3.5`} />
+    </Icon>
+  ),
+  text: (
+    <Icon>
+      <path d="M5 6.5h14M5 10.5h14M5 14.5h14M5 18.5h8.5" />
+    </Icon>
+  ),
+  code: (
+    <Icon>
+      <path d="M9 7.5 4.5 12 9 16.5M15 7.5l4.5 4.5-4.5 4.5" />
+    </Icon>
+  ),
   sheet: (
-    <>
+    <Icon>
       <rect x="4" y="4.5" width="16" height="15" rx="2" />
       <path d="M4 9.5h16M4 14.5h16M10 4.5v15" />
-    </>
+    </Icon>
   ),
   slides: (
-    <>
+    <Icon>
       <rect x="3.5" y="4.5" width="17" height="11.5" rx="1.5" />
       <path d="M12 16v3.5M8.5 19.5h7" />
-    </>
-  ),
-  image: (
-    <>
-      <rect x="4" y="4.5" width="16" height="15" rx="2" />
-      <circle cx="9" cy="9.5" r="1.5" />
-      <path d="M20 15.5l-4.5-4.5L6 19.5" />
-    </>
+    </Icon>
   ),
   archive: (
-    <>
+    <Icon>
       <rect x="5" y="3.5" width="14" height="17" rx="2" />
       <path d="M12 3.5v1.5M12 7v1.5M12 10.5V12" />
       <rect x="10.5" y="13.5" width="3" height="3.5" rx="0.75" />
-    </>
+    </Icon>
   ),
   audio: (
-    <>
+    <Icon>
       <path d="M9.5 17V6l9-2v11" />
       <circle cx="7.5" cy="17" r="2" />
       <circle cx="16.5" cy="15" r="2" />
-    </>
-  ),
-  mail: (
-    <>
-      <rect x="3.5" y="5.5" width="17" height="13" rx="2" />
-      <path d="M4 7l8 6 8-6" />
-    </>
+    </Icon>
   ),
   video: (
-    <>
+    <Icon>
       <rect x="3.5" y="6" width="12" height="12" rx="2" />
       <path d="M15.5 10.5l5-3v9l-5-3" />
-    </>
+    </Icon>
   ),
 };

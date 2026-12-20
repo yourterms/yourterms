@@ -155,7 +155,10 @@ test("in a narrow window the chat behind a thread is not seen: its card is count
   await expect(p.paneTranscript).toContainText("Shorter now.");
   await expect(p.chat).toBeHidden();
 
-  // Another app asks in the chat, behind the thread.
+  // With the rail in the drawer, a question behind the thread still shows on Open sidebar.
+  await window.setViewportSize({ width: 480, height: 480 });
+  const sidebar = window.getByRole("button", { name: /^Open sidebar/ });
+  await expect(sidebar).toHaveAccessibleName("Open sidebar");
   const other = await profile.hostClient();
   const [agent] = (await other.request("agent/list", {})).agents;
   if (agent === undefined) throw new Error("no first agent");
@@ -164,6 +167,9 @@ test("in a narrow window the chat behind a thread is not seen: its card is count
     threadId: agent.chatId,
     text: "Ask me the day",
   });
+  await expect(sidebar).toHaveAccessibleName("Open sidebar, 1 waiting for you");
+  await expect(sidebar).toHaveText("1");
+  await sidebar.click();
   await expect(p.activityTab).toHaveAccessibleName("Activity 1 unread");
 
   await p.activityTab.click();
@@ -171,10 +177,15 @@ test("in a narrow window the chat behind a thread is not seen: its card is count
     .getByRole("button", { name: /^Asked you a question, / })
     .click();
   await expect(p.pane).toBeHidden();
-  await expect(
-    p.chat.getByRole("region", { name: "Question from the agent" }),
-  ).toBeInViewport();
+  const card = p.chat.getByRole("region", { name: "Question from the agent" });
+  await expect(card).toBeInViewport();
+  await window.setViewportSize({ width: 1000, height: 800 });
   await expect(p.activityTab).toHaveAccessibleName("Activity");
+  await window.setViewportSize({ width: 480, height: 480 });
+  await expect(sidebar).toHaveText("1");
+  await card.getByRole("button", { name: "Friday" }).click();
+  await expect(sidebar).toHaveAccessibleName("Open sidebar");
+  await expect(sidebar).toHaveText("");
   await other.close();
 });
 

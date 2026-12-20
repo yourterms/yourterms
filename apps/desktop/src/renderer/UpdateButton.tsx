@@ -42,7 +42,7 @@ export function UpdateButton({ onOpen }: { onOpen: () => void }) {
     <button
       type="button"
       onClick={onOpen}
-      className={`control inline-flex h-7 flex-none items-center gap-1.5 rounded-md px-2.5 font-medium text-small max-[639.98px]:px-1.5 ${colors}`}
+      className={`control inline-flex h-8 flex-none items-center justify-center gap-2 rounded-lg px-3 font-semibold text-ui max-[639.98px]:w-8 max-[639.98px]:px-0 ${colors}`}
     >
       {status.state === "failed" ? (
         <ErrorIcon />

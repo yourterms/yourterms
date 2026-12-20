@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { Connection } from "../preload/bridge.ts";
 import { unavailableReason } from "./connection.ts";
 import { WifiOffIcon } from "./icons.tsx";
+import { secondaryButton } from "./look.ts";
 import { t } from "./messages.ts";
 
 // The window's one connection notice (Slack's strip while it reconnects, in the brand's error
@@ -60,7 +61,7 @@ export function ConnectionBanner({
       {unavailable && (
         <section
           aria-label={t("banner.label")}
-          className="flex min-h-9 flex-none flex-wrap items-center gap-x-2 gap-y-1 border-error-edge border-b bg-error-bg py-1 ps-4 pe-2"
+          className="flex flex-none flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-error-edge bg-error-bg py-2 ps-4 pe-2 text-ui"
         >
           <span className="flex flex-none items-center gap-2 text-error-fg">
             <WifiOffIcon />
@@ -68,21 +69,21 @@ export function ConnectionBanner({
               {t("banner.disconnected")}
             </strong>
           </span>
-          <span className="min-w-0 flex-[1_1_12rem] select-text">
+          <span className="min-w-0 flex-[1_1_12rem] select-text tabular-nums">
             {reason && t(reason)} {retry}
           </span>
           <span className="ms-auto flex flex-none gap-2">
             <button
               type="button"
               onClick={onReconnect}
-              className="control inline-flex h-7 items-center rounded-md border border-line-strong bg-window px-3 font-medium hover:bg-hover"
+              className={`${secondaryButton} bg-window`}
             >
               {t("runner.tryAgain")}
             </button>
             <button
               type="button"
               onClick={onOpenSettings}
-              className="control h-7 rounded-md px-2.5 font-medium hover:bg-hover"
+              className="control h-8 rounded-lg px-3 font-semibold hover:bg-hover"
             >
               {t("banner.openSettings")}
             </button>

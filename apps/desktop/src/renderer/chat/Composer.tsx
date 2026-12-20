@@ -222,12 +222,10 @@ export function Composer({
 
   return (
     <div>
-      {/* While the editor has focus the frame stays light, as in the reference apps, and turns
-          from line-strong to line-contrast, which keeps 3:1 against the card and the window. */}
       {/* Dropping files is a shortcut; Add files is the way by keyboard. */}
       <div
         {...drop.handlers}
-        className={`relative rounded-2xl border bg-card shadow-composer transition-[border-color] duration-150 has-[textarea:focus-visible]:border-line-contrast ${drop.over ? "border-line-contrast border-dashed" : "border-line-strong"}`}
+        className={`relative rounded-xl border bg-card has-[textarea:focus]:border-cue has-[textarea:focus]:outline has-[textarea:focus]:outline-cue ${drop.over ? "border-cue border-dashed" : "border-line-strong"}`}
       >
         {picker.list}
         {attach && <AttachmentChips {...attach} />}
@@ -249,9 +247,9 @@ export function Composer({
           placeholder={placeholder}
           aria-describedby={note ? `${editorId}-notice` : undefined}
           {...picker.editorProps}
-          className="field-sizing-content block max-h-[min(calc(8lh+12px),30vh)] min-h-[calc(1lh+12px)] w-full resize-none bg-transparent px-4 pt-3 pb-1.5 text-body outline-none placeholder:text-fg-3"
+          className="message-text field-sizing-content block max-h-[min(calc(8lh+16px),30vh)] min-h-10 w-full resize-none bg-transparent px-4 pt-4 outline-none placeholder:text-fg-3 [@media(max-height:760px)]:min-h-8 [@media(max-height:760px)]:pt-2"
         />
-        <div className="flex h-9 items-center gap-1 px-2 pb-2">
+        <div className="flex h-12 items-center gap-2 px-2 [@media(max-height:760px)]:h-10">
           {attach && <AddFiles onAdd={attach.onAdd} />}
           <span className="ms-auto" />
           {tools}
@@ -280,7 +278,7 @@ export function Composer({
       </div>
       {/* The status row: notes on the draft, then why Send is unavailable, and the row's end. Its
           height stays reserved, also while it is empty, so nothing above it ever moves. */}
-      <div className="flex h-7 min-w-0 items-center gap-3 px-1 text-fg-2 text-small">
+      <div className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-3 px-1 text-fg-2 text-small">
         {status}
         {earlier.notes}
         <p
@@ -394,12 +392,11 @@ function SendButton({
     editorRef: RefObject<HTMLTextAreaElement | null>;
   };
 }) {
-  const half =
-    "inline-flex h-7 flex-none items-center bg-accent text-on-accent control-primary hover:bg-accent-hover";
   // A message that starts with /thread goes only as a thread: Send starts it, and the menu offers
   // nothing else.
   const sends = !menu.asThread;
   const canSend = sends ? sendable : (menu.startThread?.ready ?? false);
+  const half = `inline-flex h-8 items-center justify-center font-semibold text-ui focus-visible:relative focus-visible:z-10 focus-visible:rounded-lg focus-visible:ring-2 focus-visible:ring-window ${canSend ? "control-primary bg-accent text-on-accent hover:bg-accent-hover" : "control bg-hover text-fg-2"}`;
   // A way chosen gives focus back to the message box; Escape leaves it on the arrow, as Radix does.
   const chosen = useRef(false);
   const item = (
@@ -417,12 +414,12 @@ function SendButton({
         onSelect();
       }}
       aria-keyshortcuts={keys}
-      className="grid min-h-8 grid-cols-[1fr_auto] items-center gap-x-6 rounded-md px-2 py-1.5 text-ui outline-none data-[disabled]:text-fg-3 data-[highlighted]:bg-surface-2"
+      className="grid min-h-8 grid-cols-[1fr_auto] items-center gap-x-6 gap-y-1 rounded-row px-3 py-1.5 text-body data-[disabled]:text-fg-3 data-[highlighted]:bg-hover"
     >
       <span>{t(label)}</span>
       <span className="text-fg-3 text-small">{t(key)}</span>
       {note && (
-        <span className="col-span-2 max-w-64 text-fg-2 text-small">{note}</span>
+        <span className="col-span-2 max-w-64 text-fg-2 text-ui">{note}</span>
       )}
     </Menu.Item>
   );
@@ -440,7 +437,7 @@ function SendButton({
         onKeyDown={(event) => {
           if (event.repeat) event.preventDefault();
         }}
-        className={`${half} rounded-s-lg ps-3 pe-2.5 font-medium aria-disabled:opacity-35 aria-disabled:hover:bg-accent`}
+        className={`${half} rounded-s-lg px-3`}
       >
         {t("composer.send")}
       </button>
@@ -449,7 +446,7 @@ function SendButton({
           <button
             type="button"
             aria-label={t("composer.moreWays")}
-            className={`${half} rounded-e-lg border-on-accent/30 border-s px-1.5 [&>svg]:size-3.5`}
+            className={`${half} w-8 rounded-e-lg border-s ${canSend ? "border-on-accent/30" : "border-window hover:bg-press"}`}
           >
             <ChevronDownIcon />
           </button>
@@ -458,7 +455,7 @@ function SendButton({
           <Menu.Content
             align="end"
             side="top"
-            sideOffset={6}
+            sideOffset={8}
             className={`${menuContent} max-w-80`}
             onCloseAutoFocus={(event) => {
               if (!chosen.current) return;
@@ -916,19 +913,19 @@ function SlashList({
         event.preventDefault();
         onChoose(entry);
       }}
-      className={`flex h-8 items-center gap-4 rounded-md px-2 text-ui ${index === active ? "bg-surface-2" : ""}`}
+      className={`flex h-8 items-center gap-4 rounded-row px-3 hover:bg-hover ${index === active ? "bg-selected" : ""}`}
     >
       <span className="w-36 flex-none truncate font-medium">/{entry.name}</span>
-      <span className="min-w-0 flex-1 truncate text-fg-2">
+      <span className="min-w-0 flex-1 truncate text-fg-2 text-ui">
         {entry.description}
       </span>
     </div>
   );
   const commands = entries.filter((entry) => entry.kind === "command");
-  const heading = "px-2 pt-2 pb-1 text-fg-2 text-small";
-  const note = "flex h-8 items-center px-2 text-fg-2 text-ui";
+  const heading = "px-3 pt-2 pb-1 font-semibold text-fg-2 text-small";
+  const note = "flex h-8 items-center px-3 text-fg-2 text-ui";
   return (
-    <div className="absolute inset-x-0 bottom-full z-30 mb-2 rounded-lg border border-line bg-card p-1 text-fg shadow-lg motion-safe:animate-fade-in">
+    <div className="absolute inset-x-0 bottom-full z-30 mb-2 rounded-xl border border-line-strong bg-card p-1 text-fg shadow-lg animate-fade-in">
       <div
         id={id}
         role="listbox"

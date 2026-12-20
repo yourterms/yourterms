@@ -85,24 +85,25 @@ export function ConfirmDialog({
               : returnFocus
             ).current?.focus();
           }}
-          className="fixed top-1/2 left-1/2 z-50 grid w-[min(420px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl border border-line bg-card p-5 text-fg shadow-xl data-[state=closed]:animate-fade-out data-[state=open]:animate-fade-in"
+          className="fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100vh-32px)] w-[min(420px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-y-auto rounded-xl border border-line-strong bg-card p-5 text-fg shadow-xl [overflow-wrap:anywhere]"
         >
           <div className="grid gap-1">
-            <Dialog.Title className="font-semibold text-h1">
-              {title}
-            </Dialog.Title>
-            <Dialog.Description className="text-fg-2">
+            <Dialog.Title className="title">{title}</Dialog.Title>
+            <Dialog.Description className="text-fg-2 text-prose">
               {description}
             </Dialog.Description>
           </div>
           {children}
           {error && (
-            <p role="alert" className="flex items-start gap-2 text-ui">
+            <p
+              role="alert"
+              className="flex items-start gap-2 text-ui [&>svg]:mt-px"
+            >
               <ErrorIcon />
               {t(error)}
             </p>
           )}
-          <div className="flex justify-end gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
             <Dialog.Close asChild>
               <button
                 type="button"

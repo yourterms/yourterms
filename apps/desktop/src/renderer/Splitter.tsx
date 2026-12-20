@@ -85,7 +85,7 @@ export function savedWidth(
 }
 
 // The handle on a pane's border, its trailing one unless `edge` says otherwise, as Slack's sidebar
-// edge: an 8 px hit area centred on the 1 px border, a focusable separator with the width as its
+// edge: an 8 px hit area centred on the 4 px gap, a focusable separator with the width as its
 // value. Dragging resizes the pane, Escape during a drag puts it back, and the
 // arrows, Home, End and Enter or a double-click move it from the keyboard (`widthAfterKey`); with
 // `snap` a drag past half the least width collapses the pane to that width (`draggedWidth`). The
@@ -187,9 +187,9 @@ export function Splitter({
         event.preventDefault();
         if (next !== width) onCommit(next);
       }}
-      className={`group/splitter absolute inset-y-0 ${edge === "end" ? "-end-1" : "-start-1"} z-10 w-2 cursor-col-resize outline-offset-[-2px]`}
+      className={`group/splitter absolute inset-y-0 ${edge === "end" ? "-end-1.5" : "-start-1.5"} z-10 w-2 touch-none cursor-col-resize rounded-lg focus-visible:-outline-offset-2`}
     >
-      <span className="absolute inset-y-0 start-[3px] w-0.5 bg-line-contrast opacity-0 transition-opacity duration-100 group-hover/splitter:opacity-100 group-hover/splitter:delay-100 group-data-dragging/splitter:opacity-100" />
+      <span className="absolute inset-y-1 start-[3px] w-0.5 rounded-full bg-cue opacity-0 transition-opacity duration-100 group-hover/splitter:opacity-100 group-hover/splitter:delay-100 group-data-dragging/splitter:opacity-100" />
     </div>
   );
 }

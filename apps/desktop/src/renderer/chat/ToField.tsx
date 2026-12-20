@@ -51,11 +51,8 @@ export function ToField({
   return (
     // One column that a long recipient's chip cannot widen: the chip is cut short instead.
     <div className="grid grid-cols-[minmax(0,1fr)]">
-      <div className="flex h-12 items-center gap-2 ps-3 pe-3">
-        <h1
-          tabIndex={-1}
-          className="flex-1 truncate ps-1 font-semibold text-h3"
-        >
+      <div className="flex h-12 items-center gap-2 ps-4 pe-2">
+        <h1 tabIndex={-1} className="title flex-1 truncate">
           {t("newMessage.open")}
         </h1>
         <IconButton label={t("newMessage.close")} onClick={onClose}>
@@ -70,7 +67,7 @@ export function ToField({
         onChoose={onChoose}
         onRemove={onRemove}
         onEscape={onClose}
-        className="border-line border-t px-5"
+        className="border-line border-t px-4 focus-within:focus-ring focus-within:-outline-offset-2"
       />
     </div>
   );
@@ -206,9 +203,9 @@ export function RecipientField({
       role="group"
       aria-labelledby={`${id}-label`}
       // One recipient on one line: a long name's chip is cut short, never wrapping the input below.
-      className={`relative flex min-h-10 items-center gap-1.5 py-1.5 ${className}`}
+      className={`relative flex min-h-10 items-center gap-2 py-1 ${className}`}
     >
-      <span id={`${id}-label`} className="flex-none text-fg-2">
+      <span id={`${id}-label`} className="flex-none font-medium text-fg-2">
         {t("newMessage.to")}
       </span>
       {selected && (
@@ -252,10 +249,10 @@ export function RecipientField({
           setMenuOpen(false);
         }}
         onKeyDown={onKeyDown}
-        className="h-7 min-w-24 flex-1 bg-transparent text-body outline-none placeholder:text-fg-3"
+        className="h-8 min-w-24 flex-1 bg-transparent text-body outline-none placeholder:text-fg-3"
       />
       {menuOpen && choosing && matches.length === 0 && (
-        <p className="absolute start-14 top-full z-30 mt-1 w-[min(280px,calc(100%-72px))] rounded-lg border border-line bg-card px-3 py-2 text-fg-2 shadow-lg">
+        <p className="absolute start-12 top-full z-30 mt-1 w-[min(280px,calc(100%-64px))] animate-fade-in rounded-xl border border-line-strong bg-card px-3 py-2 text-fg-2 shadow-lg">
           {t("newMessage.none")}
         </p>
       )}
@@ -264,7 +261,7 @@ export function RecipientField({
           id={list}
           role="listbox"
           aria-label={t("newMessage.agents")}
-          className="absolute start-14 top-full z-30 mt-1 grid max-h-72 w-[min(280px,calc(100%-72px))] gap-px overflow-y-auto overflow-x-hidden rounded-lg border border-line bg-card p-1 shadow-lg"
+          className="absolute start-12 top-full z-30 mt-1 grid max-h-72 w-[min(280px,calc(100%-64px))] animate-fade-in overflow-y-auto overflow-x-hidden rounded-xl border border-line-strong bg-card p-1 shadow-lg"
         >
           {matches.map((agent, index) => (
             // biome-ignore lint/a11y/useKeyWithClickEvents: an option of a combobox, whose input keeps focus and takes the keys
@@ -278,13 +275,13 @@ export function RecipientField({
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => choose(agent)}
               onMouseEnter={() => setActive(index)}
-              className="flex h-8 min-w-0 items-center gap-2 rounded-md px-2 aria-selected:bg-surface-2"
+              className="flex h-8 min-w-0 items-center gap-2 rounded-row px-2 aria-selected:bg-selected aria-selected:font-medium"
             >
               <Avatar
                 name={agent.name}
                 color={agent.color}
                 kind="agent"
-                size="xs"
+                size="sm"
               />
               <span title={agent.name} className="min-w-0 truncate">
                 {agent.name}
@@ -301,7 +298,7 @@ export function RecipientField({
               onMouseDown={(event) => event.preventDefault()}
               onClick={showMore}
               onMouseEnter={() => setActive(matches.length)}
-              className="flex h-8 items-center gap-2 rounded-md px-2 text-fg-2 aria-selected:bg-surface-2"
+              className="flex h-8 items-center gap-2 rounded-row px-2 text-fg-2 tabular-nums aria-selected:bg-selected aria-selected:font-medium"
             >
               {t("newMessage.showMore", {
                 count: found.length - matches.length,

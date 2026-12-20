@@ -171,19 +171,21 @@ export function RequestBox({
       }}
       className="mt-2 flex max-h-[50vh] flex-col rounded-xl border border-line-strong bg-card outline-none"
     >
-      <div className="flex h-9 flex-none items-center gap-1.5 ps-2 pe-1.5 text-small">
+      <div className="flex h-10 flex-none items-center gap-2 px-2 text-small">
         <button
           type="button"
           aria-expanded={!folded}
           aria-controls={body}
           onClick={() => onFold(!folded)}
-          className="control flex h-7 min-w-0 items-center gap-1.5 rounded-md px-1.5 font-medium hover:bg-hover [&_svg]:size-3.5 [&_svg]:flex-none"
+          className="control flex h-8 min-w-0 items-center gap-2 rounded-lg px-2 font-semibold text-fg-2 hover:bg-hover"
         >
-          <span className={`flex text-fg-2 ${folded ? "" : "rotate-90"}`}>
+          <span
+            className={`transition-transform duration-150 ease-out ${folded ? "" : "rotate-90"}`}
+          >
             <ChevronIcon />
           </span>
           {kind === "connect" ? <ConnectionIcon /> : <QuestionIcon />}
-          <span className="truncate">
+          <span className="truncate tabular-nums">
             {folded
               ? waitingWords(cards)
               : t(
@@ -197,7 +199,7 @@ export function RequestBox({
         </button>
         {!folded && n > 1 && (
           <>
-            <span className="text-fg-2">
+            <span className="flex-none text-fg-2 tabular-nums">
               {t("requests.position", {
                 i: String(index + 1),
                 n: String(n),
@@ -206,14 +208,13 @@ export function RequestBox({
             <IconButton
               label={t("requests.previous")}
               onClick={() => go(index - 1)}
-              className="h-7 w-7 [&>svg]:rotate-180"
+              className="[&>svg]:rotate-180"
             >
               <ChevronIcon />
             </IconButton>
             <IconButton
               label={t("requests.next")}
               onClick={() => go(index + 1)}
-              className="h-7 w-7"
             >
               <ChevronIcon />
             </IconButton>
@@ -224,7 +225,7 @@ export function RequestBox({
             label={t("requests.skipSet")}
             aria-disabled={!handlers.ready}
             onClick={() => handlers.ready && handlers.onAnswer(card.id, null)}
-            className="ms-auto h-7 w-7"
+            className="ms-auto"
           >
             <CloseIcon />
           </IconButton>

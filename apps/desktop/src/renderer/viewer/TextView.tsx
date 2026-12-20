@@ -66,28 +66,28 @@ export function TextView({
   keys.current = onKey;
 
   return (
-    <div className="relative min-h-0 flex-1">
+    <div className="relative flex min-h-0 flex-1 flex-col">
       <div
         ref={body}
         role="document"
         aria-label={t("viewer.text")}
         // biome-ignore lint/a11y/noNoninteractiveTabindex: the text scrolls by keyboard, as a document does
         tabIndex={0}
-        className="h-full overflow-auto bg-card focus-visible:-outline-offset-2"
+        className="min-h-0 flex-1 overflow-auto bg-card focus-visible:-outline-offset-2"
       >
         {/* Room under the text for the toolbar. */}
-        <div className="pb-24">
+        <div className="reading-column pt-6 pb-24 [--column-pad:24px] max-[640px]:[--column-pad:16px] max-[440px]:[--column-pad:12px]">
           {markdown ? (
-            <div className="mx-auto max-w-3xl select-text px-10 pt-8 text-body">
+            <div className="select-text text-prose">
               <Markdown text={shown} />
             </div>
           ) : (
-            <pre className="select-text whitespace-pre-wrap px-6 pt-5 font-mono text-ui leading-relaxed [overflow-wrap:anywhere]">
+            <pre className="select-text whitespace-pre-wrap font-mono text-ui [overflow-wrap:anywhere]">
               {shown}
             </pre>
           )}
           {shown !== text && (
-            <p className="px-6 pt-6 text-center text-fg-2 text-small">
+            <p className="pt-6 text-center text-fg-2 text-small">
               {t("viewer.textCut")}
             </p>
           )}

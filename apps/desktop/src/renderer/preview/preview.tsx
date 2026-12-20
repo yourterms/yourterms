@@ -25,7 +25,7 @@ import {
 } from "react";
 import { createRoot } from "react-dom/client";
 import { Avatar } from "../Avatar.tsx";
-import { arrange } from "../agents.ts";
+import { agentsMark, arrange } from "../agents.ts";
 import { Chip } from "../Chip.tsx";
 import { ChatPane } from "../chat/ChatPane.tsx";
 import { Message, type Sender } from "../Message.tsx";
@@ -372,6 +372,8 @@ function Preview() {
 
   if (!thread || !agent) return null;
   const sent = pending[thread.id];
+  const groups = arrange(agents, threads);
+  const mark = agentsMark([...groups.listed, ...groups.hidden]);
   return (
     <Shell
       shortcuts={{
@@ -379,11 +381,12 @@ function Preview() {
       }}
       address="devbox:4711"
       onSearch={() => {}}
+      waiting={mark.waiting}
       rail={(nav) => (
         <Rail
           view="agents"
           onView={() => {}}
-          agents={1}
+          agents={mark}
           unreadActivity={3}
           close={nav.close}
         />
@@ -393,8 +396,9 @@ function Preview() {
       threadBeside={false}
       list={(nav) => (
         <AgentsSidebar
+          runnerId="preview"
           agents={agents}
-          groups={arrange(agents, threads)}
+          groups={groups}
           selectedAgentId={agent.id}
           composing={false}
           connection="ready"

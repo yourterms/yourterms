@@ -56,29 +56,33 @@ export function TopBar({
   update?: ReactNode;
 }) {
   return (
-    <header
-      className={`grid h-10 flex-none grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 [app-region:drag] ${isMac ? "ps-[78px]" : ""} [&_button]:[app-region:no-drag]`}
-      // Clear of the window controls on either side, outside the title bar area Electron's overlay
-      // leaves (env(titlebar-area-*)).
-      style={{
-        paddingInlineStart: isMac
-          ? undefined
-          : "max(8px, env(titlebar-area-x, 0px))",
-        paddingInlineEnd:
-          "calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw))",
-      }}
-    >
-      <div className="flex min-w-0 items-center gap-1">
+    <header className="grid h-10 flex-none grid-cols-[minmax(76px,1fr)_minmax(0,min(560px,44vw))_minmax(max-content,1fr)] items-center gap-2 [app-region:drag] max-[639.98px]:grid-cols-[minmax(76px,1fr)_auto_auto] [&_button]:[app-region:no-drag]">
+      {/* Keep the space for the system controls in the outer columns, so search
+          stays centred in the window whichever side the controls are on. */}
+      <div
+        className="flex min-w-0 items-center gap-1"
+        style={{
+          paddingInlineStart: isMac
+            ? "78px"
+            : "max(8px, env(titlebar-area-x, 0px))",
+        }}
+      >
         {!isMac && <MenuButton />}
         {toggle}
         {YOURTERMS_DEBUG_BUILD !== null && (
-          <span className="ms-1.5 truncate text-fg-3 text-small">
+          <span className="ms-1 truncate text-fg-2 text-small">
             {`Debug · ${address ?? t("host.name")} · ${YOURTERMS_DEBUG_BUILD}`}
           </span>
         )}
       </div>
       {onSearch && <SearchField onSearch={onSearch} />}
-      <div className="col-start-3 flex min-w-0 items-center justify-end gap-1">
+      <div
+        className="col-start-3 flex items-center justify-end gap-2"
+        style={{
+          paddingInlineEnd:
+            "calc(8px + 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw))",
+        }}
+      >
         {update}
         {onSearch && (
           <span className="min-[640px]:hidden">
@@ -141,13 +145,16 @@ function SearchField({ onSearch }: { onSearch: () => void }) {
     <button
       type="button"
       onClick={onSearch}
-      className="control flex h-7 w-[min(560px,44vw)] items-center gap-2 rounded-md border border-line bg-hover px-2.5 text-fg-3 hover:bg-selected max-[639.98px]:hidden"
+      className="control @container flex h-8 min-w-0 items-center gap-2 rounded-lg bg-window/65 ps-3 pe-2 text-fg-2 text-ui inset-shadow-[0_1px_0_var(--color-window)] ring-1 ring-fg/5 hover:bg-window max-[639.98px]:hidden dark:bg-fg/5 dark:inset-shadow-[0_1px_0_var(--color-hover)] dark:hover:bg-fg/10"
     >
       <SearchIcon />
       <span className="min-w-0 flex-1 truncate text-start">
         {t("search.field")}
       </span>
-      <span aria-hidden="true" className="flex-none text-small">
+      <span
+        aria-hidden="true"
+        className="flex-none text-small @max-[280px]:hidden"
+      >
         {t("search.shortcut")}
       </span>
     </button>

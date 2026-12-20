@@ -22,7 +22,12 @@ import {
   QuestionIcon,
   Spinner,
 } from "../icons.tsx";
-import { errorBox, quietLine } from "../look.ts";
+import {
+  errorBox,
+  primaryButton,
+  quietLine,
+  secondaryButton,
+} from "../look.ts";
 import { type MessageKey, t } from "../messages.ts";
 import type { AnswerState, CardDraft } from "../runner/sends.ts";
 import type { FileRead } from "./Files.tsx";
@@ -44,8 +49,11 @@ export type RequestHandlers = {
   onLoadServers: () => void;
 };
 
-const button =
-  "control inline-flex min-h-8 items-center gap-2 rounded-lg border border-line-strong bg-card px-3 py-1.5 text-start font-medium hover:bg-hover aria-disabled:text-fg-3 aria-disabled:hover:bg-card";
+const optionButton =
+  "control inline-flex min-h-8 items-center gap-2 rounded-lg border border-line-strong px-3 py-1 text-start font-semibold text-ui [overflow-wrap:anywhere] hover:bg-hover aria-checked:bg-selected aria-pressed:bg-selected aria-disabled:text-fg-3 aria-disabled:hover:bg-transparent";
+
+const questionTitle =
+  "title select-text whitespace-pre-wrap [overflow-wrap:anywhere]";
 
 // An open request in the request box, whose frame and head it takes, so its own heading is for
 // screen readers only (protocol README, "Requests"): a question with its answers as buttons and a
@@ -73,7 +81,10 @@ export function RequestCard({
   const closing = answer?.state === "sending" && answer.answer === null;
   const { request } = item;
   return (
-    <section aria-labelledby={heading} className="grid gap-3 px-4 pt-1 pb-4">
+    <section
+      aria-labelledby={heading}
+      className="grid grid-cols-[minmax(0,1fr)] gap-3 px-4 pt-1 pb-4"
+    >
       <h2 id={heading} className="sr-only">
         {t(
           request.kind === "questions"
@@ -95,9 +106,7 @@ export function RequestCard({
       )}
       {request.kind === "question" && (
         <>
-          <p className="select-text whitespace-pre-wrap text-body [overflow-wrap:anywhere]">
-            {request.question}
-          </p>
+          <p className={questionTitle}>{request.question}</p>
           <QuestionAnswers
             text={typedOf(draft)}
             onText={(text) => onDraft(typedDraft(text))}
@@ -184,7 +193,7 @@ export function RequestLine({
   );
   const opens = settled !== null && (several !== null || clipped);
   return (
-    <div className="grid min-w-0 gap-1.5">
+    <div className="grid min-w-0 gap-1">
       <p ref={line} className={`min-w-0 ${quietLine}`}>
         {request.kind === "connect" ? <ConnectionIcon /> : <QuestionIcon />}
         <span className="flex-none">{lineLabel(item)}</span>
@@ -192,11 +201,7 @@ export function RequestLine({
           {askedOf(request).join(" ")}
         </span>
         {open && onAnswer && (
-          <button
-            type="button"
-            onClick={onAnswer}
-            className="control flex-none rounded-md px-1.5 font-medium text-fg hover:bg-hover"
-          >
+          <button type="button" onClick={onAnswer} className="link flex-none">
             {t(answerLabel(item))}
           </button>
         )}
@@ -212,19 +217,19 @@ export function RequestLine({
           <button
             type="button"
             onClick={onOpenConnections}
-            className="control flex-none rounded-md px-1.5 font-medium text-fg hover:bg-hover"
+            className="link flex-none"
           >
             {t("request.openConnections")}
           </button>
         )}
       </p>
       {several && expanded && (
-        <div className="ms-5 grid gap-1.5">
+        <div className="ms-6 grid gap-1">
           <QuestionsOutcome item={item} questions={several} />
         </div>
       )}
       {settled && opens && several === null && expanded && (
-        <div className="ms-5 grid gap-0.5 text-fg-2 text-small">
+        <div className="ms-6 grid gap-1 text-fg-2 text-small">
           <p className="select-text whitespace-pre-wrap [overflow-wrap:anywhere]">
             {askedOf(request).join(" ")}
           </p>
@@ -299,7 +304,7 @@ function SettledWords({
       type="button"
       aria-expanded={expanded}
       onClick={onToggle}
-      className="control flex min-w-0 max-w-[45%] flex-none items-center gap-1 rounded-md px-1 hover:bg-hover hover:text-fg"
+      className="control flex min-w-0 max-w-[45%] flex-none items-center gap-2 rounded-row px-1 hover:bg-hover hover:text-fg"
     >
       {said}
       <Disclosure open={expanded} />
@@ -445,7 +450,7 @@ function Failed({
         <NotTold error={failed.error} busy={busy} onTell={onTell} />
       ) : (
         <p>
-          <strong className="me-1.5 font-semibold text-error-fg">
+          <strong className="me-1 font-semibold text-error-fg">
             {t(
               failed.answer === null ? "request.closeFailed" : "request.failed",
             )}
@@ -475,7 +480,7 @@ function NotTold({
   return (
     <div className="grid justify-items-start gap-1">
       <p>
-        <strong className="me-1.5 font-semibold text-error-fg">
+        <strong className="me-1 font-semibold text-error-fg">
           {t(
             notSent
               ? "request.notSentYet"
@@ -490,7 +495,7 @@ function NotTold({
         type="button"
         aria-disabled={busy}
         onClick={() => !busy && onTell()}
-        className={button}
+        className={secondaryButton}
       >
         {t(notSent ? "request.tell" : "request.tellAgain")}
       </button>
@@ -521,8 +526,14 @@ function ConnectProposal({
   const { transport } = server;
   return (
     <>
-      <p className="grid gap-0.5">
-        <span className="font-medium">{server.name}</span>
+      <p className="grid select-text gap-1">
+        <span className="flex items-center gap-2">
+          <span
+            aria-hidden="true"
+            className="size-2 flex-none rounded-full bg-waiting"
+          />
+          <span className={questionTitle}>{server.name}</span>
+        </span>
         <span className="font-mono text-fg-2 text-small [overflow-wrap:anywhere]">
           {transport.type === "http"
             ? transport.url
@@ -532,13 +543,13 @@ function ConnectProposal({
       {/* Decline stays while the card is open, also once adding it worked and only telling the
           agent failed: only the member's answer or close, or the agent's withdrawal, closes a
           card. */}
-      <div className="flex flex-wrap gap-2">
+      <div className="sticky bottom-0 -mb-4 flex flex-wrap gap-2 bg-card pt-1 pb-4">
         {!addedAlready && (
           <button
             type="button"
             aria-disabled={busy}
             onClick={() => !busy && onConnect()}
-            className={button}
+            className={primaryButton}
           >
             {sending && <Spinner />}
             {t("request.connectAction")}
@@ -594,7 +605,7 @@ function CloseButton({
       type="button"
       aria-disabled={busy}
       onClick={() => !busy && onClose()}
-      className={`${button} justify-self-start text-fg-2`}
+      className={`${secondaryButton} justify-self-start`}
     >
       {closing && <Spinner />}
       {t(label)}
@@ -623,7 +634,7 @@ function QuestionAnswers({
   const canSend = !busy && text.trim() !== "";
   return (
     <>
-      <div className="grid justify-items-start gap-1.5">
+      <div className="grid justify-items-start gap-2">
         {options.map((option) => (
           <button
             key={option.id}
@@ -632,7 +643,7 @@ function QuestionAnswers({
             onClick={() =>
               !busy && onAnswer({ type: "option", optionId: option.id })
             }
-            className={button}
+            className={optionButton}
           >
             {option.label}
             {sending?.type === "option" && sending.optionId === option.id && (
@@ -652,7 +663,7 @@ function QuestionAnswers({
         <button
           type="submit"
           aria-disabled={!canSend}
-          className="control-primary inline-flex h-9 flex-none items-center gap-1.5 rounded-lg bg-accent px-3 font-medium text-on-accent hover:bg-accent-hover aria-disabled:opacity-35 aria-disabled:hover:bg-accent"
+          className={primaryButton}
         >
           {sending?.type === "text" && <Spinner />}
           {t("request.sendAnswer")}
@@ -687,7 +698,7 @@ function AnswerField({
         event.preventDefault();
         event.currentTarget.form?.requestSubmit();
       }}
-      className="field-sizing-content max-h-32 min-h-9 min-w-0 flex-1 resize-none rounded-lg border border-line-strong bg-window px-3 py-1.5 text-body outline-none placeholder:text-fg-3 focus:border-line-contrast"
+      className="field-sizing-content max-h-32 min-h-8 min-w-0 flex-1 resize-none rounded-lg border border-line-strong bg-window px-3 py-1 text-body placeholder:text-fg-3 focus:focus-ring"
     />
   );
 }
@@ -708,7 +719,7 @@ function Outcome({
   if (item.status === "withdrawn")
     return <p className="text-fg-2 text-ui">{t("request.withdrawn")}</p>;
   return (
-    <p className="flex items-start gap-1.5 text-ui [&>svg]:mt-0.5 [&>svg]:text-fg-2">
+    <p className="flex items-start gap-2 text-ui [&>svg]:mt-px [&>svg]:text-fg-2">
       <CheckIcon />
       <span>
         <span className="font-medium">
@@ -825,7 +836,7 @@ function QuestionSteps({
       <div
         role="tablist"
         aria-label={t("request.questionSteps")}
-        className="flex flex-wrap gap-1"
+        className="flex flex-wrap gap-2"
       >
         {[...questions.map(({ header }) => header), t("request.submit")].map(
           (label, index) => {
@@ -849,7 +860,7 @@ function QuestionSteps({
                 aria-controls={`${id}-panel`}
                 tabIndex={index === current ? 0 : -1}
                 onClick={() => go(index)}
-                className={`control inline-flex h-6 items-center gap-1 rounded-md px-2 font-medium text-ui [&>svg]:size-3.5 ${index === current ? "bg-surface-2 text-fg" : "text-fg-2 hover:bg-hover"}`}
+                className={`control inline-flex min-h-8 items-center gap-2 rounded-lg px-3 text-ui [overflow-wrap:anywhere] ${index === current ? "bg-selected font-semibold" : "font-medium text-fg-2 hover:bg-hover"}`}
               >
                 {answered && <CheckIcon />}
                 {label}
@@ -863,7 +874,7 @@ function QuestionSteps({
         id={`${id}-panel`}
         aria-labelledby={`${id}-${current}`}
         aria-describedby={question ? `${id}-question` : undefined}
-        className="grid gap-3"
+        className="grid min-w-0 gap-3"
       >
         {question === undefined ? (
           <AnswersReview
@@ -930,13 +941,10 @@ function QuestionStep({
   };
   return (
     <>
-      <p
-        id={questionId}
-        className="select-text whitespace-pre-wrap text-body [overflow-wrap:anywhere]"
-      >
+      <p id={questionId} className={questionTitle}>
         {question.question}
       </p>
-      <div className="grid justify-items-start gap-1.5">
+      <div className="grid justify-items-start gap-2">
         {question.options.map((option) => (
           <button
             key={option.id}
@@ -946,7 +954,7 @@ function QuestionStep({
               : { "aria-pressed": chosen.includes(option.id) })}
             aria-disabled={busy}
             onClick={() => !busy && choose(option.id)}
-            className={`${button} ${chosen.includes(option.id) ? "border-fg-2 bg-surface-2" : ""}`}
+            className={optionButton}
           >
             {question.multiSelect && (
               <span
@@ -976,11 +984,7 @@ function QuestionStep({
             else if (answer?.type === "text") onAnswer(null);
           }}
         />
-        <button
-          type="submit"
-          aria-disabled={busy}
-          className={`${button} h-9 flex-none`}
-        >
+        <button type="submit" aria-disabled={busy} className={secondaryButton}>
           {t("request.next")}
         </button>
       </form>
@@ -1010,7 +1014,7 @@ function AnswersReview({
         type="button"
         aria-disabled={!canSend}
         onClick={() => canSend && onSend()}
-        className="control-primary inline-flex h-9 items-center gap-1.5 justify-self-start rounded-lg bg-accent px-3 font-medium text-on-accent hover:bg-accent-hover aria-disabled:opacity-35 aria-disabled:hover:bg-accent"
+        className={`${primaryButton} justify-self-start`}
       >
         {sending && <Spinner />}
         {t("request.sendAnswers")}
@@ -1031,7 +1035,7 @@ function AnswerList({
     <dl className="grid select-text gap-2 text-ui">
       {questions.map((question, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: the card's questions in order, which never move
-        <div key={index} className="grid gap-0.5">
+        <div key={index} className="grid gap-1">
           <dt className="text-fg-2 [overflow-wrap:anywhere]">
             <span className="font-medium text-fg">{question.header}</span>
             <span aria-hidden="true"> · </span>
@@ -1060,7 +1064,7 @@ function QuestionsOutcome({
     return <Outcome item={item} answered={null} closed="request.skipped" />;
   return (
     <>
-      <p className="flex items-start gap-1.5 font-medium text-ui [&>svg]:mt-0.5 [&>svg]:text-fg-2">
+      <p className="flex items-start gap-2 font-medium text-ui [&>svg]:mt-px [&>svg]:text-fg-2">
         <CheckIcon />
         {t("request.answered")}
       </p>

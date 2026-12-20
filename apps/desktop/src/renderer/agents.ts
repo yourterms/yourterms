@@ -148,9 +148,37 @@ export function primaryAgent(
   return chosen ?? (rows.listed[0] ?? rows.hidden[0])?.agent ?? null;
 }
 
-/** The rail adds up the count badges on the listed agents. */
-export function agentsMark(rows: ListedAgent[]): number {
-  return rows.reduce((sum, { status }) => sum + badgeOf(status), 0);
+/**
+ * The rail adds up the agents' badges. With the rail hidden, Open sidebar shows just
+ * the open requests, which give the rail's count its waiting colour.
+ */
+export function agentsMark(rows: ListedAgent[]): {
+  count: number;
+  waiting: number;
+} {
+  let count = 0;
+  let waiting = 0;
+  for (const { status } of rows) {
+    count += badgeOf(status);
+    waiting += status.waiting;
+  }
+  return { count, waiting };
+}
+
+/** When folded, the open chat keeps its own marks. Only the other rows signal on the heading. */
+export function foldedActivity(rows: ListedAgent[], current: string | null) {
+  let waiting = 0;
+  const notices: string[] = [];
+  for (const { agent, status } of rows) {
+    if (agent.id === current || (!agent.unread && !status.waiting)) continue;
+    waiting += status.waiting;
+    const marks = [agent.name];
+    if (agent.unread) marks.push(t("agent.unread"));
+    if (status.waiting)
+      marks.push(t("agent.waiting", { count: String(status.waiting) }));
+    notices.push(marks.join(", "));
+  }
+  return { waiting, description: notices.join("\n") };
 }
 
 /** A new agent's first colour: the one after the newest agent's, as the host gives one without. */
@@ -217,25 +245,22 @@ export function readNow(
   };
 }
 
-/** The time of day, hours unpadded (3:03 PM or 15:03), in the member's locale. */
-export function clockOf(at: number, locale?: string): string {
-  return new Date(at).toLocaleTimeString(locale, {
-    hour: "numeric",
-    minute: "2-digit",
-  });
+/** The local time on a 24-hour clock, with unpadded hours. */
+export function clockOf(at: number): string {
+  const date = new Date(at);
+  return `${date.getHours()}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
 
 /**
- * A time in a list, short, in the member's locale: the time of day today, hours unpadded
- * (3:03 PM or 15:03), Yesterday, the short weekday within the last six days, else the day and
- * short month, with the year when it is not this year's.
+ * A time in a list: the time of day today, Yesterday, the short weekday within the last six days,
+ * else the day and short month, with the year when it is not this year's.
  */
 export function timeOf(at: number, now: number, locale?: string): string {
   const date = new Date(at);
   const today = new Date(now);
   const startOfToday = new Date(today).setHours(0, 0, 0, 0);
   const startOfYesterday = new Date(startOfToday).setDate(today.getDate() - 1);
-  if (at >= startOfToday) return clockOf(at, locale);
+  if (at >= startOfToday) return clockOf(at);
   if (at >= startOfYesterday) return t("time.yesterday");
   if (at >= new Date(startOfToday).setDate(today.getDate() - 6))
     return date.toLocaleDateString(locale, { weekday: "short" });

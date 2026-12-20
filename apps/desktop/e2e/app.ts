@@ -471,7 +471,7 @@ export function parts(window: Page) {
     userMessages: transcript.getByRole("heading", { name: "You", exact: true }),
     editor: editorIn(chat),
     send: chat.getByRole("button", { name: "Send", exact: true }),
-    stop: chat.getByRole("button", { name: "Stop", exact: true }),
+    stop: chat.getByRole("button", { name: "Stop reply", exact: true }),
     pane,
     paneTranscript: pane.getByRole("region", { name: "Thread replies" }),
     paneEditor: editorIn(pane),

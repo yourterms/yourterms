@@ -38,7 +38,7 @@ import {
   ThreadIcon,
   TrashIcon,
 } from "../icons.tsx";
-import { CountBadge, ListRow } from "../ListRow.tsx";
+import { CountBadge, ListRow, listRowFrame } from "../ListRow.tsx";
 import { dialogOverlay, primaryButton, secondaryButton } from "../look.ts";
 import {
   ContextMenuOn,
@@ -100,8 +100,8 @@ function statusOf(
 }
 
 const statusLabel = {
-  question: "thread.waitingOnYou",
-  connection: "thread.waitingOnYou",
+  question: "threads.waiting",
+  connection: "threads.waiting",
   failed: "thread.failed",
   working: "turn.working",
   background: "agent.background",
@@ -118,28 +118,24 @@ function Status({
   replies: number;
 }) {
   return (
-    <span className="inline-flex flex-none items-center gap-1.5">
+    <span
+      className={`inline-flex min-w-0 items-center gap-2 ${status === "question" || status === "connection" ? "font-medium text-waiting" : ""}`}
+    >
       {status === "question" ? (
-        <span className="flex [&>svg]:size-3.5">
-          <QuestionIcon />
-        </span>
+        <QuestionIcon />
       ) : status === "connection" ? (
-        <span className="flex [&>svg]:size-3.5">
-          <ConnectionIcon />
-        </span>
+        <ConnectionIcon />
       ) : status === "failed" ? (
-        <span className="flex [&>svg]:size-3">
-          <ErrorIcon />
-        </span>
+        <ErrorIcon />
       ) : (
-        status === "working" && (
-          <span className="size-2 flex-none rounded-full bg-fg-2 motion-safe:animate-breathe" />
-        )
+        status === "working" && <Spinner small />
       )}
       {/* Before its first reply a thread counts none: its agent is replying. */}
-      {status === "working" && replies === 0
-        ? t("thread.replying", { name: agent.name })
-        : t(statusLabel[status])}
+      <span className="truncate">
+        {status === "working" && replies === 0
+          ? t("thread.replying", { name: agent.name })
+          : t(statusLabel[status])}
+      </span>
     </span>
   );
 }
@@ -185,7 +181,7 @@ function Repliers({ thread, agent }: { thread: Thread; agent: Sender }) {
 /**
  * The line under a message that has a thread, as Slack's: the repliers' avatars, the unread
  * dot while it has replies the member has not read, how many replies, and in the quieter colour
- * what it is doing (Needs you, Working…, Background work running) or when it last had a reply,
+ * what it is doing (Waiting for you, Working…, Background work running) or when it last had a reply,
  * which View thread replaces while the line is pointed at or focused. It opens the thread.
  */
 export function ThreadLine({
@@ -203,7 +199,7 @@ export function ThreadLine({
     <button
       type="button"
       onClick={onOpen}
-      className={`group/line control mt-1 mb-0.5 flex ${clearOfToolbar} items-center gap-2 justify-self-start rounded-md border border-transparent py-[3px] ps-1 pe-2 text-start text-ui hover:border-line hover:bg-card focus-visible:border-line focus-visible:bg-card`}
+      className={`group/line control -ms-2 flex ${clearOfToolbar} items-center gap-2 justify-self-start rounded-lg px-2 py-1 text-start text-small tabular-nums hover:bg-hover @max-[520px]:max-w-full`}
     >
       <Repliers thread={thread} agent={agent} />
       {thread.unreadFrom !== null && (
@@ -212,7 +208,7 @@ export function ThreadLine({
         </span>
       )}
       {thread.replies > 0 && (
-        <span className="flex-none font-bold">{repliesOf(thread)}</span>
+        <span className="flex-none font-semibold">{repliesOf(thread)}</span>
       )}
       <span className="flex min-w-0 items-center gap-2 text-fg-3">
         {status ? (
@@ -239,7 +235,7 @@ export function ThreadLine({
           </span>
         </span>
       </span>
-      <span className="flex-none text-fg-3 [&>svg]:size-3">
+      <span className="flex-none text-fg-3">
         <ChevronIcon />
       </span>
     </button>
@@ -261,7 +257,7 @@ export function RepliedToThread({
 }) {
   return (
     <p
-      className={`flex min-w-0 items-center gap-1.5 text-fg-2 text-small [&>svg]:size-3.5 [&>svg]:flex-none ${clearOfToolbar}`}
+      className={`flex min-w-0 items-center gap-2 text-fg-2 text-small [&>svg]:flex-none ${clearOfToolbar}`}
     >
       <ThreadIcon />
       <span className="flex-none">{t("thread.repliedTo")}</span>
@@ -269,7 +265,7 @@ export function RepliedToThread({
         <button
           type="button"
           onClick={onOpen}
-          className="control min-w-0 truncate rounded-sm font-medium underline-offset-2 hover:text-fg hover:underline"
+          className="link min-w-0 truncate rounded"
         >
           {line ?? t("thread.view")}
         </button>
@@ -305,21 +301,19 @@ export function PostedNotice({
     if (reveal) setOpen(true);
   }
   return (
-    <div className="grid gap-1.5">
+    <div className="grid gap-1">
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className={`control -mx-1.5 flex min-w-0 ${clearOfToolbar} items-center gap-1.5 justify-self-start rounded-md px-1.5 py-[3px] text-start text-fg-2 text-ui hover:bg-hover hover:text-fg [&>svg]:size-3.5 [&>svg]:flex-none`}
+        className={`control -mx-2 flex min-w-0 ${clearOfToolbar} items-center gap-2 justify-self-start rounded-lg px-2 py-1 text-start text-fg-2 text-ui hover:bg-hover hover:text-fg @max-[520px]:max-w-full`}
       >
         <ThreadIcon />
         <span className="flex-none font-semibold text-fg">
           {t("thread.postedFromThread")}
         </span>
         {!open && <span className="min-w-0 truncate">{plainText(text)}</span>}
-        <span
-          className={`flex-none text-fg-3 [&>svg]:size-3 ${open ? "rotate-90" : ""}`}
-        >
+        <span className={`flex-none text-fg-3 ${open ? "rotate-90" : ""}`}>
           <ChevronIcon />
         </span>
       </button>
@@ -330,11 +324,7 @@ export function PostedNotice({
       >
         <Markdown text={text} />
         {onOpen && (
-          <button
-            type="button"
-            onClick={onOpen}
-            className="control rounded-sm font-medium text-ui underline-offset-2 hover:underline"
-          >
+          <button type="button" onClick={onOpen} className="link rounded">
             {t("thread.view")}
           </button>
         )}
@@ -359,7 +349,7 @@ export function RepliesDivider({
     ...(day === null ? [] : [day]),
   ].join(" · ");
   return (
-    <div className="flex items-center gap-3 text-fg-2 text-small">
+    <div className="flex items-center gap-3 font-semibold text-fg-2 text-small tabular-nums">
       {words !== "" && <span className="flex-none">{words}</span>}
       <span className="h-px flex-1 bg-line" />
     </div>
@@ -577,14 +567,14 @@ export const ThreadsPage = memo(function ThreadsPage({
       }}
       className="h-full overflow-y-auto"
     >
-      <div className="mx-auto grid max-w-[760px] px-(--column-pad) pt-2 pb-6">
+      <div className="reading-column grid grid-cols-[minmax(0,1fr)] pt-3 pb-6">
         {listed.waiting !== null && (
-          <div className="flex h-9 items-center gap-2 pb-2">
+          <div className="flex min-h-10 items-center gap-2 pb-2">
             <button
               type="button"
               aria-pressed={only}
               onClick={() => setWaitingOnly(!only)}
-              className="control inline-flex h-7 flex-none items-center gap-1.5 rounded-full border border-line-strong px-3 font-medium text-ui hover:bg-hover active:bg-press aria-pressed:border-fg aria-pressed:bg-fg aria-pressed:text-window aria-pressed:hover:opacity-90"
+              className={`${secondaryButton} text-waiting aria-pressed:border-cue aria-pressed:bg-selected`}
             >
               {t("threads.waiting")}
               <span className="tabular-nums">{list.mark.waiting}</span>
@@ -601,7 +591,7 @@ export const ThreadsPage = memo(function ThreadsPage({
               <button
                 type="button"
                 onClick={() => setFailure(null)}
-                className="control rounded-md px-1 font-medium text-fg hover:bg-hover"
+                className="control h-8 rounded-lg px-3 font-semibold text-fg text-ui hover:bg-hover"
               >
                 {t("agent.dismiss")}
               </button>
@@ -628,7 +618,7 @@ export const ThreadsPage = memo(function ThreadsPage({
                     <li
                       key={`day-${day}`}
                       role="presentation"
-                      className="px-2 pt-2.5 pb-0.5 font-semibold text-fg-2 text-small first:pt-0"
+                      className="px-2 pt-3 pb-1 font-semibold text-fg-2 text-small first:pt-0"
                     >
                       <h3>{day}</h3>
                     </li>,
@@ -654,7 +644,7 @@ export const ThreadsPage = memo(function ThreadsPage({
           <button
             type="button"
             onClick={() => void pages.more()}
-            className="control mt-2 h-8 justify-self-start rounded-md px-2 font-medium hover:bg-hover"
+            className="control mt-2 h-8 justify-self-start rounded-lg px-3 font-semibold text-ui hover:bg-hover"
           >
             {t("threads.more")}
           </button>
@@ -766,10 +756,10 @@ function CloseAll({
           // biome-ignore lint/a11y/noNoninteractiveTabindex: the list scrolls by keyboard
           tabIndex={0}
           aria-label={t("closeAll.list")}
-          className="grid max-h-[40vh] gap-3 overflow-y-auto rounded-md focus-visible:focus-ring"
+          className="grid max-h-[40vh] gap-3 overflow-y-auto rounded-lg focus-visible:focus-ring"
         >
           {listed.map((card) => (
-            <li key={card.item.id} className="grid gap-0.5 text-ui">
+            <li key={card.item.id} className="grid gap-1 text-body">
               {askedOf(card.item.request).map((asked, index) => (
                 // biome-ignore lint/suspicious/noArrayIndexKey: the card's questions in order, which never move
                 <p key={index} className="whitespace-pre-wrap break-words">
@@ -906,7 +896,7 @@ function ThreadRow({
           data-thread={thread.id}
           aria-label={describeThread(thread, Date.now())}
           onClick={onOpen}
-          className="control relative w-full rounded-md px-2 py-1 text-start hover:bg-hover focus-visible:outline-offset-[-2px] active:bg-press"
+          className={listRowFrame(false)}
         >
           <ListRow
             name={thread.title}
@@ -929,7 +919,7 @@ function ThreadRow({
             badge={
               <>
                 {thread.replies > 0 && (
-                  <span className="flex flex-none items-center gap-1 text-fg-3 tabular-nums [&>svg]:size-3.5">
+                  <span className="flex flex-none items-center gap-2 text-fg-3 tabular-nums">
                     <ThreadIcon />
                     {thread.replies}
                   </span>
@@ -948,7 +938,7 @@ function ThreadRow({
           <IconButton
             ref={actionsButton}
             label={t("thread.actionsOf", { title: thread.title })}
-            className="absolute end-1 top-1 h-5 w-6 opacity-0 focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 aria-expanded:opacity-100"
+            className="absolute end-1 top-0 opacity-0 focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 aria-expanded:opacity-100"
           >
             <MoreIcon />
           </IconButton>
@@ -1034,7 +1024,7 @@ export function RenameDialog({
             event.preventDefault();
             returnFocus.current?.focus();
           }}
-          className="fixed top-1/2 left-1/2 z-50 w-[min(420px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 rounded-xl border border-line bg-card p-5 text-fg shadow-xl data-[state=closed]:animate-fade-out data-[state=open]:animate-fade-in"
+          className="fixed top-1/2 left-1/2 z-50 w-[min(420px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 rounded-xl border border-line-strong bg-card p-5 text-fg shadow-xl"
         >
           <form
             className="grid gap-4"
@@ -1043,11 +1033,11 @@ export function RenameDialog({
               void save();
             }}
           >
-            <Dialog.Title className="font-semibold text-h1">
+            <Dialog.Title className="title">
               {t("thread.renameTitle")}
             </Dialog.Title>
-            <label htmlFor={field} className="grid gap-1.5">
-              <span className="font-medium text-ui">
+            <label htmlFor={field} className="grid gap-1">
+              <span className="font-medium text-body">
                 {t("thread.renameField")}
               </span>
               <input
@@ -1055,7 +1045,7 @@ export function RenameDialog({
                 value={text}
                 maxLength={MAX_TITLE_LENGTH}
                 onChange={(event) => setText(event.target.value)}
-                className="h-9 rounded-md border border-line-strong bg-window px-3 outline-none focus-visible:focus-ring"
+                className="h-8 rounded-lg border border-line-strong bg-window px-3 focus:border-cue focus:outline focus:outline-cue"
               />
             </label>
             {error && (

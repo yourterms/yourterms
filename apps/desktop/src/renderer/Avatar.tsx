@@ -1,21 +1,21 @@
 import { type AgentColor, agentColor } from "@yourterms/protocol";
 import { type ReactNode, useId } from "react";
-import { ErrorIcon } from "./icons.tsx";
+import { ErrorIcon, PersonIcon } from "./icons.tsx";
 import { type MessageKey, t } from "./messages.ts";
 
-const fills: Record<AgentColor, string> = {
-  amber: "bg-agent-amber",
-  iris: "bg-agent-iris",
-  olive: "bg-agent-olive",
-  berry: "bg-agent-berry",
-  teal: "bg-agent-teal",
-  clay: "bg-agent-clay",
-  violet: "bg-agent-violet",
-  lime: "bg-agent-lime",
-  rose: "bg-agent-rose",
-  sea: "bg-agent-sea",
-  stone: "bg-agent-stone",
-  orchid: "bg-agent-orchid",
+const tints: Record<AgentColor, string> = {
+  amber: "bg-agent-amber text-on-agent-amber",
+  iris: "bg-agent-iris text-on-agent-iris",
+  olive: "bg-agent-olive text-on-agent-olive",
+  berry: "bg-agent-berry text-on-agent-berry",
+  teal: "bg-agent-teal text-on-agent-teal",
+  clay: "bg-agent-clay text-on-agent-clay",
+  violet: "bg-agent-violet text-on-agent-violet",
+  lime: "bg-agent-lime text-on-agent-lime",
+  rose: "bg-agent-rose text-on-agent-rose",
+  sea: "bg-agent-sea text-on-agent-sea",
+  stone: "bg-agent-stone text-on-agent-stone",
+  orchid: "bg-agent-orchid text-on-agent-orchid",
 };
 
 const colorNames: Record<AgentColor, MessageKey> = {
@@ -33,13 +33,12 @@ const colorNames: Record<AgentColor, MessageKey> = {
   orchid: "agent.colorOrchid",
 };
 
-// Each size with its initials' type and, for an agent, Primer's small corners: 3 px at 20 and 24,
-// 5 px at 32, 6 px at 48, so the square reads as square beside a person's circle.
+const shapes = { person: "rounded-full", agent: "rounded-md" };
 const sizes = {
-  xs: { box: "size-5 text-initials", corners: "rounded-[3px]" },
-  sm: { box: "size-6 text-initials", corners: "rounded-[3px]" },
-  md: { box: "size-8 text-small", corners: "rounded-[5px]" },
-  lg: { box: "size-12 text-h2", corners: "rounded-[6px]" },
+  xs: "size-5",
+  sm: "size-6",
+  md: "size-7",
+  lg: "size-12",
 };
 
 export type AvatarSize = keyof typeof sizes;
@@ -76,16 +75,13 @@ export function initialsOf(name: string, locale?: string): string {
     .join("");
 }
 
-// The avatar of a person or an agent, one drawing for both: the initials of the name in ink on the
-// colour, a circle for a person and a rounded square for an agent, as GitHub's Primer tells people
-// from bots; where a name heads content, `AgentLabel` says it in words too. It shows no status:
-// the row beside it says what the agent is doing. A person without a name shows the person icon
-// on stone.
+// Shapes distinguish the participants at a glance. Where their names head content,
+// AgentLabel spells out the role too. A person without a name uses the person icon on stone.
 export function Avatar({
   name,
   color,
   kind,
-  size = "md",
+  size = "sm",
 }: {
   name: string;
   color: AgentColor;
@@ -94,11 +90,13 @@ export function Avatar({
 }) {
   const initials = initialsOf(name);
   const nameless = kind === "person" && initials === "";
-  const shape = kind === "person" ? "rounded-full" : sizes[size].corners;
+  // Two wide initials at 12 px would spill out of a 20 px recipient chip.
+  const type =
+    kind === "person" || size === "xs" ? "text-initials" : "text-small";
   return (
     <span
       aria-hidden="true"
-      className={`grid flex-none place-items-center font-semibold text-agent-letter leading-none ${nameless ? fills.stone : fills[color]} ${shape} ${sizes[size].box}`}
+      className={`grid flex-none place-items-center whitespace-nowrap font-semibold leading-none ${tints[nameless ? "stone" : color]} ${type} ${shapes[kind]} ${sizes[size]}`}
     >
       {nameless ? <PersonIcon /> : initials}
     </span>
@@ -128,7 +126,7 @@ export function ColorChoice({
           <label
             key={option}
             title={t(colorNames[option])}
-            className={`size-7 ${fills[option]} ${kind === "person" ? "rounded-full" : "rounded-[5px]"} has-checked:focus-ring has-focus-visible:focus-ring`}
+            className={`size-7 ${tints[option]} ${shapes[kind]} has-checked:focus-ring has-focus-visible:focus-ring`}
           >
             <input
               type="radio"
@@ -146,14 +144,10 @@ export function ColorChoice({
   );
 }
 
-/**
- * "Agent" after an agent's name wherever the name heads content: a message, a search result's
- * sender, an Activity row, the chat's heading and the thread pane's (as GitHub's Bot label after
- * a bot's name, outlined). Not in list rows and chips, where the square avatar says it.
- */
+/** The role beside a name where people and agents appear together. */
 export function AgentLabel() {
   return (
-    <span className="inline-flex h-4 flex-none items-center rounded-full border border-line-strong px-[5px] font-semibold text-fg-2 text-label">
+    <span className="flex-none font-medium text-fg-2 text-small">
       {t("agent.label")}
     </span>
   );
@@ -209,19 +203,5 @@ export function NameHint({
       {problem && <ErrorIcon />}
       {problem === "blank" ? t("name.blank") : children}
     </span>
-  );
-}
-
-// A head and shoulders in ink, at about half the avatar's size.
-function PersonIcon() {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      aria-hidden="true"
-      className="size-1/2 fill-none stroke-current stroke-2 [stroke-linecap:round]"
-    >
-      <circle cx="12" cy="8.5" r="3.5" />
-      <path d="M5 20a7 7 0 0 1 14 0" />
-    </svg>
   );
 }

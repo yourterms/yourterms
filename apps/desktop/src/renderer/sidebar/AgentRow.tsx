@@ -23,6 +23,7 @@ import {
   ConnectionIcon,
   EraserIcon,
   ErrorIcon,
+  EyeIcon,
   HideIcon,
   MemoryIcon,
   MoreIcon,
@@ -81,7 +82,8 @@ type Asking = "archive" | "reset" | "delete" | null;
 // headphones: the error mark while failed, the turning ring while a turn runs, the layers icon
 // and the count while background work runs. At the end of the second line one count badge for
 // what waits on the member (`waitingIn`), as Slack's mention badge. Unread: the name bold and the
-// preview in full ink. The avatar's letter and the preview never change. Its menu (`AgentItems`)
+// preview in full ink. A request takes the second line while it waits. The tooltip keeps the
+// message even then. Its menu (`AgentItems`)
 // opens from its ⋯, and from right-click or Shift+F10 on the row. Memoized, on the row's parts one
 // by one: a change to another agent's threads leaves it alone.
 export const AgentRow = memo(function AgentRow({
@@ -124,7 +126,11 @@ export const AgentRow = memo(function AgentRow({
     ? timeOf(chat.lastActivityAt, Date.now())
     : null;
   const name = agent.name;
-  const preview = previewOf(chat);
+  const preview = waiting ? (
+    <span className="font-medium text-waiting">{t("threads.waiting")}</span>
+  ) : (
+    previewOf(chat, agent)
+  );
   const status = {
     unread: agent.unread,
     waiting,
@@ -164,7 +170,7 @@ export const AgentRow = memo(function AgentRow({
           <ListRow
             avatar={<Avatar name={name} color={agent.color} kind="agent" />}
             name={name}
-            nameClass={muted ? "text-fg-2" : ""}
+            nameClass={muted && !selected && !agent.unread ? "text-fg-2" : ""}
             unread={agent.unread > 0}
             marks={
               <>
@@ -184,15 +190,15 @@ export const AgentRow = memo(function AgentRow({
             }
             // The row's menu button takes the time's place while it shows.
             trailing={
-              time === null ? undefined : (
-                <span className="group-focus-within:invisible group-hover:invisible group-has-[[aria-expanded=true]]:invisible">
-                  {time}
-                </span>
-              )
+              <span className="block min-w-5 group-focus-within:invisible group-hover:invisible group-has-[[aria-expanded=true]]:invisible">
+                {time}
+              </span>
             }
             preview={preview}
             badge={
-              badgeOf(status) > 0 && <CountBadge count={badgeOf(status)} />
+              badgeOf(status) > 0 && (
+                <CountBadge count={badgeOf(status)} waiting={waiting > 0} />
+              )
             }
           />
         </button>
@@ -203,7 +209,7 @@ export const AgentRow = memo(function AgentRow({
           <IconButton
             ref={actions}
             label={t("agent.actions", { name: agent.name })}
-            className="absolute end-1 top-1 h-5 w-6 opacity-0 focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 aria-expanded:opacity-100"
+            className="absolute end-0 top-0 opacity-0 focus-visible:-outline-offset-2 focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 aria-expanded:opacity-100"
           >
             <MoreIcon />
           </IconButton>
@@ -270,7 +276,7 @@ export function LiveMarks({
       {status.runningTasks > 0 && (
         <span
           aria-hidden="true"
-          className="flex flex-none items-center gap-0.5 text-fg-2 text-small [&>svg]:size-3"
+          className="flex flex-none items-center gap-1 text-fg-2 text-small tabular-nums [&>svg]:size-3"
         >
           <BackgroundIcon />
           {status.runningTasks}
@@ -283,15 +289,26 @@ export function LiveMarks({
 /**
  * A row's last message, which the host keeps as plain text: the member's after You:, or that
  * there is none yet; nothing while the window has not loaded the agent's chat (null), which is not
- * a chat without messages.
+ * a chat without messages. Only the agent's row adds a status to the preview. A stopped
+ * turn can leave a reply too, so keep “Done” only where the reply itself says it.
  */
-export function previewOf(chat: Thread | null): string {
+export function previewOf(chat: Thread | null, agent?: Agent): string {
   if (chat === null) return "";
   const last = chat.lastMessage;
   if (!last) return t("agent.noMessages");
-  return last.author === "member"
-    ? t("agent.lastFromYou", { text: last.text })
-    : last.text;
+  if (agent && chat.activeTurnId)
+    return last.author === "member"
+      ? t("agent.workingPreview", {
+          text: t("agent.lastFromYou", { text: last.text }),
+        })
+      : t("agent.working");
+  if (last.author === "member")
+    return t("agent.lastFromYou", { text: last.text });
+  if (!agent || agent.failed) return last.text;
+  const summary = /^Done[.:] (.+)$/.exec(last.text)?.[1];
+  if (agent.unread)
+    return t("agent.newResultPreview", { text: summary ?? last.text });
+  return summary ? t("agent.donePreview", { text: summary }) : last.text;
 }
 
 /**
@@ -509,7 +526,7 @@ export function AgentItems({
               reason={reason}
               onSelect={() => onQuick({ hidden: false })}
             >
-              <RestoreIcon />
+              <EyeIcon />
               {t("agent.unhide")}
             </MenuItem>
           ) : (

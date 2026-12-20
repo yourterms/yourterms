@@ -5,7 +5,7 @@ import type { Sender } from "./Message.tsx";
 import { t } from "./messages.ts";
 
 // A person or an agent as a chip, as Slack and Grok Bot show a recipient inside the To: field, and
-// later a group's member: 24 px tall on surface-2, the 20 px avatar, the name and a Remove button.
+// later a group's member: the avatar, name and a Remove button in one 32 px row.
 // Chosen with Backspace or the arrow keys (`selected`), it takes the focus ring.
 export function Chip({
   who,
@@ -22,17 +22,16 @@ export function Chip({
   // A long name is cut with an ellipsis, the whole name its tooltip.
   return (
     <span
-      className={`inline-flex h-6 min-w-0 max-w-full items-center gap-1.5 rounded-md bg-surface-2 p-0.5 font-medium text-ui ${selected ? "focus-ring" : ""}`}
+      className={`inline-flex h-8 min-w-0 max-w-full items-center gap-2 rounded-lg bg-sunk ps-1 font-medium text-body ${selected ? "focus-ring" : ""}`}
     >
-      <Avatar name={who.name} color={who.color} kind={who.kind} size="xs" />
-      <span title={who.name} className="min-w-0 truncate">
+      <Avatar name={who.name} color={who.color} kind={who.kind} size="sm" />
+      <span title={who.name} className="min-w-0 truncate last:pe-2">
         {who.name}
       </span>
       {!disabled && (
         <IconButton
           label={t("chip.remove", { name: who.name })}
           onClick={onRemove}
-          className="h-5 w-5 flex-none [&>svg]:size-3"
         >
           <CloseIcon />
         </IconButton>

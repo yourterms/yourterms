@@ -329,7 +329,7 @@ function PickerContent({
         field.current?.focus();
       }}
       onCloseAutoFocus={(event) => managing.current && event.preventDefault()}
-      className="z-50 flex h-[min(440px,var(--radix-popover-content-available-height))] w-[min(600px,calc(100vw-32px))] flex-col overflow-hidden rounded-xl border border-line bg-card text-fg shadow-lg outline-none data-[state=closed]:animate-fade-out data-[state=open]:animate-fade-in"
+      className="z-50 flex h-[min(440px,var(--radix-popover-content-available-height))] w-[min(600px,calc(100vw-32px))] flex-col overflow-hidden rounded-xl border border-line bg-card text-fg shadow-lg outline-none data-[state=open]:animate-fade-in"
     >
       {note && (
         <div className="flex-none border-line border-b bg-sunk px-3 py-2 text-fg-2 text-small">
@@ -407,7 +407,7 @@ function Section({ name, children }: { name: string; children: ReactNode }) {
       <div
         id={heading}
         role="presentation"
-        className="px-2 pt-2 pb-1 font-semibold text-fg-2 text-label uppercase tracking-wide"
+        className="px-2 pt-2 pb-1 font-semibold text-fg-2 text-small uppercase tracking-wide"
       >
         {name}
       </div>
@@ -419,7 +419,7 @@ function Section({ name, children }: { name: string; children: ReactNode }) {
 /** A quiet chip on a row, such as Retiring. */
 export function Badge({ children }: { children: ReactNode }) {
   return (
-    <span className="inline-flex h-4 flex-none items-center rounded-full border border-line-strong px-[5px] font-semibold text-fg-2 text-label">
+    <span className="inline-flex h-4 flex-none items-center rounded-full border border-line-strong px-[5px] font-semibold text-fg-2 text-small">
       {children}
     </span>
   );

@@ -24,13 +24,13 @@ import {
 } from "react";
 import { IconButton } from "../IconButton.tsx";
 import {
+  AgainIcon,
   BackgroundIcon,
   CheckIcon,
   ErrorIcon,
   ForwardIcon,
   MemoryIcon,
   MoreIcon,
-  RestoreIcon,
   RoutineIcon,
   SkillIcon,
   Spinner,
@@ -108,7 +108,7 @@ import { wakeMarks, wakeWords } from "./wakes.ts";
 
 /** The look of an action under a turn, such as Edit and send again: quiet until pointed at. */
 export const turnAction =
-  "control inline-flex h-7 items-center gap-1.5 rounded-md px-2 font-medium text-fg-2 text-ui hover:bg-hover hover:text-fg aria-disabled:text-fg-3 aria-disabled:hover:bg-transparent [&>svg]:size-3.5";
+  "control inline-flex h-8 items-center gap-2 rounded-lg px-3 font-semibold text-fg-2 text-ui hover:bg-hover hover:text-fg aria-disabled:text-fg-3 aria-disabled:hover:bg-transparent";
 
 /**
  * What an agent's chat adds to its turns: request cards, background tasks' rows, and the lines
@@ -790,7 +790,7 @@ function AgentMessage({
           )
         }
       >
-        <div className="grid gap-1.5 pt-0.5">{children}</div>
+        <div className="grid gap-1">{children}</div>
       </Message>
     </div>
   );
@@ -1132,7 +1132,7 @@ function ForwardAgain({
         }}
         className={turnAction}
       >
-        {state === "sending" ? <Spinner /> : <RestoreIcon />}
+        {state === "sending" ? <Spinner /> : <AgainIcon />}
         {t("forward.again")}
       </button>
       {failed && (
@@ -1193,7 +1193,7 @@ export function useMessageMenu(
     <>
       {onUseAgain && (
         <MenuItem onSelect={onUseAgain}>
-          <RestoreIcon />
+          <AgainIcon />
           {t("message.useAgain")}
           {/* Its key in an empty message box, for the last message. */}
           <span className="ms-auto ps-6 text-fg-3 text-small">
@@ -1278,7 +1278,7 @@ export function Divider({
 }) {
   return (
     <div
-      className={`flex w-full items-center gap-3 px-(--column-pad) py-2 font-semibold text-small ${strong ? "text-fg" : "text-fg-2"}`}
+      className={`reading-column flex items-center gap-3 py-1 font-semibold text-small leading-6 ${strong ? "text-fg" : "text-fg-2"}`}
     >
       <span className="h-px flex-1 bg-line" />
       {label}
@@ -1289,7 +1289,7 @@ export function Divider({
 
 /** Where a deleted message was, shown while a thread hangs on it. */
 export function DeletedMessage() {
-  return <p className="text-body text-fg-2">{t("message.deleted")}</p>;
+  return <p className="message-text text-fg-2">{t("message.deleted")}</p>;
 }
 
 // Reply items in order, each run of reasoning, tool calls, cards and background tasks gathered into
@@ -1557,13 +1557,13 @@ function TurnEnd({
   const compact = isCompact(turn);
   return (
     <div
-      className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-fg-2 text-small ${fadeIn ? "motion-safe:animate-fade-in" : ""}`}
+      className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-fg-2 text-small ${fadeIn ? "animate-status-in" : ""}`}
     >
       {turn.status === "failed" && (
         <p className={errorBox}>
           <ErrorIcon />
           <span>
-            <strong className="me-1.5 font-semibold text-error-fg">
+            <strong className="me-2 font-semibold text-error-fg">
               {t(compact ? "turn.compactFailed" : "turn.failed")}
             </strong>
             {t((compact ? compactErrorKey : turnErrorKey)[turn.error.code])}
@@ -1573,10 +1573,8 @@ function TurnEnd({
       {/* A Stop is the member's own and says nothing; a lost turn is one they must send again,
           so it takes the error mark. */}
       {turn.status === "interrupted" && turn.reason !== "user_cancelled" && (
-        <span className="inline-flex items-center gap-1.5 font-medium">
-          <span className="flex [&>svg]:size-3.5">
-            <ErrorIcon />
-          </span>
+        <span className="inline-flex items-center gap-2 font-medium">
+          <ErrorIcon />
           {t("turn.interrupted")}
           {turn.reason === "process_lost" && (
             <span className="font-normal">
@@ -1654,7 +1652,7 @@ export function UserMessage({
     if (wanted) void load.current?.();
   }, [wanted]);
   return (
-    <div className="grid justify-items-start gap-1.5">
+    <div className="grid justify-items-start gap-1">
       <p
         data-item={id}
         // The preview of a long message, whose whole text may hold a search match.
@@ -1663,7 +1661,7 @@ export function UserMessage({
             ? ""
             : undefined
         }
-        className="select-text justify-self-stretch whitespace-pre-wrap text-body [overflow-wrap:anywhere]"
+        className="select-text justify-self-stretch whitespace-pre-wrap message-text [overflow-wrap:anywhere]"
       >
         {whole.text ?? text}
       </p>
@@ -1767,7 +1765,7 @@ function ReplyMarkdown({ text: whole, live }: { text: string; live: boolean }) {
     if (selected && box.current) keepSelection(box.current, selected);
   });
   return (
-    <div ref={box} className="grid gap-3">
+    <div ref={box} className="grid gap-2">
       {shown.map(
         (tokens, index) =>
           // biome-ignore lint/suspicious/noArrayIndexKey: blocks only ever join at the end, so their place is their identity
@@ -1893,7 +1891,7 @@ export function RecoverPrompt({
 
   const content = (
     <>
-      <RestoreIcon />
+      <AgainIcon />
       {t(label)}
     </>
   );
@@ -1917,7 +1915,7 @@ export function RecoverPrompt({
               collisionPadding={16}
               className={menuContent}
             >
-              <Menu.Label className="px-2 pt-1.5 pb-1 text-fg-2 text-small">
+              <Menu.Label className="px-3 pt-2 pb-1 font-semibold text-fg-2 text-small">
                 {t("recover.hasDraft")}
               </Menu.Label>
               <Menu.Item

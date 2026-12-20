@@ -131,7 +131,7 @@ export function ContextPanel({
             event.preventDefault();
             heading.current?.focus();
           }}
-          className="z-50 grid w-[272px] gap-1 rounded-xl border border-line bg-card p-3 text-fg shadow-lg outline-none data-[state=closed]:animate-fade-out data-[state=open]:animate-fade-in"
+          className="z-50 grid w-[272px] gap-1 rounded-xl border border-line bg-card p-3 text-fg shadow-lg outline-none data-[state=open]:animate-fade-in"
         >
           <div className="flex items-baseline justify-between gap-2">
             <h2 ref={heading} tabIndex={-1} className="text-ui outline-none">

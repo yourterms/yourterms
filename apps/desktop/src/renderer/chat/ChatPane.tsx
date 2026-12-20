@@ -33,7 +33,8 @@ import type { AgentMenuTab } from "../agent/AgentMenu.tsx";
 import { routineLineWords } from "../agent/RoutinesTab.tsx";
 import type { Attachment } from "../attachments.ts";
 import type { Connection } from "../connection.ts";
-import { ArrowDownIcon, RestoreIcon, Spinner } from "../icons.tsx";
+import { AgainIcon, ArrowDownIcon, Spinner } from "../icons.tsx";
+import { secondaryButton } from "../look.ts";
 import {
   actionKeys,
   Message,
@@ -376,7 +377,7 @@ export function ChatPane(props: ChatPaneProps) {
   return (
     <Root
       aria-label={rootLabel}
-      className="@container flex min-h-0 min-w-0 flex-col"
+      className="@container flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl bg-window ring-1 ring-fg/5"
     >
       <Header {...props} onFind={props.agent.find.onOpen} />
       {!props.newMessage && (
@@ -399,7 +400,9 @@ export function ChatPane(props: ChatPaneProps) {
       )}
       {/* The column's padding is set here, inside the width container, so its narrow value
           applies. */}
-      <div className={`relative flex min-h-0 flex-1 flex-col ${columnPad}`}>
+      <div
+        className={`relative flex min-h-0 flex-1 flex-col [--column-pad:24px] @max-[641px]:[--column-pad:16px] ${columnPad}`}
+      >
         <MessagesPanel
           {...props}
           panel={props.newMessage ? undefined : id}
@@ -789,13 +792,10 @@ function MessagesPanel(
             onBack={() => scroller.current?.focus()}
           />
         </section>
-        {/* The transcript fades out under the header, as in Codex; the content's padding keeps its
-            first line clear of the fade. */}
-        <div className="pointer-events-none absolute start-0 end-2.5 top-0 h-4 bg-linear-to-b from-window" />
       </div>
 
       <div className="pe-2.5">
-        <div className="w-full px-(--column-pad) pt-1.5 pb-1">
+        <div className="reading-column pt-2 pb-1">
           {/* What stands above the composer keeps a gap from it, as the last message does; with
               nothing there the wrapper goes too. */}
           <div className="mb-2 empty:hidden">
@@ -1005,7 +1005,7 @@ function JumpToNewest({
             event.preventDefault();
             onBack();
           }}
-          className="control pointer-events-auto inline-flex h-7 items-center gap-1.5 rounded-full border border-line-strong bg-card px-3 font-medium shadow-sm hover:bg-sunk"
+          className={`${secondaryButton} pointer-events-auto bg-card hover:bg-sunk`}
         >
           <ArrowDownIcon />
           {working ? t("turn.agentWorking", { name }) : t("chat.jumpToLatest")}
@@ -1175,12 +1175,12 @@ function AlsoToChat({
 }) {
   if (!pane || thread?.routineId !== undefined) return null;
   return (
-    <label className="ms-auto inline-flex flex-none items-center gap-1.5 text-fg-2 text-small">
+    <label className="ms-auto inline-flex flex-none items-center gap-2 text-fg-2 text-small">
       <input
         type="checkbox"
         checked={pane.alsoToChat}
         onChange={(event) => pane.onAlsoToChat(event.currentTarget.checked)}
-        className="size-3.5 accent-accent"
+        className="size-4 accent-cue"
       />
       {t("thread.alsoToChat")}
     </label>
@@ -1554,7 +1554,7 @@ function LoadEarlier({
 
   if (!earlier) return null;
   return (
-    <div className={`${column} grid justify-items-center gap-2 py-2`}>
+    <div className="reading-column grid justify-items-center gap-2 py-2">
       {earlierError && (
         <Problem title="chat.loadEarlierFailed" reason={earlierError} />
       )}
@@ -1565,7 +1565,7 @@ function LoadEarlier({
           hadFocus.current = true;
         }}
         onClick={() => !loadingEarlier && onLoadEarlier()}
-        className="control inline-flex h-8 items-center gap-2 rounded-lg border border-line-strong bg-card px-3 font-medium hover:bg-hover aria-disabled:text-fg-2 aria-disabled:hover:bg-card"
+        className={secondaryButton}
       >
         {loadingEarlier && <Spinner />}
         {t(
@@ -1612,7 +1612,7 @@ function PendingGroup({
     <>
       {layout.day && <Divider label={layout.day} />}
       <Message sender={member} at={pending.sentAt} grouped={layout.grouped}>
-        <div className="grid gap-1.5">
+        <div className="grid gap-1">
           <UserMessage
             text={pending.text}
             attachments={pending.files.length > 0 ? pending.files : undefined}
@@ -1632,7 +1632,7 @@ function PendingGroup({
                 onClick={() => connection === "ready" && onRetryDelivery()}
                 className={turnAction}
               >
-                <RestoreIcon />
+                <AgainIcon />
                 {t("send.retryDelivery")}
               </button>
             </div>
@@ -1670,22 +1670,21 @@ function PendingGroup({
 }
 
 // The chat is the window's main part; the thread beside it is a part of its own, named so. The
-// column's side padding, which the transcript's rows and the composer share, is 24 px, 12 px below
-// a 560 px conversation, and 16 px in the thread pane.
+// transcript and composer share their gutters. Only the main pane steps down to 12 px.
 function regionOf({ pane }: ChatPaneProps) {
   return pane
     ? {
         Root: "aside" as const,
         rootLabel: t("thread.title"),
         transcriptLabel: t("thread.transcript"),
-        columnPad: "[--column-pad:16px]",
+        columnPad: "",
         tabs: ["messages", "background"] as ChatTab[],
       }
     : {
         Root: "main" as const,
         rootLabel: undefined,
         transcriptLabel: t("chat.transcript"),
-        columnPad: "[--column-pad:24px] @max-[560px]:[--column-pad:12px]",
+        columnPad: "@max-[441px]:[--column-pad:12px]",
         tabs: ["messages", "threads", "background"] as ChatTab[],
       };
 }
@@ -1725,7 +1724,7 @@ function ParentMessage({
   );
   if (!item) return null;
   const divider = (
-    <div className={`${column} py-2`}>
+    <div className="reading-column py-2">
       <RepliesDivider thread={thread} day={day} />
     </div>
   );
@@ -1756,6 +1755,7 @@ function ParentMessage({
     <>
       <Message
         sender={mine ? member : sender}
+        at={item.at}
         menu={mine && !item.deleted ? menu.items : undefined}
         toolbar={
           !(mine && item.deleted) && (
@@ -1815,8 +1815,6 @@ function SendError({ error }: { error: MessageKey | null }) {
   );
 }
 
-/** A row of the transcript that is not a message: in the column, without the hover fill. */
-const column = "w-full px-(--column-pad)";
 /**
  * The transcript's rows before its turns, each keyed: a chat's starter choices while it is empty, a
  * thread's parent message, the loading line and Load earlier messages, which stays a row while it
@@ -1850,7 +1848,7 @@ function headRows(
   return [
     ...(empty && !props.agent.agent.archived
       ? [
-          <div key="starters" className={`${column} pt-2`}>
+          <div key="starters" className="reading-column pt-2">
             <Starters
               agent={props.agent.agent}
               draft={props.draft}
@@ -1875,7 +1873,7 @@ function headRows(
       ? [
           <p
             key="loading"
-            className={`${column} flex items-center gap-2 py-2 text-fg-2`}
+            className="reading-column flex items-center gap-2 py-2 text-fg-2"
           >
             <Spinner />
             {t("chat.loading")}
@@ -2082,29 +2080,15 @@ function WorkingPlaceholder({
       ? (activity ?? t("turn.working"))
       : t(status, { name });
   return (
-    // As Grok Bot's: three dots that pulse in turn, then the words with a light band sweeping
-    // across them, in the reply's text where its first words will appear. Only running things
-    // move: with reduced motion both stand still, and the words take the line's height so the
-    // first words take its place without a shift.
+    // Keep the first line's height while the reply starts. The spinner reserves its space
+    // immediately and waits a second before it moves.
     <div
       data-reply-placeholder
       aria-hidden="true"
-      className="flex min-w-0 items-center gap-2 text-body text-fg-2"
+      className="message-text flex min-w-0 items-center gap-2 text-fg-2"
     >
-      <span className="flex flex-none gap-1">
-        {[0, 1, 2].map((dot) => (
-          <span
-            key={dot}
-            style={{ animationDelay: `${dot * 160}ms` }}
-            className="size-1.5 rounded-full bg-fg-3 motion-safe:animate-working-dot"
-          />
-        ))}
-      </span>
-      <span
-        className={`min-w-0 truncate ${since === undefined ? "" : "motion-safe:animate-shimmer motion-safe:bg-clip-text motion-safe:text-transparent motion-safe:[background-image:linear-gradient(90deg,var(--color-fg-2)_40%,var(--color-fg)_50%,var(--color-fg-2)_60%)] motion-safe:[background-size:250%_100%]"}`}
-      >
-        {words}
-      </span>
+      <Spinner />
+      <span className="min-w-0 truncate">{words}</span>
       {since !== undefined && (
         <span className="text-small">
           <Elapsed since={since} />

@@ -81,10 +81,10 @@ export function AddServerDialog({
             event.preventDefault();
             returnFocus.current?.focus();
           }}
-          className="fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100vh-32px)] w-[min(480px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-line bg-card text-fg shadow-xl data-[state=closed]:animate-fade-out data-[state=open]:animate-fade-in"
+          className="fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100vh-32px)] w-[min(480px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-line bg-card text-fg shadow-xl"
         >
           <div className="px-5 pt-5 pe-12">
-            <Dialog.Title className="font-semibold text-h1">
+            <Dialog.Title className="title">
               {t("addServer.title")}
             </Dialog.Title>
             <Dialog.Description className="mt-1 text-fg-2">
