@@ -54,7 +54,7 @@ import { type Profile, saveProfile, useProfile } from "../profile.ts";
 import { narrowWidth } from "../Shell.tsx";
 import type { AgentChange } from "../sidebar/AgentRow.tsx";
 import { ConfirmDialog } from "../sidebar/ConfirmDialog.tsx";
-import { useUpdates } from "../UpdateButton.tsx";
+import { useRestart, useUpdates } from "../UpdateIcon.tsx";
 
 export type SettingsSection =
   | "profile"
@@ -1402,10 +1402,11 @@ const channels = [
   { value: "latest", label: "update.latest" },
 ] as const;
 
-// Updates, as Grok Bot's and OpenClaw's Settings › Updates: the version, where its update stands
-// and the one action that moves it on, Update now being the member's consent; Claude's release
-// channel, Stable or Latest; and Automatic updates, off until the member turns it on. A copy that
-// does not update itself, such as a checkout, shows its version and says so.
+// Updates, as Grok Bot's and OpenClaw's Settings › Updates: the version, where its update stands, in
+// the words the rail's icon uses on hover and with the same action; Claude's release channel,
+// Stable or Latest; and Automatic updates, off until the member turns it on. A copy that does not
+// update itself, such as a checkout, shows its version and says so. Its version and status lines
+// can be selected and copied, as every line in Settings that says what happened.
 function UpdatesSection() {
   const updates = useUpdates();
   return (
@@ -1414,13 +1415,15 @@ function UpdatesSection() {
       {updates && (
         <div className="grid max-w-md gap-5">
           <div className="grid justify-items-start gap-1.5">
-            <span className="font-medium">
+            <span className="select-text font-medium">
               {t("update.version", { version: updates.version })}
             </span>
             {updates.supported ? (
               <UpdateState updates={updates} />
             ) : (
-              <p className="text-fg-2">{t("update.unsupported")}</p>
+              <p role="status" className="text-fg-2">
+                {t("update.unsupported")}
+              </p>
             )}
           </div>
           {updates.supported && (
@@ -1465,13 +1468,7 @@ function UpdatesSection() {
 type UpdateLine = {
   icon: "check" | "spinner" | "error" | null;
   words: string;
-  /** The one action, which `restarts` the app once the update is ready. */
-  action: {
-    label: MessageKey;
-    primary?: boolean;
-    restarts?: boolean;
-    run: () => void;
-  } | null;
+  action: { label: MessageKey; run: () => void } | null;
 };
 
 const failedWords = {
@@ -1482,14 +1479,22 @@ const failedWords = {
   unfinished: "update.unfinished",
 } as const;
 
-function updateLine({ checking, status }: Updates): UpdateLine {
+function updateLine(
+  { checking, automatic, status }: Updates,
+  restart: () => void,
+): UpdateLine {
   const { check } = window.updates;
-  // The member's consent is for the version and action they see here, and for no other.
-  const install = () =>
-    "action" in status && window.updates.install(status.version, status.action);
+  // A ready update keeps its Restart to update while a check runs, as the rail's icon does.
+  if (status.state === "ready")
+    return {
+      icon: null,
+      words: t(automatic ? "update.readyAway" : "update.ready", {
+        version: status.version,
+      }),
+      action: { label: "update.restart", run: restart },
+    };
   if (checking)
     return { icon: "spinner", words: t("update.checking"), action: null };
-  const version = { version: ("version" in status && status.version) || "" };
   switch (status.state) {
     case "current":
       return {
@@ -1497,33 +1502,22 @@ function updateLine({ checking, status }: Updates): UpdateLine {
         words: t("update.current"),
         action: { label: "update.check", run: check },
       };
-    case "available":
-      return {
-        icon: null,
-        words: `${t("update.available", version)} ${t("update.availableHint")}`,
-        action: {
-          label: "update.install",
-          primary: true,
-          run: install,
-          restarts: true,
-        },
-      };
     case "downloading":
       return {
         icon: "spinner",
-        words: t("update.downloading", version),
+        words:
+          status.percent === null
+            ? t("update.downloading", { version: status.version })
+            : t("update.downloadingPercent", {
+                version: status.version,
+                percent: status.percent,
+              }),
         action: null,
-      };
-    case "waiting":
-      return {
-        icon: null,
-        words: t("update.waitingAway", version),
-        action: { label: "update.restartNow", run: install, restarts: true },
       };
     case "installing":
       return {
         icon: "spinner",
-        words: t("update.installing", version),
+        words: t("update.installing", { version: status.version }),
         action: null,
       };
     case "failed":
@@ -1537,14 +1531,20 @@ function updateLine({ checking, status }: Updates): UpdateLine {
         };
       return {
         icon: "error",
-        words: t(failedWords[status.reason], version),
-        action: { label: "runner.tryAgain", run: install, restarts: true },
+        words: t(failedWords[status.reason], { version: status.version }),
+        // The member's click is for the version and action they see here, and for no other.
+        action: {
+          label: "runner.tryAgain",
+          run: () => window.updates.install(status.version, status.action),
+        },
       };
   }
 }
 
 function UpdateState({ updates }: { updates: Updates }) {
-  const { icon, words, action } = updateLine(updates);
+  const button = useRef<HTMLButtonElement>(null);
+  const { restart, dialog } = useRestart(updates, button);
+  const { icon, words, action } = updateLine(updates, restart);
   return (
     <>
       <p role="status" className="flex items-start gap-2 [&>svg]:mt-0.5">
@@ -1555,16 +1555,17 @@ function UpdateState({ updates }: { updates: Updates }) {
       </p>
       {action && (
         <button
+          ref={button}
           type="button"
           onClick={() => action.run()}
-          className={action.primary ? primaryButton : secondaryButton}
+          className={
+            action.label === "update.restart" ? primaryButton : secondaryButton
+          }
         >
           {t(action.label)}
         </button>
       )}
-      {action?.restarts && updates.filesHeld && (
-        <span className="text-fg-2 text-small">{t("update.filesLost")}</span>
-      )}
+      {dialog}
     </>
   );
 }

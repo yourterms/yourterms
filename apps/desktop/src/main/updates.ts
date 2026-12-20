@@ -1,13 +1,14 @@
 // The app's own updater (docs/releasing.md#the-windows-app), Signal's pattern: it reads the
-// release list on GitHub Releases for the member's channel, announces a newer version whose SHA-256
-// list a key of that channel signed, and only with the member's consent, or by itself if they
-// turned on automatic updates, downloads its installer, checks it against that list, and hands it
-// over. update-core.ts makes every decision; this file carries them out and turns what comes back
-// into the core's events, one at a time. Free of Electron, so it runs under test: main.ts passes
-// the fetch, the folders and what installing does.
+// release list on GitHub Releases for the member's channel, downloads the installer of a newer
+// version whose SHA-256 list a key of that channel signed, checks it against that list, and hands
+// it over on the member's click, or by itself once they are away if they turned on automatic
+// updates. update-core.ts makes every decision; this file carries them out and turns what comes
+// back into the core's events, one at a time. Free of Electron, so it runs under test: main.ts
+// passes the fetch, the release list's address, the folders and what installing does.
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  createReadStream,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -18,7 +19,7 @@ import {
 import { mkdir, open, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
-import { readSignedSums } from "@yourterms/protocol/release";
+import { type Channel, readSignedSums } from "@yourterms/protocol/release";
 import type { UpdateChannel, Updates } from "../preload/bridge.ts";
 import {
   CHECK_EVERY_MS,
@@ -36,9 +37,17 @@ import {
 } from "./update-core.ts";
 
 /** The public repository's releases, read without a login. */
-const RELEASES = "https://api.github.com/repos/yourterms/yourterms/releases";
-/** A release as the updater uses it: its version, its notes and its files' download URLs by name. */
-type Release = { version: string; notes: string; files: Map<string, string> };
+export const RELEASES =
+  "https://api.github.com/repos/yourterms/yourterms/releases";
+/**
+ * A release as the updater uses it: its version, its notes and its files by name, each with its
+ * download URL and its size in bytes, null when GitHub does not give it.
+ */
+type Release = {
+  version: string;
+  notes: string;
+  files: Map<string, { url: string; size: number | null }>;
+};
 
 /** The installer a release carries for this app (docs/releasing.md#the-windows-app). */
 export const installerName = (version: string) =>
@@ -51,17 +60,22 @@ function readRelease(json: unknown): Release | null {
   if (draft !== false || typeof tag_name !== "string") return null;
   const version = tag_name.replace(/^v/, "");
   if (!isRelease(version) || !Array.isArray(assets)) return null;
-  const files = new Map<string, string>();
+  const files: Release["files"] = new Map();
   for (const asset of assets as unknown[]) {
-    const { name, browser_download_url: url } = (asset ?? {}) as Record<
-      string,
-      unknown
-    >;
+    const {
+      name,
+      browser_download_url: url,
+      size,
+    } = (asset ?? {}) as Record<string, unknown>;
     if (typeof name === "string" && typeof url === "string")
-      files.set(name, url);
+      files.set(name, { url, size: bytes(size) });
   }
   return { version, notes: typeof body === "string" ? body : "", files };
 }
+
+/** A file's size in bytes as GitHub gives it, or null for anything but a whole number above 0. */
+const bytes = (size: unknown) =>
+  Number.isSafeInteger(size) && (size as number) > 0 ? (size as number) : null;
 
 /**
  * The newest release on `channel`, from GitHub's answer: Stable reads the release GitHub marks
@@ -85,11 +99,12 @@ export function newestRelease(
 /** The newest release on `channel`: null when there is none, "failed" when GitHub did not answer. */
 async function readReleases(
   fetch: (url: string, init?: RequestInit) => Promise<Response>,
+  releases: string,
   channel: UpdateChannel,
 ): Promise<Release | null | "failed"> {
   try {
     const url =
-      channel === "stable" ? `${RELEASES}/latest` : `${RELEASES}?per_page=30`;
+      channel === "stable" ? `${releases}/latest` : `${releases}?per_page=30`;
     // A request a sleeping computer cut off would otherwise hold every later check.
     const response = await fetch(url, {
       headers: { Accept: "application/vnd.github+json" },
@@ -115,9 +130,10 @@ async function signedInstallerSum(
   fetch: (url: string, init?: RequestInit) => Promise<Response>,
   release: Release,
   channel: UpdateChannel,
+  keys: Record<Channel, readonly string[]> | undefined,
 ): Promise<string | null | "failed"> {
   const get = async (file: string) => {
-    const url = release.files.get(file);
+    const url = release.files.get(file)?.url;
     if (!url) return null;
     const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
     if (!response.ok) throw new Error(`${file}: HTTP ${response.status}`);
@@ -136,10 +152,12 @@ async function signedInstallerSum(
   }
   if (!sums) return null;
   try {
-    const signed = readSignedSums(channel, sums, {
-      notes: release.notes,
-      signature,
-    });
+    const signed = readSignedSums(
+      channel,
+      sums,
+      { notes: release.notes, signature },
+      keys,
+    );
     return signed.get(installerName(release.version)) ?? null;
   } catch (error) {
     console.error(
@@ -217,13 +235,20 @@ const STALL_MS = 60_000;
 /**
  * Downloads `version`'s installer from `url` into `folder` and returns its path. It is written
  * under a temporary name and takes the installer's name only once the SHA-256 of what was written
- * matches `sum`, so no file under that name was ever refused.
+ * matches `sum`, so no file under that name was ever refused. `progress` hears the whole
+ * percentage of `size` received each time it changes, so at most 101 times.
  */
 async function fetchChecked(
   fetch: (url: string, init?: RequestInit) => Promise<Response>,
-  { version, url, sum }: { version: string; url: string; sum: string },
+  {
+    version,
+    url,
+    sum,
+    size,
+  }: { version: string; url: string; sum: string; size: number | null },
   folder: string,
   abort: AbortSignal,
+  progress: (percent: number) => void,
 ): Promise<string> {
   const stalled = new AbortController();
   let timer = setTimeout(() => stalled.abort(), STALL_MS);
@@ -237,6 +262,8 @@ async function fetchChecked(
     const hash = createHash("sha256");
     // Opened before the first byte is read, as the folder's owner leaves it.
     const out = await open(partial, "w");
+    let received = 0;
+    let told = -1;
     await pipeline(
       response.body,
       async function* (chunks: AsyncIterable<Uint8Array>) {
@@ -244,6 +271,13 @@ async function fetchChecked(
           clearTimeout(timer);
           timer = setTimeout(() => stalled.abort(), STALL_MS);
           hash.update(chunk);
+          received += chunk.byteLength;
+          const percent =
+            size && Math.min(100, Math.floor((received * 100) / size));
+          if (size && percent !== told) {
+            told = percent as number;
+            progress(told);
+          }
           yield chunk;
         }
       },
@@ -307,6 +341,18 @@ export function runInstaller(
   });
 }
 
+/** Whether the file at `file` has the SHA-256 `sum`. */
+async function hasSum(file: string, sum: string): Promise<boolean> {
+  const hash = createHash("sha256");
+  try {
+    await pipeline(createReadStream(file), hash);
+  } catch (error) {
+    console.error("updates: could not read", file, error);
+    return false;
+  }
+  return hash.digest("hex") === sum;
+}
+
 /** How often a download waiting for the member to be away looks whether they are. */
 const POLL_MS = 30_000;
 
@@ -338,11 +384,15 @@ export function createUpdater(options: {
   supported: boolean;
   /** Where the member's choices and unresolved installs are saved. */
   settingsFile: string;
+  /** The release list's address: GitHub's (`RELEASES`), or a stand-in's. */
+  releases: string;
+  /** The keys a release's signed list must carry; release-key.json's unless a stand-in's. */
+  keys?: Record<Channel, readonly string[]>;
   /**
    * Where releases are downloaded, each download in a folder of its own. The updater is its one
-   * owner (main.ts lets one app run per profile): it empties it at start, keeping only an
-   * installer handed over that may still be running, and removes a download's folder once it is
-   * dropped.
+   * owner (main.ts lets one app run per profile): it empties it at start, keeping an installer
+   * handed over that may still be running and the newest checked download, which the next
+   * download of its version takes up, and removes a download's folder once it is dropped.
    */
   folder: string;
   fetch: (url: string, init?: RequestInit) => Promise<Response>;
@@ -364,6 +414,11 @@ export function createUpdater(options: {
   /** The release the last check's list found, whose signed list `fetchList` reads. */
   let found: Release | null = null;
   const jobs = new Map<number, Job>();
+  /**
+   * The newest checked installer an earlier start downloaded and did not install, by its folder,
+   * which the next download of that version takes up after checking its SHA-256 again.
+   */
+  let kept: { version: string; folder: string } | null = null;
   let timer: { at: number; handle: ReturnType<typeof setTimeout> } | null =
     null;
   let poll: ReturnType<typeof setInterval> | null = null;
@@ -451,7 +506,11 @@ export function createUpdater(options: {
   }
 
   async function released(g: number, channel: UpdateChannel): Promise<void> {
-    const release = await readReleases(options.fetch, channel);
+    const release = await readReleases(
+      options.fetch,
+      options.releases,
+      channel,
+    );
     found = release === "failed" ? null : release;
     const result =
       release === "failed"
@@ -460,29 +519,53 @@ export function createUpdater(options: {
     dispatch({ type: "release", g, result });
   }
 
-  // A download of an earlier start is of no use now; an installer it handed over stays while its
-  // version is recorded and newer than this one, as PowerShell may still be waiting to run it when
-  // the app is opened again. What cannot be listed is not removed.
+  // Of an earlier start's downloads, only the newest checked installer newer than this version
+  // stays, for the next download of its version, so a ready update is not downloaded twice. An
+  // installer it handed over stays while its version is recorded and newer than this one, as
+  // PowerShell may still be waiting to run it when the app is opened again. What cannot be listed
+  // is not removed.
   async function cleanUp(keep: string[]): Promise<void> {
     const kept = new Set(keep.map(installerName));
     for (const entry of await readdir(options.folder).catch(() => [])) {
-      if (entry !== "handover") await remove(path.join(options.folder, entry));
+      if (entry !== "handover")
+        await keepNewest(path.join(options.folder, entry));
     }
     for (const file of await readdir(handover).catch(() => [...kept])) {
       if (!kept.has(file)) await remove(path.join(handover, file));
     }
   }
 
+  /** Keeps `folder` as `kept` if it holds a checked installer newer than both, else removes it. */
+  async function keepNewest(folder: string): Promise<void> {
+    const name = (await readdir(folder).catch(() => [])).find((each) =>
+      /^YourTerms-Setup-.*-x64\.exe$/.test(each),
+    );
+    const version = name?.slice("YourTerms-Setup-".length, -"-x64.exe".length);
+    if (
+      version === undefined ||
+      !isNewer(version, options.version) ||
+      (kept && !isNewer(version, kept.version))
+    )
+      return remove(folder);
+    if (kept) await remove(kept.folder);
+    kept = { version, folder };
+  }
+
   async function listed(g: number, channel: UpdateChannel): Promise<void> {
     const release = found;
     const sum =
-      release && (await signedInstallerSum(options.fetch, release, channel));
-    const url = release?.files.get(installerName(release.version));
+      release &&
+      (await signedInstallerSum(options.fetch, release, channel, options.keys));
+    const file = release?.files.get(installerName(release.version));
     dispatch({
       type: "list",
       g,
       result:
-        sum === "failed" ? "unreadable" : sum && url ? { sum, url } : "refused",
+        sum === "failed"
+          ? "unreadable"
+          : sum && file
+            ? { sum, url: file.url, size: file.size }
+            : "refused",
     });
   }
 
@@ -496,14 +579,33 @@ export function createUpdater(options: {
     } catch (error) {
       console.error("updates: could not remove the earlier installer", error);
     }
+    // A download an earlier start kept is taken up if it is of this version and its SHA-256 is
+    // still the signed one; any other is of no use now.
+    const earlier = kept;
+    kept = null;
+    const reused = earlier?.version === effect.version ? earlier : null;
+    if (earlier && !reused) void remove(earlier.folder);
     const job: Job = {
-      folder: path.join(options.folder, randomUUID()),
+      folder: reused?.folder ?? path.join(options.folder, randomUUID()),
       abort: new AbortController(),
       ended: false,
       discarded: false,
     };
     jobs.set(effect.job, job);
-    void fetchChecked(options.fetch, effect, job.folder, job.abort.signal)
+    const progress = (percent: number) =>
+      dispatch({ type: "progress", job: effect.job, percent });
+    const file = path.join(job.folder, installerName(effect.version));
+    void (async () => {
+      if (reused && (await hasSum(file, effect.sum))) return file;
+      if (reused) await remove(job.folder);
+      return fetchChecked(
+        options.fetch,
+        effect,
+        job.folder,
+        job.abort.signal,
+        progress,
+      );
+    })()
       .then(
         (file) => {
           job.file = file;

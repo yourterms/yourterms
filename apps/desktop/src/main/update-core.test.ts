@@ -3,7 +3,7 @@
 // the member's clicks and choices, the clock, the window's files, a restart, and the results of
 // the requests, downloads and installs the updater started, an earlier one's included. Beside
 // the updater's state it keeps its own record of what has been observed (which version and sum the
-// live check verified, what the member consented to, which version was handed over), and it checks
+// live check verified, what the member clicked, which version was handed over), and it checks
 // each step's effects and the window against that record, never against the updater's own
 // reasoning. The first rule broken fails the test with the shortest sequence of events that
 // breaks it.
@@ -54,12 +54,19 @@ type Ghost = {
   verified: { version: string; sum: string; by: number } | null;
   /** A version a check found newer releases than. */
   superseded: string | null;
-  /** The member's consent, for one attempt; `job` once a download carries it. */
-  grant: { version: string; sum: string; job: number | null } | null;
+  /** The member's Restart to update, for the install of the download `job` left. */
+  grant: { version: string; sum: string; job: number } | null;
   /** Try again, given for this version and sum, and the check it started. */
   retry: { version: string; sum: string; g: number | null } | null;
-  /** The download under way. */
-  job: { id: number; version: string; sum: string } | null;
+  /** The one download Try again's check allows; `job` once a download carries it. */
+  fetch: { version: string; sum: string; job: number | null } | null;
+  /** The download under way, and the last percentage it reported. */
+  job: {
+    id: number;
+    version: string;
+    sum: string;
+    percent: number | null;
+  } | null;
   /** The checked installer a download left. */
   file: { job: number; version: string; sum: string } | null;
   /** The last failed download, and the newest check generation issued when it failed. */
@@ -97,11 +104,7 @@ class Broken extends Error {}
 const reached = new Set<string>();
 
 const labelOf = (status: UpdateStatus) =>
-  status.state === "available"
-    ? "Update now"
-    : status.state === "waiting"
-      ? "Restart now"
-      : "Try again";
+  status.state === "ready" ? "Restart to update" : "Try again";
 
 /** The versions a profile holds back for a start as RUNNING: the newer ones it records. */
 const pendingOn = (saved: Saved) =>
@@ -121,6 +124,7 @@ function seed(saved: Saved, supported = true): Node {
     superseded: null,
     grant: null,
     retry: null,
+    fetch: null,
     job: null,
     file: null,
     failure: null,
@@ -150,6 +154,8 @@ const copy = (g: Ghost): Ghost => ({
   live: g.live && { ...g.live },
   grant: g.grant && { ...g.grant },
   retry: g.retry && { ...g.retry },
+  fetch: g.fetch && { ...g.fetch },
+  job: g.job && { ...g.job },
 });
 
 /** The node after `event`, with every rule checked on the step; throws `Broken` when one fails. */
@@ -172,7 +178,7 @@ function apply(node: Node, label: string, event: Event): Node {
   const stale = isStale(node, event);
   if (stale && event.type !== "due") reached.add(`a late ${event.type}`);
   if (stale && (effects.length > 0 || !same(node.state, state)))
-    broken("I8 a result for a dropped or finished operation changed something");
+    broken("I9 a result for a dropped or finished operation changed something");
   const observer = observers[event.type] as
     | ((g: Ghost, e: Event, before: Node) => void)
     | undefined;
@@ -190,6 +196,7 @@ function isStale({ ghost }: Node, event: Event): boolean {
     case "list":
       return ghost.live?.g !== event.g || ghost.live.candidate === null;
     case "transfer":
+    case "progress":
       return ghost.job?.id !== event.job;
     case "handedOver":
       return ghost.handing !== event.job;
@@ -205,6 +212,7 @@ type Of<U, T> = Extract<U, { type: T }>;
 function withdraw(g: Ghost): void {
   g.verified = null;
   g.grant = null;
+  g.fetch = null;
 }
 
 /** What each event tells the record, when it is not stale. */
@@ -260,8 +268,10 @@ const observers: {
       reached.add("the same version verified with another sum");
     if (g.blocked.includes(version))
       reached.add("a version whose install failed verified again");
-    if (g.verified?.version !== version || g.verified.sum !== sum)
+    if (g.verified?.version !== version || g.verified.sum !== sum) {
       g.grant = null;
+      g.fetch = null;
+    }
     g.verified = { version, sum, by: generation };
     if (g.superseded === version) g.superseded = null;
     if (
@@ -269,34 +279,40 @@ const observers: {
       retry.version === version &&
       retry.sum === sum
     ) {
-      g.grant = { version, sum, job: null };
+      g.fetch = { version, sum, job: null };
       reached.add("Try again's check verified the failed version");
     }
+  },
+  progress(g, { percent }) {
+    if (g.job) g.job.percent = percent;
+    reached.add("a download's progress");
   },
   transfer(g, { result }) {
     const job = g.job;
     if (!job) return;
     g.job = null;
+    if (g.fetch?.job === job.id) g.fetch = null;
     if (result === "ready") {
-      g.file = { ...job, job: job.id };
+      g.file = { version: job.version, sum: job.sum, job: job.id };
       if (g.failure?.version === job.version) g.failure = null;
-    } else {
-      g.failure = { version: job.version, sum: job.sum, after: g.maxG };
-      if (g.grant?.job === job.id) g.grant = null;
-    }
+    } else g.failure = { version: job.version, sum: job.sum, after: g.maxG };
   },
   handedOver(g, { result }) {
     g.handing = null;
     g.done = result === "started";
   },
-  // The window takes a click on the action it shows; Try again only while no check is under way.
+  // The window takes a click on the action it shows: Restart to update on the download it shows
+  // ready, also while a check runs, and Try again only while no check is under way.
   click(g, { version, action }, before) {
     const shown = offered(before);
     if (shown?.version !== version || shown.action !== action) return;
     if (!g.verified) return;
     const { sum } = g.verified;
     if (shown.label === "Try again") g.retry = { version, sum, g: null };
-    else g.grant = { version, sum, job: null };
+    else if (g.file) {
+      g.grant = { version, sum, job: g.file.job };
+      if (g.live) reached.add("Restart to update while a check runs");
+    }
   },
 };
 
@@ -318,14 +334,10 @@ function named(
     broken(`I1 ${what} of ${version} that the live check has not verified`);
 }
 
-/** Whether the member's consent covers this attempt, which uses it up. */
+/** Whether the member's Restart to update covers this install, which uses it up. */
 function consented(g: Ghost, version: string, sum: string, job: number) {
   const grant = g.grant;
-  return (
-    grant?.version === version &&
-    grant.sum === sum &&
-    (grant.job === null || grant.job === job)
-  );
+  return grant?.version === version && grant.sum === sum && grant.job === job;
 }
 
 /** What each effect tells the record, and the rules it must keep. */
@@ -338,7 +350,7 @@ const performers: {
 } = {
   save(next, { saved }, broken) {
     if (next.ghost.blocked.some((each) => !saved.unresolved.includes(each)))
-      broken("I5 a save dropped an unresolved version");
+      broken("I6 a save dropped an unresolved version");
   },
   load(next) {
     next.pending.push({ kind: "load" });
@@ -348,7 +360,7 @@ const performers: {
   },
   fetchRelease(next, { g: generation }, broken) {
     const g = next.ghost;
-    if (g.live) broken("I8 a second check while one was under way");
+    if (g.live) broken("I9 a second check while one was under way");
     g.live = { g: generation, candidate: null };
     g.maxG = generation;
     if (g.retry && g.retry.g === null) g.retry.g = generation;
@@ -361,23 +373,25 @@ const performers: {
   download(next, { job, version, sum }, broken) {
     const g = next.ghost;
     named(g, "download", version, sum, broken);
-    if (g.grant?.job === null && consented(g, version, sum, job))
-      g.grant.job = job;
+    const fetch = g.fetch;
+    if (fetch?.job === null && fetch.version === version && fetch.sum === sum)
+      fetch.job = job;
     else {
-      if (!g.automatic)
-        broken(
-          `I3 a download of ${version} without consent, or with consent already used, while Automatic updates were off`,
-        );
       if (g.blocked.includes(version))
-        broken(`I5 an automatic download of ${version}, whose install failed`);
+        broken(`I6 a download of ${version} by itself, whose install failed`);
       const f = g.failure;
       const fresh = (g.verified?.by ?? 0) > (f?.after ?? 0);
       if (f?.version === version && f.sum === sum && !fresh)
         broken(
           `I6 ${version} downloaded again without a check started after its download failed`,
         );
+      if (
+        (g.job?.version === version && g.job.sum === sum) ||
+        (g.file?.version === version && g.file.sum === sum)
+      )
+        broken(`I3 ${version} downloaded twice`);
     }
-    g.job = { id: job, version, sum };
+    g.job = { id: job, version, sum, percent: null };
     push(next, { kind: "transfer", job });
   },
   discard(next, { job }) {
@@ -385,6 +399,7 @@ const performers: {
     if (g.job?.id === job) g.job = null;
     if (g.file?.job === job) g.file = null;
     if (g.grant?.job === job) g.grant = null;
+    if (g.fetch?.job === job) g.fetch = null;
   },
   handOver(next, { job, saved }, broken) {
     const g = next.ghost;
@@ -399,11 +414,11 @@ const performers: {
     else {
       if (!g.automatic)
         broken(
-          `I3 ${version} installed without consent while Automatic updates were off`,
+          `I4 ${version} installed without Restart to update while Automatic updates were off`,
         );
       if (g.blocked.includes(version))
         broken(
-          `I5 ${version} installed again by itself after its install failed`,
+          `I6 ${version} installed again by itself after its install failed`,
         );
       if (!next.away)
         broken(
@@ -416,9 +431,9 @@ const performers: {
       reached.add("an automatic install");
     }
     if (!saved.unresolved.includes(version))
-      broken("I5 a handover that does not record its version first");
+      broken("I6 a handover that does not record its version first");
     if (g.blocked.some((each) => !saved.unresolved.includes(each)))
-      broken("I5 a handover's record dropped an unresolved version");
+      broken("I6 a handover's record dropped an unresolved version");
     const added = g.blocked.includes(version) ? null : version;
     next.pending.push({ kind: "handedOver", job, before: next.saved, added });
     next.saved = saved;
@@ -434,9 +449,9 @@ function perform(next: Node, effect: Effect, broken: Broke): void {
   if (!g.supported && effect.type !== "save")
     broken(`I11 an app that does not update itself ran ${effect.type}`);
   if (!g.loaded && effect.type !== "load")
-    broken(`I12 ${effect.type} before the profile was read`);
+    broken(`I7 ${effect.type} before the profile was read`);
   if (g.handing !== null || g.done)
-    broken(`I7 ${effect.type} while the installer was handed over`);
+    broken(`I8 ${effect.type} while the installer was handed over`);
   (performers[effect.type] as (n: Node, e: Effect, b: Broke) => void)(
     next,
     effect,
@@ -461,24 +476,31 @@ function promises(
   broken: Broke,
 ): void {
   const g = next.ghost;
-  // A consent or Try again the window took that no download, install or check took up.
-  if (event.type === "click" && g.grant?.job === null)
-    broken("I9 an accepted Update now or Restart now started nothing");
-  if (event.type === "click" && g.retry?.g === null)
-    broken("I9 an accepted Try again did not check");
+  clicksActed(event, g, broken);
   if (event.type === "poll" && waitingWhileAway(next))
     broken(
-      "I9 a checked download waited past the half-minute look although the member was away",
+      "I4 a checked download waited past the half-minute look although the member was away",
     );
   const idle = g.started && g.supported && g.handing === null && !g.done;
   if (idle && !g.live && checkDue(next.state) === null)
-    broken("I8 no check under way and no check timer");
+    broken("I9 no check under way and no check timer");
   readsAgain(next, broken);
   const fired = event.type === "due" && isDue(before);
   if (fired && !effects.some((each) => each.type === "fetchRelease"))
     broken("I9 the check timer fired and no check started");
   if (fired) noteFired(before);
-  if (event.type === "list") retries(before, next, event.g, effects, broken);
+  if (event.type === "list" && !isStale(before, event))
+    downloads(before, next, event.g, broken);
+}
+
+/** A Restart to update or Try again the window took that no install, check or download took up. */
+function clicksActed(event: Event, g: Ghost, broken: Broke): void {
+  if (event.type === "click" && g.grant !== null)
+    broken("I5 an accepted Restart to update did not install");
+  if (event.type === "click" && g.retry?.g === null)
+    broken("I5 an accepted Try again did not check");
+  if (event.type === "list" && g.fetch?.job === null)
+    broken("I5 Try again's check verified the version and did not download it");
 }
 
 function noteFired(before: Node): void {
@@ -495,32 +517,33 @@ function readsAgain(next: Node, broken: Broke): void {
   if (status.state !== "failed" || status.reason !== "unread") return;
   reached.add("the profile could not be read");
   if (!polls(next.state))
-    broken("I8 the profile could not be read, and nothing reads it again");
+    broken("I7 the profile could not be read, and nothing reads it again");
 }
 
 /**
- * A check that just verified a version whose download failed before it started, with nothing
- * under way, owes Automatic updates' retry, unless that version was ever handed over.
+ * A check that just verified a version never handed over owes it a download, under way or done,
+ * whatever Automatic updates say, unless its download failed after that check started.
  */
-function retries(
+function downloads(
   before: Node,
   next: Node,
   generation: number,
-  effects: Effect[],
   broken: Broke,
 ): void {
   const g = next.ghost;
-  const f = g.failure;
   const v = g.verified;
-  if (!f || v?.by !== generation || v.version !== f.version || v.sum !== f.sum)
-    return;
-  if (generation <= f.after || before.ghost.job || g.handing !== null || g.done)
-    return;
-  if (g.blocked.includes(v.version)) return;
-  reached.add("a check owed a failed download its retry");
-  if (g.automatic && !effects.some((each) => each.type === "download"))
+  if (v?.by !== generation || g.blocked.includes(v.version)) return;
+  if (g.handing !== null || g.done) return;
+  const f = g.failure;
+  const failed = f?.version === v.version && f.sum === v.sum;
+  if (failed && generation <= f.after) return;
+  if (failed && !before.ghost.job)
+    reached.add("a check owed a failed download its retry");
+  const got = (each: { version: string; sum: string } | null) =>
+    each?.version === v.version && each.sum === v.sum;
+  if (!got(g.job) && !got(g.file))
     broken(
-      "I9 a check verified a version whose download failed, and Automatic updates did not download it again",
+      `I3 a check verified ${v.version}, which was never handed over, and nothing downloads it`,
     );
 }
 
@@ -548,8 +571,7 @@ function window(next: Node, broken: (rule: string) => never): void {
     broken(
       `I10 the window shows ${status.state} while ${handing ? "" : "not "}installing`,
     );
-  if (status.state === "waiting" && !g.automatic)
-    broken("I10 waiting shown with Automatic updates off");
+  downloadShown(g, status, handing, broken);
   const version = "version" in status ? status.version : null;
   if (version && version !== g.verified?.version)
     broken(
@@ -565,6 +587,29 @@ function window(next: Node, broken: (rule: string) => never): void {
   remember(next);
 }
 
+/** The window shows a download exactly while one is under way, with its last percentage, then ready. */
+function downloadShown(
+  g: Ghost,
+  status: UpdateStatus,
+  handing: boolean,
+  broken: Broke,
+): void {
+  const downloading = !handing && g.job !== null;
+  if ((status.state === "downloading") !== downloading)
+    broken(
+      `I10 the window shows ${status.state} while ${downloading ? "" : "not "}downloading`,
+    );
+  if (status.state === "downloading" && status.percent !== g.job?.percent)
+    broken(
+      `I10 the window shows ${status.percent}% of a download that reported ${g.job?.percent}%`,
+    );
+  const ready = !handing && !downloading && g.file !== null;
+  if ((status.state === "ready") !== ready)
+    broken(
+      `I10 the window shows ${status.state} while a checked download is ${ready ? "" : "not "}ready`,
+    );
+}
+
 /** Keeps the last two actions the window showed, each by its id and its button. */
 function remember(next: Node): void {
   const shown = offered(next);
@@ -574,10 +619,14 @@ function remember(next: Node): void {
     next.shown = [shown, ...next.shown].slice(0, 2);
 }
 
-/** The button Settings shows on the update, and its action: none while it checks. */
+/**
+ * The action the window shows on the update: Restart to update on a ready one, also while a check
+ * runs, and otherwise none while it checks.
+ */
 function offered({ state }: Node): Shown | null {
   const { checking, status } = view(state);
-  if (checking || !("action" in status)) return null;
+  if (!("action" in status) || (checking && status.state !== "ready"))
+    return null;
   return {
     version: status.version,
     action: status.action,
@@ -663,6 +712,18 @@ function moves(node: Node): Move[] {
   return out;
 }
 
+/** A download under way reports half its bytes, which ends nothing. */
+function progressed(node: Node, pending: Pending, out: Move[]): void {
+  if (pending.kind !== "transfer") return;
+  const kind = node.pending.filter((each) => each.kind === "transfer");
+  const label = `download at 50%${kind.at(-1) === pending ? "" : " (earlier)"}`;
+  out.push([
+    label,
+    () =>
+      apply(node, label, { type: "progress", job: pending.job, percent: 50 }),
+  ]);
+}
+
 /** A choice, whose save goes well, after which the shell reports it, or fails. */
 function choose(
   out: Move[],
@@ -719,7 +780,11 @@ function results(pending: Pending, saved: Saved): [string, Event][] {
           result:
             r === "refused" || r === "unreadable"
               ? r
-              : { sum: `${pending.version} ${r}`, url: pending.version },
+              : {
+                  sum: `${pending.version} ${r}`,
+                  url: pending.version,
+                  size: 100,
+                },
         },
       ]);
     case "transfer":
@@ -757,6 +822,7 @@ function completions(node: Node, pending: Pending, out: Move[]): void {
       `${label}${suffix}`,
       () => apply(unwritten(from, pending, event), `${label}${suffix}`, event),
     ]);
+  progressed(node, pending, out);
 }
 
 /**
@@ -783,7 +849,7 @@ function lateClick(node: Node, label: string, event: Event): Node {
   const next = apply(node, label, event);
   if (next.effects.length > 0 || !same(node.state, next.state))
     throw new Broken(
-      `I3 a click on an action the window no longer shows acted\n  after: ${trace(next).join(" → ")}`,
+      `I5 a click on an action the window no longer shows acted\n  after: ${trace(next).join(" → ")}`,
     );
   reached.add(
     offered(node)
@@ -905,12 +971,15 @@ const FOUND = [
 const found = (saved: Saved) => last(replay(saved, FOUND));
 
 const REACHED = [
+  "Restart to update while a check runs",
   "Try again's check verified the failed version",
   "a check owed a failed download its retry",
   "a click sent before a check began, delivered during it",
+  "a download's progress",
   "a handover whose version could not be recorded",
   "a late click",
   "a late list",
+  "a late progress",
   "a late release",
   "a late transfer",
   "a restart with an unresolved version",
@@ -978,8 +1047,30 @@ const checkFinds = (version: string) => [
 // The orders below each broke an earlier version of the updater, or tell this design from a
 // simpler one; the walk does not reach the longer ones.
 
+test.each([
+  { automatic: "off", start: OFF },
+  { automatic: "on", start: ON },
+])(
+  "with Automatic updates $automatic, a verified version downloads by itself and its end restarts nothing while the member is at the computer",
+  ({ start }) => {
+    const nodes = replay(start, [
+      "record read",
+      "folder cleaned",
+      `release list: ${A}`,
+      `signed list of ${A}: sum 1`,
+      "download at 50%",
+      "download: ready",
+      "30-second look",
+      "files attached",
+      "files sent",
+    ]);
+    expect(started(nodes)).toEqual({ downloads: [A], installs: [] });
+    expect(status(nodes)).toMatchObject({ state: "ready", version: A });
+  },
+);
+
 test("a download that fails while a check started before it is under way is not downloaded again by that check, only by a later one", () => {
-  const failed = replay(ON, [
+  const failed = replay(OFF, [
     ...FOUND,
     "check now",
     `release list: ${A}`,
@@ -991,42 +1082,50 @@ test("a download that fails while a check started before it is under way is not 
   expect(started(later).downloads).toEqual([A]);
 });
 
+// A version recorded as tried waits for the member: the only way to download it again is Try
+// again, whose consent is for its own check.
+const TRIED: Saved = { channel: "stable", automatic: true, unresolved: [A] };
+
 test("Try again whose check cannot read the release list is spent: a later check downloads nothing", () => {
-  const failed = replay(OFF, [
+  const nodes = replay(TRIED, [
     ...FOUND,
-    `Update now on ${A}`,
-    "download: download",
-  ]);
-  const nodes = replay(last(failed), [
     `Try again on ${A}`,
     "release list: unknown",
     ...checkFinds(A),
   ]);
   expect(started(nodes).downloads).toEqual([]);
-  expect(status(nodes)).toMatchObject({ state: "failed", reason: "download" });
+  expect(status(nodes)).toMatchObject({
+    state: "failed",
+    reason: "unfinished",
+  });
 });
 
-test("after an offer is withdrawn and offered again, its old download's end and its old click change nothing", () => {
+test("after an offer is withdrawn and offered again, its old download's end and an old Restart to update change nothing", () => {
   const reoffered = replay(OFF, [
     ...FOUND,
-    `Update now on ${A}`,
+    "download: ready",
     "check now",
     "release list: none",
     ...checkFinds(A),
   ]);
-  const nodes = replay(last(reoffered), [
-    "download: ready",
-    `late Update now on ${A}`,
-  ]);
+  const nodes = replay(last(reoffered), [`late Restart to update on ${A}`]);
   expect(started(nodes)).toEqual({ downloads: [], installs: [] });
-  expect(status(nodes)).toMatchObject({ state: "available", version: A });
+  expect(status(nodes)).toMatchObject({ state: "downloading", version: A });
+  const withdrawn = replay(OFF, [
+    ...FOUND,
+    "check now",
+    "release list: none",
+    ...checkFinds(A),
+    "download: ready (earlier)",
+  ]);
+  expect(status(withdrawn)).toMatchObject({ state: "downloading", version: A });
 });
 
-test("Restart now whose install fails needs Try again: files attached, checks, Automatic off and on, a withdrawal and a restart install nothing, and Try again installs once", () => {
+test("Restart to update whose install fails needs Try again: files attached, checks, Automatic off and on, a withdrawal and a restart install nothing, and Try again downloads once and waits for a click", () => {
   const failed = replay(ON, [
     ...FOUND,
     "download: ready",
-    `Restart now on ${A}`,
+    `Restart to update on ${A}`,
     "installer did not start",
   ]);
   const nodes = replay(last(failed), [
@@ -1041,6 +1140,7 @@ test("Restart now whose install fails needs Try again: files attached, checks, A
     "folder cleaned",
     `release list: ${A}`,
     `signed list of ${A}: sum 1`,
+    "member leaves",
   ]);
   expect(started(nodes)).toEqual({ downloads: [], installs: [] });
   expect(status(nodes)).toMatchObject({
@@ -1052,33 +1152,39 @@ test("Restart now whose install fails needs Try again: files attached, checks, A
     `release list: ${A}`,
     `signed list of ${A}: sum 1`,
     "download: ready",
+    "30-second look",
   ]);
-  expect(started(again)).toEqual({ downloads: [A], installs: [A] });
+  expect(started(again)).toEqual({ downloads: [A], installs: [] });
+  const restarted = replay(last(again), [`Restart to update on ${A}`]);
+  expect(started(restarted).installs).toEqual([A]);
 });
 
-test("Automatic updates turned on after a download that did not match wait for a new check", () => {
-  const failed = replay(OFF, [
-    ...FOUND,
-    `Update now on ${A}`,
-    "download: verify",
-  ]);
+test("a download that did not match waits for a new check, whatever Automatic updates say", () => {
+  const failed = replay(OFF, [...FOUND, "download: verify"]);
   expect(started(replay(last(failed), ["Automatic on"])).downloads).toEqual([]);
 });
 
-test("Try again whose check the member's switch of channel replaced installs nothing, though the new channel offers the same version", () => {
-  const failed = replay(OFF, [
+test("Try again whose check the member's switch of channel replaced downloads nothing, though the new channel offers the same version", () => {
+  const nodes = replay(TRIED, [
     ...FOUND,
-    `Update now on ${A}`,
-    "download: download",
-  ]);
-  const nodes = replay(last(failed), [
     `Try again on ${A}`,
     "switch to latest",
     `release list: ${A}`,
     `signed list of ${A}: sum 1`,
   ]);
   expect(started(nodes)).toEqual({ downloads: [], installs: [] });
-  expect(status(nodes)).toMatchObject({ state: "available", version: A });
+  expect(status(nodes)).toMatchObject({ state: "failed", version: A });
+});
+
+test("Restart to update clicked while a check runs installs at once, and that check's answer changes nothing", () => {
+  const ready = replay(OFF, [...FOUND, "download: ready"]);
+  const nodes = replay(last(ready), [
+    "check now",
+    `Restart to update on ${A}`,
+    `release list: ${B}`,
+  ]);
+  expect(started(nodes)).toEqual({ downloads: [], installs: [A] });
+  expect(status(nodes)).toMatchObject({ state: "installing", version: A });
 });
 
 // What the profile keeps: each version whose install failed, until the app runs as it.
@@ -1194,16 +1300,6 @@ test("a failed install blocks only its own version: a newer one installs by itse
   expect(started(nodes)).toEqual({ downloads: [B], installs: [B] });
 });
 
-test("a late Restart now, after Automatic updates were turned off made it Update now, does nothing", () => {
-  const ready = replay(ON, [...FOUND, "download: ready"]);
-  const nodes = replay(last(ready), [
-    "Automatic off",
-    `late Restart now on ${A}`,
-  ]);
-  expect(started(nodes)).toEqual({ downloads: [], installs: [] });
-  expect(status(nodes)).toMatchObject({ state: "available", version: A });
-});
-
 test("a handover whose version could not be written says so, and holds nothing back after a restart", () => {
   const handed = replay(ON, [
     ...FOUND,
@@ -1252,7 +1348,7 @@ test("an event that does not change the record does not read it", () => {
 });
 
 // After a failure, a version the app ever decided to install waits for the member, whatever
-// failed; one it never handed over is downloaded again by Automatic updates at the next check.
+// failed; one it never handed over is downloaded again by itself at the next check.
 test.each([
   {
     case: "a recorded version whose Try again's download failed",
@@ -1275,13 +1371,20 @@ test.each([
       `release list: ${A}`,
       `signed list of ${A}: sum 1`,
       "download: ready",
+      `Restart to update on ${A}`,
       "record not written",
     ],
     retried: false,
   },
   {
-    case: "a version never handed over whose download failed",
+    case: "a version never handed over whose download failed, Automatic updates on",
     start: { channel: "stable", automatic: true, unresolved: [] },
+    events: [...FOUND, "download: download"],
+    retried: true,
+  },
+  {
+    case: "a version never handed over whose download failed, Automatic updates off",
+    start: { channel: "stable", automatic: false, unresolved: [] },
     events: [...FOUND, "download: download"],
     retried: true,
   },
@@ -1319,6 +1422,7 @@ test("a waiting download's looks and file changes do not read the record", () =>
       version: A,
       sum: "s",
       url: "u",
+      size: 1,
       held: false,
       phase: { kind: "ready", id: 2, job: 3 },
     },
