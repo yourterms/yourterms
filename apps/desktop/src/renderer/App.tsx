@@ -29,7 +29,6 @@ import { AgentMenu, type AgentMenuTab } from "./agent/AgentMenu.tsx";
 import {
   agentsMark,
   arrange,
-  endedSilently,
   type ListedAgent,
   nextColor,
   primaryAgent,
@@ -605,7 +604,7 @@ function useReads(
     chatCovered: boolean;
   },
 ) {
-  // The host counts an agent read when the member shows it, and when a turn of its chat ends live
+  // The host counts an agent read when the member shows it, and when a message arrives live
   // while the chat shows (`readNow`); a mark that came otherwise stays.
   const seen = useRef<Seen>({ agentId: null, shown: [], ended: false });
   // The chat's transcript shows only on its Messages tab, so a card or reply that arrives while
@@ -624,18 +623,14 @@ function useReads(
     .join();
   // biome-ignore lint/correctness/useExhaustiveDependencies: the same list while its key holds
   const shownTurns = useMemo(() => conversations, [shownKey]);
-  // A turn that ended silently marks nothing unread, so it reads nothing either.
-  const silent = endedSilently([
-    threadId === null ? undefined : state.open[threadId]?.turns.at(-1),
-  ]);
   useEffect(() => {
     if (!ready) return;
-    const next = readNow(seen.current, agent, shownTurns, silent);
+    const next = readNow(seen.current, agent, shownTurns);
     seen.current = next.seen;
     if (agent && next.read === "open") store.openAgent(agent.id);
     if (agent && next.read === "read")
       void store.updateAgent(agent.id, { unread: false });
-  }, [store, ready, agent, shownTurns, silent]);
+  }, [store, ready, agent, shownTurns]);
 
   // What the member sees: the chat, unless the thread pane covers it in a narrow window, and the
   // thread in the pane. A conversation that comes into view reads its Activity rows (unread

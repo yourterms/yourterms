@@ -26,21 +26,6 @@ const PAUSE_PAGE = 100;
 
 export type Pauses = ReturnType<typeof pauseSummaries>;
 
-/**
- * Whether a conversation's next turn, known to come at `nextTurnAt`, finds its route's cache cold:
- * more than `lifetime` after its latest model call (`calledAt`), measured from that stored call, so
- * a restart in between changes nothing.
- */
-export function coldReturn(
-  nextTurnAt: number | null,
-  calledAt: number | null,
-  lifetime: number,
-): boolean {
-  return (
-    nextTurnAt !== null && calledAt !== null && nextTurnAt - calledAt > lifetime
-  );
-}
-
 export function pauseSummaries({
   store,
   clock,
@@ -147,17 +132,13 @@ export function pauseSummaries({
   /** Whether the chat is a routine's thread whose next run finds its route's cache cold. */
   function coldNext(threadId: string): boolean {
     const thread = store.thread(threadId);
-    const routine =
-      thread?.routineId === undefined
-        ? undefined
-        : store.routine(thread.routineId);
+    if (thread?.routineId === undefined) return false;
+    const nextRunAt = store.routine(thread.routineId)?.nextRunAt;
+    const calledAt = store.usage(threadId)?.calledAt;
     return (
-      thread !== undefined &&
-      coldReturn(
-        routine?.nextRunAt ?? null,
-        store.usage(threadId)?.calledAt ?? null,
-        cacheLifetime(thread.modelId),
-      )
+      nextRunAt != null &&
+      calledAt != null &&
+      nextRunAt - calledAt > cacheLifetime(thread.modelId)
     );
   }
 

@@ -2,6 +2,7 @@
 // lost connection, and their events as they apply; and what the window shows of them
 // (`showing`). Part of the runner store (store.ts), which gives it the state.
 import {
+  type EndedTurn,
   errorCodes,
   type Thread,
   type ThreadEvent,
@@ -20,6 +21,24 @@ import {
 } from "./projection.ts";
 import type { createSends } from "./sends.ts";
 import type { RunnerState } from "./store.ts";
+
+/**
+ * The same test as the host's `Store.#said` for the chat's unread messages. A member's copy
+ * can arrive while a reply runs, so look at the turn that ended, even if a newer one follows.
+ */
+function marksUnread(open: OpenThread, turn: EndedTurn): boolean {
+  if ("silent" in turn) return false;
+  if (turn.status === "failed") return true;
+  if (turn.status === "interrupted" && turn.reason === "user_cancelled")
+    return false;
+  const reply =
+    open.streamed[turn.id] ?? open.turns.findLast(({ id }) => id === turn.id);
+  return (
+    reply?.items.some(
+      (item) => item.type === "agentMessage" && item.text.trim() !== "",
+    ) ?? false
+  );
+}
 
 /**
  * The store's open threads, on its state: `get` reads it, `update`, `setOpen` and `updateOpen`
@@ -98,8 +117,7 @@ export function createThreads(
 
   /**
    * What an open thread's next event tells beyond its projection: a new header moves the thread
-   * list, and a failure seen live is seen; a turn's end heard live, not in a replay after a loss,
-   * is one `readNow` may count as seen.
+   * list, and a failure seen live is seen. Only a message heard live can trigger `readNow`.
    */
   function heard(open: OpenThread, event: ThreadEvent): void {
     if (event.type === "thread/updated") {
@@ -109,7 +127,8 @@ export function createThreads(
     } else if (
       event.type === "turn/completed" &&
       !open.syncing &&
-      !catchingUp.has(open.threadId)
+      !catchingUp.has(open.threadId) &&
+      marksUnread(open, event.turn)
     )
       update({
         endedLive: { ...get().endedLive, [open.threadId]: event.turn.id },

@@ -76,8 +76,8 @@ export const MAX_SIGN_INS = 100;
 /** The most routines one agent has (Grok Bot's limit). */
 export const MAX_ROUTINES = 50;
 /**
- * The most runs a routine's history keeps, newest first: weeks of an hourly routine. A run's
- * thread goes with its line.
+ * The most runs a routine's history keeps, newest first: weeks of an hourly routine.
+ * Dropping a history entry leaves the routine's thread intact.
  */
 export const MAX_ROUTINE_RUNS = 200;
 /** The most runs one page of `routine/runs` gives, as the Routines tab shows them. */
@@ -1132,6 +1132,8 @@ const completedTurn = z.object({
    * The agent marked its result as needing no attention. The reply stays in the routine's thread.
    */
   quiet: z.literal(true).optional(),
+  /** The turn completed, but the agent reported that the routine's job failed. */
+  runFailed: z.literal(true).optional(),
   completedAt: timestamp,
 });
 const failedTurn = z.object({
@@ -1277,10 +1279,7 @@ const messageMatch = z.object({
   at: timestamp,
 });
 
-/**
- * One run of a routine, as its history keeps it: the newest `MAX_ROUTINE_RUNS` of
- * each routine, each with its thread.
- */
+/** One run of a routine. Its history keeps up to `MAX_ROUTINE_RUNS` runs. */
 export const routineRun = z.object({
   id,
   routineId: id,
@@ -1289,9 +1288,8 @@ export const routineRun = z.object({
   /** The member started it, with Test or with Run now on a time that did not run, not the schedule. */
   manual: z.enum(["test", "runNow"]).optional(),
   /**
-   * `running` while the run's turn is active, then `completed` or `failed`; `missed`, a scheduled
-   * time that did not run and is not run late: the host was off at it, or the routine's run
-   * before was still going or waited on a card.
+   * `running` while the run's turn is active, then `completed` or `failed`. A `missed` time
+   * has a reason (`missed`) and can be taken later by another run (`rerun`).
    */
   status: z.enum(["running", "completed", "failed", "missed"]),
   /** Completed, and the agent marked that nothing in it needed the member. */
@@ -1330,11 +1328,10 @@ export const routineRun = z.object({
   /** A missed line that stands for every time from `at` to this one, which came in one go past 20. */
   until: timestamp.optional(),
   /**
-   * Once it ended: a preview of the reply it ended with, its first line that holds text as plain
-   * text on one line, which a later turn of its thread never replaces (text before a later tool call
-   * is no such reply); the error a failed turn ended with; or why a run never started. Null while it
-   * runs, for a missed time, for a run that ended with nothing to say, and for one that ended
-   * without a line (`end`) until a turn its own work wakes gives one.
+   * The first line of the run's final reply that has plain text, the reason it failed or
+   * why it never started. Text before a later tool call is progress. A later turn never
+   * changes the result. Null while the run is active, for a missed time and for a run that
+   * ended without a reply or error message, including any run with `end`.
    */
   result: z.string().max(MAX_LAST_MESSAGE_LENGTH).nullable(),
   /**
@@ -1344,8 +1341,8 @@ export const routineRun = z.object({
   threadId: id.nullable(),
   turnId: id.nullable(),
   /**
-   * Its quote in the agent's chat (`agentMessage.routine`), kept when its thread is deleted; null
-   * for a run that sent none: one quiet, failed, without a reply, still running or never started.
+   * Its quote in the agent's chat (`agentMessage.routine`), kept when only the routine's thread
+   * is deleted. Null for a run that sent none or once the chat is reset.
    */
   message: messageRef.nullable(),
 });

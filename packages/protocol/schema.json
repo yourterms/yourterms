@@ -2651,6 +2651,10 @@
               "type": "boolean",
               "const": true
             },
+            "runFailed": {
+              "type": "boolean",
+              "const": true
+            },
             "completedAt": {
               "type": "integer",
               "minimum": 0,
@@ -3169,6 +3173,10 @@
                       "const": true
                     },
                     "quiet": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "runFailed": {
                       "type": "boolean",
                       "const": true
                     },

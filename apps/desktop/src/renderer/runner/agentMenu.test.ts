@@ -364,7 +364,7 @@ function run(id: string, change: Partial<RoutineRun> = {}): RoutineRun {
 // run as it starts and as it ends without reading the list again, and holds one routine's only.
 test("a routine's update keeps its list and its history current, its run once however often it changes", async () => {
   const host = fakeHost();
-  void host.menu.loadRoutines("a1");
+  host.menu.watchRoutines("a1");
   host.sent("routine/list")[0]?.answer({
     outcome: "result",
     result: { routines: [routine("r1"), routine("r2")] },
@@ -401,21 +401,40 @@ test("a routine's update keeps its list and its history current, its run once ho
     ["r1", 100],
     ["r2", 100],
   ]);
+});
 
-  // Another agent's list replaces this one's; its routines' updates change nothing here.
-  void host.menu.loadRoutines("a2");
-  host.sent("routine/list")[1]?.answer({
+test("the chat and a different agent's Routines tab keep their lists through updates and deletes", async () => {
+  const host = fakeHost();
+  host.menu.watchRoutines("a1");
+  const chat = routine("r1");
+  host.sent("routine/list")[0]?.answer({
     outcome: "result",
-    result: { routines: [routine("r3", { agentId: "a2" })] },
+    result: { routines: [chat] },
   });
   await settle();
-  expect(Object.keys(host.menu.getState().routines)).toEqual(["a2"]);
+  const closeTab = host.menu.watchRoutines("a2");
+  const tab = routine("r3", { agentId: "a2" });
+  host.sent("routine/list")[1]?.answer({
+    outcome: "result",
+    result: { routines: [tab] },
+  });
+  await settle();
+  expect(host.menu.getState().routines).toEqual({ a1: [chat], a2: [tab] });
+
+  const paused = { ...chat, paused: true };
+  host.menu.onNotification({
+    method: "routine/updated",
+    params: { routine: paused },
+  });
+  expect(host.menu.getState().routines).toEqual({ a1: [paused], a2: [tab] });
 
   host.menu.onNotification({
     method: "routine/deleted",
     params: { agentId: "a2", routineId: "r3" },
   });
-  expect(host.menu.getState().routines.a2).toEqual([]);
+  expect(host.menu.getState().routines).toEqual({ a1: [paused], a2: [] });
+  closeTab();
+  expect(host.menu.getState().routines).toEqual({ a1: [paused] });
 });
 
 // The history is read a page at a time; Show more reads the page after the last run held,
@@ -535,20 +554,53 @@ test("resuming a routine whose schedule no longer reads says to ask the agent", 
   expect(await resumed).toBe("routines.scheduleUnreadable");
 });
 
-// The chat words its routines' lines from the list it read once, so a routine another app paused
-// or deleted while this window was away kept its old words after the host came back.
-test("a Ready reads the routines held again", async () => {
+test("reconnecting refreshes the chat and retries another agent's interrupted first read", async () => {
   const host = fakeHost();
-  void host.menu.loadRoutines("a1");
+  host.menu.watchRoutines("a1");
+  host.menu.watchRoutines("a2");
   host.sent("routine/list")[0]?.answer({
     outcome: "result",
     result: { routines: [routine("r1")] },
   });
+  host.sent("routine/list")[1]?.answer({ outcome: "noReply" });
   await settle();
+  expect(host.menu.getState().routineErrors.a2).toBe("host.noAnswer");
   host.menu.onReady();
-  const again = host.sent("routine/list")[1];
-  expect(again?.params).toEqual({ agentId: "a1" });
-  again?.answer({ outcome: "result", result: { routines: [] } });
+  const again = host.sent("routine/list").slice(2);
+  const tab = routine("r2", { agentId: "a2" });
+  const refresh = (agentId: string) =>
+    again.find(
+      ({ params }) => (params as { agentId: string }).agentId === agentId,
+    );
+  refresh("a2")?.answer({ outcome: "result", result: { routines: [tab] } });
+  refresh("a1")?.answer({ outcome: "result", result: { routines: [] } });
+  await settle();
+  expect(host.menu.getState().routines).toEqual({ a1: [], a2: [tab] });
+  expect(host.menu.getState().routineErrors.a2).toBeNull();
+});
+
+test("closing the last view drops a pending list, even if the same agent is opened again", async () => {
+  const host = fakeHost();
+  const closeChat = host.menu.watchRoutines("a1");
+  const closePane = host.menu.watchRoutines("a1");
+  expect(host.sent("routine/list")).toHaveLength(1);
+  host
+    .sent("routine/list")[0]
+    ?.answer({ outcome: "result", result: { routines: [routine("r1")] } });
+  await settle();
+  closePane();
+  expect(host.menu.getState().routines.a1).toEqual([routine("r1")]);
+  host.menu.onReady();
+  const pending = host.sent("routine/list")[1];
+  expect(pending?.params).toEqual({ agentId: "a1" });
+  closeChat();
+  host.menu.watchRoutines("a1");
+  pending?.answer({ outcome: "result", result: { routines: [routine("r1")] } });
+  await settle();
+  expect(host.menu.getState().routines.a1).toBeUndefined();
+  host
+    .sent("routine/list")[2]
+    ?.answer({ outcome: "result", result: { routines: [] } });
   await settle();
   expect(host.menu.getState().routines.a1).toEqual([]);
 });

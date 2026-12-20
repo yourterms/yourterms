@@ -335,13 +335,9 @@ export function Conversation({
   // Leaving a chat saves its draft at once.
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs as the chat changes (`key`), saving the draft of the one it leaves
   useEffect(() => () => drafts.save(), [key]);
-  // The agent's routines word their lines in the chat; read once for the agent shown, and
-  // kept current by the host's routine/updated after.
+  // The chat and its thread pane use the same list to word the agent's routine lines.
   const routines = useAgentMenu((menu) => menu.routines[agent.id] ?? null);
-  const listed = routines !== null;
-  useEffect(() => {
-    if (!listed) void agentMenu.loadRoutines(agent.id);
-  }, [agent.id, listed]);
+  useEffect(() => agentMenu.watchRoutines(agent.id), [agent.id]);
   const onReadFile = useCallback(
     (fileId: string) => readFile(store, fileId),
     [store],

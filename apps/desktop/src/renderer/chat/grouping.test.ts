@@ -7,7 +7,6 @@ import {
   firstShownAt,
   isCompact,
   layoutOf,
-  partGroups,
   placeReviews,
   repliesDay,
   speakersOf,
@@ -476,9 +475,8 @@ test("the replies divider dates the first reply the pane shows, past a turn that
   ).toEqual([null, null]);
 });
 
-// A routine's run is the agent's message from its start, "Working…" before its result, its
-// thread hanging on it.
-test("a routine's run speaks as the agent before its result", () => {
+// A summary from before routines had their own threads can still have a thread on it.
+test("a run's original summary counts as the agent's message even with no text", () => {
   const run: Item = {
     type: "agentMessage",
     id: "s1",
@@ -507,25 +505,32 @@ test("a message exactly 5 minutes after the one before groups, and one a second 
   ]);
 });
 
-// A routine post and the message after it both show headers, even before the thread loads.
-test("a routine's run post right after the agent's message shows its header, and so does the message after it", () => {
-  const post: Item = {
-    type: "agentMessage",
-    id: "p",
-    text: "New sale: Initech, € 3,100.",
-    routine: { id: "r", runId: "run", name: "New sales", threadId: "rt" },
-  };
-  const turns = [
-    turn("t1", at(3, 9), [reply("a1")]),
-    turn("t2", at(3, 9, 1), [post]),
-    turn("t3", at(3, 9, 2), [reply("a3")]),
-  ];
-  expect(layoutOf(turns, now, () => false, [], "en-GB")).toEqual([
-    { day: "Yesterday", grouped: false },
-    { day: null, grouped: false },
-    { day: null, grouped: false },
-  ]);
-});
+test.each<[string, Item]>([
+  ["a routine's system line", { type: "routine", id: "line", routineId: "r" }],
+  [
+    "a run's quote",
+    {
+      type: "agentMessage",
+      id: "p",
+      text: "New sale: Initech, € 3,100.",
+      routine: { id: "r", runId: "run", name: "New sales", threadId: "rt" },
+    },
+  ],
+])(
+  "%s and the agent's next message stand apart even without the thread",
+  (_, item) => {
+    const turns = [
+      turn("t1", at(3, 9), [reply("a1")]),
+      turn("t2", at(3, 9, 1), [item]),
+      turn("t3", at(3, 9, 2), [reply("a3")]),
+    ];
+    expect(layoutOf(turns, now, () => false, [], "en-GB")).toEqual([
+      { day: "Yesterday", grouped: false },
+      { day: null, grouped: false },
+      { day: null, grouped: false },
+    ]);
+  },
+);
 
 // As with a broadcast in Slack, the next message can group under a reply sent to the chat.
 test("a message a thread sent to the chat shows its header, and the message after it may group", () => {
@@ -546,16 +551,3 @@ test("a message a thread sent to the chat shows its header, and the message afte
     { day: null, grouped: true },
   ]);
 });
-
-// The "New" line in the thread pane keeps the group intact, as in Slack.
-test.each([
-  { first: true, said: false, grouped: true, groups: true },
-  { first: true, said: true, grouped: true, groups: false },
-  { first: false, said: false, grouped: true, groups: false },
-  { first: true, said: false, grouped: false, groups: false },
-])(
-  "a turn's part groups only as its first, after no message of the member's, in a turn that groups: $groups",
-  ({ first, said, grouped, groups }) => {
-    expect(partGroups(first, said, grouped)).toBe(groups);
-  },
-);

@@ -35,7 +35,7 @@ import type { ModelRules } from "./model-rules.ts";
 import { outsideContent } from "./prompt.ts";
 import { RequestError } from "./request-error.ts";
 import { claimDeliveries } from "./requests.ts";
-import { type PostRun, type StartRun, timeOf } from "./routines.ts";
+import { type PostRun, runResult, type StartRun, timeOf } from "./routines.ts";
 import type { Core, Lookups, Parts } from "./runner.ts";
 import {
   digestOf,
@@ -182,7 +182,7 @@ export function turnStarts({
             state: (model) => checkpointState(thread.id, model),
             files,
             compact,
-            marksQuiet: store.runNotice(turnId) !== undefined,
+            routineRun: store.runNotice(turnId) !== undefined,
             cacheKey: cacheKeyOf(thread.id),
             // A fork's first call measures what it inherits alone; a fork's first turn
             // that a lost process left without a call also counts.
@@ -732,33 +732,6 @@ function resultLabel(
   return run.turnId != null && run.threadId === routine.threadId
     ? "Its reply's first line; the whole reply is earlier in this thread"
     : "Its reply's first line; the whole reply is not in this thread";
-}
-
-/**
- * A run's result as its next run reads it: the first line it ended with, else how it ended, in the
- * model's words, since the run stores codes.
- */
-function runResult(
-  run: Pick<RoutineRun, "result"> &
-    Partial<Pick<RoutineRun, "status" | "quiet" | "asked" | "end">>,
-): string {
-  if (run.result !== null) return run.result;
-  if (run.asked) return "It asked the user on a card in its thread.";
-  if (run.quiet) return "It found nothing the user needed to know.";
-  switch (run.end) {
-    case "stopped":
-      return "The user stopped it.";
-    case "timeLimit":
-      return "It was stopped after an hour, the most a run may take.";
-    case "hostStopped":
-      return "The host stopped before it finished.";
-    case "stepLimit":
-      return "It stopped at the most steps a turn may take, before it finished.";
-    case "outputLimit":
-      return "It was cut off at the model's output limit, before it finished.";
-    default:
-      return "It finished without a reply.";
-  }
 }
 
 /**

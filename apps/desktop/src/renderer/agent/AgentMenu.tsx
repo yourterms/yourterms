@@ -283,6 +283,7 @@ export function AgentMenu({
                     ready={ready}
                     menu={menu}
                     routines={state.routines[agent.id]}
+                    error={state.routineErrors[agent.id] ?? null}
                     runs={state.runs}
                     moreRuns={state.moreRuns}
                     actions={routineActions}

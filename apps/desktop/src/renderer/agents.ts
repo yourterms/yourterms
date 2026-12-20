@@ -7,7 +7,6 @@ import {
   type AgentColor,
   agentColor,
   type Thread,
-  type Turn,
 } from "@yourterms/protocol";
 import { waitingIn } from "./chat/waiting.ts";
 import { t } from "./messages.ts";
@@ -149,18 +148,9 @@ export function primaryAgent(
   return chosen ?? (rows.listed[0] ?? rows.hidden[0])?.agent ?? null;
 }
 
-/**
- * The rail's Agents mark, as a strip tile's: the agents `rows`' badges added up, so
- * the rail and the rows agree, and whether one is unread.
- */
-export function agentsMark(rows: ListedAgent[]): {
-  count: number;
-  unread: boolean;
-} {
-  return {
-    count: rows.reduce((sum, { status }) => sum + badgeOf(status), 0),
-    unread: rows.some(({ agent }) => agent.unread > 0),
-  };
+/** The rail adds up the count badges on the listed agents. */
+export function agentsMark(rows: ListedAgent[]): number {
+  return rows.reduce((sum, { status }) => sum + badgeOf(status), 0);
 }
 
 /** A new agent's first colour: the one after the newest agent's, as the host gives one without. */
@@ -177,7 +167,7 @@ export function nextColor(agents: Agent[]): AgentColor {
 
 /**
  * A conversation that shows (the chat on its Messages tab, the thread in the pane), its running
- * turn, and the turn whose end the window last heard live (`RunnerState.endedLive`).
+ * turn, and the turn whose message the window last heard live (`RunnerState.endedLive`).
  */
 export type Shown = {
   threadId: string;
@@ -188,27 +178,22 @@ export type Shown = {
 /** What the window last saw of the shown agent, to tell when it has read it. */
 export type Seen = {
   agentId: string | null;
-  /** The conversations that showed, with the turn each last heard end live. */
+  /** The conversations that showed, with the last message each heard live. */
   shown: Shown[];
-  /** A turn ended in view since the window last told the host it was read. */
+  /** A message arrived in view since the window last told the host it was read. */
   ended: boolean;
 };
 
 /**
  * What the window tells the host of the shown agent: `open` (`agent/open`) when the member shows an
- * unread agent, which reads its chat; `read` (`unread: false` alone) once a turn of its chat ends
- * live while the chat shows, whether the window saw it run or it arrived ended, as a routine's quote
- * does, and the host says it is unread. Only the chat counts (`shown` holds it alone): a thread's
- * turn ending beside it reads nothing of the chat. A turn that ended `silent` leaves
- * the agent as it was. An unread mark that came otherwise, such as Mark as unread here or in another
- * app, or with a reconnect's replay, which ends no turn live, stays until the member shows the
- * agent again.
+ * unread agent, which reads its chat. A message received live while the chat shows triggers
+ * `read` (`unread: false`) once the host counts it unread, even if it arrived complete like a
+ * routine's quote. A manual mark or a replay after a loss stays until the agent shows again.
  */
 export function readNow(
   seen: Seen,
   agent: Pick<Agent, "id" | "unread" | "failed"> | null,
   shown: Shown[],
-  silent = false,
 ): { seen: Seen; read: "open" | "read" | null } {
   if (agent?.id !== seen.agentId)
     return {
@@ -224,36 +209,12 @@ export function readNow(
       now.endedLive !== before.endedLive
     );
   });
-  const ended = seen.ended || (endedInView && !silent);
+  const ended = seen.ended || endedInView;
   const read = agent.unread > 0 && ended;
   return {
     seen: { agentId: agent.id, shown, ended: ended && !read },
     read: read ? "read" : null,
   };
-}
-
-/**
- * Whether the turn that ended last among the shown conversations' latest turns ended saying
- * nothing to the member, the one `readNow` hears end: silent, or stopped by the member, which the
- * host counts as no message either, so the window waits for no unread mark after it and a later
- * Mark as unread stays.
- */
-export function endedSilently(latest: (Turn | undefined)[]): boolean {
-  const ended = latest.flatMap((turn) =>
-    turn === undefined || turn.status === "inProgress" ? [] : [turn],
-  );
-  const last = ended.reduce<(typeof ended)[number] | undefined>(
-    (newest, turn) =>
-      newest === undefined || turn.completedAt > newest.completedAt
-        ? turn
-        : newest,
-    undefined,
-  );
-  return (
-    last !== undefined &&
-    ("silent" in last ||
-      (last.status === "interrupted" && last.reason === "user_cancelled"))
-  );
 }
 
 /** The time of day, hours unpadded (3:03 PM or 15:03), in the member's locale. */

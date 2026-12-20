@@ -139,15 +139,19 @@ export function compactLook(turn: Turn): {
  * Who speaks first and last in a turn as the transcript shows it: the member's message (a deleted
  * one only while a thread hangs on it, `hasThread`, as the transcript keeps it), then the agent's
  * message with its work, a message sent during the reply between, then a background review's
- * system line; a Compact turn is a system line alone. Null for a turn that shows nothing, as a
+ * system line. A Compact or a routine's own line stands alone. Null for a turn that shows nothing, as a
  * wake with nothing to say and no work, or one still waiting for its first content.
  */
 export function speakersOf(
   turn: Turn,
   hasThread: (itemId: string) => boolean,
 ): Speakers {
-  if (isCompact(turn)) {
-    const line = turn.items.find((item) => item.type === "compaction")?.id;
+  const [first] = turn.items;
+  if (isCompact(turn) || first?.type === "routine") {
+    const line =
+      first?.type === "routine"
+        ? first.id
+        : turn.items.find((item) => item.type === "compaction")?.id;
     return { first: "system", last: "system", firstId: line, lastId: line };
   }
   const own = messagesOf(turn, hasThread);
@@ -226,19 +230,6 @@ export function isRunPost(item: Item): item is Extract<
   routine: NonNullable<Extract<Item, { type: "agentMessage" }>["routine"]>;
 } {
   return item.type === "agentMessage" && item.routine !== undefined;
-}
-
-/**
- * Whether a part of an agent's turn groups under the message before: only its first, when the turn
- * groups (`layoutOf`) and the member's own message does not come first; the "New" line of unread
- * replies breaks no group, as in Slack.
- */
-export function partGroups(
-  first: boolean,
-  said: boolean,
-  grouped: boolean,
-): boolean {
-  return first && !said && grouped;
 }
 
 /**

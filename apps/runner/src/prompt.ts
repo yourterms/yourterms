@@ -16,6 +16,7 @@ import type {
   AgentFile,
   ForwardedMessage,
   Language,
+  Routine,
   Turn,
 } from "@yourterms/protocol";
 import type {
@@ -33,6 +34,13 @@ import type {
   ToolImage,
   ToolResult,
 } from "./store.ts";
+
+/** The same reporting rule in the routine's notice, saved settings and tool results. */
+export function reportsInChat(report: Routine["report"]): string {
+  return report === "every"
+    ? "every result, even when unchanged"
+    : "new findings or results that need the user’s attention, excluding questions sent on their own";
+}
 
 /** The prompt texts a chat's requests are built from, in English only (prompts/README.md). */
 export type Prompts = {

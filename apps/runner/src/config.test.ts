@@ -10,7 +10,6 @@ import { z } from "zod";
 import { cacheLifetime, catalogue } from "./catalogue.ts";
 import { checkKey, configuredModels, ERROR_BODY_LIMIT } from "./config.ts";
 import { type ModelServer, startModelServer } from "./fixtures/model-server.ts";
-import { coldReturn } from "./pauses.ts";
 import { hostTools, sdkTools } from "./tools.ts";
 import { Secret } from "./vault.ts";
 
@@ -622,21 +621,10 @@ test("a request to Google's Gemini API sends every system message, the first one
 
 type BodyMessage = { role: string; content: unknown };
 
-// A routine whose next run comes after its route's cache has gone cold compacts at once; the cold point is the route's cache lifetime, not the idle hour.
 test("a route's cache lifetime is 5 minutes where it caches at breakpoints, an hour elsewhere", () => {
   const breakpoints = catalogue.find((entry) => entry.cacheBreakpoints);
   const keyed = catalogue.find((entry) => !entry.cacheBreakpoints);
   expect(cacheLifetime(breakpoints?.id ?? "")).toBe(5 * 60_000);
   expect(cacheLifetime(keyed?.id ?? "")).toBe(60 * 60_000);
   expect(cacheLifetime("not-in-the-catalogue")).toBe(60 * 60_000);
-});
-
-// After a restart the cold return was once measured from the restart, so a run due
-// three minutes later on a 5-minute route counted as warm though its last call was long before.
-test("a known next turn is cold when it comes past the route's lifetime after the stored last call", () => {
-  const minute = 60_000;
-  expect(coldReturn(33 * minute, 0, 5 * minute)).toBe(true);
-  expect(coldReturn(4 * minute, 0, 5 * minute)).toBe(false);
-  expect(coldReturn(null, 0, 5 * minute)).toBe(false);
-  expect(coldReturn(33 * minute, null, 5 * minute)).toBe(false);
 });

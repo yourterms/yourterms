@@ -19,6 +19,7 @@ import { memoryBlock } from "./memory.ts";
 import {
   assembleRequest,
   renderNotices,
+  reportsInChat,
   requestPrefix,
   systemText,
 } from "./prompt.ts";
@@ -187,7 +188,7 @@ export function chatRequests({
         routine &&
         [
           prompts.routine,
-          `The routine: ${JSON.stringify(routine.name)}, ID ${routine.id}. ${routine.report === "every" ? "The user wants every result in the main chat, even if unchanged." : "The user wants a result in the main chat only if it is new since the last report or needs their attention beyond a question."}`,
+          `The routine: ${JSON.stringify(routine.name)}, ID ${routine.id}. Reports in the chat: ${reportsInChat(routine.report)}.`,
           `The user's standing instruction for it, as a JSON string: ${JSON.stringify(routine.instruction)}`,
         ].join("\n\n")
       );

@@ -42,9 +42,9 @@ import { type ConfiguredModel, imageSize } from "./counting.ts";
 import { atMost } from "./mcp-fetch.ts";
 import { memoryTool } from "./memory.ts";
 import { ends, OUTPUT_KEPT } from "./output.ts";
-import { dateOf, userText } from "./prompt.ts";
+import { dateOf, reportsInChat, userText } from "./prompt.ts";
 import { deliveryText, TOO_MANY_CARDS } from "./requests.ts";
-import { type RoutineInput, timeOf } from "./routines.ts";
+import { type RoutineInput, runResult, timeOf } from "./routines.ts";
 import { installSkillTool, skillTool } from "./skills.ts";
 import type { ChatItem, SearchTerm, ToolImage } from "./store.ts";
 import {
@@ -1305,7 +1305,7 @@ function routineText(routine: Routine, upcoming: number[] | string): string {
   return [
     `Routine ${JSON.stringify(routine.name)}, ID ${routine.id}`,
     `When: ${routine.when} (schedule ${routine.schedule}, time zone ${routine.timeZone})`,
-    `Reports: ${routine.report === "every" ? "every run in the chat" : "only runs that need the user in the chat; the others in its history"}`,
+    `Reports in the chat: ${reportsInChat(routine.report)}`,
     ...(routine.paused ? ["Paused by the user"] : []),
     ...(routine.waiting
       ? [
@@ -1337,7 +1337,9 @@ function lastRunLine(routine: Routine): string {
   }[last.missed ?? "off"];
   const how = last.status === "missed" ? `did not run: ${why}` : last.status;
   const result =
-    last.result === null ? "" : ` (${JSON.stringify(last.result)})`;
+    last.status === "running" || last.status === "missed"
+      ? ""
+      : ` (${JSON.stringify(runResult(last))})`;
   return `Last run: ${timeOf(last.at, routine.timeZone)}, ${how}${result}`;
 }
 
@@ -1388,7 +1390,7 @@ const saveRoutine = hostTool({
     report: z
       .enum(["every", "attention"])
       .describe(
-        "Use “every” for all results, even unchanged ones, unless the user wants “attention” for new findings or results that need them. Questions reach them separately.",
+        `Use “every” for ${reportsInChat("every")} unless the user wants “attention” for ${reportsInChat("attention")}.`,
       ),
   }),
   title: (input) => `Save the routine ${input.name}`,
@@ -1396,16 +1398,12 @@ const saveRoutine = hostTool({
   run: async (input, call) => {
     const saved = call.routines.save(input);
     if (typeof saved === "string") return failed(saved);
-    const reports =
-      saved.report === "every"
-        ? "each run shows its result in your chat with the user"
-        : "only a run that needs the user shows in your chat with them; the others stay in the routine's history";
     const waits = saved.paused
       ? "stays paused until the user resumes it"
       : "waits for its next time";
     return succeededWithNote(
       input.id === undefined ? "Routine saved" : "Routine changed",
-      `${input.id === undefined ? "Saved" : "Changed"}; it runs in the time zone ${saved.timeZone}, ${waits}, and ${reports}.\n${routineText(saved, call.routines.upcoming(saved))}`,
+      `${input.id === undefined ? "Saved" : "Changed"}; it runs in the time zone ${saved.timeZone} and ${waits}.\n${routineText(saved, call.routines.upcoming(saved))}`,
       `Tell the user in one sentence what you saved, when it runs, in which time zone and where its runs report, as this result states them, such as “Every Monday at 9:00 (that time zone) I'll post the open invoices here.” The user can also run it at once with Test in your details.`,
     );
   },

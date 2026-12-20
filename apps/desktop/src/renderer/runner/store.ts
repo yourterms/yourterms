@@ -80,8 +80,8 @@ export type RunnerState = {
   deleted: Record<string, true>;
   activity: ActivityState;
   /**
-   * The turn of each open conversation whose `turn/completed` the window last heard live, not in a
-   * replay after a loss: what `readNow` counts as a turn the member saw end.
+   * The last turn of each conversation heard ending live with a message that counts toward
+   * the chat’s unread total. A replay after a loss cannot trigger `readNow`.
    */
   endedLive: Record<string, string>;
   /**

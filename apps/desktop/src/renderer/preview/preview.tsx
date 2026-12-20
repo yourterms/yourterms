@@ -383,7 +383,7 @@ function Preview() {
         <Rail
           view="agents"
           onView={() => {}}
-          agents={{ count: 1, unread: true }}
+          agents={1}
           unreadActivity={3}
           close={nav.close}
         />

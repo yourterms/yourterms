@@ -1,8 +1,7 @@
 // The agent's menu on the host: each agent's memory, skills, MCP servers and routines, as the host
 // last answered for them (packages/protocol/README.md, "Memory", "Skills", "MCP servers" and
 // "Routines"). Only routines are pushed by the host (`routine/updated`, `routine/deleted`), so the
-// menu reads each list again when it shows it, and keeps the routines it read current. Each action
-// resolves null when done, or the catalogue key of why not; the window keeps its own progress.
+// menu keeps the open routine lists current and reads the other lists as it shows them.
 import {
   type ClientMethod,
   type ClientParams,
@@ -25,8 +24,10 @@ export type AgentMenuState = {
   skills: Record<string, Skill[]>;
   /** Each agent's MCP servers, oldest first, by agent ID. */
   servers: Record<string, McpServer[]>;
-  /** Each agent's routines, oldest first, by agent ID. */
+  /** Routines for the open chat and Routines tab, oldest first, by agent ID. */
   routines: Record<string, Routine[]>;
+  /** Why the host could not list an agent's routines. */
+  routineErrors: Record<string, MessageKey | null>;
   /** Each routine's run history as read, a page at a time, newest first, by routine ID. */
   runs: Record<string, RoutineRun[]>;
   /** By routine ID, whether older runs follow those read (Show more). */
@@ -48,6 +49,7 @@ export function createAgentMenu(
     skills: {},
     servers: {},
     routines: {},
+    routineErrors: {},
     runs: {},
     moreRuns: {},
   };
@@ -194,15 +196,11 @@ export function createAgentMenu(
     return null;
   }
 
-  // The routines tab holds one agent's routines and one routine's history at a time, so what a
-  // notification changes never grows with the screens opened before.
-  async function loadRoutines(agentId: string): Promise<MessageKey | null> {
-    const reply = await request("routine/list", { agentId });
-    if (reply.outcome !== "result") return failure(reply);
-    update({ routines: { [agentId]: reply.result.routines } });
-    return null;
-  }
-
+  const { watchRoutines, loadRoutines, onReady } = routineLists(
+    request,
+    () => state,
+    update,
+  );
   const pages = runPages(request, () => state, update);
   const { loadRuns, loadMoreRuns } = pages;
 
@@ -217,6 +215,7 @@ export function createAgentMenu(
     update({
       ...(listed && {
         routines: {
+          ...state.routines,
           [routine.agentId]: upsert(listed, routine),
         },
       }),
@@ -356,7 +355,9 @@ export function createAgentMenu(
     removeServer,
     /** Signs in to a server in the system browser, then reads the servers again. */
     signIn,
-    /** Reads the agent's routines into `routines`. */
+    /** Keeps the agent's routines current until the last view closes. */
+    watchRoutines,
+    /** Tries again after the host could not list the routines. */
     loadRoutines,
     /** Reads the first page of a routine's run history into `runs`. */
     loadRuns,
@@ -369,15 +370,7 @@ export function createAgentMenu(
     deleteRoutine,
     /** Keeps the routines read current from the host's `routine/updated` and `routine/deleted`. */
     onNotification,
-    /**
-     * The host is back (a Ready): the routines held are read again, since another app may have
-     * paused, changed or deleted one while this window heard nothing, and the chat words its
-     * routines' lines from them.
-     */
-    onReady(): void {
-      for (const agentId of Object.keys(state.routines))
-        void loadRoutines(agentId);
-    },
+    onReady,
   };
 }
 
@@ -392,6 +385,66 @@ function failure(
     reply.error.code === errorCodes.invalid_params
     ? invalid
     : hostFailure(reply);
+}
+
+function routineLists(
+  request: RunnerBridge["request"],
+  get: () => AgentMenuState,
+  update: (change: Partial<AgentMenuState>) => void,
+) {
+  // The chat and its thread pane share one list. The Routines tab can show another agent's
+  // list alongside it. Keep only those in use, including while waiting for the first reply.
+  type List = {
+    readers: number;
+    pending?: Promise<RunnerReply<"routine/list">>;
+  };
+  const lists = new Map<string, List>();
+
+  function watchRoutines(agentId: string): () => void {
+    const list = lists.get(agentId) ?? { readers: 0 };
+    lists.set(agentId, list);
+    list.readers++;
+    if (list.readers === 1 || get().routineErrors[agentId])
+      void loadRoutines(agentId);
+    return () => {
+      if (--list.readers > 0) return;
+      lists.delete(agentId);
+      const { [agentId]: _, ...routines } = get().routines;
+      const { [agentId]: __, ...routineErrors } = get().routineErrors;
+      update({ routines, routineErrors });
+    };
+  }
+
+  async function loadRoutines(agentId: string): Promise<void> {
+    const list = lists.get(agentId);
+    if (!list) return;
+    if (get().routineErrors[agentId])
+      update({ routineErrors: { ...get().routineErrors, [agentId]: null } });
+    const read = request("routine/list", { agentId });
+    list.pending = read;
+    const reply = await read;
+    // The view closed or a new connection started another read.
+    if (lists.get(agentId)?.pending !== read) return;
+    delete list.pending;
+    if (reply.outcome !== "result") {
+      update({
+        routineErrors: { ...get().routineErrors, [agentId]: failure(reply) },
+      });
+      return;
+    }
+    update({
+      routines: { ...get().routines, [agentId]: reply.result.routines },
+    });
+  }
+
+  return {
+    watchRoutines,
+    loadRoutines,
+    // Another app may have changed a routine while this window was disconnected.
+    onReady(): void {
+      for (const agentId of lists.keys()) void loadRoutines(agentId);
+    },
+  };
 }
 
 /**

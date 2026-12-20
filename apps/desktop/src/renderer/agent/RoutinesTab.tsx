@@ -1,5 +1,5 @@
 import type { Agent, Routine, RoutineRun } from "@yourterms/protocol";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { IconButton } from "../IconButton.tsx";
 import {
   CheckIcon,
@@ -52,6 +52,7 @@ export function RoutinesTab({
   ready,
   menu,
   routines,
+  error,
   runs,
   moreRuns,
   actions,
@@ -62,15 +63,12 @@ export function RoutinesTab({
   ready: boolean;
   menu: Menu;
   routines: Routine[] | undefined;
+  error: MessageKey | null;
   runs: AgentMenuState["runs"];
   moreRuns: AgentMenuState["moreRuns"];
   actions: RoutineActions;
 }) {
-  // Read again each time the host is back, which may have run or changed them meanwhile.
-  const load = useLoad(
-    () => menu.loadRoutines(agent.id),
-    `${agent.id} ${ready}`,
-  );
+  useEffect(() => menu.watchRoutines(agent.id), [menu, agent.id]);
   const [open, setOpen] = useState<string | null>(opened ?? null);
   const [problem, setProblem] = useState<MessageKey | null>(null);
   const list = useRef<HTMLParagraphElement>(null);
@@ -88,7 +86,10 @@ export function RoutinesTab({
       </p>
       {problem && <Problem title="routines.changeFailed" reason={problem} />}
       {routines === undefined ? (
-        <LoadState load={load} label="routines.loading" />
+        <LoadState
+          load={{ error, retry: () => void menu.loadRoutines(agent.id) }}
+          label="routines.loading"
+        />
       ) : routines.length === 0 ? (
         <div className="grid grid-cols-[minmax(0,1fr)] justify-items-center gap-1 rounded-lg border border-line border-dashed px-4 py-8 text-center">
           <span className="text-fg-3 [&>svg]:size-5">

@@ -5023,6 +5023,25 @@ export class Store {
   }
 
   /**
+   * Reset chat keeps the run history, but the new chat has no quotes. A quote can outlive
+   * its routine's thread, and the last result shown can outlive its line in the history.
+   */
+  clearRoutineQuotes(agentId: string): void {
+    this.#db
+      .prepare(
+        `UPDATE routine_runs SET run = json_set(run, '$.message', NULL)
+         WHERE routine_id IN (SELECT id FROM routines WHERE agent_id = ?)
+           AND run ->> '$.message' IS NOT NULL`,
+      )
+      .run(agentId);
+    this.#db
+      .prepare(
+        "DELETE FROM routine_state WHERE routine_id IN (SELECT id FROM routines WHERE agent_id = ?)",
+      )
+      .run(agentId);
+  }
+
+  /**
    * The last result shown in the chat. Version 62 kept its time and text alone, even after the
    * run left the history.
    */

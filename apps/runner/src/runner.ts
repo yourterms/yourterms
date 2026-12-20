@@ -338,7 +338,7 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
     notifyAll,
     wake: (threadId) => wakes.wake(threadId),
     withModel: meters.withModel,
-    restored: (agentId) => routines.restored(agentId),
+    restored: (agentId, after) => routines.restored(agentId, after),
   });
   const routines = routineLife({
     store,

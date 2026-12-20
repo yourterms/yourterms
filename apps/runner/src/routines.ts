@@ -23,7 +23,6 @@ import {
   type Thread,
 } from "@yourterms/protocol";
 import { config } from "./config.ts";
-import { FAILED_RUN } from "./prompt.ts";
 import { errorText, RequestError } from "./request-error.ts";
 import type { Clock } from "./runner.ts";
 import { nextTime, nextTimes, runsOnce, scheduleOf } from "./schedule.ts";
@@ -196,6 +195,27 @@ type RunState = Pick<
   RoutineRun,
   "status" | "result" | "quiet" | "asked" | "end"
 >;
+
+/** A finished run as the agent reads it in the routine tools and its next run's notice. */
+export function runResult(run: Omit<RunState, "status">): string {
+  if (run.result !== null) return run.result;
+  if (run.asked) return "It asked the user on a card in its thread.";
+  if (run.quiet) return "It found nothing the user needed to know.";
+  switch (run.end) {
+    case "stopped":
+      return "The user stopped it.";
+    case "timeLimit":
+      return "It was stopped after an hour, the most a run may take.";
+    case "hostStopped":
+      return "The host stopped before it finished.";
+    case "stepLimit":
+      return "It stopped at the most steps a turn may take, before it finished.";
+    case "outputLimit":
+      return "It was cut off at the model's output limit, before it finished.";
+    default:
+      return "It finished without a reply.";
+  }
+}
 
 /** The first line of the agent's reply, as plain text on one line, for a run's result. */
 export function resultOf(reply: string): string | null {
@@ -548,17 +568,20 @@ export function routineLife({
       return store.runs(routineId, ROUTINE_RUNS_PAGE, before);
     },
     /**
-     * The agent `agentId` was restored from the archive: its routines' times that passed while it
-     * was archived are missed, each routine moved past now, and the timer set; its routines the
-     * member paused stay paused. A routine of an archived agent is not due (`Store.dueRoutines`),
-     * its next time kept, so the times passed while archived are known here.
+     * Restoring an agent records the times missed while it was archived. A failed archive
+     * leaves those times due as usual. Both need the timer set again because the scheduler
+     * can see no work while the host waits for background tasks to stop.
      */
-    restored(agentId: string): void {
+    restored(agentId: string, after: "archive" | "failedArchive"): void {
       const now = clock.now();
       // Else a time held for a sign-in before the archive, still the newest line, runs as on
       // Reconnect.
       for (const routine of store.routines(agentId))
-        if (routine.nextRunAt !== null && routine.nextRunAt <= now)
+        if (
+          after === "archive" &&
+          routine.nextRunAt !== null &&
+          routine.nextRunAt <= now
+        )
           missedUntil(routine, now, MISSED_LINES, "archived");
         else resumeHeld(routine);
       arm();
@@ -1091,11 +1114,12 @@ function outcomeOf(
   const early = endedEarly(turn);
   if (early !== undefined) return { status: "failed", ...early };
 
-  const failure = reply === undefined ? null : FAILED_LEAD.exec(reply);
-  if (failure !== null && reply !== undefined)
+  const result = reply === undefined ? null : resultOf(reply);
+  if (turn.status === "completed" && turn.runFailed)
     return {
       status: "failed",
-      result: resultOf(reply.slice(failure[0].length) || reply),
+      result,
+      ...(result === null && { end: "noReply" as const }),
     };
   const quiet =
     turn.status === "completed" &&
@@ -1105,15 +1129,12 @@ function outcomeOf(
   const asked = openCards > 0;
   return {
     status: "completed",
-    result: reply === undefined ? null : resultOf(reply),
+    result,
     ...(quiet && { quiet: true as const }),
     ...(asked && { asked: true as const }),
     ...(reply === undefined && !quiet && !asked && { end: "noReply" as const }),
   };
 }
-
-/** `FAILED_RUN` at the start of a run's reply, with the spaces and punctuation after it. */
-const FAILED_LEAD = new RegExp(`^\\s*${FAILED_RUN}[\\s:.,;\\-–—]*`, "i");
 
 /** How a turn that did not finish ended: its error's first line, or why it stopped. */
 function endedEarly(

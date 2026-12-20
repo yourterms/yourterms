@@ -13,6 +13,7 @@ import type { mcpServers } from "./mcp.ts";
 import type { Pauses } from "./pauses.ts";
 import { keyedQueue } from "./queue.ts";
 import { RequestError } from "./request-error.ts";
+import type { Routines } from "./routines.ts";
 import type { Clock, HostOptions } from "./runner.ts";
 import { newThread, type Store } from "./store.ts";
 import type { Tasks } from "./tasks.ts";
@@ -186,8 +187,8 @@ export function agentLife({
   ) => Promise<void>;
   /** The threads are deleted and committed. */
   threadsDeleted: (threads: Pick<Thread, "id" | "parent">[]) => void;
-  /** The agent was restored from the archive, by its row or its chat: its routines go on. */
-  restored: (agentId: string) => void;
+  /** The agent is active again, including when a failed archive put its flags back. */
+  restored: Routines["restored"];
 }) {
   /**
    * Checks a thread's `archived` change, then `check`s the rest, then makes the change: an agent's
@@ -241,6 +242,7 @@ export function agentLife({
     });
     if (agentId !== undefined) notifyAgent(agentId);
     for (const id of threadIds) wake(id);
+    if (agentId !== undefined) restored(agentId, "failedArchive");
     notArchived();
   }
 
@@ -313,7 +315,7 @@ export function agentLife({
   ): Promise<void> {
     const wasArchived = requireAgent(agentId).archived;
     await saveAgentChange(agentId, change);
-    if (wasArchived && change.archived === false) restored(agentId);
+    if (wasArchived && change.archived === false) restored(agentId, "archive");
   }
 
   /**
@@ -491,6 +493,7 @@ export function agentLife({
       saveChat(store, changed, clock.now());
       // An open sign-in request is no part of the chat: it moves to the new one.
       store.moveSignIns(agentId, changed.chatId);
+      store.clearRoutineQuotes(agentId);
       for (const id of threads) {
         // Files stay the agent's: one sent with a message offered back may be in no computer.
         store.releaseFiles(id);

@@ -66,7 +66,6 @@ import {
   isReaction,
   isRunPost,
   isSilent,
-  partGroups,
 } from "./grouping.ts";
 import { MarkdownTokens } from "./Markdown.tsx";
 import { Reactions } from "./Reactions.tsx";
@@ -238,8 +237,7 @@ export const TurnGroup = memo(function TurnGroup({
       item.type !== "followUp" &&
       item.type !== "wake" &&
       !isReaction(item) &&
-      // Only the turn's last item is still being written; a run's summary shows before its
-      // result.
+      // Only the turn's last item is still being written. Keep a run's summary even without text.
       !(
         item.type === "agentMessage" &&
         !item.routine &&
@@ -346,7 +344,7 @@ export const TurnGroup = memo(function TurnGroup({
                 items={part}
                 turnId={turn.id}
                 at={turn.startedAt}
-                grouped={partGroups(first, said !== undefined, grouped)}
+                grouped={first && said === undefined && grouped}
                 live={live}
                 agent={agent}
               >
@@ -500,8 +498,8 @@ function reviewWords(changes: Change[], name: string): string {
 /**
  * A system line's toolbar and the line of its thread under it, as a message's (Slack lets a
  * system message take a thread): Copy text with its words, and Reply in thread on `target`, the
- * line's item when the protocol's `isThreadParent` allows one (every system line: a
- * Compact's, a wake's, a background review's). More actions would hold nothing for a line.
+ * line's item when the protocol's `isThreadParent` allows one. A routine's line can only
+ * open its own thread. More actions would hold nothing for a line.
  */
 export function systemTools(
   agent: AgentTurns,
@@ -777,11 +775,7 @@ function AgentMessage({
             <MessageTools
               threads={agent.threads}
               target={target}
-              runThread={
-                run?.threadId === undefined
-                  ? undefined
-                  : agent.threads?.get(run.threadId)
-              }
+              runThreadId={run?.threadId}
               onOpenThread={
                 run === undefined
                   ? undefined
@@ -860,15 +854,15 @@ function MessageTools({
   copy,
   onForward,
   more,
-  runThread,
+  runThreadId,
   onOpenThread,
 }: {
   threads: TurnThreads | undefined;
   target: ThreadParentItem | undefined;
   /** Opens the thread, where the message names its place: a run's quote, at the run. */
   onOpenThread?: (threadId: string) => void;
-  /** A routine's thread, which a quote of its run names and Reply in thread continues. */
-  runThread?: Thread;
+  /** The thread a run's quote names, even after the thread is gone. */
+  runThreadId?: string;
   /** Reply in thread's name for screen readers, such as on the member's own message. */
   replyLabel?: string;
   copy: string;
@@ -877,15 +871,19 @@ function MessageTools({
   /** More actions, with its menu's items. */
   more?: ReactNode;
 }) {
-  const thread = runThread ?? (target && threads?.on(target.id));
-  const shown = thread !== undefined;
+  const thread =
+    runThreadId === undefined
+      ? target && threads?.on(target.id)
+      : threads?.get(runThreadId);
+  // Only the host can start the thread for a routine's line and its runs' quotes.
+  const canStart = target?.type !== "routine" && runThreadId === undefined;
   return (
     <>
-      {threads && target && (
+      {threads && target && (thread || canStart) && (
         <IconButton
           toolbar
           shortcut={actionKeys.reply}
-          label={shown ? t("thread.view") : (replyLabel ?? t("thread.reply"))}
+          label={thread ? t("thread.view") : (replyLabel ?? t("thread.reply"))}
           onClick={() =>
             thread
               ? (onOpenThread ?? threads.onOpen)(thread.id)

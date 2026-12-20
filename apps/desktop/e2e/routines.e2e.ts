@@ -80,11 +80,16 @@ test("a run waiting on its card holds its routine and its Test until the card is
     .filter({ hasText: "Waiting for your answer on the reminder" });
   await expect(quote).toContainText("Reminders");
   await expect(quote).toContainText("Test");
+  const line = transcript.getByRole("group", { name: "Event in the chat" });
   await expect(
-    transcript
-      .getByRole("group", { name: "Event in the chat" })
-      .getByRole("button", { name: /Waiting on you/ }),
+    line.getByRole("button", { name: /Waiting on you/ }),
   ).toBeVisible();
+  const actions = line
+    .or(quote)
+    .getByRole("group", { name: "Message actions" });
+  await expect(
+    actions.getByRole("button", { name: "View thread" }),
+  ).toHaveCount(2);
 
   // Answered in the routine's thread, the card lets the routine go; what the agent replies then is
   // in the thread, the run keeps its answer, and the line says the answer given.
@@ -98,11 +103,7 @@ test("a run waiting on its card holds its routine and its Test until the card is
   await expect(card).toHaveCount(0);
   const pane = window.getByRole("complementary", { name: "Thread" });
   await expect(pane).toContainText("Sent the reminder to Café Example.");
-  await expect(
-    transcript
-      .getByRole("group", { name: "Event in the chat" })
-      .getByRole("button", { name: /✓ Send it/ }),
-  ).toBeVisible();
+  await expect(line.getByRole("button", { name: /✓ Send it/ })).toBeVisible();
   await title.getByRole("button").click();
   await details.getByRole("tab", { name: "Routines" }).click();
   await details.getByRole("button", { name: /^Reminders/ }).click();
@@ -115,4 +116,20 @@ test("a run waiting on its card holds its routine and its Test until the card is
     details.getByRole("button", { name: /^Reminders/ }),
   ).toContainText("Every Monday at 9:00 · Next Mon");
   await expect(test).toHaveAttribute("aria-disabled", "false");
+
+  // Both the line and the quote stay after deletion. Neither can start a replacement thread.
+  await details
+    .getByRole("button", { name: "Delete routine Reminders" })
+    .click();
+  await window
+    .getByRole("button", { name: "Delete routine", exact: true })
+    .click();
+  await details.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(line).toContainText("This routine was deleted");
+  await expect(actions.getByRole("button", { name: "Copy text" })).toHaveCount(
+    2,
+  );
+  await expect(
+    actions.getByRole("button", { name: /Reply in thread|View thread/ }),
+  ).toHaveCount(0);
 });

@@ -908,9 +908,6 @@ const en = {
     "The agent was waiting for your answer in the routine’s thread",
   "routines.missedArchived": "The agent was archived when the run was due",
   "routines.missedSignIn": "A connection needed you to sign in",
-  "routines.startedSchedule": "Scheduled run",
-  "routines.startedTest": "Test run",
-  "routines.startedRunNow": "Run now",
   "routines.stillRunningDelete":
     "A run of this routine is still going. Try again when it ends.",
   "routines.scheduleUnreadable":

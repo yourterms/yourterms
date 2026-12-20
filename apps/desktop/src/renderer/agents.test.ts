@@ -1,10 +1,9 @@
-import type { Agent, Thread, Turn } from "@yourterms/protocol";
+import type { Agent, Thread } from "@yourterms/protocol";
 import { expect, test } from "vitest";
 import {
   agentsMark,
   arrange,
   badgeOf,
-  endedSilently,
   nextColor,
   primaryAgent,
   readNow,
@@ -298,79 +297,6 @@ test("a turn whose end comes in a replay after a loss reads nothing, though its 
   ).toBeNull();
 });
 
-// A silent wake left the window waiting for an unread mark it never brings, so a later Mark as
-// unread was read at once.
-test("a turn that ends silently reads nothing, and a later Mark as unread stays", () => {
-  const a1 = (unread: boolean) => ({
-    id: "a1",
-    unread: unread ? 1 : 0,
-    failed: false,
-  });
-  const shown = readNow(start, a1(false), [inChat("u1")]);
-  const silent = readNow(shown.seen, a1(false), [inChat(null, "u1")], true);
-  expect(silent.read).toBeNull();
-  expect(
-    readNow(silent.seen, a1(true), [inChat(null, "u1")], true).read,
-  ).toBeNull();
-});
-
-// A reply the member stopped in the shown chat counts as no message, but the window waited for an
-// unread mark after it, so a Mark as unread that came next was read at once.
-test("a reply the member stopped reads nothing, and a later Mark as unread stays", () => {
-  const stopped: Turn = {
-    id: "u1",
-    submissionId: "s1",
-    modelId: "m",
-    items: [],
-    startedAt: 0,
-    status: "interrupted",
-    reason: "user_cancelled",
-    completedAt: 1,
-  };
-  expect(endedSilently([stopped])).toBe(true);
-  const a1 = (unread: boolean) => ({
-    id: "a1",
-    unread: unread ? 1 : 0,
-    failed: false,
-  });
-  const shown = readNow(start, a1(false), [inChat("u1")]);
-  const ended = readNow(shown.seen, a1(false), [inChat(null, "u1")], true);
-  expect(
-    readNow(ended.seen, a1(true), [inChat(null, "u1")], true).read,
-  ).toBeNull();
-});
-
-// Code review of 4 Dec 2026: a silent "thanks" in the chat made a reply that then ended in the
-// thread beside it read as silent, so the window left that reply unread.
-test("the turn that ended last decides whether the shown agent's turn ended silently", () => {
-  const turn = (completedAt: number, silent: boolean): Turn => ({
-    id: `t${completedAt}`,
-    submissionId: `s${completedAt}`,
-    modelId: "m",
-    items: [],
-    startedAt: 0,
-    status: "completed",
-    completedAt,
-    ...(silent && { silent: true as const }),
-  });
-  expect(endedSilently([turn(1, true), turn(2, false)])).toBe(false);
-  expect(endedSilently([turn(2, true), turn(1, false)])).toBe(true);
-  expect(endedSilently([turn(1, true), undefined])).toBe(true);
-  expect(
-    endedSilently([
-      turn(1, true),
-      {
-        id: "t3",
-        submissionId: "s3",
-        modelId: "m",
-        items: [],
-        startedAt: 2,
-        status: "inProgress",
-      },
-    ]),
-  ).toBe(true);
-});
-
 test("a list's time is the time today, Yesterday, the weekday this week, else the date", () => {
   const now = new Date(2026, 11, 2, 15, 0).getTime();
   const at = (...parts: [number, number, number, number?, number?]) =>
@@ -419,8 +345,8 @@ test("the row, the tabs and the rail count what waits on the member alike, failu
   expect(rows.listed.map(({ status }) => status.waiting)).toEqual([2, 1]);
   expect(rows.listed.map(({ status }) => badgeOf(status))).toEqual([2, 4]);
   expect(rows.archived[0]?.status.waiting).toBe(0);
-  expect(agentsMark(rows.listed)).toEqual({ count: 6, unread: true });
-  expect(agentsMark([])).toEqual({ count: 0, unread: false });
+  expect(agentsMark(rows.listed)).toBe(6);
+  expect(agentsMark([])).toBe(0);
 });
 
 // A failed thread on a message makes no badge; its row says only that it failed.
