@@ -47,7 +47,6 @@ EXPECTED = {
     "instructions": {"claude": "lines", "codex": "lines", "opencode": "lines"},
     "personal notes": {"claude": "scratch", "codex": "scratch", "opencode": "scratch"},
     "skill": {"claude": "description", "codex": "skill-path", "opencode": "description"},
-    "explicit-only skill": {"opencode": "description"},
     "agent definition": {"claude": "description", "opencode": "description"},
 }
 OMITTED = {
@@ -71,30 +70,34 @@ def relative(path: PurePath, place: PurePath) -> str:
     return path.relative_to(place).as_posix()
 
 
-def context_files(place: Path) -> dict[str, list[str]]:
-    """The files of each kind in EXPECTED that a place has, as paths relative to it."""
-    skills = sorted(p.parent for p in (place / ".agents/skills").glob("*/SKILL.md"))
+def context_files(place: Path) -> dict[str, list[tuple[str, str]]]:
+    """The files of each kind in EXPECTED that a place has, as (path relative to it, text)."""
 
-    def rel(paths) -> list[str]:
-        return [relative(p, place) for p in paths]
+    def own(paths) -> list[tuple[str, str]]:
+        return [(relative(p, place), p.read_text()) for p in paths]
 
-    # A place that uses this repository's conventions, having no sync script of its own, gets its
-    # agents too; they are named by their path here.
-    agents = rel(sorted((place / ".agents/agents").glob("*.md")))
-    if not (place / "scripts/sync-agents.py").is_file():
-        agents += [(ROOT / p).as_posix() for p in sync.shared_sources() if p.startswith(".agents/agents/")]
-
-    return {
-        "instructions": ["AGENTS.md"],
-        "personal notes": [NOTES_SHOWN],
-        "skill": rel(s / "SKILL.md" for s in skills if not sync.explicit_only(s)),
-        "explicit-only skill": rel(s / "SKILL.md" for s in skills if sync.explicit_only(s)),
-        "agent definition": agents,
+    skills = sorted((place / ".agents/skills").glob("*/SKILL.md"))
+    files = {
+        "instructions": own([place / "AGENTS.md"]),
+        "personal notes": [(NOTES_SHOWN, SCRATCH_NOTES)],
+        "skill": own(p for p in skills if not sync.explicit_only(p.parent)),
+        "explicit-only skill": own(p for p in skills if sync.explicit_only(p.parent)),
+        "agent definition": own(sorted((place / ".agents/agents").glob("*.md"))),
     }
+    # The repositories a place lists reach it as the sync's copies of their skills (whole in
+    # .codex/skills) and agents (in .claude/agents). What must arrive comes from each one's pinned
+    # files, so a copy missing from the place fails rather than drops out of the expectation.
+    for _, path, commit in sync.linked(place):
+        pinned = sync.pinned_sources(path, commit)
+        for name in sorted(m[1] for m in map(sync.SKILL.fullmatch, pinned) if m):
+            kind = "explicit-only skill" if sync.skill_is_explicit(pinned, name) else "skill"
+            files[kind].append((f".codex/skills/{name}/SKILL.md", sync.text(pinned[f".agents/skills/{name}/SKILL.md"])))
+        for agent in sorted(filter(sync.AGENT.fullmatch, pinned)):
+            files["agent definition"].append((".claude/agents/" + Path(agent).name, sync.text(pinned[agent])))
+    return files
 
 
-def markers(place: Path, path: str, how: str) -> list[str]:
-    text = SCRATCH_NOTES if how == "scratch" else (place / path).read_text()
+def markers(path: str, text: str, how: str) -> list[str]:
     if how in ("lines", "scratch"):
         lines = (line.strip() for line in text.splitlines())
         return [line for line in lines if line and not (line.startswith("<!--") and line.endswith("-->"))]
@@ -108,10 +111,10 @@ def expected(place: Path, harness: str, table: dict = EXPECTED) -> dict[str, lis
     """{file: its marker texts} for one harness in one place, from EXPECTED or OMITTED."""
     files = context_files(place)
     return {
-        path: markers(place, path, ways[harness])
+        path: markers(path, text, ways[harness])
         for kind, ways in table.items()
         if harness in ways
-        for path in files[kind]
+        for path, text in files[kind]
     }
 
 
@@ -151,9 +154,15 @@ def missing(want: dict[str, list[str]], text: str) -> list[str]:
 
 def compare(place: Path, harness: str, text: str) -> list[str]:
     """Every problem with what one harness sent in one place: a file missing, or one that arrived though it must not."""
-    problems = missing(expected(place, harness), text)
+    # The root AGENTS.md names skills, rules and folders in its index; only what arrives outside it shows
+    # that the harness delivered those files.
+    instructions = set(markers("AGENTS.md", (place / "AGENTS.md").read_text(), "lines"))
+    beyond = "\n".join(line for line in text.splitlines() if line.strip() not in instructions)
+    want = expected(place, harness)
+    problems = missing({p: m for p, m in want.items() if p == "AGENTS.md"}, text)
+    problems += missing({p: m for p, m in want.items() if p != "AGENTS.md"}, beyond)
     for path, texts in expected(place, harness, OMITTED).items():
-        if any(t in text for t in texts):
+        if any(t in beyond for t in texts):
             problems.append(f"{path}: arrived, though {harness} must leave it out")
     return problems
 

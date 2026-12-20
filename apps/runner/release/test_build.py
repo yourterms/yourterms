@@ -98,5 +98,20 @@ class CheckNoBuilderPaths(unittest.TestCase):
         self.check('const WORKSPACE = "/build/workspace";\n')
 
 
+@unittest.skipUnless(shutil.which("systemd-analyze"), "systemd reads the units where it runs")
+class Units(unittest.TestCase):
+    """systemd takes every setting of the host's units: one it ignores, such as a misspelt key, a
+    key in the wrong section or a value it cannot parse, would leave the host without it, as a
+    KillMode that systemd ignored would let a drain's stop kill the agents' running commands."""
+
+    def test_systemd_ignores_none_of_their_settings(self):
+        units = [HERE / name for name in ("yourterms-host.service", "yourterms-host-update.service", "yourterms-host-update.timer")]
+        result = subprocess.run(["systemd-analyze", "verify", "--man=no", *map(str, units)], capture_output=True, text=True)
+        # It names each setting it ignores by its file and line; the missing /opt/yourterms
+        # programs and the machine's own units are outside the test.
+        ignored = [line for line in result.stderr.splitlines() if line.startswith(tuple(f"{unit}:" for unit in units))]
+        self.assertEqual(ignored, [])
+
+
 if __name__ == "__main__":
     unittest.main()

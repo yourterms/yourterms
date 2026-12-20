@@ -218,6 +218,8 @@ export function routineLife({
     cancelTimer = null;
   };
   let stopped = true;
+  /** While the host drains, no routine starts a run, and the runs still stop at their hour. */
+  let draining = false;
   /**
    * When this host started: a scheduled time more than `GRACE_MS` before it was missed, never run
    * late.
@@ -267,9 +269,10 @@ export function routineLife({
   function arm(): void {
     if (stopped) return;
     const soonest = Math.min(
-      store.nextDue([...held.keys()]) ?? Infinity,
       ...deadlines().map(({ at }) => at),
-      ...held.values(),
+      ...(draining
+        ? []
+        : [store.nextDue([...held.keys()]) ?? Infinity, ...held.values()]),
     );
     if (soonest === Infinity) cancel();
     else later(Math.min(Math.max(soonest - clock.now(), 0), MAX_TIMER_MS));
@@ -290,10 +293,7 @@ export function routineLife({
           timedOut.add(runId);
           stopTurn(turnId);
         }
-      const waiting = [...held].flatMap(([id, at]) => (at > now ? [id] : []));
-      for (const routine of store.dueRoutines(now, DUE_BATCH, waiting))
-        if (settle(routine, now)) held.delete(routine.id);
-        else held.set(routine.id, now + MAX_TIMER_MS);
+      if (!draining) takeDue(now);
       arm();
     } catch (error) {
       console.error("routines: the scheduler's pass failed:", error);
@@ -305,6 +305,14 @@ export function routineLife({
    * Takes the routine's time (`take`), or records it failed (`broken`); false when neither could
    * be stored, which leaves the routine due.
    */
+  /** Takes each routine whose time came, except those held back until later. */
+  function takeDue(now: number): void {
+    const waiting = [...held].flatMap(([id, at]) => (at > now ? [id] : []));
+    for (const routine of store.dueRoutines(now, DUE_BATCH, waiting))
+      if (settle(routine, now)) held.delete(routine.id);
+      else held.set(routine.id, now + MAX_TIMER_MS);
+  }
+
   function settle(routine: Routine, now: number): boolean {
     try {
       take(routine, now);
@@ -517,6 +525,11 @@ export function routineLife({
       startedAt = clock.now();
       reconcile();
       due();
+    },
+    /** Starts no run any more, and still stops each running one at its hour, until `close`. */
+    drain(): void {
+      draining = true;
+      arm();
     },
     close(): void {
       stopped = true;

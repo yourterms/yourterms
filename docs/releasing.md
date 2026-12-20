@@ -160,10 +160,12 @@ To install, the app starts a hidden PowerShell and quits only once PowerShell ha
 An installed host is a release, not a checkout: it runs as its own service, under its own user and home apart from the development defaults, and reads no key from the development secret store or a file: the owner or an administrator sets up providers and their keys in the app's settings, and the host stores the keys encrypted in its vault with its other credentials. Once an update starts, by the owner's action or the timer they turned on, it:
 
 1. checks the download against the signed list,
-2. finishes or pauses running work,
+2. lets running work finish, for up to a minute, and stops what still runs, keeping its text,
 3. backs up the data, which holds no vault key, since the installed host keeps it apart ([the vault's key](install.md#the-vaults-key)),
 4. switches to the new version,
 5. checks that the host started correctly, and falls back to the previous version if it did not.
+
+The owner's action is the command `yourterms-host-update`, and the timer a systemd timer that is off until the owner turns it on; both take the newest release on the host's channel, and what each step does is in [updating the agent host](install.md#updating-the-agent-host). The service stops the host with SIGQUIT, which [drains](../apps/runner/README.md#lifecycle) it. Falling back puts back the backup too, because a new version may have changed the data before it failed. One update runs at a time, so the owner's and the timer's never meet.
 
 **The data carries over.** From the first release on, an update keeps the member's agents and chats: the new version takes the database forward from whichever release wrote it, by storage steps tested on a database of each earlier version in every test run ([storage](../apps/runner/README.md#storage)). The previous version refuses a database taken to a newer schema, so falling back puts the backup from step 3 in place too.
 

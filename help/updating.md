@@ -1,28 +1,83 @@
 # Updating YourTerms
 
-You update the agent host by hand, installing a newer release over the one you have. The app on Windows updates itself once you agree, or you update it by hand too. New releases appear on the [YourTerms releases page](https://github.com/yourterms/yourterms/releases).
+New releases appear on the [YourTerms releases page](https://github.com/yourterms/yourterms/releases). The agent host updates with one command. The app on Windows updates itself once you agree, or you update it by hand by running the newer installer.
 
 You can update the agent host and the apps separately. If one is too old for the other, the app says so: "This app is too old for your agent host. Update the app to connect." or "Your agent host is too old for this app. Update the agent host to connect."
 
 ## The agent host
 
-Before you install, check two things:
+Nothing installs without you: the agent host updates when you run its update command, or each night once you turn that on. Your agents, their chats and their computers stay: a new release carries your data forward, also across releases you skipped. Your address setting and model keys stay too.
 
-1. **That no agent is working.** The installer restarts the agent host, which cuts off every reply in progress.
-2. **A way back.** Installing by hand keeps no backup, and a newer release may store your data in a way an older one cannot read. If you might want to go back to the version you have, stop the agent host and copy its data first, into a new folder named after the time:
+Whichever way you update, the agent host stops and starts again. Replies your agents are still writing get up to a minute to finish first; one still running after that is interrupted, keeps what it wrote, and you can ask the agent to go on. A command an agent left running in the background may keep running through the restart; the agent host picks it up again and the agent gets its result when it ends.
+
+### With the update command
+
+```sh
+sudo yourterms-host-update --check   # shows whether a newer release is out
+sudo yourterms-host-update           # shows it, asks, then updates
+```
+
+Both show the newer release's version, the version you run and a link to the release's page. Before you answer `y`, open that link: if the release's notes have a **Before you update** section, do what it says first.
+
+Which release it takes depends on your channel. **Stable**, the default, takes only releases the maintainer has promoted to stable. **Latest** takes the newest release as soon as it is published, before the maintainer promotes it: turn it on with `echo latest | sudo tee /etc/yourterms/channel`, and delete that file to go back to Stable. On either channel, the command takes a release only when it is newer than the one you run and carries a valid YourTerms signature for that channel; otherwise it installs nothing.
+
+The command backs up your data to `/var/lib/yourterms-backups`, then installs the new release. If the new release does not start, it tries to bring back the release and the data you had:
+
+- `update: the host runs <version> again, on the data as it was` means that worked.
+- `… did not start again …` means the release you had did not start either. The message says what systemd reports of the agent host and where your data is; follow [If the installer stops](installing.md#if-the-installer-stops) for what the installer printed above it.
+
+The backup holds no vault key, so keep your own copy of `/etc/yourterms/vault.key`, as the installer told you.
+
+To update each night between 04:00 and 05:00: `sudo systemctl enable --now yourterms-host-update.timer`. `sudo systemctl disable --now yourterms-host-update.timer` stops that.
+
+### Going back after the update command
+
+The update keeps the release you had in `/opt/yourterms/<version>` and your data from before the update in `/var/lib/yourterms-backups/<version>`; your chats since the update are then set aside.
+
+1. Turn nightly updates off and wait until an update that is running has finished, so none moves your data meanwhile:
 
    ```sh
-   sudo systemctl stop yourterms-host
-   backup=/var/lib/yourterms.before-update-$(date +%Y%m%d-%H%M%S)
-   sudo cp -a /var/lib/yourterms "$backup"
-   echo "$backup"
+   sudo systemctl disable --now yourterms-host-update.timer
+   while [ "$(systemctl show -p ActiveState --value yourterms-host-update.service)" = activating ]; do sleep 5; done
    ```
 
-   Note the folder name the last line prints: it is the copy to put back.
+2. `sudo ls /var/lib/yourterms-backups` shows the version you had. Put it in place of `2027.1.3` below and run the whole block. It stops at the first step that fails, refuses to start while an update holds its lock, and starts the older release only once your data from before the update is back:
 
-Then install the newer release exactly as the first time: download it, unpack it and run its installer, as [installing the agent host](installing.md#install-it) shows. Your address setting and model keys stay.
+   ```sh
+   v=2027.1.3
+   sudo flock -n /run/lock/yourterms-update sh -eu -c '
+     test -x "/opt/yourterms/$1/install.sh"
+     test -f "/var/lib/yourterms-backups/$1/runner/runner.db"
+     test ! -e /var/lib/yourterms.after-update
+     systemctl stop yourterms-host
+     mv -T /var/lib/yourterms /var/lib/yourterms.after-update
+     mv -T "/var/lib/yourterms-backups/$1" /var/lib/yourterms
+     "/opt/yourterms/$1/install.sh"
+   ' undo "$v"
+   ```
 
-Your agents, their chats and their computers stay: the new release carries your data forward, also across releases you skipped. A reply cut off by the restart keeps what it wrote so far, and you can ask the agent to go on. A command an agent left running in the background may keep running through the restart; the agent host picks it up again and the agent gets its result when it ends.
+3. If it stopped before the line `"/opt/yourterms/$1/install.sh"`:
+   - Before the first `mv -T`, nothing moved.
+   - At the second `mv -T`, `/var/lib/yourterms` does not exist and the agent host is stopped. Only then, `sudo mv -T /var/lib/yourterms.after-update /var/lib/yourterms` puts your data back.
+
+4. If the older release's installer stopped, after both moves, keep both folders as they are: your data from before the update is in `/var/lib/yourterms`, the data since in `/var/lib/yourterms.after-update`. Fix what the installer reported, as [If the installer stops](installing.md#if-the-installer-stops) says, then run `sudo "/opt/yourterms/$v/install.sh"` again on its own.
+
+Once the installer ends with `runs as yourterms-host.service`, `sudo rm -rf /var/lib/yourterms.after-update` deletes the data from after the update, which the older release may not be able to open. If you turn nightly updates back on, the next one can install the release you just went back from.
+
+### By hand
+
+Before you install by hand, make a way back: installing by hand keeps no backup, and a newer release may store your data in a way an older one cannot read. If you might want to go back to the version you have, stop the agent host and copy its data first, into a new folder named after the time:
+
+```sh
+sudo systemctl stop yourterms-host
+backup=/var/lib/yourterms.before-update-$(date +%Y%m%d-%H%M%S)
+sudo cp -a /var/lib/yourterms "$backup"
+echo "$backup"
+```
+
+Note the folder name the last line prints: it is the copy to put back.
+
+Then install the newer release exactly as the first time: download it, unpack it and run its installer, as [installing the agent host](installing.md#install-it) shows.
 
 ### Going back to an older release
 

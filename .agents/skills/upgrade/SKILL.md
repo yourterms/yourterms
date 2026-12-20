@@ -1,6 +1,6 @@
 ---
 name: upgrade
-description: "Upgrades npm packages, Rust crates, GitHub Actions and tool pins to their newest releases at least 7 days old: checks open security advisories first, reads each changelog against our code, and opens pull requests with one commit per package; given an advisory ID, triages and fixes that advisory. Use only when explicitly invoked: `/upgrade` in Claude Code, `$upgrade` in Codex; in opencode, when the upgrade skill is asked for by name. Not for adding a new dependency."
+description: "Upgrades npm packages, Rust crates, GitHub Actions and tool pins to their newest releases at least 7 days old: checks open security advisories first, reads each changelog against our code, and opens pull requests with one commit per package; given an advisory ID, triages and fixes that advisory. Use when asked to upgrade or update dependencies, or to fix a security advisory or a Dependabot alert. Not for adding a new dependency."
 ---
 
 # Upgrade

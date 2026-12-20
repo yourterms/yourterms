@@ -73,7 +73,6 @@ export function turnStarts({
   prompts,
   host,
   running,
-  closing,
   stayAwake,
   sleepWhenIdle,
   agents,
@@ -104,7 +103,6 @@ export function turnStarts({
   | "prompts"
   | "host"
   | "running"
-  | "closing"
   | "stayAwake"
   | "sleepWhenIdle"
 > &
@@ -259,7 +257,7 @@ export function turnStarts({
         agents.turnEnded(thread.id, turnId);
         routines.turnEnded(thread.id, turnId);
         wake(thread.id);
-        if (!closing()) reviewIfDue(thread.id, turnId);
+        reviewIfDue(thread.id, turnId);
         pauses.count(thread.id, turnId);
         countMeter(thread.id);
         sleepWhenIdle();

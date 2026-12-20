@@ -6,6 +6,7 @@ attribution back on or stops loading the developer's personal notes.
 """
 
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -20,6 +21,18 @@ from unittest import mock
 _spec = importlib.util.spec_from_file_location("sync_agents", Path(__file__).with_name("sync-agents.py"))
 sync = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(sync)
+
+
+def build(root, files):
+    """The sync's generated files and problems for a tree with these files, as `main` computes them:
+    nothing when a listed repository cannot be read."""
+    repos, problems = sync.repositories(root, files)
+    return sync.build(root, repos) if not problems else ({}, problems)
+
+
+def tracked(root, files):
+    repos, problems = sync.repositories(root, files)
+    return sync.tracked_updates(root, files, repos) if not problems else ({}, problems)
 
 
 def fields_of(frontmatter_lines):
@@ -73,7 +86,7 @@ class Build(unittest.TestCase):
         return path
 
     def test_claude_settings_turn_memory_and_attribution_off(self):
-        outputs, problems = sync.build(self.root, [])
+        outputs, problems = build(self.root, [])
         self.assertEqual(problems, [])
         settings = json.loads(outputs[".claude/settings.json"])
         self.assertEqual(settings["autoMemoryEnabled"], False)
@@ -85,7 +98,7 @@ class Build(unittest.TestCase):
             self.write(".agents/skills/s/agents/openai.yaml", "policy:\n  allow_implicit_invocation: false\n"),
             self.write(".agents/skills/s/references/r.md", "Ref\n"),
         ]
-        outputs, problems = sync.build(self.root, files)
+        outputs, problems = build(self.root, files)
         self.assertEqual(problems, [])
         self.assertEqual(outputs[".claude/skills/s/SKILL.md"],
                          b"---\nname: s\ndescription: Use only when explicitly invoked.\n"
@@ -98,7 +111,7 @@ class Build(unittest.TestCase):
             self.write(".agents/agents/rev.md", '---\nname: rev\ndescription: "Reviews: things."\n---\nPrompt.\n'),
             self.write(".agents/rules/py.md", '---\ndescription: "Python."\npaths:\n  - "scripts/**"\n---\nRule.\n'),
         ]
-        outputs, problems = sync.build(self.root, files)
+        outputs, problems = build(self.root, files)
         self.assertEqual(problems, [])
         self.assertEqual(outputs[".claude/agents/rev.md"], '---\nname: "rev"\ndescription: "Reviews: things."\n---\nPrompt.\n')
         self.assertEqual(tomllib.loads(outputs[".codex/agents/rev.toml"])["developer_instructions"], "Prompt.\n")
@@ -110,7 +123,7 @@ class Build(unittest.TestCase):
             self.write(".agents/agents/a.md", "No frontmatter.\n"),
             self.write(".agents/rules/r.md", '---\ndescription: "No paths."\n---\nRule.\n'),
         ]
-        outputs, problems = sync.build(self.root, files)
+        outputs, problems = build(self.root, files)
         self.assertEqual(len(problems), 2, problems)
         self.assertEqual(set(outputs), {".claude/settings.json", ".codex/hooks.json", ".opencode/opencode.json"})
 
@@ -123,7 +136,7 @@ class PersonalNotes(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
-        outputs, _ = sync.build(self.home, [])
+        outputs, _ = build(self.home, [])
         self.outputs = outputs
 
     def run_hook(self, settings_path, event, env):
@@ -172,10 +185,10 @@ class PersonalNotes(unittest.TestCase):
         # A path resolved at sync time stays in the file after YOURTERMS_HOME changes or is unset;
         # opencode expands `~/` and `{env:...}` itself when it starts.
         with mock.patch.dict(os.environ, {"YOURTERMS_HOME": "/srv/dev"}):
-            moved, _ = sync.build(self.home, [])
+            moved, _ = build(self.home, [])
         with mock.patch.dict(os.environ):
             os.environ.pop("YOURTERMS_HOME", None)
-            unset_after, _ = sync.build(self.home, [])
+            unset_after, _ = build(self.home, [])
         want = ["~/.yourterms/config/AGENTS.local.md", "{env:YOURTERMS_HOME}/config/AGENTS.local.md"]
         self.assertEqual(json.loads(moved[".opencode/opencode.json"])["instructions"], want)
         self.assertEqual(unset_after[".opencode/opencode.json"], moved[".opencode/opencode.json"])
@@ -192,28 +205,35 @@ class PersonalNotes(unittest.TestCase):
 
 
 class SharedConventions(unittest.TestCase):
-    """A tree that uses this repository's conventions from beside it gets its agents, rules and root rules."""
+    """A tree that uses this repository's conventions from beside it, listing it and maybe others, gets
+    their agents and skills, this repository's rules and root rules, and an index of them all, each
+    as the commit it pins holds them."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        # A space in the folder: links to it must survive in the generated copies.
-        self.here, self.tree = Path(tmp.name) / "my shared", Path(tmp.name) / "tree"
+        # A space in the path: links to the checkout must survive in the generated copies. The checkout
+        # sits where the tree's link `.shared` would lead, so the tests need no symbolic link.
+        self.tree = Path(tmp.name) / "my tree"
+        self.here = self.tree / ".shared"
         self.write(self.here, "AGENTS.md", f"# Shared\nWhat this repository holds.\n{sync.SHARED_BEGIN}\nRead the [notes](docs/n.md).\n\n"
                    "## Safety\n\nSee [docs/a.md](docs/a.md), [the rule](docs/b.md#c), [below](#safety) and "
                    f"[a page](https://example.com).\n{sync.SHARED_END}\n\n## Index\n\n{sync.INDEX_BEGIN}\n{sync.INDEX_END}\n")
         self.write(self.here, ".agents/agents/rev.md", '---\nname: rev\ndescription: "Reviews."\n---\nReview.\n')
         self.write(self.here, ".agents/rules/py.md",
                    '---\ndescription: "Python."\npaths: ["*.py"]\n---\nRead [the guide](../../docs/g.md#x).\n')
-        self.write(self.here, ".agents/skills/own/SKILL.md", '---\nname: own\ndescription: "Own."\n---\nSkill.\n')
+        self.write(self.here, ".agents/skills/own/SKILL.md",
+                   '---\nname: own\ndescription: "Does its own thing."\n---\nSee [the guide](../../../docs/g.md).\n')
         self.write(self.here, ".gitignore", "AGENTS.local.md\n")
         self.write(self.here, ".agents/rules/AGENTS.local.md", "A developer's own notes, never shared.\n")
         self.write(self.here, ".agents/rules/new.md", '---\ndescription: "New."\npaths: ["x"]\n---\nUntracked.\n')
-        env = sync.git_env(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
-        subprocess.run(["git", "init", "-q"], cwd=self.here, env=env, check=True)
-        subprocess.run(["git", "add", "AGENTS.md", ".gitignore", ".agents/agents", ".agents/rules/py.md", ".agents/skills"],
-                       cwd=self.here, env=env, check=True)
-        patch = mock.patch.multiple(sync, HERE=self.here, ROOT=self.tree)
+        self.env = sync.git_env(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="t",
+                                GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com")
+        self.git(self.here, "init", "-q")
+        self.git(self.here, "add", "AGENTS.md", ".gitignore", ".agents/agents", ".agents/rules/py.md", ".agents/skills")
+        self.pin = self.commit(self.here)
+        self.pin_to(self.pin)
+        patch = mock.patch.multiple(sync, HERE=self.here.resolve(), ROOT=self.tree)
         patch.start()
         self.addCleanup(patch.stop)
         patch = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
@@ -222,34 +242,149 @@ class SharedConventions(unittest.TestCase):
 
     def write(self, root, path, text):
         (root / path).parent.mkdir(parents=True, exist_ok=True)
-        (root / path).write_text(text)
+        (root / path).write_bytes(text.encode())  # as given, line endings included
         return path
+
+    def git(self, repo, *args):
+        return subprocess.run(["git", *args], cwd=repo, env=self.env, check=True, capture_output=True, text=True).stdout
+
+    def commit(self, repo):
+        self.git(repo, "commit", "-qm", "x")
+        return self.git(repo, "rev-parse", "HEAD").strip()
+
+    def pin_to(self, commit, more=""):
+        self.write(self.tree, sync.LINKED, f"# name folder commit\nshared my-shared {commit}\n{more}")
 
     def tree_agents_md(self):
         return self.write(self.tree, "AGENTS.md", f"# Tree\n\n{sync.SHARED_BEGIN}\nstale\n{sync.SHARED_END}\n\n"
                           f"## Instruction index\n\n{sync.INDEX_BEGIN}\n{sync.INDEX_END}\n")
 
-    def test_tracked_agents_and_rules_come_from_the_shared_repository_and_skills_do_not(self):
+    def test_tracked_agents_rules_and_skills_come_from_the_shared_repository(self):
         files = [self.write(self.tree, ".agents/agents/own.md", '---\nname: own\ndescription: "Own."\n---\nOwn.\n')]
-        outputs, problems = sync.build(self.tree, files)
+        outputs, problems = build(self.tree, files)
         self.assertEqual(problems, [])
         self.assertIn(".claude/agents/rev.md", outputs)
         self.assertIn(".claude/agents/own.md", outputs)
-        self.assertNotIn(".claude/skills/own/SKILL.md", outputs)
         # Ignored and untracked files there stay out.
         self.assertNotIn(".claude/rules/AGENTS.local.md", outputs)
         self.assertNotIn(".claude/rules/new.md", outputs)
-        # The copy sits in the other tree, so its links name the files here, in brackets for the space.
+        # The copies sit in the other tree, so their links name the files there, in brackets for the space.
         guide = (self.here / "docs/g.md").resolve().as_posix()
-        self.assertTrue(outputs[".claude/rules/py.md"].endswith(f"Read [the guide](<{guide}#x>).\n"))
+        self.assertEqual(outputs[".claude/rules/py.md"], f'---\npaths:\n  - "*.py"\n---\nRead [the guide](<{guide}#x>).\n')
+        # The skill reaches Claude Code and opencode in .claude/skills and Codex in .codex/skills.
+        skill = f'---\nname: own\ndescription: "Does its own thing."\n---\nSee [the guide](<{guide}>).\n'.encode()
+        self.assertEqual(outputs[".claude/skills/own/SKILL.md"], skill)
+        self.assertEqual(outputs[".codex/skills/own/SKILL.md"], skill)
+
+    def test_everything_comes_from_the_pinned_commit(self):
+        # The checkout moves past the commit the tree's CI checks against: a rule's scope, a reviewer's
+        # prompt, an explicit-only switch, a new description, a removed skill and new root rules there
+        # change nothing in the tree until the pin moves, so the index and the copies never disagree.
+        self.tree_agents_md()
+        before = (tracked(self.tree, ["AGENTS.md"]), build(self.tree, []))
+        self.write(self.here, ".agents/rules/py.md", '---\ndescription: "Python."\npaths: ["**/*.py"]\n---\nRule.\n')
+        self.write(self.here, ".agents/agents/rev.md", '---\nname: rev\ndescription: "Reviews."\n---\nNew reviewer.\n')
+        self.write(self.here, ".agents/skills/own/agents/openai.yaml", "policy:\n  allow_implicit_invocation: false\n")
+        self.write(self.here, ".agents/skills/own/SKILL.md", '---\nname: own\ndescription: "Changed."\n---\nSkill.\n')
+        self.write(self.here, "AGENTS.md", (self.here / "AGENTS.md").read_text().replace("## Safety", "## Safety first"))
+        self.git(self.here, "add", "-A", ".agents", "AGENTS.md")
+        moved = self.commit(self.here)
+        self.assertEqual((tracked(self.tree, ["AGENTS.md"]), build(self.tree, [])), before)
+        outputs, _ = build(self.tree, [])
+        self.assertEqual(outputs[".claude/rules/py.md"].split("---\n")[1], 'paths:\n  - "*.py"\n')
+        self.assertEqual(outputs[".claude/agents/rev.md"], '---\nname: "rev"\ndescription: "Reviews."\n---\nReview.\n')
+        self.git(self.here, "rm", "-rq", ".agents/skills")
+        self.commit(self.here)
+        self.assertEqual((tracked(self.tree, ["AGENTS.md"]), build(self.tree, [])), before)
+        # Moving the pin brings every change at once: the rule, the reviewer, and the switch to the
+        # copies together with the skill's leaving the index.
+        self.pin_to(moved)
+        outputs, _ = build(self.tree, [])
+        self.assertEqual(outputs[".claude/rules/py.md"], '---\npaths:\n  - "**/*.py"\n---\nRule.\n')
+        self.assertTrue(outputs[".claude/agents/rev.md"].endswith("---\nNew reviewer.\n"))
+        self.assertIn("matching `**/*.py`", sync.build_index(sync.repositories(self.tree, [])[0]))
+        self.assertIn(b"disable-model-invocation: true", outputs[".claude/skills/own/SKILL.md"])
+        self.assertEqual(outputs[".codex/skills/own/agents/openai.yaml"], b"policy:\n  allow_implicit_invocation: false\n")
+        self.assertNotIn(".claude/skills/own/agents/openai.yaml", outputs)
+        self.assertNotIn("own", sync.build_index(sync.repositories(self.tree, [])[0]))
+
+    def test_a_link_inside_a_skill_reaches_the_pinned_copy_of_its_file(self):
+        self.write(self.here, ".agents/skills/own/SKILL.md", '---\nname: own\ndescription: "Own."\n---\nSee [guide](references/guide.md).\n')
+        self.write(self.here, ".agents/skills/own/references/guide.md", "Pinned guide.\n")
+        self.git(self.here, "add", "-A", ".agents/skills")
+        self.pin_to(self.commit(self.here))
+        before = build(self.tree, [])
+        self.write(self.here, ".agents/skills/own/references/guide.md", "Different guide.\n")
+        self.git(self.here, "add", "-A", ".agents/skills")
+        self.commit(self.here)
+        self.git(self.here, "rm", "-rq", ".agents/skills/own/references")
+        self.commit(self.here)
+        outputs, problems = build(self.tree, [])
+        self.assertEqual((outputs, problems), before)
+        for copy in (".claude/skills/own", ".codex/skills/own"):
+            self.assertTrue(outputs[f"{copy}/SKILL.md"].endswith(b"See [guide](references/guide.md).\n"), copy)
+            self.assertEqual(outputs[f"{copy}/references/guide.md"], b"Pinned guide.\n")
+
+    def test_a_failed_sync_changes_nothing_on_disk(self):
+        # A listed commit the checkout lacks must not cost the tree its generated reviewers and skills.
+        self.tree_agents_md()
+        env = self.env
+        for args in (["init", "-q"], ["add", "AGENTS.md", sync.LINKED]):
+            subprocess.run(["git", *args], cwd=self.tree, env=env, check=True, capture_output=True)
+        argv = ["sync-agents.py", "--quiet"]
+        with mock.patch.object(sys, "argv", argv), mock.patch("sys.stdout", new=io.StringIO()):
+            self.assertEqual(sync.main(), 0)
+        on_disk = {p.relative_to(self.tree).as_posix(): p.read_bytes()
+                   for p in self.tree.rglob("*") if p.is_file() and ".git" not in p.parts and ".shared" not in p.parts}
+        self.assertIn(".claude/agents/rev.md", on_disk)
+        self.pin_to("0" * 40)
+        on_disk[sync.LINKED] = (self.tree / sync.LINKED).read_bytes()
+        with mock.patch.object(sys, "argv", argv), mock.patch("sys.stderr", new=io.StringIO()) as err:
+            self.assertEqual(sync.main(), 1)
+        self.assertIn("nothing written", err.getvalue())
+        self.assertEqual({p.relative_to(self.tree).as_posix(): p.read_bytes()
+                          for p in self.tree.rglob("*") if p.is_file() and ".git" not in p.parts and ".shared" not in p.parts},
+                         on_disk)
+
+    def test_files_with_windows_line_endings_read_as_the_same_text(self):
+        self.write(self.here, ".agents/rules/py.md", '---\r\ndescription: "Python."\r\npaths: ["*.py"]\r\n---\r\nRule.\r\n')
+        self.write(self.here, ".agents/skills/own/SKILL.md", '---\r\nname: own\r\ndescription: "Does its own thing."\r\n---\r\nSkill.\r\n')
+        self.git(self.here, "-c", "core.autocrlf=false", "add", "-A", ".agents")
+        self.pin_to(self.commit(self.here))
+        index = sync.build_index(sync.repositories(self.tree, [])[0])
+        self.assertIn("- In a `shared` worktree, read its `.agents/rules/py.md` before changing files matching `*.py`.\n", index)
+        self.assertIn("- Use the `own` skill (`.claude/skills/own/SKILL.md`) for a request it fits: Does its own thing.\n", index)
+
+    def test_this_repository_writes_no_codex_skills_and_leaves_a_developers_own_there(self):
+        # Codex reads .agents/skills here already and would list a second copy twice; a skill a
+        # developer keeps in .codex/skills is theirs.
+        here = self.here.resolve()
+        self.write(here, ".codex/skills/mine/SKILL.md", "---\nname: mine\ndescription: Mine.\n---\n")
+        with mock.patch.object(sync, "ROOT", here):
+            repos, problems = sync.repositories(here, sync.repo_files(here))
+            outputs, more = sync.build(here, repos)
+            owned = sync.owned_existing(here, repos)
+        self.assertEqual(problems + more, [])
+        self.assertIn(".claude/skills/own/SKILL.md", outputs)
+        self.assertFalse([p for p in outputs if p.startswith(".codex/skills/")])
+        self.assertNotIn(".codex/skills/mine/SKILL.md", owned)
+
+    def test_a_tree_that_does_not_list_this_checkout_is_told_so(self):
+        (self.tree / sync.LINKED).unlink()
+        _, problems = build(self.tree, [])
+        self.assertEqual(problems, [f"{sync.LINKED}: lists no checkout of {self.here.resolve()}, whose conventions "
+                                    "this tree uses, so none of its rules, agents or skills reach it"])
 
     def test_a_name_in_both_is_a_problem(self):
-        files = [self.write(self.tree, ".agents/agents/rev.md", '---\nname: rev\ndescription: "Mine."\n---\nMine.\n')]
-        _, problems = sync.build(self.tree, files)
-        self.assertEqual(problems, [".agents/agents/rev.md: the shared conventions already have an agent of this name"])
+        files = [self.write(self.tree, ".agents/agents/rev.md", '---\nname: rev\ndescription: "Mine."\n---\nMine.\n'),
+                 self.write(self.tree, ".agents/skills/own/SKILL.md", '---\nname: own\ndescription: "Mine."\n---\nMine.\n')]
+        outputs, problems = build(self.tree, files)
+        self.assertEqual(problems, [".agents/skills/own/SKILL.md: the shared conventions already have a skill of this name",
+                                    ".agents/agents/rev.md: the shared conventions already have an agent of this name"])
+        self.assertEqual(outputs[".claude/skills/own/SKILL.md"], b'---\nname: own\ndescription: "Mine."\n---\nMine.\n')
 
-    def test_root_agents_md_gets_the_part_between_the_markers_and_the_shared_rule_index(self):
-        updates, problems = sync.tracked_updates(self.tree, [self.tree_agents_md()])
+    def test_root_agents_md_gets_the_shared_rules_and_an_index_of_every_linked_repository(self):
+        updates, problems = tracked(self.tree, [self.tree_agents_md()])
         self.assertEqual(problems, [])
         self.assertEqual(updates["AGENTS.md"], (
             f"# Tree\n\n{sync.SHARED_BEGIN}\n"
@@ -260,17 +395,49 @@ class SharedConventions(unittest.TestCase):
             f"{sync.SHARED_END}\n\n## Instruction index\n\n{sync.INDEX_BEGIN}\n"
             "<!-- Written by `just sync` from the files listed; do not edit by hand. -->\n"
             "- Read `.claude/rules/py.md` before changing files matching `*.py`.\n"
+            "- In a `shared` worktree, read its `.agents/rules/py.md` before changing files matching `*.py`.\n"
+            "- Use the `own` skill (`.claude/skills/own/SKILL.md`) for a request it fits: Does its own thing.\n"
             f"{sync.INDEX_END}\n"))
+
+    def test_a_pinned_commit_the_checkout_lacks_is_a_problem_and_changes_nothing(self):
+        self.tree_agents_md()
+        self.pin_to("0" * 40)
+        updates, problems = tracked(self.tree, ["AGENTS.md"])
+        self.assertNotIn("AGENTS.md", updates)
+        self.assertEqual(problems, [f"{sync.LINKED}: shared commit {'0' * 40} is not in `.shared`; "
+                                    "pull that checkout's main, then run `just sync`"])
+
+    def test_another_linked_repository_joins_the_same_index_and_harness_files(self):
+        other = self.tree / ".other"
+        self.write(other, "AGENTS.md", "# Other\n")
+        self.write(other, "apps/AGENTS.md", "# Apps\n")
+        self.write(other, ".agents/rules/ts.md", '---\ndescription: "TS."\npaths: ["apps/**"]\n---\nRule.\n')
+        self.write(other, ".agents/skills/ship/SKILL.md", '---\nname: ship\ndescription: "Ships."\n---\nShip.\n')
+        self.write(other, ".agents/agents/checker.md", '---\nname: checker\ndescription: "Checks."\n---\nCheck.\n')
+        self.git(other, "init", "-q")
+        self.git(other, "add", "-A")
+        self.pin_to(self.pin, f"other other {self.commit(other)}\n")
+        outputs, problems = build(self.tree, [])
+        self.assertEqual(problems, [])
+        self.assertIn(".codex/skills/ship/SKILL.md", outputs)
+        self.assertIn(".claude/agents/checker.md", outputs)
+        self.assertNotIn(".claude/rules/ts.md", outputs)  # its rules apply to its own files only
+        index = sync.build_index(sync.repositories(self.tree, [])[0])
+        self.assertIn("- In a `other` worktree, read its `apps/AGENTS.md` before changing files in `apps/`.\n", index)
+        self.assertIn("- In a `other` worktree, read its `.agents/rules/ts.md` before changing files matching `apps/**`.\n", index)
+        self.assertIn("- Use the `ship` skill (`.claude/skills/ship/SKILL.md`) for a request it fits: Ships.\n", index)
 
     def test_shared_rules_without_their_markers_are_a_problem(self):
         self.write(self.here, "AGENTS.md", f"# Shared\n\n## Safety\n\nRules.\n\n## Index\n\n{sync.INDEX_BEGIN}\n{sync.INDEX_END}\n")
-        _, problems = sync.tracked_updates(self.tree, [self.tree_agents_md()])
-        self.assertEqual(problems, [f"{self.here / 'AGENTS.md'}: missing {sync.SHARED_BEGIN} ... {sync.SHARED_END} "
+        self.git(self.here, "add", "AGENTS.md")
+        self.pin_to(self.commit(self.here))
+        _, problems = tracked(self.tree, [self.tree_agents_md()])
+        self.assertEqual(problems, [f"{self.here.resolve() / 'AGENTS.md'}: missing {sync.SHARED_BEGIN} ... {sync.SHARED_END} "
                                     "around its shared rules, so they cannot be copied"])
 
     def test_a_tree_without_the_shared_rules_block_is_a_problem(self):
         files = [self.write(self.tree, "AGENTS.md", f"{sync.INDEX_BEGIN}{sync.INDEX_END}\n")]
-        _, problems = sync.tracked_updates(self.tree, files)
+        _, problems = tracked(self.tree, files)
         self.assertEqual(problems, [f"AGENTS.md: missing {sync.SHARED_BEGIN} ... {sync.SHARED_END} block"])
 
 
@@ -314,19 +481,21 @@ class TrackedUpdates(unittest.TestCase):
         (self.root / path).write_text(text)
         return path
 
-    def test_index_lists_nested_instructions_and_rules_and_keeps_the_rest(self):
+    def test_index_lists_nested_instructions_rules_and_skills_and_keeps_the_rest(self):
         files = [
             self.write("AGENTS.md", f"# Root\n\n## Instruction index\n\n{sync.INDEX_BEGIN}\nstale\n{sync.INDEX_END}\nAfter.\n"),
             self.write("apps/web/AGENTS.md", "# Web\n"),
             self.write(".agents/rules/py.md", '---\ndescription: "Python."\npaths: ["scripts/**", justfile]\n---\nRule.\n'),
+            self.write(".agents/skills/tidy/SKILL.md", '---\nname: tidy\ndescription: "Tidies code. Use when asked to tidy."\n---\nBody.\n'),
         ]
-        updates, problems = sync.tracked_updates(self.root, sorted(files))
+        updates, problems = tracked(self.root, sorted(files))
         self.assertEqual(problems, [])
         self.assertEqual(updates["AGENTS.md"], (
             f"# Root\n\n## Instruction index\n\n{sync.INDEX_BEGIN}\n"
             "<!-- Written by `just sync` from the files listed; do not edit by hand. -->\n"
             "- Read `apps/web/AGENTS.md` before changing files in `apps/web/`.\n"
             "- Read `.agents/rules/py.md` before changing files matching `scripts/**`, `justfile`.\n"
+            "- Use the `tidy` skill (`.agents/skills/tidy/SKILL.md`) for a request it fits: Tidies code. Use when asked to tidy.\n"
             f"{sync.INDEX_END}\nAfter.\n"))
 
     def test_missing_shim_is_written_and_a_wrong_one_left_to_the_pairs_check(self):
@@ -335,16 +504,27 @@ class TrackedUpdates(unittest.TestCase):
             self.write("CLAUDE.md", "Other text\n"),
             self.write("apps/web/AGENTS.md", "# Web\n"),
         ]
-        updates, problems = sync.tracked_updates(self.root, files)
+        updates, problems = tracked(self.root, files)
         self.assertEqual(updates["apps/web/CLAUDE.md"], "@AGENTS.md\n")
         self.assertNotIn("CLAUDE.md", updates)
         self.assertEqual(problems, [])
 
     def test_root_without_the_index_block_is_reported(self):
         files = [self.write("AGENTS.md", "# Root\n"), self.write("CLAUDE.md", "@AGENTS.md\n")]
-        updates, problems = sync.tracked_updates(self.root, files)
+        updates, problems = tracked(self.root, files)
         self.assertNotIn("AGENTS.md", updates)
         self.assertIn("missing", problems[0])
+
+
+class GitEnv(unittest.TestCase):
+    def test_git_settings_passed_through_the_environment_stay_out(self):
+        # A harness or CI that sets core.hooksPath this way would otherwise reach every test repository.
+        passed = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": "/x",
+                  "GIT_CONFIG_PARAMETERS": "'core.hooksPath'='/x'", "GIT_DIR": "/x"}
+        with mock.patch.dict(os.environ, {**passed, "GIT_AUTHOR_NAME": "kept"}):
+            env = sync.git_env(GIT_CONFIG_NOSYSTEM="1")
+        self.assertEqual([k for k in passed if k in env], [])
+        self.assertEqual((env["GIT_AUTHOR_NAME"], env["GIT_CONFIG_NOSYSTEM"]), ("kept", "1"))
 
 
 class WriteAtomically(unittest.TestCase):

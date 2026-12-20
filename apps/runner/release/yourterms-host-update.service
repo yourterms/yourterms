@@ -1,0 +1,10 @@
+# The installed host's update without a question, which the nightly timer starts
+# (src/update.ts, docs/install.md#updating-the-agent-host).
+[Unit]
+Description=Update the YourTerms agent host
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/yourterms/current/node/bin/node /opt/yourterms/current/app/apps/runner/src/update.ts --yes

@@ -13,7 +13,7 @@ Which harness, model and effort each kind of work runs on. Agent definitions car
 
 `persistent` is not a level above `xhigh` but a mode: the model keeps working on one task for hours, sometimes past a day, testing its changes and trying other routes without waiting for another prompt, and its effort stays fixed meanwhile ([OpenAI's guide](https://learn.chatgpt.com/docs/long-running-work)). It uses substantially more tokens, so it runs only when the founder asks for it, on a task whose prompt states when it is done (an outcome, its constraints and a check that proves it). On the command line it is `-c model_reasoning_effort=persistent`; in an interactive session, `/persistent` or `/goal`.
 
-Reviews run on another model family than the work they judge, because a reviewer from another family is less likely to share the maker's blind spots. Work that Astra made is reviewed by Claude Fable, the strongest Claude model, because it is the likeliest to catch what Astra missed; it costs more than Opus, so it reviews only that work. opencode has no route yet; the founder chooses a model when it is used.
+Reviews run on another model family than the work they judge, because a reviewer from another family is less likely to share the maker's blind spots. Work that Astra made is reviewed by Claude Fable, the strongest Claude model, because it is the likeliest to catch what Astra missed; it costs more than Opus, so it reviews only that work. opencode has no building route yet; the founder chooses a model when it is used.
 
 ## Applying them
 
@@ -21,7 +21,7 @@ Use your own harness's subagent tools whenever they can run the route, because n
 
 - **From Claude Code,** a building or research agent, and a review on the Claude route, is a native subagent. Its call takes a model alias such as `opus` or `fable`, not a full model ID, so use the alias only while it resolves to the route's model.
 - **From Codex,** a review on the Codex route is a native child with the route's model and effort. A child inherits its parent's access program, so this holds only when the parent runs on `standard`.
-- **A review on the Codex route from a Claude Code session** goes through Codex's command line, with the [Codex command](harness-compatibility.md#running-an-agent-on-another-harness) run from the repository root and these `<flags>`:
+- **A review the table gives to Codex, from a Claude Code or opencode session,** goes through Codex's command line, with the [Codex command](harness-compatibility.md#running-an-agent-on-another-harness) run from the repository root and these `<flags>`:
 
 ```sh
 --cyber-access-program standard <sandbox> -m gpt-6.3-astra -c model_reasoning_effort=xhigh

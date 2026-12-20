@@ -8,7 +8,9 @@ import contextlib
 import io
 import json
 import os
+import resource
 import shutil
+import signal
 import socket
 import sys
 import tempfile
@@ -111,12 +113,18 @@ class FakeClock:
         self.now += seconds
 
 
+# The units a release ships, named here rather than taken from the installer, so one it fails to lay
+# down shows.
+UNITS = ("yourterms-host.service", "yourterms-host-update.service", "yourterms-host-update.timer")
+
+
 def release(folder: Path, version: str) -> Path:
     (folder / "app").mkdir(parents=True)
     (folder / "VERSION").write_text(f"{version}\n")
     (folder / "app/main.ts").write_text(f"version {version}\n")
     (folder / "install.py").write_text("")
-    (folder / install.SERVICE).write_text(f"[Service]\nExecStart=/opt/yourterms/current/node {version}\n")
+    for unit in UNITS:
+        (folder / unit).write_text(f"[Service]\nExecStart=/opt/yourterms/current/node {version}\n")
     return folder
 
 
@@ -257,6 +265,54 @@ class Install(unittest.TestCase):
         self.install(self.unpacked("1"))
         self.install(self.unpacked("2"))
         self.assertIn("node 2", self.unit.read_text())
+
+    def test_lays_down_the_updates_units_and_command_and_turns_neither_on(self):
+        units = self.root / "etc/systemd/system"
+        self.install(self.unpacked("1"))
+        for unit in UNITS:
+            self.assertEqual((units / unit).read_text(), (self.opt / "1" / unit).read_text())
+        update = self.root / "usr/local/sbin/yourterms-host-update"
+        self.assertEqual(os.readlink(update), str(self.opt / "current/app/apps/runner/src/update.ts"))
+        # The owner turns nightly updates on; no install does, in any form of `systemctl enable`.
+        enabled = [line for line in (self.standins / "log").read_text().splitlines() if line.startswith("systemctl enable")]
+        self.assertEqual([line for line in enabled if "yourterms-host-update" in line], [])
+
+    def test_a_timer_edited_by_hand_is_the_owners(self):
+        units = self.root / "etc/systemd/system"
+        self.install(self.unpacked("1"))
+        timer = units / "yourterms-host-update.timer"
+        timer.write_text("[Timer]\nOnCalendar=*-*-* 02:00\n")
+        self.install(self.unpacked("2"))
+        self.assertIn("node 2", (units / "yourterms-host-update.service").read_text())
+        self.assertEqual(timer.read_text(), "[Timer]\nOnCalendar=*-*-* 02:00\n")
+
+    def test_a_unit_whose_write_fails_keeps_its_previous_bytes(self):
+        # A write cut off by a full disk once left a short unit, which every later install took for
+        # the owner's edit, so neither the next install nor going back replaced it.
+        copy = shutil.copyfile
+        for unit in UNITS:
+            with self.subTest(unit):
+                live = self.root / "etc/systemd/system" / unit
+                self.install(self.unpacked(f"{unit}-1"))
+                before = live.read_bytes()
+
+                # The disk is full only for the write of this unit in systemd's folder.
+                def full_disk(source, target, unit=unit, live=live, **options):
+                    if Path(target).parent != live.parent or unit not in Path(target).name:
+                        return copy(source, target, **options)
+                    limit = resource.getrlimit(resource.RLIMIT_FSIZE)
+                    handler = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+                    resource.setrlimit(resource.RLIMIT_FSIZE, (0, limit[1]))
+                    try:
+                        return copy(source, target, **options)
+                    finally:
+                        resource.setrlimit(resource.RLIMIT_FSIZE, limit)
+                        signal.signal(signal.SIGXFSZ, handler)
+
+                with mock.patch.object(install.shutil, "copyfile", full_disk), self.assertRaises(OSError):
+                    self.install(self.unpacked(f"{unit}-2"))
+                self.assertEqual(live.read_bytes(), before)
+                self.assertTrue(install.unit_is_ours(live, self.opt))
 
     def test_settings_systemd_does_not_report_stop_it_before_any_change(self):
         self.write("show-fails")
