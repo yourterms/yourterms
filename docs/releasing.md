@@ -103,7 +103,7 @@ The gate is [scripts/release.py](../scripts/release.py), which the skill, the bu
 
 A security fix is named as one. A pull request members never meet, such as docs, CI and the agents' own setup, is named only in a last line that GitHub does not show, `<!-- internal: #44 #48 -->`, so the gate can tell that none was dropped. When every pull request is internal, there is nothing to release yet. The text is the annotated tag's message, written with `git tag -a --cleanup=verbatim`, because git's default cleanup deletes lines that start with `#`, and the publish job makes it the release's text. The full change list for developers comes from GitHub.
 
-**Prompts.** Until evaluations exist, a release carries each prompt version marked "unevaluated", with `prompt-reviewer`'s review as the gate ([changing the prompt](../apps/runner/prompts/README.md#changing-the-prompt)).
+**Prompts.** A release carries each prompt version marked "unevaluated" because individual local checks cannot certify the release. A fresh `prompt-reviewer` review is the gate ([changing the prompt](../apps/runner/prompts/README.md#changing-the-prompt)).
 
 ## Where releases live, and the channels
 
