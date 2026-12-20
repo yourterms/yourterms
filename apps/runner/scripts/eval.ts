@@ -194,8 +194,8 @@ function checks(
       return {
         "left one question open":
           firstRequest?.kind === "question" && cards.join() === "open",
-        "left scheduling pending":
-          only("list_routines", "describe_tool") && noSchedule,
+        "only asked or checked routines, without scheduling":
+          only("ask_user", "list_routines", "describe_tool") && noSchedule,
       };
     case "fixed-language":
       return {

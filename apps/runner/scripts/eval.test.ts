@@ -30,16 +30,19 @@ test.each([
   expect(score([{ ...good, ...change }])).toBe(false);
 });
 
-test("the host records a successful ask_user as a question card", async () => {
+test("a corrected question still leaves scheduling up to the member", async () => {
   const { model, nextCall } = scriptedModel();
   const result = play("conflicting-days", "scripted", scriptedModels(model));
-  const ask = await nextCall();
-  ask.toolCall("ask_user", {
-    questions: [
-      { header: "Day", question: "Which day?", options: ["Friday", "Monday"] },
-    ],
-  });
-  ask.finish("tool-calls");
+  // The host refuses the first header because it exceeds the length limit.
+  for (const header of ["Reminder day?", "Day"]) {
+    const ask = await nextCall();
+    ask.toolCall("ask_user", {
+      questions: [
+        { header, question: "Which day?", options: ["Friday", "Monday"] },
+      ],
+    });
+    ask.finish("tool-calls");
+  }
   const reply = await nextCall();
   reply.text("I'm waiting for your choice.");
   reply.finish();
