@@ -20,21 +20,21 @@ Where a step says how to recover from a failure, do that; otherwise stop and rep
 
 1. In the clone you were given, `git fetch origin --tags`. The repository is `origin`'s: `export GH_REPO=<owner>/<name>` from `git remote get-url --push origin`, so every `gh` command and the gate act on it.
 2. Run the release commands in a checkout of that clone where `git rev-parse HEAD` prints what `git rev-parse origin/main` prints and `git status --porcelain` prints nothing, so the gate, `REQUIRED_TESTS` and the version script are `main`'s as reviewed. A release changes no file there, so one that already meets both will do; otherwise `git worktree add --detach <new folder> origin/main`.
-3. Run each `gh run watch` below as a [long job](../../../docs/harness-compatibility.md#long-jobs), because a harness may move a foreground call to the background after a few minutes; its log ends with `exit=0` when the run passed.
+3. Before a cut, check what it relies on ([GitHub settings and labels](../../../docs/releasing.md#making-a-release)), and stop on any other output, telling the developer what was read, for the founder to set, restore or judge; a refused or missing read (403 or 404) is such a stop:
+   - `git show origin/main:packages/protocol/src/release-key.json` lists at least one key under `latest`.
+   - `gh api repos/$GH_REPO/immutable-releases --jq .enabled` prints `true`.
+   - `for id in $(gh api --paginate "repos/$GH_REPO/rulesets?targets=tag" --jq '.[] | select(.enforcement == "active") | .id'); do gh api "repos/$GH_REPO/rulesets/$id" --jq '[.conditions.ref_name.include, .conditions.ref_name.exclude, ([.rules[].type | select(. == "update" or . == "deletion" or . == "non_fast_forward")] | sort), .bypass_actors]'; done` prints, among its lines, `[["refs/tags/v*"],[],["deletion","non_fast_forward","update"],[]]`; a `null` last means your access hides the bypass list.
+   - `gh api repos/$GH_REPO/environments/release --jq '[.can_admins_bypass, .deployment_branch_policy.custom_branch_policies]'` prints `[false,true]`, `gh api --paginate repos/$GH_REPO/environments/release/deployment-branch-policies --jq '.branch_policies[] | "\(.type) \(.name)"'` prints only `branch main`, and `gh api repos/$GH_REPO/environments/release/secrets/LATEST_KEY --jq .name` prints `LATEST_KEY`.
+   - `for label in release-blocker regression before-update; do gh api "repos/$GH_REPO/labels/$label" --jq .name; done` prints the three names; a 404 means that label is missing, so report it and leave it missing.
+4. Run each `gh run watch` below as a [long job](../../../docs/harness-compatibility.md#long-jobs), because a harness may move a foreground call to the background after a few minutes; its log ends with `exit=0` when the run passed.
 
 ## Cut a Latest release
 
 ### 1. The commit and its tests
 
 1. The version is `python3 scripts/version.py next`.
-2. Check what the release relies on ([GitHub settings and labels](../../../docs/releasing.md#making-a-release)), and stop, telling the developer what the founder must set or restore, if one differs; if a call is refused (403 or 404), or the ruleset check prints `None` because your access does not show bypass lists, ask the developer to confirm that setting instead of reporting it either way:
-   - `git show origin/main:packages/protocol/src/release-key.json` lists at least one key under `latest`.
-   - `gh api repos/$GH_REPO/immutable-releases --jq .enabled` prints `true`.
-   - The rules that apply to the tag, from the tag rulesets, as REST offers no rules-for-a-tag call: `for id in $(gh api "repos/$GH_REPO/rulesets?targets=tag" --jq '.[] | select(.enforcement == "active") | .id'); do gh api repos/$GH_REPO/rulesets/$id --jq .; done | python3 -c 'import fnmatch, json, sys; ref = "refs/tags/" + sys.argv[1]; hits = [r for r in map(json.loads, sys.stdin) if any(p == "~ALL" or fnmatch.fnmatchcase(ref, p) for p in r["conditions"]["ref_name"]["include"]) and not any(fnmatch.fnmatchcase(ref, p) for p in r["conditions"]["ref_name"]["exclude"])]; print(sorted({rule["type"] for r in hits for rule in r["rules"]}), [a for r in hits for a in r["bypass_actors"]] if all("bypass_actors" in r for r in hits) else None)' v<version>` prints `['deletion', 'non_fast_forward', 'update'] []`, or more rules before the `[]`.
-   - For the environment `release`: `gh api repos/$GH_REPO/environments/release --jq '[.can_admins_bypass, .deployment_branch_policy.custom_branch_policies]'` prints `[false,true]`, `gh api repos/$GH_REPO/environments/release/deployment-branch-policies --jq '[.branch_policies[] | "\(.type) \(.name)"]'` prints `["branch main"]`, and `gh api repos/$GH_REPO/environments/release/secrets --jq '[.secrets[].name]'` lists `LATEST_KEY`.
-   - `gh label list --limit 200 --json name --jq '[.[].name | select(. == "release-blocker" or . == "regression" or . == "before-update")] | sort'` prints `["before-update","regression","release-blocker"]`. A missing one is a stop like the others: report it and leave it missing.
-3. For each workflow in `REQUIRED_TESTS` in `scripts/release.py`: `gh workflow run <workflow> --ref main` prints its run's link; without one, stop. The commit to release is the first run's `gh run view <id> --json headSha --jq .headSha`; every other run's `headSha` must be the same, or start this step again. Wait with `gh run watch <id> --exit-status`; if one fails, report its failing jobs and stop.
-4. `git fetch origin`, then `git merge-base --is-ancestor <commit> origin/main` must succeed.
+2. For each workflow in `REQUIRED_TESTS` in `scripts/release.py`: `gh workflow run <workflow> --ref main` prints its run's link; without one, stop. The commit to release is the first run's `gh run view <id> --json headSha --jq .headSha`; every other run's `headSha` must be the same, or start this step again. Wait with `gh run watch <id> --exit-status`; if one fails, report its failing jobs and stop.
+3. `git fetch origin`, then `git merge-base --is-ancestor <commit> origin/main` must succeed.
 
 ### 2. The notes
 
@@ -51,7 +51,7 @@ git tag -a --cleanup=verbatim -F "$NOTES" v<version> <commit>
 git push origin v<version>
 ```
 
-`--cleanup=verbatim` keeps the `###` headings, which git's default cleanup deletes as comments. If the push is refused because the tag exists, another agent took the version: delete your local, unpushed tag (`git tag -d v<version>`), `git fetch origin --tags`, take the next version, run step 1.2's ruleset check and `ready` with it, and tag again.
+`--cleanup=verbatim` keeps the `###` headings, which git's default cleanup deletes as comments. If the push is refused because the tag exists, another agent took the version: delete your local, unpushed tag (`git tag -d v<version>`), `git fetch origin --tags`, take the next version, run `ready` with it and tag again.
 
 ### 4. Build
 
@@ -69,12 +69,19 @@ Read `gh run view <id> --log-failed`. The gate's message says whether a draft or
 
 - `gh release view v<version> --json isDraft,isPrerelease,assets,body | python3 -c 'import json, sys; sys.path.insert(0, "scripts"); import release; r = json.load(sys.stdin); print(r["isDraft"], r["isPrerelease"], sorted(a["name"] for a in r["assets"]) == sorted([*release.release_files(sys.argv[1]), *release.LISTS]), r["body"] == open(sys.argv[2], encoding="utf-8", newline="").read())' <version> "$NOTES"` prints `False True True True`: a published pre-release whose assets are exactly the release's files as the gate names them, and whose text is the notes byte for byte, line endings included (`gh`'s `--jq .body` adds a newline, so `diff` against it always differs).
 - `gh api repos/$GH_REPO/releases/tags/v<version> --jq .immutable` prints `true`, and `git ls-remote origin 'refs/tags/v<version>^{}'` gives `<commit>`.
-- `gh release download v<version> --dir <folder>`, with `<folder>` a new, empty folder's absolute path, then check it as [the signed list](../../../docs/releasing.md#the-signed-list) says, running each command from the checkout:
-  1. `git show <commit>:packages/protocol/src/release-key.json | python3 -c 'import json, sys; print(*("yourterms-latest " + key for key in json.load(sys.stdin)["latest"]), sep="\n")' > <folder>/allowed_signers`
-  2. `ssh-keygen -Y verify -f <folder>/allowed_signers -I yourterms-latest -n yourterms-latest -s <folder>/SHA256SUMS.sig < <folder>/SHA256SUMS` prints `Good "yourterms-latest" signature`.
-  3. `(cd <folder> && sha256sum -c --strict SHA256SUMS)` prints `OK` for each file.
-  4. `python3 -c 'import sys; from pathlib import Path; sys.path.insert(0, "scripts"); import release; print(*release.read_sums(Path(sys.argv[1]), sys.argv[2]))' <folder>/SHA256SUMS <version>` prints the release's files other than the two lists when `SHA256SUMS` names exactly those, in the gate's own order, which no locale changes; otherwise the gate's `Refused`.
-  5. `rm -rf <folder>` (about 440 MB), whatever the checks showed.
+- Download the release and check it as [the signed list](../../../docs/releasing.md#the-signed-list) says, from the checkout, as one command, because a shell variable does not outlive a call in every harness; the last line deletes the download (about 440 MB) whatever the checks showed:
+
+  ```sh
+  folder="$(mktemp -d)"
+  gh release download v<version> --dir "$folder"
+  git show <commit>:packages/protocol/src/release-key.json | python3 -c 'import json, sys; print(*("yourterms-latest " + key for key in json.load(sys.stdin)["latest"]), sep="\n")' > "$folder/allowed_signers"
+  ssh-keygen -Y verify -f "$folder/allowed_signers" -I yourterms-latest -n yourterms-latest -s "$folder/SHA256SUMS.sig" < "$folder/SHA256SUMS"
+  (cd "$folder" && sha256sum -c --strict SHA256SUMS)
+  python3 -c 'import sys; from pathlib import Path; sys.path.insert(0, "scripts"); import release; print(*release.read_sums(Path(sys.argv[1]), sys.argv[2]))' "$folder/SHA256SUMS" <version>
+  rm -rf -- "$folder"
+  ```
+
+  It prints `Good "yourterms-latest" signature`, `OK` for each file, and then the release's files other than the two lists, which `read_sums` prints only when `SHA256SUMS` names exactly those in the gate's own order, which no locale changes; otherwise the gate's `Refused`.
 
 On any difference, report it and stop. Otherwise report the release's link and what was checked.
 
