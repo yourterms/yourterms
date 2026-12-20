@@ -151,7 +151,7 @@ def keys(repo: str, commit: str, channel: str) -> list[str]:
     raw = gh("api", "-H", "Accept: application/vnd.github.raw", f"repos/{repo}/contents/packages/protocol/src/release-key.json?ref={commit}")
     listed = json.loads(raw).get(channel)
     if not listed or not all(re.match(r"ssh-ed25519 [A-Za-z0-9+/]+=*( |$)", str(key)) for key in listed):
-        raise Refused(f"release-key.json at {commit} holds no {channel} keys: {listed!r}")
+        raise Refused(f"release-key.json at {commit}, the list this release's installs trust, holds no {channel} keys: {listed!r}")
     return [" ".join(key.split()[:2]) for key in listed]
 
 
@@ -472,17 +472,21 @@ def plain(text: str) -> str:
     return re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", text or "")
 
 
-def candidate(repo: str, tag: str, folder: Path) -> tuple[dict, str, str]:
+def candidate(repo: str, tag: str, folder: Path) -> tuple[dict, str, list[str], str]:
     """The checks every promotion to Stable makes, whichever way it is signed: a published, immutable
-    pre-release whose list a latest key signed, whose files on GitHub are exactly that list's, and
-    that no open regression rules out. It downloads the list and its signature into `folder` and
-    returns the release, its commit, and what the founder sees before he signs or approves."""
+    pre-release newer than the Stable one, whose list a latest key signed, whose files on GitHub are
+    exactly that list's, whose own commit lists stable keys, and that no open regression rules out.
+    It downloads the list and its signature into `folder` and returns the release, its commit, the
+    stable keys its installs trust, and what the founder sees before he signs or approves."""
     version = version_of(tag)
     release = api(f"repos/{repo}/releases/tags/{tag}")
     if [release.get(field) for field in ["draft", "prerelease", "immutable"]] != [False, True, True]:
         raise Refused(f"{tag} is not a published, immutable pre-release: draft, prerelease, immutable = {[release.get(f) for f in ['draft', 'prerelease', 'immutable']]}")
     _, commit, _ = resolve_tag(repo, tag)
     stable = stable_release(repo)
+    # Read again after approval, so a release that went Stable during the wait is never replaced by an older one.
+    if stable and numbers(version) <= numbers(version_of(stable)):
+        raise Refused(f"{tag} is not newer than the Stable release, {stable}")
     blocking = regressions(repo, version, stable)
     if blocking:
         raise Refused(f"open regression issues name {tag} or a release since {stable or 'the first'}: {'; '.join(blocking)}")
@@ -490,6 +494,9 @@ def candidate(repo: str, tag: str, folder: Path) -> tuple[dict, str, str]:
     quiet("release", "download", tag, "-R", repo, "-p", "SHA256SUMS", "-p", "SHA256SUMS.sig", "-D", str(folder))
     sums = read_sums(folder / "SHA256SUMS", version)
     verify(folder / "SHA256SUMS", folder / "SHA256SUMS.sig", "latest", keys(repo, commit, "latest"))
+    # Only a key listed at the release's own commit can promote it, so a release cut before a key
+    # was listed is refused here, before anyone signs or approves.
+    signers = keys(repo, commit, "stable")
     attached = sorted(f"{asset.get('name')} {asset.get('digest')}" for asset in release.get("assets", []))
     want = sorted([*(f"{name} sha256:{digest}" for name, digest in sums.items()), *(f"{name} sha256:{sha256(folder / name)}" for name in LISTS)])
     if attached != want:
@@ -514,14 +521,17 @@ def candidate(repo: str, tag: str, folder: Path) -> tuple[dict, str, str]:
     shown += [f"Proposal {proposal.get('html_url')}:\n{plain(proposal.get('body'))}\n" for proposal in proposals]
     if not proposals:
         shown.append(f'No open issue titled "Promote {tag} to Stable" gives the evidence.\n')
-    return release, commit, "\n".join(shown)
+    return release, commit, signers, "\n".join(shown)
 
 
 def sign_with_agent(sums: Path, signers: list[str]) -> Path:
     """Signs a copy of `sums` with the stable key that the founder's SSH agent holds, the one
     SSH_AUTH_SOCK names or else 1Password's; the private key stays in the agent."""
     env = dict(os.environ)
-    if not env.get("SSH_AUTH_SOCK"):
+    if os.name == "nt":
+        # Windows' own OpenSSH then asks its agent's pipe, not an agent Git Bash may have started.
+        env.pop("SSH_AUTH_SOCK", None)
+    elif not env.get("SSH_AUTH_SOCK"):
         for socket in ONEPASSWORD_SOCKETS:
             if (Path.home() / socket).exists():
                 env["SSH_AUTH_SOCK"] = str(Path.home() / socket)
@@ -547,10 +557,10 @@ def sign_with_agent(sums: Path, signers: list[str]) -> Path:
     return folder / "SHA256SUMS.sig"
 
 
-def make_stable(repo: str, tag: str, release: dict, commit: str, sums: Path, signature: Path) -> None:
+def make_stable(repo: str, tag: str, release: dict, signers: list[str], sums: Path, signature: Path) -> None:
     """Checks `signature` of `sums` against the stable keys at the release's commit, adds it to the
     release's notes, clears the pre-release flag and marks the release as GitHub's latest."""
-    verify(sums, signature, "stable", keys(repo, commit, "stable"))
+    verify(sums, signature, "stable", signers)
     body = f"{(release.get('body') or '').rstrip()}\n\n### Stable signature\n\n```\n{signature.read_text().strip()}\n```\n"
     api("-X", "PATCH", f"repos/{repo}/releases/{release.get('id')}", "-f", f"body={body}", "-F", "prerelease=false", "-f", "make_latest=true")
     if stable_release(repo) != tag:
@@ -565,36 +575,38 @@ def promote(tag: str) -> None:
     repo = repository()
     with tempfile.TemporaryDirectory() as temporary:
         folder = Path(temporary)
-        release, commit, shown = candidate(repo, tag, folder)
+        release, _, signers, shown = candidate(repo, tag, folder)
         print(shown)
         if input(f"Type {version} to sign it for Stable: ").strip() != version:
             raise Refused("not confirmed; nothing was signed")
-        signature = sign_with_agent(folder / "SHA256SUMS", keys(repo, commit, "stable"))
-        make_stable(repo, tag, release, commit, folder / "SHA256SUMS", signature)
+        signature = sign_with_agent(folder / "SHA256SUMS", signers)
+        make_stable(repo, tag, release, signers, folder / "SHA256SUMS", signature)
 
 
 def check_promotion(tag: str) -> None:
     """promote.yml's first job: the checks, and what the founder sees before he approves, for the
-    job's summary. The proposal is text an agent wrote, so it is shown as text, never as Markdown."""
+    job's summary. The proposal is text an agent wrote, so it is shown as text, never as Markdown,
+    and with its colons escaped too, so no line of it is a workflow command (`::warning::`)."""
     with tempfile.TemporaryDirectory() as temporary:
-        _, _, shown = candidate(repository(), tag, Path(temporary))
-    print(f"<pre>\n{html.escape(shown)}\n</pre>")
+        *_, shown = candidate(repository(), tag, Path(temporary))
+    print(f"<pre>\n{html.escape(shown).replace(':', '&#58;')}\n</pre>")
 
 
 def promote_approved(tag: str) -> None:
     """promote.yml's job after the founder approved it on GitHub: the checks again, because days may
-    have passed, then signs with STABLE_KEY, the key the environment gives only after approval."""
+    have passed, then signs with STABLE_KEY, the key the environment gives only after approval. It
+    prints nothing of what the first job showed, because a line of an issue's text printed here
+    could be a workflow command in the job that holds the key."""
     repo = repository()
     with tempfile.TemporaryDirectory() as temporary:
         folder = Path(temporary)
-        release, commit, shown = candidate(repo, tag, folder)
-        print(shown)
+        release, _, signers, _ = candidate(repo, tag, folder)
         # A copy apart from the downloaded SHA256SUMS.sig, the automation key's.
         sums = folder / "stable" / "SHA256SUMS"
         sums.parent.mkdir()
         shutil.copy(folder / "SHA256SUMS", sums)
         sign_with_secret(sums, "stable")
-        make_stable(repo, tag, release, commit, sums, folder / "stable" / "SHA256SUMS.sig")
+        make_stable(repo, tag, release, signers, sums, folder / "stable" / "SHA256SUMS.sig")
 
 
 def main(argv: list[str]) -> int:

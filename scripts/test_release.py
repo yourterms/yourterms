@@ -12,6 +12,7 @@ import base64
 import contextlib
 import copy
 import hashlib
+import html
 import importlib.util
 import io
 import json
@@ -637,21 +638,41 @@ class Promote(Gate):
         self.assertEqual(self.promote(env={"SSH_AUTH_SOCK": ""}), (0, ""))
         self.assert_stable()
 
-    def test_signs_with_stable_key_after_approval_without_asking(self):
-        self.assertEqual(self.approved(), (0, ""))
+    def proposed(self, body):
+        """The GitHub of setUp with an open proposal whose body is `body`."""
+        github = copy.deepcopy(self.github)
+        github["issues"].append({"number": 20, "title": f"Promote {TAG} to Stable", "state": "open", "labels": [], "body": body})
+        return github
+
+    def assert_no_workflow_command(self):
+        # A line starting with :: is a command to the Actions runner, as ::warning:: is.
+        self.assertEqual([line for line in self.stdout.getvalue().splitlines() if line.startswith("::")], [])
+
+    def test_signs_with_stable_key_after_approval_without_asking_or_showing_the_proposal(self):
+        self.assertEqual(self.approved(self.proposed("Build log:\n::warning::Build required a retry")), (0, ""))
         self.assert_stable()
+        self.assert_no_workflow_command()
+        self.assertNotIn("Build log", self.stdout.getvalue())
 
     def test_shows_what_will_be_signed_as_text_before_approval_and_changes_nothing(self):
-        github = copy.deepcopy(self.github)
-        github["issues"].append({"number": 20, "title": f"Promote {TAG} to Stable", "state": "open", "labels": [], "body": "Ran on the host.\n```\n<img src=x> **Approve**\x1b[2J"})
+        github = self.proposed("Ran on the host.\n```\n<img src=x> **Approve**\x1b[2J\n::warning::Build required a retry")
         self.assertEqual(self.gate("check-promotion", TAG, github=github), (0, ""))
         shown = self.stdout.getvalue()
         sums = (self.built / "SHA256SUMS").read_text()
-        for line in [f"Promote {TAG} to Stable: commit {self.commit}, after v2027.1.2", "days (a proposal needs 3)", sums, "Ran on the host.\n```\n&lt;img src=x&gt; **Approve**[2J"]:
-            self.assertIn(line, shown)
+        for line in [f"Promote {TAG} to Stable: commit {self.commit}, after v2027.1.2", "days (a proposal needs 3)", sums, "Ran on the host.\n```\n<img src=x> **Approve**[2J\n::warning::Build"]:
+            self.assertIn(line, html.unescape(shown))
         self.assertTrue(shown.startswith("<pre>\n") and shown.endswith("\n</pre>\n"), shown)
         self.assertEqual(shown.count("<"), 2, shown)
+        self.assert_no_workflow_command()
         self.assertEqual(self.state["releases"], self.github["releases"])
+
+    def test_refuses_after_approval_when_a_newer_release_went_stable_during_the_wait(self):
+        self.assertEqual(self.gate("check-promotion", TAG), (0, ""))
+        self.github["releases"]["5"]["latest"] = False
+        self.github["releases"]["8"] = {"id": 8, "tag_name": "v2027.1.4", "draft": False, "prerelease": False, "latest": True, "immutable": True, "assets": [], "body": ""}
+        self.assert_refused(self.approved(), "v2027.1.3 is not newer than the Stable release, v2027.1.4")
+        self.assertEqual([r["tag_name"] for r in self.state["releases"].values() if r.get("latest")], ["v2027.1.4"])
+        self.assertTrue(self.state["releases"]["7"]["prerelease"])
 
     def test_refuses_before_signing_either_way(self):
         self.add_key("stable")
@@ -669,7 +690,15 @@ class Promote(Gate):
         unsigned["releases"]["7"]["assets"] = [a if a["name"] != "SHA256SUMS.sig" else {**a, "data": "-----BEGIN SSH SIGNATURE-----\n-----END SSH SIGNATURE-----\n"} for a in unsigned["releases"]["7"]["assets"]]
         other_file = copy.deepcopy(self.github)
         other_file["releases"]["7"]["assets"][0]["digest"] = "sha256:" + "0" * 64
+        older = copy.deepcopy(self.github)
+        older["releases"]["5"]["latest"] = False
+        older["releases"]["8"] = {"id": 8, "tag_name": "v2027.1.4", "draft": False, "prerelease": False, "latest": True, "assets": [], "body": ""}
+        # Cut before a stable key was listed: its installs trust no stable key.
+        unlisted = copy.deepcopy(self.github)
+        unlisted["contents"] = {f"{self.commit}:packages/protocol/src/release-key.json": json.dumps({"latest": [self.keys["latest"]], "stable": []})}
         cases = [
+            ("older than the Stable release", older, "is not newer than the Stable release, v2027.1.4"),
+            ("no stable key listed at its commit", unlisted, "the list this release's installs trust, holds no stable keys"),
             ("an open regression names it", regression, "open regression issues name v2027.1.3"),
             ("an open regression names it, past a newer release that is not the Stable one", newer, "#13 Chats lost"),
             ("an open regression names an earlier Latest release", earlier, "#14 Regression in v2027.1.2"),
