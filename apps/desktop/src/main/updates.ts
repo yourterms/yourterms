@@ -232,6 +232,8 @@ export function createUpdater(options: {
   let settings = readSettings(options.settingsFile);
   let offer: Offer | null = null;
   let checkFailed = false;
+  /** A draft in the window holds attached files (`setFilesHeld`). */
+  let filesHeld = false;
   /** The version Try again consented to, until the check it started has offered it again. */
   let retry: string | null = null;
   /** The number of the newest check; only its answer applies. */
@@ -430,8 +432,11 @@ export function createUpdater(options: {
   }
 
   /** Whether the offer may restart the app as far as the member is concerned. */
+  // Automatic updates also wait while a draft holds attached files, which only the window keeps
+  // and a restart would lose; Update now does not, since the member chose to restart.
   const allowed = (target: Offer) =>
-    target.consented || (settings.automatic && options.idleSeconds() >= AWAY_S);
+    target.consented ||
+    (settings.automatic && !filesHeld && options.idleSeconds() >= AWAY_S);
 
   // With the member's consent the app restarts as soon as the download is checked; by itself, with
   // Automatic updates still on, once the member has been away. The agent host is not asked: an app
@@ -482,6 +487,10 @@ export function createUpdater(options: {
       tryInstall();
     },
     /** The member's consent to `version`, the one they saw on offer; any other is ignored. */
+    setFilesHeld(held: boolean): void {
+      filesHeld = held;
+      tryInstall();
+    },
     install(version: string): void {
       if (!offer || offer.release.version !== version) {
         changed();

@@ -571,6 +571,9 @@ function updateApp(): void {
   ipcMain.on("updates:install", (_event, version: unknown) => {
     if (typeof version === "string") updater.install(version);
   });
+  ipcMain.on("updates:setFilesHeld", (_event, held: unknown) =>
+    updater.setFilesHeld(held === true),
+  );
   void updater.start();
 }
 

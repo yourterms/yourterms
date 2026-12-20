@@ -28,6 +28,10 @@ export type Attachment = { id: string; name: string } & (
 
 const none: Attachment[] = [];
 
+/** Whether a draft's chips hold a file, which a restart of the app would lose: any not refused. */
+const holdsFile = (list: Attachment[]) =>
+  list.some((chip) => chip.state !== "failed");
+
 export function createAttachments(newId: () => string) {
   let all: Record<string, Attachment[]> = {};
   // Each draft's files kept with its recovery copies (drafts.ts), newest last, so keeping and
@@ -36,18 +40,25 @@ export function createAttachments(newId: () => string) {
   const aside: Record<string, Attachment[][]> = {};
   const sendingKeys = new Set<string>();
   const listeners = new Set<() => void>();
+  // How many drafts hold a file, kept up with each change of one draft's chips (at most
+  // `MAX_ATTACHMENTS`), so asking costs the same however many drafts there are.
+  let draftsWithFiles = 0;
 
   function get(key: string): Attachment[] {
     return all[key] ?? none;
   }
 
   function change(key: string, update: (list: Attachment[]) => Attachment[]) {
+    const before = holdsFile(get(key));
     all = { ...all, [key]: update(get(key)) };
+    draftsWithFiles += Number(holdsFile(get(key))) - Number(before);
     for (const listener of listeners) listener();
   }
 
   return {
     get,
+    /** Whether a draft holds a file, as an automatic update asks (Conversation.tsx). */
+    holdFiles: () => draftsWithFiles > 0,
     /**
      * Adds `files` to the draft. A file over the protocol's size limit, or one past the
      * message's 10 files, stays as a failed chip that says why; a file with the name of one

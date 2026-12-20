@@ -459,6 +459,38 @@ test("automatic updates install without asking the member, once they have been a
   expect(installed).toEqual(["installer of 2027.1.2"]);
 });
 
+// A restart loses the files attached to drafts, which only the window holds: an automatic update
+// waits while a draft holds some, and Update now, the member's own choice, does not.
+test("an automatic update holds while a draft has files attached, and installs once it has none", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval"] });
+  choose({ channel: "stable", automatic: true });
+  const idle = { seconds: 0 };
+  const { updater, installed, settled } = startUpdater(
+    gitHub([stable], stable),
+    { idle },
+  );
+  updater.setFilesHeld(true);
+  await updater.start();
+  expect(await settled()).toEqual({ state: "waiting", version: "2027.1.2" });
+
+  idle.seconds = 60 * 60;
+  vi.advanceTimersByTime(30_000);
+  expect(installed).toEqual([]);
+  updater.setFilesHeld(false);
+  expect(installed).toEqual(["installer of 2027.1.2"]);
+});
+
+test("Update now installs while a draft has files attached", async () => {
+  const { updater, installed, settled } = startUpdater(
+    gitHub([stable], stable),
+  );
+  updater.setFilesHeld(true);
+  updater.check();
+  await settled();
+  updater.install("2027.1.2");
+  await expect.poll(() => installed).toEqual(["installer of 2027.1.2"]);
+});
+
 test("Automatic updates turned off while a version waits for the member to be away offers it again, held until consent", async () => {
   vi.useFakeTimers({ toFake: ["setInterval"] });
   choose({ channel: "stable", automatic: true });

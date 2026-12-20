@@ -215,6 +215,11 @@ export type AppUpdates = {
    * offer changes nothing.
    */
   install(version: string): void;
+  /**
+   * Whether a draft holds attached files, which a restart loses, so an automatic update waits;
+   * the window says so each time it changes.
+   */
+  setFilesHeld(held: boolean): void;
 };
 
 /** A command of the application menu that the window carries out. */

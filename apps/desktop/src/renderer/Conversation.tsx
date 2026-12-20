@@ -51,6 +51,16 @@ import { ConversationPlace, type SentFile } from "./viewer/store.ts";
 const drafts = createDrafts(localStorage);
 const attachments = createAttachments(() => crypto.randomUUID());
 window.addEventListener("pagehide", drafts.save);
+// A restart loses the files attached to drafts, so an automatic update waits while one holds any
+// (docs/releasing.md#installing-an-update): the updater hears each change of that one fact, and the
+// page's start, since a reload empties them.
+let filesHeld = false;
+window.updates.setFilesHeld(false);
+attachments.subscribe(() => {
+  if (attachments.holdFiles() === filesHeld) return;
+  filesHeld = !filesHeld;
+  window.updates.setFilesHeld(filesHeld);
+});
 // A deleted thread's draft goes with it, with its recovery copies and their files
 // (`RunnerState.gone`); so does its pane's, kept by the message it hung on (`paneDraftId`), which
 // the runner's `thread/deleted` names.

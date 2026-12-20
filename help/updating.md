@@ -105,7 +105,7 @@ When a newer version is out, **Update available** shows at the top right of the 
 Settings › Updates also has:
 
 - **Release channel:** **Stable**, the default, gets selected releases, usually after they have run on Latest for a few days, so it is more reliable. **Latest** checks for the newest release, pre-releases included.
-- **Automatic updates:** off until you turn it on. When it is on, new versions install without asking, but only after you have been away from the computer for 10 minutes.
+- **Automatic updates:** off until you turn it on. When it is on, new versions install without asking, but only after you have been away from the computer for 10 minutes, and not while a message you haven't sent has files attached.
 
 If an update fails, Settings › Updates says why, with **Try again**. If, after an update, the installer opens instead of YourTerms, it could not finish: close anything that might use YourTerms' files and run it again.
 

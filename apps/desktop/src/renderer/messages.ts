@@ -673,7 +673,7 @@ const en = {
   "update.install": "Update now",
   "update.downloading": "Downloading YourTerms {version} and checking it…",
   "update.waitingAway":
-    "YourTerms {version} is ready. It installs once you’ve been away from the computer for 10 minutes.",
+    "YourTerms {version} is ready. It installs once you’ve been away from the computer for 10 minutes and no message you haven’t sent has files attached.",
   "update.restartNow": "Restart now",
   "update.installing": "Restarting to install YourTerms {version}…",
   "update.checkFailed":

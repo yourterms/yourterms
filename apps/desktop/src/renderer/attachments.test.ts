@@ -238,3 +238,28 @@ test("a deleted thread's draft and copies lose their files", () => {
   files.bringBack("d1", false);
   expect(files.get("d1")).toEqual([]);
 });
+
+// An automatic update waits while a draft holds files, which a restart loses: the store says so
+// for any draft, refused chips aside, until the files are sent, removed or go with their thread.
+test("the store says whether any draft holds a file, until the last one is sent, removed or forgotten", async () => {
+  const files = setup();
+  expect(files.holdFiles()).toBe(false);
+  files.add("d1", [new File([new Uint8Array(MAX_FILE_BYTES + 1)], "scan.pdf")]);
+  expect(files.holdFiles()).toBe(false);
+  files.add("d1", [text("notes.txt")]);
+  files.add("d2", [text("plan.txt")]);
+  expect(files.holdFiles()).toBe(true);
+
+  await files.send(
+    "d1",
+    async (file) => kept(file.name),
+    () => true,
+  );
+  expect(files.holdFiles()).toBe(true);
+  const [plan] = files.get("d2");
+  files.remove("d2", plan?.id ?? "");
+  expect(files.holdFiles()).toBe(false);
+  files.add("d3", [text("draft.txt")]);
+  files.forget("d3");
+  expect(files.holdFiles()).toBe(false);
+});
