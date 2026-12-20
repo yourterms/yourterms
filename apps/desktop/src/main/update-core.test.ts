@@ -712,11 +712,17 @@ function moves(node: Node): Move[] {
   return out;
 }
 
-/** A download under way reports half its bytes, which ends nothing. */
+/**
+ * A download under way reports half its bytes once, which ends nothing; an earlier one's report
+ * comes late. One report each keeps the walk within its time: the window's percentage is checked
+ * on every step all the same.
+ */
 function progressed(node: Node, pending: Pending, out: Move[]): void {
   if (pending.kind !== "transfer") return;
   const kind = node.pending.filter((each) => each.kind === "transfer");
-  const label = `download at 50%${kind.at(-1) === pending ? "" : " (earlier)"}`;
+  const latest = kind.at(-1) === pending;
+  if (latest && node.ghost.job?.percent !== null) return;
+  const label = `download at 50%${latest ? "" : " (earlier)"}`;
   out.push([
     label,
     () =>
@@ -961,7 +967,7 @@ const last = (nodes: Node[]) => nodes.at(-1) as Node;
 
 // The walk starts from each start, and from each start with a release already found, so its
 // depth goes further: a Try again after a failed download is 5 events after a found release. The
-// starts are split in three, so each walk stays well within a test's time.
+// starts are split in four, so each walk stays well within a test's time.
 const FOUND = [
   "record read",
   "folder cleaned",
@@ -993,10 +999,16 @@ const REACHED = [
 
 test.each([
   {
-    from: "each start",
+    from: "each start with Automatic updates off",
+    depth: 8,
+    seeds: () =>
+      SEEDS.filter((saved) => !saved.automatic).map((saved) => seed(saved)),
+  },
+  {
+    from: "each start with Automatic updates on",
     depth: 8,
     seeds: () => [
-      ...SEEDS.map((saved) => seed(saved)),
+      ...SEEDS.filter((saved) => saved.automatic).map((saved) => seed(saved)),
       seed({ channel: "stable", automatic: true, unresolved: [] }, false),
     ],
   },
