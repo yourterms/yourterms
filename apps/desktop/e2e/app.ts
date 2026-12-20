@@ -1,14 +1,17 @@
 // What every flow needs: the built app launched on a profile of its own, and the agent host it uses.
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
+  type Browser,
   test as base,
+  chromium,
   type ElectronApplication,
   _electron as electron,
   expect,
@@ -53,6 +56,8 @@ export class Profile {
   private screen: { process: ChildProcess; display: string } | null = null;
   /** Apps that have quit, closed for Playwright at the end (dispose). */
   private quitApps: ElectronApplication[] = [];
+  /** The app an update's hand-off opened again (`reopened`), which the flow does not own. */
+  private reopenedApp: Browser | null = null;
   readonly root = mkdtempSync(join(tmpdir(), "yourterms-e2e-"));
   /** The host's agents' computers: one folder per agent, named by its ID (local-computers.ts). */
   readonly computers = join(this.root, "computers");
@@ -61,21 +66,25 @@ export class Profile {
    * Starts the app on the agent host `host` (from `startHost`) and waits for it to be Connected;
    * with null, the app starts with no address, on its first screen.
    */
-  async launch({ host }: { host: string | null }): Promise<Page> {
+  async launch({
+    host,
+    env = {},
+  }: {
+    host: string | null;
+    /** More environment, such as a stand-in for the releases (releases.ts). */
+    env?: Record<string, string>;
+  }): Promise<Page> {
     if (process.platform === "linux") this.screen ??= await startScreen();
     this.app = await electron.launch({
       executablePath: electronPath,
-      args: [
-        `--user-data-dir=${join(this.root, "app")}`,
-        ...(host === null ? [] : [`--host=${host}`]),
-        appFolder,
-      ],
+      args: this.appArgs(host),
       env: {
         ...process.env,
         // Chromium's own caches and settings, on Linux.
         XDG_CONFIG_HOME: join(this.root, "config"),
         XDG_CACHE_HOME: join(this.root, "cache"),
         ...(this.screen && { DISPLAY: this.screen.display }),
+        ...env,
       },
     });
     const window = await this.app.firstWindow();
@@ -83,10 +92,62 @@ export class Profile {
     return window;
   }
 
+  private appArgs(host: string | null): string[] {
+    return [
+      `--user-data-dir=${join(this.root, "app")}`,
+      ...(host === null ? [] : [`--host=${host}`]),
+      appFolder,
+    ];
+  }
+
   /**
-   * Quits the app as Quit in its menu does (closing the last window does not quit on macOS). It
-   * waits for the app's process to exit rather than calling `close()`.
+   * The command line with which an update's hand-off opens the app again (src/main/update-stand-in.ts),
+   * on this profile and `host`, as the app does once its installer has run: the same app, with
+   * Chromium's debugging port on `port`, through a shell that notes its process, which `reopened`
+   * reaches.
    */
+  reopenCommand(host: string, port: number): string[] {
+    return [
+      "sh",
+      "-c",
+      'echo $$ > "$0"; exec "$@"',
+      join(this.root, "reopened.pid"),
+      electronPath,
+      `--remote-debugging-port=${port}`,
+      ...this.appArgs(host),
+    ];
+  }
+
+  /**
+   * Waits for the app to quit by itself, as for an update, and for the hand-off to open it again
+   * with `reopenCommand`'s `port`; resolves its window once loaded.
+   */
+  async reopened(port: number): Promise<Page> {
+    const app = this.app;
+    if (app === null) throw new Error("the app is not running");
+    if (app.process().exitCode === null) await once(app.process(), "exit");
+    this.app = null;
+    this.quitApps.push(app);
+    let browser: Browser | null = null;
+    await expect
+      .poll(
+        async () => {
+          browser = await chromium
+            .connectOverCDP(`http://127.0.0.1:${port}`)
+            .catch(() => null);
+          return browser !== null;
+        },
+        { timeout: 15_000 },
+      )
+      .toBe(true);
+    if (browser === null) throw new Error("the app did not open again");
+    this.reopenedApp = browser;
+    const [context] = (browser as Browser).contexts();
+    if (context === undefined) throw new Error("no window");
+    const window = context.pages()[0] ?? (await context.waitForEvent("page"));
+    await window.waitForLoadState();
+    return window;
+  }
   async quit(): Promise<void> {
     const app = this.app;
     if (app === null) return;
@@ -374,6 +435,25 @@ export class Profile {
     }, part);
   }
 
+  /** Moves and sizes the window, as the member's drag would. */
+  async placeWindow(bounds: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }): Promise<void> {
+    await this.app?.evaluate(({ BrowserWindow }, bounds) => {
+      BrowserWindow.getAllWindows()[0]?.setBounds(bounds);
+    }, bounds);
+  }
+
+  /** Has the system say the member has been away from the computer for `seconds`. */
+  async away(seconds: number): Promise<void> {
+    await this.app?.evaluate(({ powerMonitor }, seconds) => {
+      powerMonitor.getSystemIdleTime = () => seconds;
+    }, seconds);
+  }
+
   /** Saves the next download at `path` instead of asking where, as the system's dialog would. */
   async answerDownload(path: string): Promise<void> {
     await this.app?.evaluate(({ session }, path) => {
@@ -407,6 +487,31 @@ export class Profile {
     );
   }
 
+  /** Quits the app the hand-off opened again, and waits for its process to end. */
+  private async closeReopened(): Promise<void> {
+    const reopened = this.reopenedApp;
+    const pidFile = join(this.root, "reopened.pid");
+    this.reopenedApp = null;
+    await reopened?.close();
+    if (!existsSync(pidFile)) return;
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    try {
+      process.kill(pid);
+    } catch {
+      return;
+    }
+    await expect
+      .poll(() => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      })
+      .toBe(false);
+  }
+
   /**
    * Ends the flow, passed or failed. A host leaves its agents' commands running when it closes,
    * for the next host to pick up, so the flow's own are stopped after it.
@@ -414,6 +519,8 @@ export class Profile {
   async dispose(): Promise<void> {
     try {
       await this.quit();
+      // First, as it may hold the output pipes of the app it replaced, whose close waits for them.
+      await this.closeReopened();
       await Promise.all(this.quitApps.map((app) => app.close()));
       await this.host?.close();
       await this.model.close();
@@ -423,6 +530,17 @@ export class Profile {
       rmSync(this.root, { recursive: true, force: true });
     }
   }
+}
+
+/** A free port on the loopback address, as for Chromium's debugging port. */
+export async function freePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolve) =>
+    server.listen(0, "127.0.0.1", () => resolve()),
+  );
+  const { port } = server.address() as { port: number };
+  await new Promise((resolve) => server.close(resolve));
+  return port;
 }
 
 /**
