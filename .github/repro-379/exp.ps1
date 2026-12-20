@@ -6,6 +6,7 @@ $work = Join-Path $env:RUNNER_TEMP 'electron-exp'
 New-Item -ItemType Directory -Force $work | Out-Null
 Push-Location $work
 npm install --no-save --no-audit --no-fund electron@45.6.2 2>&1 | Select-Object -Last 3
+node node_modules/electron/install.js 2>&1 | Select-Object -Last 3
 Pop-Location
 $electron = "$work\node_modules\electron\dist\electron.exe"
 $app = "$PSScriptRoot\exp"
