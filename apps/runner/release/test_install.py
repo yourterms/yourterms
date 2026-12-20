@@ -266,16 +266,24 @@ class Install(unittest.TestCase):
         self.install(self.unpacked("2"))
         self.assertIn("node 2", self.unit.read_text())
 
-    def test_lays_down_the_updates_units_and_command_and_turns_neither_on(self):
+    def test_lays_down_the_updates_units_and_command_and_turns_nightly_updates_on_once(self):
         units = self.root / "etc/systemd/system"
         self.install(self.unpacked("1"))
         for unit in UNITS:
             self.assertEqual((units / unit).read_text(), (self.opt / "1" / unit).read_text())
         update = self.root / "usr/local/sbin/yourterms-host-update"
         self.assertEqual(os.readlink(update), str(self.opt / "current/app/apps/runner/src/update.ts"))
-        # The owner turns nightly updates on; no install does, in any form of `systemctl enable`.
-        enabled = [line for line in (self.standins / "log").read_text().splitlines() if line.startswith("systemctl enable")]
-        self.assertEqual([line for line in enabled if "yourterms-host-update" in line], [])
+
+        def enabled():
+            log = (self.standins / "log").read_text().splitlines()
+            return [line for line in log if line.startswith("systemctl enable") and "yourterms-host-update" in line]
+
+        # The first install turns the timer on; a later one, such as an update's or going back after
+        # the owner turned it off, leaves it as it is.
+        self.assertEqual(enabled(), ["systemctl enable --now yourterms-host-update.timer"])
+        self.install(self.unpacked("2"))
+        self.install(self.opt / "current/install.py")
+        self.assertEqual(enabled(), ["systemctl enable --now yourterms-host-update.timer"])
 
     def test_a_timer_edited_by_hand_is_the_owners(self):
         units = self.root / "etc/systemd/system"

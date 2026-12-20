@@ -2,7 +2,25 @@
 
 YourTerms is an AI assistant for small offices. It is made of a desktop app ([`apps/desktop`](apps/desktop/README.md)) where people work with their agents, and an agent host ([`apps/runner`](apps/runner/README.md)) that runs the agents and gives each one an isolated computer of its own. The two speak the protocol in [`packages/protocol`](packages/protocol/README.md).
 
-Until a release appears on this repository's [GitHub Releases](https://github.com/yourterms/yourterms/releases), you build YourTerms from source as below; from the first release on, releases are made as [releasing](docs/releasing.md) describes. How to install and use a release is in the member docs, [help/](help/README.md).
+Releases are on this repository's [GitHub Releases](https://github.com/yourterms/yourterms/releases), made as [releasing](docs/releasing.md) describes. To use YourTerms, install a release as below; the member docs in [help/](help/README.md) say how to install, update and use it. To work on YourTerms, build it from source as [Build and run](#build-and-run) says.
+
+## Install
+
+YourTerms has two parts: the **agent host**, which runs your agents on a Linux machine that stays on, and the **app**, which everyone installs on their Windows PC or Mac.
+
+**The agent host** needs Linux on x64 with systemd, Docker with gVisor and Tailscale ([what the machine needs first](help/installing.md#what-the-machine-needs-first)). On that machine, as your user rather than as root, run:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/yourterms/yourterms/main/apps/runner/release/bootstrap.sh | YOURTERMS_CHANNEL=latest sh
+```
+
+It checks the machine and names what is missing, finds the newest release, checks its signature and the download, and only then asks for `sudo` and installs it. It ends by printing the address to enter in the app. `YOURTERMS_CHANNEL=latest` is there because every release so far is on the Latest channel: without it, the command takes Stable, the default, and says that no Stable release exists yet. Leave it out once one does.
+
+**The app:** from the newest release on the [releases page](https://github.com/yourterms/yourterms/releases), download `YourTerms-Setup-<version>-x64.exe` on Windows, or `YourTerms-<version>-arm64.dmg` on a Mac with Apple silicon. The app is not code-signed yet, so the first start asks you to confirm it. On Windows, when SmartScreen says "Windows protected your PC", choose **More info**, then **Run anyway** ([step by step](help/installing.md#the-app-on-windows)). On a Mac, once macOS has blocked it, open System Settings › Privacy & Security and choose **Open Anyway** ([step by step](help/installing.md#the-app-on-a-mac)).
+
+**Updates:** the agent host updates itself each night from the channel you installed from, and running the command again updates it at once; either way it backs up its data first and goes back if the new release does not start. The Windows app updates itself once you agree; on a Mac, install the newer disk image. [Updating](help/updating.md) says how, and how to change the channel or turn nightly updates off.
+
+**Removing the agent host:** [the steps](help/installing.md#removing-the-agent-host), which keep your data unless you delete it too.
 
 ## Licence
 
