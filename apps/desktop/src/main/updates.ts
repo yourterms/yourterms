@@ -554,11 +554,19 @@ export function createUpdater(options: {
   // when the app is opened again. The record of attempts stays. What cannot be listed is not removed.
   async function cleanUp(keep: string[]): Promise<void> {
     if (existsSync(options.earlier)) {
-      await remove(options.earlier);
+      const removed = await rm(options.earlier, {
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+      }).then(
+        () => "removed the version it replaced",
+        (error: NodeJS.ErrnoException) =>
+          `could not remove the version it replaced (${error.code}); the next start tries again`,
+      );
       await mkdir(options.folder, { recursive: true });
       note(
         path.join(options.folder, RECORD),
-        `app ${options.version}: removed the version it replaced`,
+        `app ${options.version}: ${removed}`,
       );
     }
     const kept = new Set(keep.map(installerName));

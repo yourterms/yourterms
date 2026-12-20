@@ -573,7 +573,7 @@ async function check(): Promise<void> {
           );
           try {
             await failsAndComesBack("disk full", [
-              `installer ${B}: could not write its files; putting the earlier version back`,
+              `installer ${B}: the install stopped while writing its files; putting the earlier version back`,
             ]);
           } finally {
             holder.kill();

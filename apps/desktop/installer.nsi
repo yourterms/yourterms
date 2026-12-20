@@ -48,6 +48,8 @@ VIAddVersionKey "LegalCopyright" "YourTerms"
 Var Record
 Var Attempt
 Var AppArgs
+; Set once the section has handled its own failure, so .onInstFailed does not handle it again.
+Var Handled
 
 ; Adds a line, with the time in UTC, to the record of update attempts, when there is one.
 Function Record
@@ -146,6 +148,48 @@ Function PutBack
   ${Loop}
 FunctionEnd
 
+; After a failed install: puts the earlier version back when there is a complete one, and starts
+; it for an update. Never the unfinished copy: when it cannot be put back, the earlier version
+; starts from where it is, and the next run puts it back first.
+Function Restore
+  ; Out of the folder, so that it can go.
+  SetOutPath "$EXEDIR"
+  StrCpy $R5 "$INSTDIR"
+  ${If} ${FileExists} "$INSTDIR.old\${UNINSTALLER}"
+    Call PutBack
+    ${If} ${Errors}
+      ${Record} "could not put the earlier version back; starting it from ${NAME}.old"
+      StrCpy $R5 "$INSTDIR.old"
+    ${EndIf}
+  ${Else}
+    RMDir /r "$INSTDIR"
+    StrCpy $R5 ""
+  ${EndIf}
+  Call StartEarlier
+FunctionEnd
+
+; For an update, starts the version in $R5, if any, with the app's arguments.
+Function StartEarlier
+  ${If} $Record != ""
+  ${AndIf} $R5 != ""
+    ClearErrors
+    Exec '"$R5\${EXE}"$AppArgs'
+    ${If} ${Errors}
+      ${Record} "Windows did not start the version that was there either"
+    ${EndIf}
+    ${Record} "not installed; started the version that was there, exit code 2"
+  ${EndIf}
+FunctionEnd
+
+; NSIS itself ends the install when writing a file fails part-way, as on a full disk, and calls
+; this; the section's own failures were handled before.
+Function .onInstFailed
+  ${If} $Handled != 1
+    ${Record} "the install stopped while writing its files; putting the earlier version back"
+    Call Restore
+  ${EndIf}
+FunctionEnd
+
 Section
   ; First, what a run cut off (a shutdown, a killed installer) can have left: a complete version in
   ; $INSTDIR.old beside an install it did not finish goes back; one beside a complete install, or
@@ -158,6 +202,7 @@ Section
       ${If} ${Errors}
         ${Record} "could not put it back; starting it from ${NAME}.old"
         StrCpy $R5 "$INSTDIR.old"
+        Call StartEarlier
         Goto stop
       ${EndIf}
     ${Else}
@@ -235,34 +280,13 @@ Section
 failed:
   ${Record} "could not write its files; putting the earlier version back"
 restore:
-  ; Out of the folder, so that it can go.
-  SetOutPath "$EXEDIR"
-  StrCpy $R5 "$INSTDIR"
-  ${If} ${FileExists} "$INSTDIR.old\${UNINSTALLER}"
-    Call PutBack
-    ${If} ${Errors}
-      ; Never the unfinished copy: the earlier one starts from where it is, and the next run puts
-      ; it back first.
-      ${Record} "could not put the earlier version back; starting it from ${NAME}.old"
-      StrCpy $R5 "$INSTDIR.old"
-    ${EndIf}
-  ${Else}
-    RMDir /r "$INSTDIR"
-    StrCpy $R5 ""
-  ${EndIf}
+  Call Restore
   Goto stop
 giveup:
   StrCpy $R5 "$INSTDIR"
+  Call StartEarlier
 stop:
-  ${If} $Record != ""
-  ${AndIf} $R5 != ""
-    ClearErrors
-    Exec '"$R5\${EXE}"$AppArgs'
-    ${If} ${Errors}
-      ${Record} "Windows did not start the version that was there either"
-    ${EndIf}
-    ${Record} "not installed; started the version that was there, exit code 2"
-  ${EndIf}
+  StrCpy $Handled 1
   MessageBox MB_ICONSTOP "${NAME} could not replace its files. Close ${NAME} and run this installer again." /SD IDOK
   SetErrorLevel 2
   Abort
