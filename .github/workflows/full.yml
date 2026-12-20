@@ -170,6 +170,13 @@ jobs:
           node-version-file: .nvmrc
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      # The runner comes with Docker's own packages (docker-ce, containerd.io), which Ubuntu's
+      # docker.io, the page's, conflicts with; a fresh Ubuntu has neither.
+      - name: Remove the runner's Docker, as on a fresh Ubuntu
+        run: |
+          mapfile -t installed < <(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' 'docker*' 'containerd*' 'moby*' 2>/dev/null | awk '/^ii/ { print $2 }')
+          sudo apt-get purge -y "${installed[@]}"
+          sudo rm -rf /etc/docker /var/lib/docker /var/lib/containerd
       - name: Prepare the machine as help/installing.md says (Docker with gVisor)
         run: |
           awk '/^- \*\*Docker with gVisor\.\*\*/ { section = 1 } section && /^  ```$/ { exit } block { sub(/^  /, ""); print } section && /^  ```sh$/ { block = 1 }' help/installing.md > "$RUNNER_TEMP/prepare.sh"
