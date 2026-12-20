@@ -325,10 +325,15 @@ async function check(): Promise<void> {
           `(Get-Item -LiteralPath '${path.join(dir, "YourTerms.exe")}').VersionInfo.ProductVersion`,
         ]).trim()
       : undefined;
+  // The processes taskkill ended can hold their files for a moment.
   const removeInstall = () =>
     until("the earlier step's install to go", 30, () => {
-      for (const dir of [installed, earlier])
-        rmSync(dir, { recursive: true, force: true });
+      try {
+        for (const dir of [installed, earlier])
+          rmSync(dir, { recursive: true, force: true });
+      } catch {
+        return undefined;
+      }
       return existsSync(installed) || existsSync(earlier) ? undefined : true;
     });
   /** A fresh install of A, as a person's silent install makes it, with nothing beside it. */
