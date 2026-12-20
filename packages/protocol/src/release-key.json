@@ -2,5 +2,7 @@
   "latest": [
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFJwien0BFDUCpLOJN4azrtYWxLoA7o3iFJb0VDFQF50 yourterms-latest"
   ],
-  "stable": []
+  "stable": [
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM/Y8ii8A3LtVcfnvPsJtOqy4W4VCQWL/jo4ivNDQCLV yourterms-stable-approval"
+  ]
 }
