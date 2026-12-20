@@ -20,7 +20,7 @@ import { quietLine, secondaryButton, workLine } from "../look.ts";
 import { DropdownOn, MenuItem } from "../MenuParts.tsx";
 import { type MessageKey, t } from "../messages.ts";
 import { Problem } from "../Problem.tsx";
-import { runLine, runState } from "../routineRuns.ts";
+import { routineState, runLine, runState, whenOf } from "../routineRuns.ts";
 import type { AgentMenuState, AgentMenu as Menu } from "../runner/agentMenu.ts";
 import { ConfirmDialog } from "../sidebar/ConfirmDialog.tsx";
 import { ModelField, ModelPicker, selectionLabel } from "./ModelPicker.tsx";
@@ -40,27 +40,6 @@ export type RoutineActions = {
   /** Opens the routine's thread at the run beside the agent's chat. */
   onOpenRun: (agent: Agent, run: RoutineRun) => void;
 };
-
-/**
- * A routine's time, as its row and history say it, in the routine's own time zone: "Mon 30 Nov,
- * 9:00".
- */
-function whenOf(at: number, timeZone: string, short = false): string {
-  const date = new Date(at);
-  const day = date.toLocaleDateString("en-GB", {
-    timeZone,
-    weekday: "short",
-    ...(!short && { day: "numeric", month: "short" }),
-  });
-  const time = date
-    .toLocaleTimeString("en-GB", {
-      timeZone,
-      hour: "2-digit",
-      minute: "2-digit",
-    })
-    .replace(/^0/, "");
-  return `${day}${short ? " " : ", "}${time}`;
-}
 
 // Open the routine named by Activity or the oldest one. Only the selected
 // routine loads its runs, and the list stays in place while they scroll.
@@ -115,7 +94,7 @@ export function RoutinesTab({
         ) : (
           <>
             <p className="font-semibold">{t("routines.empty")}</p>
-            {agent.features?.routines !== false && (
+            {agent.features.routines && (
               <p className="text-fg-3 text-ui">
                 {t("routines.emptyHint", { name: agent.name })}
               </p>
@@ -132,30 +111,37 @@ export function RoutinesTab({
         tabIndex={-1}
         className="flex flex-col overflow-y-auto border-line border-e p-3 outline-none max-[960px]:flex-row max-[960px]:overflow-x-auto max-[960px]:border-e-0 max-[960px]:border-b max-[960px]:px-1 max-[960px]:py-2 max-[960px]:[scrollbar-width:none]"
       >
-        {routines.map((routine) => (
-          <button
-            key={routine.id}
-            ref={routine.id === active.id ? current : undefined}
-            type="button"
-            aria-current={routine.id === active.id}
-            aria-controls={details}
-            onClick={() => setOpen(routine.id)}
-            className="control flex min-h-8 flex-none scroll-mx-2 items-center gap-2 rounded-row px-3 py-1 text-start hover:bg-hover focus-visible:-outline-offset-2 aria-[current=true]:bg-selected aria-[current=true]:font-medium max-[960px]:max-w-60 max-[960px]:px-2"
-          >
-            <span className="min-w-0 flex-1 truncate">{routine.name}</span>
-            <span className="sr-only">{routineState(agent, routine)}</span>
-            <span
-              aria-hidden="true"
-              className="flex-none font-normal text-fg-3 text-small tabular-nums"
+        {routines.map((routine) => {
+          const state = routineState(agent, routine);
+          const tone =
+            state.emphasis === "waiting"
+              ? "font-medium text-waiting"
+              : state.emphasis === "error"
+                ? "font-normal text-error-fg"
+                : "font-normal text-fg-3";
+          return (
+            <button
+              key={routine.id}
+              ref={routine.id === active.id ? current : undefined}
+              type="button"
+              aria-current={routine.id === active.id}
+              aria-controls={details}
+              onClick={() => setOpen(routine.id)}
+              className="control flex min-h-8 flex-none scroll-mx-2 items-center gap-2 rounded-row px-3 py-1 text-start hover:bg-hover focus-visible:-outline-offset-2 aria-[current=true]:bg-selected aria-[current=true]:font-medium max-[960px]:max-w-[min(15rem,50%)] max-[960px]:px-2 max-[400px]:gap-1"
             >
-              {routine.paused || agent.archived
-                ? t("routines.off")
-                : routine.nextRunAt === null
-                  ? t("routines.on")
-                  : whenOf(routine.nextRunAt, routine.timeZone, true)}
-            </span>
-          </button>
-        ))}
+              <span className="min-w-0 flex-1 truncate" title={routine.name}>
+                {routine.name}
+              </span>
+              <span className="sr-only">{state.detail}</span>
+              <span
+                aria-hidden="true"
+                className={`flex-none text-small tabular-nums ${tone}`}
+              >
+                {state.label}
+              </span>
+            </button>
+          );
+        })}
       </div>
       <div
         id={details}
@@ -201,32 +187,7 @@ export function routineLineWords(
   const routine = routines.find(({ id }) => id === routineId);
   return routine === undefined
     ? t("routines.lineDeleted")
-    : `${routine.name} · ${routineState(agent, routine)}`;
-}
-
-/**
- * When the routine runs, in its row's words: paused while its agent is archived, worded
- * from the agent's state, paused by the member, waiting on a card, held while a connection
- * of the agent needs a sign-in, failing, out of scheduled runs once its one time has passed,
- * or its next time, in the routine's own zone.
- */
-function routineState(agent: Agent, routine: Routine): string {
-  const when = routine.when;
-  if (agent.archived)
-    return t("routines.whenArchived", { when, name: agent.name });
-  if (routine.paused) return t("routines.whenPaused", { when });
-  if (routine.waiting) return t("routines.whenWaiting", { when });
-  if (agent.signIns > 0) return t("routines.whenSignIn", { when });
-  if (routine.failing === 1) return t("routines.whenFailed", { when });
-  if (routine.failing)
-    return t("routines.whenFailing", { when, count: String(routine.failing) });
-  if (routine.finished) return t("routines.whenFinished", { when });
-  return routine.nextRunAt === null
-    ? when
-    : t("routines.whenNext", {
-        when,
-        next: whenOf(routine.nextRunAt, routine.timeZone),
-      });
+    : `${routine.name} · ${routineState(agent, routine).detail}`;
 }
 
 /**
@@ -374,7 +335,7 @@ function RoutineDetails({
         <div className="grid min-w-0 flex-1 basis-44 gap-1">
           <h3 className="title">{routine.name}</h3>
           <p className="text-fg-3 text-ui tabular-nums">
-            {routineState(agent, routine)}
+            {routineState(agent, routine).detail}
           </p>
         </div>
         <div className="flex items-center gap-2 text-fg-2 text-small">
@@ -397,7 +358,7 @@ function RoutineDetails({
             {tested && <Spinner />}
             {t(tested ? "routines.testing" : "routines.test")}
           </button>
-          {agent.features?.routines !== false && (
+          {agent.features.routines && (
             <button
               type="button"
               aria-disabled={!ready}

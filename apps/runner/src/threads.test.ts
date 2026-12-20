@@ -14,6 +14,7 @@ import {
   callTool,
   home,
   replyOf,
+  tasksOf,
   useHost,
 } from "./fixtures/host.ts";
 import {
@@ -752,7 +753,7 @@ describe("a thread's fork of the chat", () => {
 
     await client.request("agent/update", {
       agentId: agent.id,
-      modelId: "small",
+      selection: { modelId: "small" },
     });
     const started = await reply(parent.id, "Compare them.");
     const forkCall = await answer(nextCall, "Compared.");
@@ -1195,7 +1196,7 @@ describe("between a thread and its chat", () => {
     const parent = replyOf(await first.ended(fresh.turnId));
     await first.client.request("agent/update", {
       agentId,
-      modelId: "scripted",
+      selection: { modelId: "scripted" },
     });
     await first.client.close();
     await first.runner.close();
@@ -1254,7 +1255,7 @@ describe("between a thread and its chat", () => {
 
     await client.request("agent/update", {
       agentId: agent.id,
-      modelId: "large",
+      selection: { modelId: "large" },
     });
     expect(thread(chatId).modelId).toBe("large");
     expect(thread(started.threadId).modelId).toBe("scripted");
@@ -1307,7 +1308,10 @@ describe("between a thread and its chat", () => {
     ).rejects.toMatchObject({ code: errorCodes.model_unavailable });
     expect(thread(started.threadId)).toMatchObject(selection);
     await expect(
-      client.request("agent/update", { agentId: agent.id, modelId: "missing" }),
+      client.request("agent/update", {
+        agentId: agent.id,
+        selection: { modelId: "missing" },
+      }),
     ).rejects.toMatchObject({ code: errorCodes.model_unavailable });
     expect(thread(chatId).modelId).toBe("large");
 
@@ -1318,12 +1322,15 @@ describe("between a thread and its chat", () => {
     expect(plain.modelId).toBe("scripted");
     const { agent: small } = await client.request("agent/create", {
       name: "Small",
-      modelId: "small",
+      selection: { modelId: "small" },
     });
     expect(small.modelId).toBe("small");
     expect(thread(small.chatId).modelId).toBe("small");
     await expect(
-      client.request("agent/create", { name: "Lost", modelId: "missing" }),
+      client.request("agent/create", {
+        name: "Lost",
+        selection: { modelId: "missing" },
+      }),
     ).rejects.toMatchObject({ code: errorCodes.model_unavailable });
   });
 });
@@ -1733,7 +1740,7 @@ describe("deleting", () => {
     const long = `${"l".repeat(40_000)} the end`;
     await client.request("agent/update", {
       agentId: agent.id,
-      modelId: "large",
+      selection: { modelId: "large" },
     });
     const started = await client.request("thread/start", {
       submissionId: crypto.randomUUID(),
@@ -1962,6 +1969,14 @@ describe("Activity", () => {
       command: "true",
       run_in_background: true,
     });
+    // Ended before the turn's next step, its notice goes in that step. One that ended after the
+    // turn's last step would wake the agent in a turn of its own, which takes the scripted reply
+    // meant for the failed export's wake.
+    expect(
+      await client.until(() =>
+        tasksOf(client, chatId).find(({ status }) => status !== "running"),
+      ),
+    ).toMatchObject({ status: "completed", exitCode: 0, stoppedBy: null });
     await callTool(nextCall, "shell", {
       description: "Export the invoices",
       command: "while [ ! -e go ]; do sleep 0.02; done; exit 1",

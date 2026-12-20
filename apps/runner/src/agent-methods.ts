@@ -19,7 +19,11 @@ import { appKeyEndpoints, config } from "./config.ts";
 import { oneAtATime } from "./home.ts";
 import { undoLearning } from "./learning.ts";
 import { readMemory, writeMemory } from "./memory.ts";
-import { type ModelRules, sameSelection } from "./model-rules.ts";
+import {
+  inheritedSelection,
+  type ModelRules,
+  sameSelection,
+} from "./model-rules.ts";
 import { keyedQueue } from "./queue.ts";
 import { RequestError } from "./request-error.ts";
 import type { Core, Lookups, Parts } from "./runner.ts";
@@ -30,7 +34,7 @@ import type { TurnWakes } from "./turns.ts";
 import { Secret } from "./vault.ts";
 
 /** What this host can do that an older host lacks (the protocol's Versions). */
-const CAPABILITIES: string[] = ["agentSettings"];
+const CAPABILITIES: string[] = [];
 
 /**
  * Whether the app release `version` is older than `minimum`, both `YYYY.M.N`. A checkout's app
@@ -95,6 +99,11 @@ function aliasMethods(
 ) {
   const { store } = catalogue;
   function requireAlias(id: string) {
+    if (store.pendingAliasUpgrade()?.alias.id === id)
+      throw new RequestError(
+        "submission_conflict",
+        "This alias is being upgraded. Try again when it finishes.",
+      );
     const alias = store.modelAlias(id);
     if (alias === undefined)
       throw new RequestError("not_found", "No model alias with that ID.");
@@ -128,16 +137,6 @@ function aliasMethods(
       return {};
     },
   } satisfies Partial<Handlers>;
-}
-
-function agentSelection(
-  modelId?: string,
-  selection?: ModelSelection,
-): ModelSelection | undefined {
-  if (modelId === undefined) return selection;
-  if (selection !== undefined)
-    throw new RequestError("invalid_params", "Choose one model.");
-  return { modelId };
 }
 
 function knowledgeMethods({
@@ -256,20 +255,21 @@ export function agentMethods({
   const keyChanges = keyedQueue();
   const catalogue = { store, models, listedModels, notifyAll };
 
-  function checkModelChange(
+  function modelChange(
     agentId: string,
     chosen: ModelSelection,
     archived?: boolean,
-  ): void {
+  ): ModelSelection | undefined {
     const agent = requireAgent(agentId);
-    if (!sameSelection(chosen, agent)) {
-      if (archived ?? agent.archived)
-        throw new RequestError(
-          "thread_archived",
-          "The agent is archived. Restore the agent first, then change its model.",
-        );
-      requireQueueFits(agent.chatId, requireSelection(chosen));
-    }
+    // Saving unchanged settings after an archive waits must not undo an alias upgrade.
+    if (sameSelection(chosen, agent)) return;
+    if (archived ?? agent.archived)
+      throw new RequestError(
+        "thread_archived",
+        "The agent is archived. Restore the agent first, then change its model.",
+      );
+    requireQueueFits(agent.chatId, requireSelection(chosen));
+    return selectionOf(chosen);
   }
 
   return {
@@ -300,6 +300,10 @@ export function agentMethods({
     },
 
     "model/list": () => modelList(catalogue),
+    "model/retirements": () =>
+      store.retiringModels(
+        models.list.flatMap(({ id, retiresOn }) => (retiresOn ? [id] : [])),
+      ),
 
     ...aliasMethods(catalogue, requireSelection),
 
@@ -336,7 +340,10 @@ export function agentMethods({
         if (routine.threadId !== null) {
           const current = requireThread(routine.threadId);
           requireQueueFits(current.id, model);
-          const thread = withModel(current, selection ?? agent);
+          const thread = withModel(
+            current,
+            selection ?? inheritedSelection(store, agent),
+          );
           if (thread !== current)
             store.append(thread.id, { type: "thread/updated", thread });
         }
@@ -440,28 +447,20 @@ export function agentMethods({
       return { unread };
     },
 
-    "agent/create": async ({
-      name,
-      color,
-      modelId,
-      selection,
-      instructions,
-    }) => {
-      const explicit = agentSelection(modelId, selection);
-      const id =
-        explicit?.modelId ??
-        newAgentModel() ??
-        models.defaultModelId ??
-        models.list[0]?.id;
-      const effective =
-        explicit ?? (id === undefined ? undefined : { modelId: id });
-      if (effective !== undefined) requireSelection(effective);
+    "agent/create": async ({ name, color, selection, instructions }) => {
+      if (selection === undefined) {
+        // With no usable model, check the default to explain why it cannot be used.
+        const modelId =
+          newAgentModel() ?? models.defaultModelId ?? models.list[0]?.id;
+        if (modelId !== undefined) selection = { modelId };
+      }
+      if (selection !== undefined) requireSelection(selection);
       return {
         agent: await agents.createAgent({
           name: agentName(name),
           ...(instructions !== undefined && { instructions }),
           ...(color !== undefined && { color }),
-          ...(effective !== undefined && { selection: effective }),
+          ...(selection !== undefined && { selection }),
         }),
       };
     },
@@ -469,33 +468,25 @@ export function agentMethods({
     // Archiving archives the agent's threads, which stops their background tasks, so it waits
     // for a restart's recovery of them (`stopAll`), as archiving a thread does. `primary` moves the
     // primary agent to this one from the one before it (`takePrimary`).
-    "agent/update": async ({
-      agentId,
-      name,
-      unread,
-      modelId,
-      selection,
-      ...change
-    }) => {
-      const chosen = agentSelection(modelId, selection);
+    "agent/update": async ({ agentId, name, unread, selection, ...change }) => {
       // Reading or marking unread touches this agent alone, as `agent/open` does, so the app's
       // read of a reply it showed does not settle every agent's primary flag.
       if (
-        chosen === undefined &&
+        selection === undefined &&
         unread !== undefined &&
         name === undefined &&
         Object.keys(change).length === 0
       )
         return { agent: agents.readChat(agentId, unread) };
       const update = async () => {
-        if (chosen !== undefined)
-          checkModelChange(agentId, chosen, change.archived);
+        const model =
+          selection && modelChange(agentId, selection, change.archived);
         // Every part is checked before any is written, so a refusal of one changes nothing: Mark as
         // unread first, which writes only once the rest is saved.
         if (unread === true) agents.requireMarkable(agentId);
         await agents.saveAgent(agentId, {
           ...change,
-          ...(chosen !== undefined && selectionOf(chosen)),
+          ...model,
           ...(name !== undefined && { name: agentName(name) }),
         });
         if (unread !== undefined) agents.readChat(agentId, unread);

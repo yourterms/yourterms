@@ -1,3 +1,4 @@
+import { MAX_ALIAS_IMPACT } from "@yourterms/protocol";
 import { expect, parts, test } from "./app.ts";
 
 const alias = {
@@ -55,14 +56,18 @@ test("sharing to a busy chat keeps its pending switch visible and the upgrade re
   const [agent] = (await client.request("agent/list", {})).agents;
   if (!agent) throw new Error("no first agent");
   const { alias: original } = await client.request("model/createAlias", alias);
-  await client.request("agent/update", {
-    agentId: agent.id,
-    selection: {
-      aliasId: original.id,
-      modelId: alias.modelId,
-      effort: alias.effort,
-    },
-  });
+  const selection = {
+    aliasId: original.id,
+    modelId: alias.modelId,
+    effort: alias.effort,
+  };
+  await client.request("agent/update", { agentId: agent.id, selection });
+  // Make confirmation depend on the complete preview, even without browsing the list.
+  await Promise.all(
+    Array.from({ length: MAX_ALIAS_IMPACT }, (_, i) =>
+      client.request("agent/create", { name: `Reports ${i}`, selection }),
+    ),
+  );
   const flash = "deepseek/deepseek-v4.1-flash-1017";
   await client.request("provider/setKey", {
     providerId: "openrouter",
@@ -106,12 +111,19 @@ test("sharing to a busy chat keeps its pending switch visible and the upgrade re
   await picker.getByRole("button", { name: "Use model" }).click();
   await edit.getByRole("button", { name: "Review changes" }).click();
   const review = window.getByRole("dialog", { name: "Review changes" });
+  await expect(
+    review.getByRole("heading", { name: "Review changes" }),
+  ).toBeFocused();
   await expect(review).toContainText("Switch to OpenRouter?");
+  await expect(
+    review.getByRole("row", { name: `Agents ${MAX_ALIAS_IMPACT + 1} 0` }),
+  ).toBeVisible();
   const include = review.getByRole("checkbox", {
     name: "Include existing threads",
   });
   await expect(include).toBeChecked();
   await include.uncheck();
+  await expect(review.getByRole("row", { name: "Threads 0 1" })).toBeVisible();
   await review.getByRole("button", { name: "Apply changes" }).click();
   await expect(review).toBeHidden();
   await window.keyboard.press("Escape");

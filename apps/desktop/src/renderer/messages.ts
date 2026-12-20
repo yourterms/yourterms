@@ -613,6 +613,9 @@ const en = {
   "tool.searchChats.running": "Searching chats",
   "tool.searchChats.done": "Searched chats",
   "tool.searchChats.failed": "Couldn’t search chats",
+  "tool.searchSkills.running": "Searching skills",
+  "tool.searchSkills.done": "Searched skills",
+  "tool.searchSkills.failed": "Couldn’t search skills",
   "tool.readChatItem.running": "Reading from a chat",
   "tool.readChatItem.done": "Read from a chat",
   "tool.readChatItem.failed": "Couldn’t read from a chat",
@@ -745,8 +748,13 @@ const en = {
   "appSettings.selectAll": "Select all",
   "appSettings.selected": "{count} selected",
   "appSettings.changeModel": "Change model…",
-  "appSettings.retiring": "{model} retires on {day}. {count} agents use it.",
-  "appSettings.retiringOne": "{model} retires on {day}. 1 agent uses it.",
+  "appSettings.retiring": "{model} ({provider}) retires on {day}.",
+  "appSettings.retiringOne": "1 agent uses it by default.",
+  "appSettings.retiringAgents": "{count} agents use it by default.",
+  "appSettings.retiringThreads":
+    "In threads that use this model, choose a replacement below the message box.",
+  "appSettings.retiringRoutines":
+    "For routines that use this model, choose a replacement under Routines in each agent’s details.",
   "appSettings.selectThem": "Select them",
   "appSettings.models": "Models",
   "appSettings.modelsHint":
@@ -822,7 +830,12 @@ const en = {
   "alias.removeHint":
     "This removes the name from the model picker for everyone in this workspace.",
   "alias.review": "Review changes",
-  "alias.next": "Review next page",
+  "alias.loading": "Checking what uses this alias…",
+  "alias.next": "Next page",
+  "alias.summary": "Back to summary",
+  "alias.details": "View details",
+  "alias.viewExceptions": "View exceptions",
+  "alias.exceptions": "Exceptions",
   "alias.apply": "Apply changes",
   "alias.back": "Back to editing",
   "alias.from": "From",
@@ -830,7 +843,23 @@ const en = {
   "alias.timing":
     "A reply in progress keeps its model. The new model takes over from the next reply. What the agent can access stays the same.",
   "alias.work": "Work using this alias",
-  "alias.page": "Page {page}",
+  "alias.position": "{start} of {total}",
+  "alias.range": "{start}–{end} of {total}",
+  "alias.switch": "Will switch",
+  "alias.stay": "Will stay",
+  "alias.agentsCount": "Agents",
+  "alias.routinesCount": "Routines",
+  "alias.threadsCount": "Threads",
+  "alias.blockedOne":
+    "A queued message is too long for the new model. To keep this conversation on the alias, wait for the agent to read it and review again.",
+  "alias.blockedMany":
+    "The new model’s message limit blocks {count} changes. To keep that work on the alias, wait for the agents to read the queued messages and review again.",
+  "alias.adaptedOne":
+    "In 1 conversation, the new model can read a long answer to the agent’s question in parts. No need to resend it.",
+  "alias.adaptedMany":
+    "In {count} conversations, the new model can read long answers to agent questions in parts. No need to resend them.",
+  "alias.blockedInherited":
+    "This routine keeps the agent’s model because a queued message in the main chat is too long for the new model.",
   "alias.threads": "Include existing threads",
   "alias.exclusions":
     "Excluded threads keep their current model and effort and stop following this alias.",
@@ -844,7 +873,7 @@ const en = {
   "alias.reference":
     "A long answer to the agent’s question will be available to the new model in parts. You don’t need to send it again.",
   "alias.blocked":
-    "A queued message is too long for the new model. This conversation keeps its model and stops following the alias.",
+    "A queued message is too long for the new model. Apply now to leave this conversation on its current model outside the alias, or wait for the agent to read the message and review again.",
   "alias.limit":
     "This workspace has reached its alias limit. Delete an unused alias to add another.",
   "alias.nameTaken":
@@ -999,11 +1028,15 @@ const en = {
   "routines.stateAsked": "Asked for your input",
   "routines.lineDeleted": "This routine was deleted",
   "routines.whenSignIn": "{when} · Waiting for you to sign in",
-  "routines.whenFailed": "{when} · 1 failed run",
+  "routines.failedOnce": "1 failed run",
+  "routines.failedRuns": "{count} failed in a row",
   "routines.whenFailing": "{when} · Failing ({count} in a row)",
   "routines.whenArchived": "{when} · Paused while {name} is archived",
   "routines.whenFinished": "{when} · No further runs scheduled",
   "routines.whenNext": "{when} · Next {next}",
+  "routines.whenCapped": "{when} · Hourly run limit reached",
+  "routines.limit": "Limit reached",
+  "routines.ended": "Schedule ended",
   "routines.on": "On",
   "routines.off": "Off",
   "routines.disabled":
@@ -1299,6 +1332,7 @@ const en = {
   "slash.commands": "Commands",
   "slash.skills": "Skills",
   "slash.loading": "Loading skills…",
+  "slash.failed": "Couldn’t load skills",
   "slash.noMatches": "No commands or skills match “{query}”",
   "slash.compact":
     "Make room for the AI model now, from older tool output and earlier messages",

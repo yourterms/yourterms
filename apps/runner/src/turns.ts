@@ -3,6 +3,7 @@
 
 import { randomUUID } from "node:crypto";
 import type {
+  Agent,
   AgentFile,
   ClientResult,
   Item,
@@ -37,7 +38,7 @@ import {
   type Waiting,
 } from "./follow-ups.ts";
 import { finishTurn, runTurn } from "./loop.ts";
-import type { ModelRules } from "./model-rules.ts";
+import { inheritedSelection, type ModelRules } from "./model-rules.ts";
 import { outsideContent } from "./prompt.ts";
 import { RequestError } from "./request-error.ts";
 import { claimDeliveries } from "./requests.ts";
@@ -529,38 +530,25 @@ export function routineRuns({
   Pick<ChatRequests, "languageOf"> &
   Pick<TurnStarts, "acceptTurn">) {
   /**
-   * The routine's thread on its own line in its agent's chat: the one it has there, titled anew
-   * when the routine was `renamed`, so a title the member gave it stays until then; else, in the caller's transaction, a new one, on a new system line
-   * for the routine, added to the chat as a turn no model call answers (`toChat`, as Start a thread
-   * adds its message), which stores only the routine's ID and is worded at display. It starts clean,
-   * without the chat: it has a parent and no fork.
+   * Prepare the thread without writing it. Its line in the chat and the thread belong to the
+   * transaction that saves the routine or accepts the run. The line holds only the routine's ID.
+   * The thread starts clean, with a parent and no fork.
    */
-  function routineThread(routine: Routine, renamed = false): Thread {
-    const agent = requireAgent(routine.agentId);
+  function newRoutineThread(routine: Routine, agent: Agent) {
     const now = clock.now();
-    const title = titleOf(routine.name);
-    const kept =
-      routine.threadId === null ? undefined : store.thread(routine.threadId);
-    if (kept?.parent?.threadId === agent.chatId) {
-      if (!renamed || kept.title === title) return kept;
-      const titled = { ...kept, title };
-      store.append(kept.id, { type: "thread/updated", thread: titled });
-      return titled;
-    }
     const line: Extract<Item, { type: "routine" }> = {
       type: "routine",
       id: randomUUID(),
       routineId: routine.id,
     };
-    sharing.toChat(agent.chatId, line, now);
     const thread: Thread = {
       ...newThread(
         {
           id: randomUUID(),
-          title,
+          title: titleOf(routine.name),
           ownerChatId: agent.chatId,
           agentId: agent.id,
-          ...selectionOf(routine.selection ?? agent),
+          ...inheritedSelection(store, routine.selection ?? agent),
           archived: false,
           parent: { threadId: agent.chatId, itemId: line.id },
         },
@@ -568,13 +556,30 @@ export function routineRuns({
       ),
       routineId: routine.id,
     };
+    return { thread, addLine: () => sharing.toChat(agent.chatId, line, now) };
+  }
+
+  /** Saving a routine keeps the member's thread title until the routine itself is renamed. */
+  function routineThread(routine: Routine, renamed = false): Thread {
+    const agent = requireAgent(routine.agentId);
+    const kept =
+      routine.threadId === null ? undefined : store.thread(routine.threadId);
+    if (kept?.parent?.threadId === agent.chatId) {
+      const title = titleOf(routine.name);
+      if (!renamed || kept.title === title) return kept;
+      const titled = { ...kept, title };
+      store.append(kept.id, { type: "thread/updated", thread: titled });
+      return titled;
+    }
+    const { thread, addLine } = newRoutineThread(routine, agent);
+    addLine();
     store.append(thread.id, { type: "thread/updated", thread });
     return thread;
   }
 
   /**
    * Starts a run of the routine as a turn of its thread, which the routine gets again when it has
-   * none (`routineThread`): no member message, its notice kept with the turn (`runNotice`), so every
+   * none (`newRoutineThread`): no member message, its notice kept with the turn (`runNotice`), so every
    * later request sends the same bytes. A run that cannot start, such as while no model can run,
    * the agent is archived, its chat is being reset or a turn still goes on in the thread, throws
    * why.
@@ -591,8 +596,10 @@ export function routineRuns({
         "thread_busy",
         "Not run: the chat is being reset.",
       );
-    const { id: threadId } = store.transaction(() => routineThread(routine));
-    const thread = requireThread(threadId);
+    const { thread, addLine } =
+      routine.threadId === null
+        ? newRoutineThread(routine, agent)
+        : { thread: requireThread(routine.threadId) };
     const model = requireModel(thread);
     if (thread.activeTurnId !== null)
       throw new RequestError(
@@ -611,12 +618,13 @@ export function routineRuns({
       ...begun,
       status: "running",
       result: null,
-      threadId,
+      threadId: thread.id,
       turnId: turn.id,
       message: null,
     };
     acceptTurn(thread, turn, {
       before: () => {
+        addLine?.();
         store.saveRunNotice(turn.id, runNotice(routine, begun, missed));
         commit(run, turn.id);
       },

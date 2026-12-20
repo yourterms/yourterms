@@ -409,7 +409,7 @@ function knowledge(
   // A typed name belongs to one composer's filter. It never advances the shared list.
   async function findSkill(agentId: string, name: string) {
     const reply = await request("skill/list", { agentId, name });
-    return reply.outcome === "result" ? reply.result.skills[0] : undefined;
+    return reply.outcome === "result" ? reply.result.skills[0] : failure(reply);
   }
 
   // Keep the previews in the open tab only. Some of them show what the agent used to remember.

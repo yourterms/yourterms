@@ -25,6 +25,7 @@ import {
   type ActivityRead,
   type Agent,
   type AgentFile,
+  type AliasImpact,
   type EndedTurn,
   type FollowUpItem,
   type Item,
@@ -42,6 +43,7 @@ import {
   type McpServer,
   type MessageRef,
   type ModelAlias,
+  type ModelSelection,
   plainText,
   type Reaction,
   type RequestItem,
@@ -844,6 +846,15 @@ function locked(path: string, setup = ""): DatabaseSync {
 
 /** A model provider's key's ID in the vault, which no MCP server's (a UUID) or the check row can take. */
 const modelKeyId = (provider: string) => `model-key:${provider}`;
+
+/** Only explicit choices move. A routine inheriting its agent's model follows it as before. */
+export type AliasMove = Pick<AliasImpact, "id" | "kind"> & { detach: boolean };
+
+export type AliasUpgrade = {
+  alias: ModelAlias;
+  from: ModelSelection;
+  allowance: number;
+};
 
 export class Store {
   /**
@@ -5091,6 +5102,23 @@ export class Store {
       this.saveCompaction(threadId, JSON.parse(row.compaction));
   }
 
+  /** Check only current selections. One index probe per kind stops at the first match. */
+  retiringModels(modelIds: string[]) {
+    const uses = this.#db.prepare(`
+      SELECT EXISTS (SELECT 1 FROM threads WHERE thread ->> '$.modelId' = $id
+        AND thread ->> '$.ownerChatId' IS NOT NULL AND NOT (thread ->> '$.archived')) AS inThread,
+        EXISTS (SELECT 1 FROM routines WHERE routine ->> '$.selection.modelId' = $id
+          AND archived = 0) AS inRoutine`);
+    const threads: string[] = [];
+    const routines: string[] = [];
+    for (const id of modelIds) {
+      const row = uses.get({ id });
+      if (row?.inThread) threads.push(id);
+      if (row?.inRoutine) routines.push(id);
+    }
+    return { threads, routines };
+  }
+
   /** The workspace's aliases, bounded by MAX_MODEL_ALIASES. */
   modelAliases(): ModelAlias[] {
     const rows = this.#db
@@ -5108,10 +5136,103 @@ export class Store {
     return row === undefined ? undefined : JSON.parse(row.alias);
   }
 
-  saveModelAlias(alias: ModelAlias): void {
+  saveModelAlias(
+    alias: ModelAlias,
+    upgrade?: Omit<AliasUpgrade, "alias">,
+  ): void {
     this.#db
-      .prepare("INSERT OR REPLACE INTO model_aliases (id, alias) VALUES (?, ?)")
-      .run(alias.id, JSON.stringify(alias));
+      .prepare(
+        "INSERT OR REPLACE INTO model_aliases (id, alias, upgrade) VALUES (?, ?, ?)",
+      )
+      .run(
+        alias.id,
+        JSON.stringify(alias),
+        upgrade ? JSON.stringify(upgrade) : null,
+      );
+  }
+
+  /** One upgrade at a time. The allowance survives even if the host restarts without the model. */
+  pendingAliasUpgrade(): AliasUpgrade | undefined {
+    const row = this.#db
+      .prepare(
+        "SELECT alias, upgrade FROM model_aliases WHERE upgrade IS NOT NULL",
+      )
+      .get() as { alias: string; upgrade: string } | undefined;
+    if (row)
+      return { alias: JSON.parse(row.alias), ...JSON.parse(row.upgrade) };
+  }
+
+  stageAliasPage(choices: AliasMove[]): void {
+    this.#db
+      .prepare("INSERT INTO alias_upgrade_pages (choices) VALUES (?)")
+      .run(JSON.stringify(choices));
+  }
+
+  hasAliasPages(): boolean {
+    return !!this.#db
+      .prepare("SELECT 1 FROM alias_upgrade_pages LIMIT 1")
+      .get();
+  }
+
+  /** Remove a page in the same transaction that applies it, so a restart never replays it. */
+  takeAliasPage(): AliasMove[] | undefined {
+    const row = this.#db
+      .prepare(
+        "DELETE FROM alias_upgrade_pages WHERE n = (SELECT min(n) FROM alias_upgrade_pages) RETURNING choices",
+      )
+      .get() as { choices: string } | undefined;
+    if (row) return JSON.parse(row.choices);
+  }
+
+  /**
+   * During verification a change behind the cursor would escape the digest. Watch the inputs
+   * only while yielding between pages, so ordinary messages pay nothing for alias upgrades.
+   * A thread event updates last_seq, including a queued message and a newly created thread.
+   */
+  watchAlias(id: string) {
+    this.#db.exec(`
+      CREATE TEMP TABLE reviewing (id TEXT PRIMARY KEY);
+      CREATE TEMP TRIGGER review_thread AFTER UPDATE ON threads BEGIN
+        DELETE FROM reviewing WHERE id IN (OLD.thread ->> '$.aliasId', NEW.thread ->> '$.aliasId');
+      END;
+      CREATE TEMP TRIGGER review_removed AFTER DELETE ON threads BEGIN
+        DELETE FROM reviewing WHERE id = OLD.thread ->> '$.aliasId';
+      END;
+      CREATE TEMP TRIGGER review_answer AFTER UPDATE OF sent ON deliveries WHEN NEW.words BEGIN
+        DELETE FROM reviewing WHERE id = (SELECT thread ->> '$.aliasId' FROM threads WHERE id = NEW.thread_id);
+      END;
+      CREATE TEMP TRIGGER review_owner AFTER UPDATE ON agents
+        WHEN OLD.agent ->> '$.name' != NEW.agent ->> '$.name'
+          OR OLD.agent ->> '$.archived' != NEW.agent ->> '$.archived'
+        BEGIN DELETE FROM reviewing; END;
+      CREATE TEMP TRIGGER review_saved AFTER INSERT ON routines BEGIN
+        DELETE FROM reviewing WHERE id = NEW.routine ->> '$.selection.aliasId'
+          OR id = (SELECT agent ->> '$.aliasId' FROM agents WHERE id = NEW.agent_id);
+      END;
+      CREATE TEMP TRIGGER review_routine AFTER UPDATE OF routine ON routines BEGIN
+        DELETE FROM reviewing WHERE id IN (OLD.routine ->> '$.selection.aliasId', NEW.routine ->> '$.selection.aliasId')
+          OR id = (SELECT agent ->> '$.aliasId' FROM agents WHERE id = NEW.agent_id);
+      END;
+      CREATE TEMP TRIGGER review_deleted AFTER DELETE ON routines BEGIN
+        DELETE FROM reviewing WHERE id = OLD.routine ->> '$.selection.aliasId'
+          OR id = (SELECT agent ->> '$.aliasId' FROM agents WHERE id = OLD.agent_id);
+      END;
+    `);
+    this.#db.prepare("INSERT INTO reviewing VALUES (?)").run(id);
+    return {
+      changed: () => !this.#db.prepare("SELECT 1 FROM reviewing").get(),
+      close: () =>
+        this.#db.exec(`
+        DROP TRIGGER review_thread;
+        DROP TRIGGER review_removed;
+        DROP TRIGGER review_answer;
+        DROP TRIGGER review_owner;
+        DROP TRIGGER review_saved;
+        DROP TRIGGER review_routine;
+        DROP TRIGGER review_deleted;
+        DROP TABLE reviewing;
+      `),
+    };
   }
 
   /** Only current choices keep an alias in use. A historical turn keeps its resolved selection. */

@@ -19,14 +19,25 @@ export function sameSelection(a: ModelSelection, b: ModelSelection): boolean {
   );
 }
 
+/** A new thread can inherit from an assignment awaiting its upgrade. Keep that model directly. */
+export function inheritedSelection(
+  store: Store,
+  { aliasId, modelId, effort }: ModelSelection,
+): ModelSelection {
+  if (aliasId !== undefined) {
+    const alias = store.modelAlias(aliasId);
+    if (alias?.modelId !== modelId || alias.effort !== effort)
+      return { modelId, effort };
+  }
+  return { modelId, effort, aliasId };
+}
+
 /** Never send work to a target that changed since the member saw the picker. */
 export function checkAliasTarget(
   store: Store,
-  { aliasId, modelId, effort }: ModelSelection,
+  selection: ModelSelection,
 ): void {
-  if (aliasId === undefined) return;
-  const alias = store.modelAlias(aliasId);
-  if (alias?.modelId !== modelId || alias.effort !== effort)
+  if (selection.aliasId !== inheritedSelection(store, selection).aliasId)
     throw new RequestError(
       "model_unavailable",
       "This alias changed or was removed. Choose a model again.",
@@ -37,14 +48,14 @@ export type ModelRules = ReturnType<typeof modelRules>;
 
 export function modelRules({ store, models }: Pick<Core, "store" | "models">) {
   /** Queued messages start their own turn. An answer can instead name its original card. */
-  function queueFits(threadId: string, model: ConfiguredModel): boolean {
+  function queueFits(threadId: string, allowance: number): boolean {
     return waitingFollowUps(store, threadId).every(
-      ({ item }) => charactersOf(store, item) <= stepAllowance(model),
+      ({ item }) => charactersOf(store, item) <= allowance,
     );
   }
 
   function requireQueueFits(threadId: string, model: ConfiguredModel): void {
-    if (!queueFits(threadId, model))
+    if (!queueFits(threadId, stepAllowance(model)))
       throw new RequestError(
         "text_too_long",
         "A queued message is too long for this model. Wait for the agent to read it or withdraw the message, then try again.",

@@ -302,6 +302,13 @@ export const modelProvider = z.object({
   environmentKey: z.boolean(),
 });
 
+const modelList = z.object({
+  models: z.array(model),
+  defaultModelId: id.nullable(),
+  providers: z.array(modelProvider),
+  aliases: z.array(modelAlias).max(MAX_MODEL_ALIASES),
+});
+
 /** The longest API key `provider/setKey` takes, in characters. */
 export const MAX_API_KEY_LENGTH = 4096;
 
@@ -366,8 +373,7 @@ export const agent = z.object({
    * model's, so a client applies this one to the meter itself.
    */
   compactAt: compactAt.nullable(),
-  /** Available on hosts that support per-agent controls and standing Instructions. */
-  features: agentFeatures.optional(),
+  features: agentFeatures,
   /**
    * The member's primary agent, which a new message starts on: while the host has agents,
    * one that is not archived is, and it cannot be hidden, archived or deleted.
@@ -537,7 +543,7 @@ export const file = z.object({
 const messageRef = z.object({ threadId: id, itemId: id });
 
 /**
- * The items of a chat a thread can hang on (Reply in thread): a message, the member's or the
+ * The items of a chat a thread can hang on (Continue in thread): a message, the member's or the
  * agent's, or the item of a system line: a Compact's `compaction`, a wake's `wake`, a
  * background review's change (`isThreadParent` says which).
  */
@@ -1713,19 +1719,15 @@ export const clientRequests = {
     }),
     result: z.object({ routine }),
   },
-  "model/list": {
+  "model/list": { params: empty, result: modelList },
+  /** Retiring model IDs saved separately from agent defaults, excluding archived work. */
+  "model/retirements": {
     params: empty,
-    result: z.object({
-      models: z.array(model),
-      defaultModelId: id.nullable(),
-      providers: z.array(modelProvider),
-      aliases: z.array(modelAlias).max(MAX_MODEL_ALIASES).optional(),
-    }),
+    result: z.object({ threads: z.array(id), routines: z.array(id) }),
   },
   /**
    * Saves the provider's API key in the host's vault in place of the one before, or removes it
-   * with null. Every connection hears the models, default, providers and `modelReady` as they are
-   * now as `model/listChanged`, before the answer.
+   * with null. Every connection hears `model/listChanged` before the answer.
    */
   "provider/setKey": {
     params: z.object({
@@ -2021,7 +2023,7 @@ export const clientRequests = {
    * cannot be made.
    */
   "agent/create": {
-    params: z.object({
+    params: z.strictObject({
       name: title,
       instructions: instructions.optional(),
       /** The colour after the newest agent's when absent. */
@@ -2030,7 +2032,6 @@ export const clientRequests = {
        * When absent, the default if it is shown and can run an agent, else the first model in
        * `model/list` that is and can (the README's `agent/create`).
        */
-      modelId: id.optional(),
       selection: modelSelection.optional(),
     }),
     result: z.object({ agent }),
@@ -2040,7 +2041,7 @@ export const clientRequests = {
    * Hiding or archiving the primary agent fails.
    */
   "agent/update": {
-    params: z.object({
+    params: z.strictObject({
       agentId: id,
       /** Replace the standing document. An empty string clears it. */
       instructions: instructions.optional(),
@@ -2048,8 +2049,6 @@ export const clientRequests = {
       features: agentFeatures.partial().strict().optional(),
       name: title.optional(),
       color: agentColor.optional(),
-      /** A direct selection with default effort, as for agent/create. */
-      modelId: id.optional(),
       selection: modelSelection.optional(),
       /** Where its chat and threads compact on their own, from each one's next request. */
       compactAt: compactAt.nullable().optional(),
@@ -2408,11 +2407,7 @@ export const runnerNotifications = {
    * A provider key or workspace alias changed. What `model/list` answers now, and
    * whether a model can take a turn; sent to every connection.
    */
-  "model/listChanged": z.object({
-    models: z.array(model),
-    defaultModelId: id.nullable(),
-    providers: z.array(modelProvider),
-    aliases: z.array(modelAlias).max(MAX_MODEL_ALIASES).optional(),
+  "model/listChanged": modelList.extend({
     modelReady: z.boolean(),
   }),
   /** An agent was deleted with its threads; sent to every connection. */

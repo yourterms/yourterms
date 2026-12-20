@@ -2,6 +2,7 @@ import {
   type Activity,
   type Agent,
   type ClientMethod,
+  DEFAULT_AGENT_FEATURES,
   errorCodes,
   type FollowUpItem,
   type ForwardedMessage,
@@ -170,6 +171,7 @@ const agent = (id: string): Agent => ({
   chatId: `chat-${id}`,
   modelId: "m1",
   compactAt: null,
+  features: DEFAULT_AGENT_FEATURES,
   primary: false,
   pinned: false,
   hidden: false,
@@ -1439,6 +1441,8 @@ test("models switched on or off replace their entries in the list from model/upd
     result: {
       models: [entry("a", true), entry("b", false)],
       defaultModelId: "a",
+      providers: [],
+      aliases: [],
     },
   });
   await settle();
@@ -1499,6 +1503,7 @@ test("a key saved or removed replaces the models, default and providers, and whe
       models: [model],
       defaultModelId: "claude",
       providers,
+      aliases: [],
       modelReady: true,
     },
   });
@@ -1553,7 +1558,7 @@ test("a notification that arrives after its list's reply survives the rest of th
   archived?.answer({ outcome: "result", result: { threads: [] } });
   runner.sent("model/list")[0]?.answer({
     outcome: "result",
-    result: { models: [], defaultModelId: null },
+    result: { models: [], defaultModelId: null, providers: [], aliases: [] },
   });
   await settle();
 
@@ -2078,7 +2083,9 @@ test.each([
   async (code, key) => {
     const host = fakeRunner();
     host.ready("h1");
-    const changing = host.store.updateAgent("a1", { modelId: "small" });
+    const changing = host.store.updateAgent("a1", {
+      selection: { modelId: "small" },
+    });
     host.sent("agent/update")[0]?.answer({
       outcome: "error",
       error: { code, message: "refused" },

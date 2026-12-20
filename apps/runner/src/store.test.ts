@@ -26,7 +26,11 @@ import type {
   ThreadEventParams,
   Turn,
 } from "@yourterms/protocol";
-import { MAX_ROUTINE_RUNS, MAX_SIGN_INS } from "@yourterms/protocol";
+import {
+  DEFAULT_AGENT_FEATURES,
+  MAX_ROUTINE_RUNS,
+  MAX_SIGN_INS,
+} from "@yourterms/protocol";
 import { describe, expect, test, vi } from "vitest";
 import { home, useHost } from "./fixtures/host.ts";
 import { scriptedModel } from "./fixtures/scripted-model.ts";
@@ -53,6 +57,7 @@ function agent(id: string): Agent {
     chatId: `chat-${id}`,
     modelId: "scripted",
     compactAt: null,
+    features: DEFAULT_AGENT_FEATURES,
     primary: true,
     pinned: false,
     hidden: false,
@@ -1275,6 +1280,7 @@ describe("store", () => {
       // The host's, of no chat.
       shown_models: 0,
       model_aliases: 0,
+      alias_upgrade_pages: 0,
       // The agent's routine, its run's line and its start, which the hourly cap counts.
       routines: 1,
       routine_runs: 1,
@@ -1548,7 +1554,7 @@ describe("store", () => {
     },
   );
 
-  // Reply in thread checks a review's change against the turn's review changes alone, without
+  // Continue in thread checks a review's change against the turn's review changes alone, without
   // reading the turn's other items; a change a call made in the turn is none.
   test("a turn's review changes are those recorded after it ended, in order, read by their kind alone", () => {
     const store = open();

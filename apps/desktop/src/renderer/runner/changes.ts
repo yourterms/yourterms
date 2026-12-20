@@ -226,6 +226,12 @@ export function createChanges(
       const reply = await bridge.request("thread/search", params);
       return reply.outcome === "result" ? reply.result : failure(reply);
     },
+    async retirements(): Promise<
+      ClientResult<"model/retirements"> | MessageKey
+    > {
+      const reply = await bridge.request("model/retirements", {});
+      return reply.outcome === "result" ? reply.result : failure(reply);
+    },
     /**
      * Switches models on or off for the host's pickers (`model/setShown`); resolves null once the
      * host took it, or the catalogue key of why not. The change arrives once, as `model/updated`,

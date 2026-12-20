@@ -26,7 +26,7 @@ In **Settings › Models**, turn on the models you want to see when choosing one
 
 ## Change a model
 
-Select the model name below your message. Choose a model, check the provider and select **Use model**. Where available, **Reasoning effort** lets you choose how much the model thinks before answering. **Default** leaves that choice to the provider.
+Select the model name below the message box. Choose a model, check the provider and select **Use model**. Where available, **Reasoning effort** lets you choose how much the model thinks before answering. **Default** leaves that choice to the provider.
 
 Where you choose the model determines which conversations use it.
 
@@ -46,6 +46,12 @@ If you delete the thread, the next run opens a new one. It uses the model you ch
 
 ## When the model changes
 
+When a model you use has a retirement date, **Settings › Agents** shows a notice with the model, provider and date. Notices exclude archived work. If the provider stops serving that model, choose another to get replies and run routines.
+
+Choose **Select them**, then **Change model…** to update the agents that use the retiring model by default. In **Threads**, look for the model or alias beside the thread title. It appears when the choice differs from the agent’s default. [Change a thread’s model](#change-a-model) below its message box.
+
+For a routine, select the agent’s name above the chat and open **Routines**. Choose a replacement model there for the routine and its thread.
+
 A reply in progress keeps its model. The new model takes over from the next reply, including queued messages and work that resumes automatically.
 
 If a queued message is too long for the new model, wait for the agent to read it or withdraw it. Then try the change again.
@@ -62,11 +68,17 @@ To delete an alias, first change the model for every agent, thread and routine u
 
 ## Change the model behind an alias
 
-Changing an alias affects everyone in the workspace who uses it. Choose **Edit alias**, change the model or effort and select **Review changes**. Check the affected agents, routines and threads on each page before choosing **Apply changes**.
+Changing an alias affects everyone in the workspace who uses it. Choose **Edit alias**, change the model or effort and select **Review changes**. The review shows which agents, routines and threads will switch and which will keep their current model.
+
+For longer lists, the review shows counts for agents, routines and threads. Choose **View details** to see their names.
 
 - Clear **Include existing threads** to leave them on their current model and effort. They’ll stop following the alias.
-- If a queued message is too long for the new model, that conversation also keeps its model and stops following the alias.
+- If a queued message is too long for the new model, applying the change leaves that conversation on its current model outside the alias. To include it, wait for the agent to read the message or withdraw it, then review again.
 - If an answer to the agent’s question is too long, the new model can read it in parts. You don’t need to send it again.
+
+When you see **View exceptions**, use it to find the conversations with messages or answers that are too long.
+
+Check [what a new provider may receive](#before-changing-providers), then choose **Apply changes**. If anything affecting the switch changed while the review was open, the app asks you to review it again.
 
 ## Before changing providers
 

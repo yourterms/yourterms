@@ -12,13 +12,13 @@
 // as a message the user forwarded;
 // an image a tool returned, which cannot be wrapped, comes labelled as such (`imageMessage`).
 import { existsSync, readFileSync } from "node:fs";
-import {
-  type AgentFile,
-  DEFAULT_AGENT_FEATURES,
-  type ForwardedMessage,
-  type Language,
-  type Routine,
-  type Turn,
+import type {
+  AgentFeatures,
+  AgentFile,
+  ForwardedMessage,
+  Language,
+  Routine,
+  Turn,
 } from "@yourterms/protocol";
 import type {
   AssistantModelMessage,
@@ -371,9 +371,9 @@ export function assembleRequest(
   deliveries: Map<string, Claimed[]>,
   wholeText: (file: AgentFile) => string,
   runnerNotices: Pick<Prompts, "wake" | "resume" | "continued">,
+  features: AgentFeatures,
   compaction?: Compaction,
   continuations: Map<string, ContinuationData[]> = new Map(),
-  features = DEFAULT_AGENT_FEATURES,
 ): Omit<ChatRequest, "builtAt"> {
   const request: Omit<ChatRequest, "builtAt"> = {
     instructions: compaction?.prefix ?? prefix,

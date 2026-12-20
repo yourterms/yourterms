@@ -84,7 +84,8 @@ CREATE TABLE learning_boundary (
 // Alias assignments stay in the existing JSON records. Index the current choices,
 // so even a workspace with years of archived threads can check an alias before removing it.
 const MODEL_ALIASES = `
-CREATE TABLE model_aliases (id TEXT PRIMARY KEY, alias TEXT NOT NULL) STRICT;
+CREATE TABLE model_aliases (id TEXT PRIMARY KEY, alias TEXT NOT NULL, upgrade TEXT) STRICT;
+CREATE TABLE alias_upgrade_pages (n INTEGER PRIMARY KEY, choices TEXT NOT NULL) STRICT;
 CREATE INDEX routines_by_alias ON routines (routine ->> '$.selection.aliasId', id);
 CREATE INDEX threads_by_alias ON threads (thread ->> '$.aliasId', id);
 `;
@@ -94,6 +95,13 @@ const ANSWER_SIZES = `
 ALTER TABLE deliveries ADD COLUMN answer_size INTEGER;
 UPDATE deliveries SET answer_size = utf16_length(text) WHERE sent = 0 AND words = 1;
 CREATE INDEX deliveries_by_size ON deliveries (thread_id, answer_size DESC) WHERE words = 1 AND sent = 0;
+`;
+
+const SAVED_MODELS = `
+CREATE INDEX threads_by_model ON threads (thread ->> '$.modelId')
+  WHERE thread ->> '$.ownerChatId' IS NOT NULL AND NOT (thread ->> '$.archived');
+CREATE INDEX routines_by_model ON routines (routine ->> '$.selection.modelId')
+  WHERE archived = 0 AND routine ->> '$.selection.modelId' IS NOT NULL;
 `;
 
 /**
@@ -248,6 +256,7 @@ WHERE chat.thread ->> '$.ownerChatId' IS NULL;
 `,
   MODEL_ALIASES,
   ANSWER_SIZES,
+  SAVED_MODELS,
 ];
 
 /** The schema's version, one more than the baseline for each step. */
@@ -738,4 +747,5 @@ CREATE INDEX routine_starts_at ON routine_starts (at);
 CREATE TABLE routine_state (routine_id TEXT PRIMARY KEY, shown TEXT) STRICT;
 ${MODEL_ALIASES}
 ${ANSWER_SIZES}
+${SAVED_MODELS}
 `;

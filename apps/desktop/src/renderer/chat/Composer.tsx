@@ -773,12 +773,12 @@ export type SlashMenu = {
   /** In an agent's chat: its skills, null until loaded, read again on each opening. */
   skills?: {
     page: ClientResult<"skill/list"> | null;
-    load: (after?: string) => void;
-    find: (name: string) => Promise<Skill | undefined>;
+    load: (after?: string) => Promise<MessageKey | null>;
+    find: (name: string) => Promise<Skill | undefined | MessageKey>;
   };
 };
 
-type Entry = (SlashEntry & { kind: "command" | "skill" }) | { kind: "more" };
+type Entry = (SlashEntry & { kind: "command" | "skill" }) | { kind: "load" };
 
 // Keep filtering the pages already read. A full name can reach a later skill in
 // one read. Its reply belongs to this filter and this version of the list only.
@@ -786,9 +786,26 @@ function useSlashSkills(skills: SlashMenu["skills"], query: string | null) {
   const source = useRef(skills);
   source.current = skills;
   const open = !!skills && query !== null;
+  // A cached page can still be on screen during a refresh. Its lack of a
+  // match must not turn Enter into Send while the answer is on its way.
+  const [request, setRequest] = useState<{ after?: string }>();
+  const [status, setStatus] = useState<"loading" | "ready" | "failed">(
+    "loading",
+  );
   useEffect(() => {
-    if (open) source.current?.load();
-  }, [open]);
+    setStatus("loading");
+    if (!open) {
+      setRequest(undefined);
+      return;
+    }
+    let current = true;
+    void source.current?.load(request?.after).then((error) => {
+      if (current) setStatus(error ? "failed" : "ready");
+    });
+    return () => {
+      current = false;
+    };
+  }, [open, request]);
   const page = skills?.page;
   const word = query?.toLowerCase();
   const name =
@@ -801,25 +818,34 @@ function useSlashSkills(skills: SlashMenu["skills"], query: string | null) {
   const [found, setFound] = useState<{
     page: typeof page;
     name: string;
-    entry: Skill | undefined;
+    entry: Skill | undefined | MessageKey;
   }>();
+  const exact =
+    found?.page === page && found?.name === name ? found : undefined;
+  const lookup = exact ? undefined : name;
   useEffect(() => {
-    if (!name) return;
+    if (!lookup) return;
     let current = true;
-    void source.current?.find(name).then((entry) => {
-      if (current) setFound({ page, name, entry });
+    void source.current?.find(lookup).then((entry) => {
+      if (current) setFound({ page, name: lookup, entry });
     });
     return () => {
       current = false;
     };
-  }, [name, page]);
-  const exact =
-    found?.page === page && found?.name === name ? found : undefined;
+  }, [lookup, page]);
   const list = page?.skills ?? [];
+  const entry = exact?.entry;
+  const failed = status === "failed" || typeof entry === "string";
   return {
-    list: exact?.entry ? [exact.entry, ...list] : list,
-    loading: page === null || (!!name && !exact),
-    next: page?.next,
+    list: entry && typeof entry !== "string" ? [entry, ...list] : list,
+    loading: open && !failed && (status === "loading" || !!lookup),
+    failed,
+    next: !lookup && page?.next,
+    load() {
+      if (status === "failed") setRequest({ after: request?.after });
+      else if (typeof entry === "string") setFound(undefined);
+      else setRequest({ after: page?.next });
+    },
   };
 }
 
@@ -873,7 +899,7 @@ function useSlashMenu(
           ),
         ]
       : [];
-  if (open && skills.next && !skills.loading) entries.push({ kind: "more" });
+  if (open && (skills.next || skills.failed)) entries.push({ kind: "load" });
   if (active >= entries.length && active !== 0) setActive(0);
 
   // The caret goes after an inserted name once the editor shows the new text.
@@ -887,9 +913,9 @@ function useSlashMenu(
   function choose(entry: Entry | undefined) {
     if (!token || !menu || !entry) return;
     editor.current?.focus();
-    if (entry.kind === "more") {
+    if (entry.kind === "load") {
       setActive(entries.length - 1);
-      menu.skills?.load(skills.next);
+      skills.load();
       return;
     }
     // A skill, and `/thread`, which the message then starts with, stay as the word.
@@ -966,6 +992,7 @@ function useSlashMenu(
       id={id}
       query={token.query}
       loading={skills.loading}
+      failed={skills.failed}
       entries={entries}
       active={active}
       onChoose={choose}
@@ -982,6 +1009,7 @@ function SlashList({
   id,
   query,
   loading,
+  failed,
   entries,
   active,
   onChoose,
@@ -989,6 +1017,7 @@ function SlashList({
   id: string;
   query: string;
   loading: boolean;
+  failed: boolean;
   entries: Entry[];
   active: number;
   onChoose: (entry: Entry) => void;
@@ -1001,7 +1030,7 @@ function SlashList({
   }, [active, id]);
   const option = (entry: Entry, index: number) => (
     <div
-      key={entry.kind === "more" ? "more" : `${entry.kind}:${entry.name}`}
+      key={entry.kind === "load" ? "load" : `${entry.kind}:${entry.name}`}
       id={`${id}-${index}`}
       role="option"
       tabIndex={-1}
@@ -1012,8 +1041,8 @@ function SlashList({
       }}
       className={`flex h-8 items-center gap-4 rounded-row px-3 hover:bg-hover ${index === active ? "bg-selected" : ""}`}
     >
-      {entry.kind === "more" ? (
-        t("skills.more")
+      {entry.kind === "load" ? (
+        t(failed ? "runner.tryAgain" : "skills.more")
       ) : (
         <>
           <span className="w-36 flex-none truncate font-medium">
@@ -1059,6 +1088,11 @@ function SlashList({
         )}
       </div>
       {loading && <p className={note}>{t("slash.loading")}</p>}
+      {failed && (
+        <p role="status" className={note}>
+          {t("slash.failed")}
+        </p>
+      )}
       {entries.length === 0 && !loading && (
         <p className={note}>{t("slash.noMatches", { query })}</p>
       )}

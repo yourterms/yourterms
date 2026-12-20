@@ -3,6 +3,7 @@
 // switched on, and one model change for several agents at once.
 import type {
   Agent,
+  ClientResult,
   Model,
   ModelAlias,
   ModelSelection,
@@ -183,21 +184,24 @@ export function bulkTargets(
   );
 }
 
-/**
- * Each model the host marks retiring that one of `agents` runs on, soonest first, with those
- * agents' IDs, for the notice that selects them.
- */
+/** Saved work keeps its notice after a default changes. Only defaults can be selected here. */
 export function retiring(
   models: Model[],
   agents: Agent[],
-): { model: Model; retiresOn: string; agentIds: string[] }[] {
+  saved?: ClientResult<"model/retirements">,
+) {
+  const defaults = Map.groupBy(agents, ({ modelId }) => modelId);
+  const inThreads = new Set(saved?.threads);
+  const inRoutines = new Set(saved?.routines);
   return models
     .flatMap((model) => {
-      const agentIds = agents
-        .filter((agent) => agent.modelId === model.id)
-        .map(({ id }) => id);
-      return model.retiresOn !== null && agentIds.length > 0
-        ? [{ model, retiresOn: model.retiresOn, agentIds }]
+      const { id, retiresOn } = model;
+      if (!retiresOn) return [];
+      const agentIds = defaults.get(id)?.map((agent) => agent.id) ?? [];
+      const threads = inThreads.has(id);
+      const routines = inRoutines.has(id);
+      return agentIds.length || threads || routines
+        ? [{ model, retiresOn, agentIds, threads, routines }]
         : [];
     })
     .sort((a, b) => a.retiresOn.localeCompare(b.retiresOn));

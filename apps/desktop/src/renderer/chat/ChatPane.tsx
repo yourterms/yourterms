@@ -1377,7 +1377,7 @@ function slashMenu(
     },
     // /skills still opens the member's list. A disabled agent can neither
     // offer its cached skills in the composer nor request them here.
-    ...(props.agent.agent.features?.skills !== false && {
+    ...(props.agent.agent.features.skills && {
       skills: props.agent.skills,
     }),
   };

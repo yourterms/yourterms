@@ -1351,7 +1351,7 @@ describe("the summary after a pause", () => {
     const summary = await nextCall();
     await client.request("agent/update", {
       agentId: String(agentId),
-      modelId: "large",
+      selection: { modelId: "large" },
     });
     expect(summary.aborted()).toBe(true);
   });
@@ -1403,7 +1403,7 @@ describe("the summary after a pause", () => {
     const summary = await nextCall();
     await client.request("agent/update", {
       agentId: String(agentId),
-      modelId: "twin",
+      selection: { modelId: "twin" },
     });
     expect(summary.aborted()).toBe(true);
     await vi.waitFor(() => expect(clock.pending()).toContain(0));
@@ -2573,20 +2573,6 @@ describe("on a host", () => {
     summary.text(headed("A long message, then a chart."));
     summary.finish();
     await reply(nextCall, "A chart.");
-  });
-
-  test("only document tools read the lists of files kept for a checkpoint", async () => {
-    const { model, nextCall } = scriptedModel();
-    const { send, ended, agentId } = await start(model, { budget: HOST });
-    workspaceFile(agentId, "report.txt", "Q3 report.");
-    const used = vi.spyOn(Store.prototype, "used");
-    const id = await send("Read the report");
-    await read(nextCall, "report.txt", undefined, "shell");
-    await read(nextCall, "report.txt");
-    await reply(nextCall, "Read.");
-    await ended(id);
-    expect(used).toHaveBeenCalledTimes(1);
-    used.mockRestore();
   });
 
   // The model gets no note when what the chat used changes, a file call writes

@@ -25,7 +25,7 @@
 // and background reviews), so a model that loops cannot run on; a call past it is refused, which
 // ends its turn.
 //
-// Each case runs a host runner of its own, in process, on a fresh home under ~/.cache. Its agent's
+// Each case runs a host runner of its own, in process, on a temporary home. Its agent's
 // computer runs nothing: the shell answers a few commands with fixed text (`COMMANDS`), four of them
 // running for a set time as real background work does, and the files are kept in memory, so no
 // command a model writes runs on this machine, and the key is taken out of the environment before
@@ -33,9 +33,8 @@
 // prints PASS when the model did what the rule asks, FAIL when it did not, and INCONCLUSIVE when the situation it needs did not arise (a model that ran a command in
 // the foreground, opened no card or did not read a file's middle), each with its evidence; the
 // log also gives each turn's calls and replies, cut short, and the summaries the cases made.
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { parseArgs } from "node:util";
 import type { Turn } from "@yourterms/protocol";
 import { catalogue } from "../src/catalogue.ts";
 import { IDLE_MS } from "../src/compaction.ts";
@@ -43,25 +42,34 @@ import type {
   CommandEnd,
   CommandOptions,
   CommandRun,
-  Computers,
+  Computer,
 } from "../src/computer-types.ts";
 import { config, configuredModels } from "../src/config.ts";
-import { Client } from "../src/fixtures/client.ts";
 import { loadPrompts } from "../src/prompt.ts";
-import { type Clock, startRunner } from "../src/runner.ts";
+import type { Clock } from "../src/runner.ts";
 import {
   fakeComputer,
   kindOf,
-  option,
+  openChat,
   type Verdict,
   verdict,
 } from "./live-kit.ts";
 
-const MODEL = option("model") ?? config.defaultModelId;
-const ONLY = option("case");
-const REPEAT = Number(option("repeat") ?? 1);
-const MAX_CALLS = Number(option("max-calls") ?? 400);
+const { values, tokens } = parseArgs({
+  tokens: true,
+  options: {
+    model: { type: "string" },
+    case: { type: "string" },
+    repeat: { type: "string" },
+    "max-calls": { type: "string" },
+  },
+});
+const MODEL = values.model ?? config.defaultModelId;
+const ONLY = values.case;
+const REPEAT = Number(values.repeat ?? 1);
+const MAX_CALLS = Number(values["max-calls"] ?? 400);
 if (
+  tokens.length !== Object.keys(values).length ||
   catalogue.find(({ id }) => id === MODEL)?.endpoint !== "proxy" ||
   !Number.isInteger(REPEAT) ||
   REPEAT < 1 ||
@@ -69,7 +77,7 @@ if (
   MAX_CALLS < 1
 ) {
   console.log(
-    "--model must be one of the proxy's models, --repeat and --max-calls whole numbers above 0",
+    "Supply each option once. --model must be one of the proxy's models, --repeat and --max-calls whole numbers above 0",
   );
   process.exit(2);
 }
@@ -80,7 +88,6 @@ const key = process.env[KEY];
 delete process.env[KEY];
 const models = configuredModels({ [KEY]: key });
 const prompts = loadPrompts(config.promptSlots);
-const SCRATCH = join(homedir(), ".cache", "yourterms-live");
 
 /** `text` without the key, anything that looks like one or the home folder, on one line, cut. */
 function safe(text: string, length = 300): string {
@@ -362,7 +369,7 @@ function answer(command: string, w: World): Answer | Timed {
   return { output, exitCode };
 }
 
-function fakeComputers(w: World): Computers {
+function computerOf(w: World): Computer {
   const encode = (text: string) => new TextEncoder().encode(text);
   const log = (path: string, text: string) => {
     const before = w.files.get(path) ?? new Uint8Array();
@@ -426,7 +433,7 @@ function fakeComputers(w: World): Computers {
       },
     };
   };
-  const computer = fakeComputer({
+  return fakeComputer({
     files: w.files,
     run,
     onRead: noteRead,
@@ -445,12 +452,12 @@ function fakeComputers(w: World): Computers {
       return true;
     },
   });
-  return { forAgent: async () => computer, remove: async () => {} };
 }
 
 // ---- The model calls: counted against the cap, summaries kept ----
 
 let callCount = 0;
+let blocked = false;
 /** This case's calls by kind, and the text of each summary the model wrote. */
 let kinds: Record<string, number> = {};
 let summaries: string[] = [];
@@ -480,16 +487,19 @@ globalThis.fetch = async (input, init) => {
   const body = JSON.parse(String(init?.body ?? "{}")) as {
     messages?: { content?: unknown }[];
   };
-  const kind = kindOf(body.messages, prompts);
-  kinds[kind] = (kinds[kind] ?? 0) + 1;
   // A refusal the runner does not retry, so the turn ends at once.
-  if (++callCount > MAX_CALLS)
+  if (callCount >= MAX_CALLS) {
+    blocked = true;
     return new Response(
       JSON.stringify({
         error: { message: "The live test's call cap was reached." },
       }),
       { status: 400, headers: { "content-type": "application/json" } },
     );
+  }
+  callCount++;
+  const kind = kindOf(body.messages, prompts);
+  kinds[kind] = (kinds[kind] ?? 0) + 1;
   const response = await realFetch(input, init);
   if (kind !== "summary" || !response.ok || response.body === null)
     return response;
@@ -577,31 +587,14 @@ function movableClock() {
 
 /** A host runner on a fresh home with the computer `w`, and its agent's chat. */
 async function open(w: World) {
-  mkdirSync(SCRATCH, { recursive: true });
-  const home = mkdtempSync(join(SCRATCH, "home-"));
   const time = movableClock();
-  const runner = await startRunner({
-    home,
+  const { client, agent, close } = await openChat({
     models: () => models,
-    promptSlots: config.promptSlots,
-    idleTimeoutMs: null,
-    locale: "en-GB",
     clock: time.clock,
-    host: {
-      listen: { port: 0, addresses: ["127.0.0.1"] },
-      computers: fakeComputers(w),
-      // Nowhere: web search fails rather than reach the web.
-      searchUrl: "http://127.0.0.1:9/",
-    },
-  });
-  const client = await Client.connect(runner.socketPath);
-  const first = (await client.request("agent/list", {})).agents[0];
-  if (first === undefined) throw new Error("no agent");
-  const agentId = first.id;
-  const { agent } = await client.request("agent/update", {
-    agentId,
+    computer: computerOf(w),
     modelId: MODEL,
   });
+  const agentId = agent.id;
 
   /** The conversation `threadId`: the agent's chat or a thread on one of its messages. */
   function conversation(threadId: string) {
@@ -755,10 +748,6 @@ async function open(w: World) {
   }
 
   const chat = conversation(agent.chatId);
-  await client.request("thread/subscribe", {
-    threadId: agent.chatId,
-    afterSeq: null,
-  });
   return {
     ...chat,
     /**
@@ -795,11 +784,7 @@ async function open(w: World) {
       await new Promise((resolve) => setTimeout(resolve, 5_000));
       return summaries[before];
     },
-    async close() {
-      await client.close();
-      await runner.close();
-      rmSync(home, { recursive: true, force: true });
-    },
+    close,
   };
 }
 type Chat = Awaited<ReturnType<typeof open>>;
@@ -1837,6 +1822,7 @@ async function runCase(
   const chat = await open(world(files ?? {}, exportMs));
   try {
     await run(chat, (c) => checks.push(c));
+    if (checks.length === 0) throw new Error("The case produced no checks");
   } catch (error) {
     checks.push({
       name: "the case ran to its end",
@@ -1860,6 +1846,16 @@ async function runCase(
 }
 
 async function main(): Promise<void> {
+  const plan = Object.entries(CASES).filter(
+    ([name]) => ONLY === undefined || name === ONLY,
+  );
+  if (plan.length === 0) {
+    console.error(
+      "Unknown --case. Choose one of",
+      Object.keys(CASES).join(", "),
+    );
+    process.exit(2);
+  }
   if (key === undefined) {
     console.log(
       `${KEY} is not set: run under just secret exec as the header says`,
@@ -1867,22 +1863,20 @@ async function main(): Promise<void> {
     process.exit(2);
   }
   const counts = { PASS: 0, FAIL: 0, INCONCLUSIVE: 0 };
-  const plan = Object.entries(CASES).filter(
-    ([name]) => ONLY === undefined || name === ONLY,
-  );
   console.log(
     `model ${MODEL}, ${plan.length} cases, ${REPEAT} run(s) each, at most ${MAX_CALLS} model calls`,
   );
-  for (let round = 1; round <= REPEAT && callCount <= MAX_CALLS; round++)
+  for (let round = 1; round <= REPEAT && !blocked; round++)
     for (const [name, test] of plan) {
-      if (callCount > MAX_CALLS) break;
+      if (blocked) break;
       for (const { verdict } of await runCase(name, test, round))
         counts[verdict]++;
     }
   console.log(
-    `\n${callCount} model calls; ${counts.PASS} passed, ${counts.FAIL} failed, ${counts.INCONCLUSIVE} inconclusive${callCount > MAX_CALLS ? "; stopped at the call cap" : ""}`,
+    `\n${callCount} model calls; ${counts.PASS} passed, ${counts.FAIL} failed, ${counts.INCONCLUSIVE} inconclusive${blocked ? "; stopped at the call cap" : ""}`,
   );
-  if (counts.FAIL > 0) process.exitCode = 1;
+  if (callCount === 0 || blocked || counts.FAIL > 0 || counts.INCONCLUSIVE > 0)
+    process.exitCode = 1;
 }
 
 await main();

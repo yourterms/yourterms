@@ -1,8 +1,15 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { errorCodes, MAX_ALIAS_IMPACT } from "@yourterms/protocol";
+import { join } from "node:path";
+import {
+  errorCodes,
+  MAX_ALIAS_IMPACT,
+  type ModelAlias,
+} from "@yourterms/protocol";
 import { expect, test } from "vitest";
+import type { Client } from "./fixtures/client.ts";
 import {
   callTool,
+  home,
   inComputer,
   reply,
   send,
@@ -12,6 +19,7 @@ import {
   userTexts,
 } from "./fixtures/host.ts";
 import { scriptedModel, testModel } from "./fixtures/scripted-model.ts";
+import { newThread, Store } from "./store.ts";
 
 const host = useHost("alias-upgrades");
 const original = {
@@ -21,9 +29,9 @@ const original = {
   effort: "high" as const,
 };
 
-async function start() {
+async function open() {
   const { model, nextCall } = scriptedModel();
-  const { client, agentId, runner } = await host.startHost(model, {
+  const started = await host.startHost(model, {
     models: [
       { ...testModel("large", "Large", 400_000), efforts: ["high"] },
       {
@@ -33,6 +41,11 @@ async function start() {
       },
     ],
   });
+  return { ...started, nextCall };
+}
+
+async function start() {
+  const { client, agentId, runner, nextCall } = await open();
   const { alias } = await client.request("model/createAlias", original);
   const selection = {
     aliasId: alias.id,
@@ -58,6 +71,176 @@ async function start() {
     },
   };
 }
+
+// Put the main chat after all these threads, so requests between pages can still change it.
+async function manyThreads(count: number) {
+  const first = await start();
+  await first.runner.close();
+  const store = new Store(
+    join(home, "runner.db"),
+    () => {},
+    () => {},
+  );
+  store.transaction(() => {
+    for (let i = 0; i < count; i++) {
+      const id = `-${String(i).padStart(4, "0")}`;
+      const thread = newThread(
+        {
+          id,
+          title: "Draft",
+          agentId: first.agentId,
+          ownerChatId: first.agent.chatId,
+          ...first.selection,
+          archived: false,
+          parent: null,
+        },
+        first.agent.createdAt,
+      );
+      store.append(id, { type: "thread/updated", thread });
+    }
+  });
+  store.close();
+  return { ...(await open()), alias: first.alias };
+}
+
+async function reviewed(client: Client, alias: ModelAlias) {
+  let page = await client.request("model/previewAlias", { alias });
+  while (page.next)
+    page = await client.request("model/previewAlias", {
+      alias,
+      after: page.next,
+    });
+  return { alias, revision: page.revision };
+}
+
+test("a change behind the verification cursor invalidates the whole review", async () => {
+  const { client, alias } = await manyThreads(100);
+  const change = await reviewed(client, alias);
+  const upgrading = expect(
+    client.request("model/upgradeAlias", change),
+  ).rejects.toMatchObject({ code: errorCodes.submission_conflict });
+  await client.request("thread/setModel", {
+    threadId: "-0000",
+    selection: { modelId: "large" },
+  });
+  await upgrading;
+  expect((await client.request("model/list", {})).aliases[0]?.modelId).toBe(
+    "large",
+  );
+  expect(
+    client.events.some(
+      ({ event }) =>
+        event.type === "thread/updated" && event.thread.modelId === "small",
+    ),
+  ).toBe(false);
+});
+
+test("a large upgrade serves other requests during review and writing, preserving new choices and queued work", async () => {
+  const { client, alias, agentId, nextCall } = await manyThreads(1000);
+  const { threadId, turnId } = await send(client, agentId, "First");
+  await nextCall();
+  const change = await reviewed(client, alias);
+  const upgrading = client.request("model/upgradeAlias", change);
+  expect((await client.request("model/list", {})).aliases[0]?.modelId).toBe(
+    "large",
+  );
+  await client.until(() => client.modelLists.at(-1));
+  await expect(
+    client.request("model/upgradeAlias", change),
+  ).rejects.toMatchObject({ code: errorCodes.submission_conflict });
+  await client.request("thread/setModel", {
+    threadId: "-0999",
+    selection: { modelId: "large" },
+  });
+  const fresh = await client.request("thread/start", {
+    agentId,
+    submissionId: crypto.randomUUID(),
+    text: "Another draft",
+  });
+  await client.request("turn/start", {
+    submissionId: crypto.randomUUID(),
+    threadId,
+    turnId,
+    queue: true,
+    text: "q".repeat(15000),
+  });
+  await upgrading;
+  const snapshot = async (id: string) =>
+    (await client.request("thread/subscribe", { threadId: id, afterSeq: null }))
+      .snapshot?.thread;
+  expect(await snapshot("-0000")).toMatchObject({
+    modelId: "small",
+    aliasId: alias.id,
+  });
+  const kept = await Promise.all(
+    ["-0999", fresh.threadId, threadId].map(snapshot),
+  );
+  expect(kept.map((thread) => [thread?.modelId, thread?.aliasId])).toEqual([
+    ["large", undefined],
+    ["large", undefined],
+    ["large", undefined],
+  ]);
+  const switched = client.events.flatMap(({ event }) =>
+    event.type === "thread/updated" && event.thread.modelId === "small"
+      ? [event.thread.id]
+      : [],
+  );
+  expect(new Set(switched).size).toBe(999);
+});
+
+test("a restart discards an interrupted verification and accepts a different review", async () => {
+  const { client, runner, alias } = await manyThreads(200);
+  void client.request("model/upgradeAlias", await reviewed(client, alias));
+  await client.request("model/list", {});
+  await runner.close();
+  const { client: back } = await open();
+  expect((await back.request("model/list", {})).aliases[0]?.modelId).toBe(
+    "large",
+  );
+  await back.request("model/upgradeAlias", {
+    ...(await reviewed(back, alias)),
+    includeThreads: false,
+  });
+  const last = await back.request("thread/subscribe", {
+    threadId: "-0199",
+    afterSeq: null,
+  });
+  expect(last.snapshot?.thread.modelId).toBe("large");
+  expect(last.snapshot?.thread.aliasId).toBeUndefined();
+});
+
+test("a restart finishes the approved exclusions and preserves a later explicit choice", async () => {
+  const { client, runner, alias } = await manyThreads(1000);
+  void client.request("model/upgradeAlias", {
+    ...(await reviewed(client, alias)),
+    includeThreads: false,
+  });
+  await client.until(() => client.modelLists.at(-1));
+  await client.request("thread/setModel", {
+    threadId: "-0999",
+    selection: { aliasId: alias.id, modelId: alias.modelId },
+  });
+  await runner.close();
+  expect(client.events.length).toBeLessThan(1000);
+  const { client: back } = await open();
+  const excluded = await back.request("thread/subscribe", {
+    threadId: "-0998",
+    afterSeq: null,
+  });
+  expect(excluded.snapshot?.thread.modelId).toBe("large");
+  expect(excluded.snapshot?.thread.aliasId).toBeUndefined();
+  const after = await back.request("thread/subscribe", {
+    threadId: "-0999",
+    afterSeq: null,
+  });
+  expect(after.snapshot?.thread).toMatchObject({
+    modelId: "small",
+    aliasId: alias.id,
+  });
+  expect((await back.request("agent/list", {})).agents[0]?.modelId).toBe(
+    "small",
+  );
+});
 
 test.each([
   ["alias", "model"],
@@ -140,7 +323,7 @@ test.each([true, false])(
     });
     const { agent: direct } = await client.request("agent/create", {
       name: "Direct",
-      modelId: "large",
+      selection: { modelId: "large" },
     });
     const chat = await send(client, agentId, "Draft it.");
     await reply(nextCall);

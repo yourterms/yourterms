@@ -599,7 +599,7 @@ async function open(
     /** Sends `text` with the agent on `modelId`. */
     async send(modelId: string, text: string): Promise<Turn> {
       const submissionId = crypto.randomUUID();
-      await client.request("agent/update", { agentId, modelId });
+      await client.request("agent/update", { agentId, selection: { modelId } });
       const sent = await client.request("turn/start", {
         submissionId,
         threadId: chat,

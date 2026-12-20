@@ -1598,7 +1598,10 @@ test("switching while a reply runs leaves the pending answer whole for that repl
     requestId,
     answer: { type: "text", text: "a".repeat(20_000) },
   });
-  await client.request("agent/update", { agentId, modelId: "small" });
+  await client.request("agent/update", {
+    agentId,
+    selection: { modelId: "small" },
+  });
   call.finish("tool-calls");
   const read = await reply(nextCall, "Noted.");
   expect(userTexts(read.prompt).at(-1)).toContain("a".repeat(20_000));

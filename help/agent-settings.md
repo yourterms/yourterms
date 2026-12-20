@@ -32,6 +32,14 @@ Type a word after `/` to filter the names and descriptions in the list. If **Sho
 
 You can also browse the **Skills** tab in the agent’s details, even with the switch off.
 
+If the skills don’t load in the `/` menu, choose **Try again** or press Escape to close it. Both keep your draft.
+
+## Why didn’t the agent choose my skill?
+
+For some skills, you need to ask by name. Choose the skill from the `/` menu or type its name in your message. The agent can choose other skills on its own.
+
+When the agent edits a skill you have to ask for by name, it keeps that rule. If you install a replacement file, the app checks that the rule is still there. Keep `disable-model-invocation: true` in `SKILL.md` or include `agents/openai.yaml` with `allow_implicit_invocation: false` in a zip of the skill folder.
+
 ## Review changes to memory and skills
 
 Open **Change history** in the agent’s details. It shows up to 50 changes the agent made to memory and skills in the past 30 days.
