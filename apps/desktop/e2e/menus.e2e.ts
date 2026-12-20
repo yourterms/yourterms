@@ -1,8 +1,15 @@
 // The composer's slash menu and the window's menus for messages and selected text.
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
-import { expect, parts, settled, test, toolbarOf } from "./app.ts";
+import {
+  expect,
+  type Profile,
+  parts,
+  settled,
+  test,
+  toolbarOf,
+} from "./app.ts";
 
 /** The open menu's items, as their text. */
 function items(window: Page) {
@@ -26,19 +33,25 @@ function writeSkills(root: string) {
   }
 }
 
-test("the slash menu finds a late skill by name and pages to it by keyboard", async ({
-  profile,
-}) => {
+async function skillChat(profile: Profile) {
   const host = await profile.startHost();
   const client = await profile.hostClient();
   const [agent] = (await client.request("agent/list", {})).agents;
   await client.close();
   if (!agent) throw new Error("no first agent");
-  writeSkills(join(profile.computers, agent.id, "home/box/skills"));
+  const home = join(profile.computers, agent.id, "home/box");
+  writeSkills(join(home, "skills"));
   const window = await profile.launch({ host });
   const { editor } = parts(window);
   const more = window.getByRole("option", { name: "Show more" });
   const weekly = window.getByRole("option", { name: "/weekly" });
+  return { window, home, editor, more, weekly };
+}
+
+test("the slash menu finds a late skill by name and pages to it by keyboard", async ({
+  profile,
+}) => {
+  const { editor, more, weekly } = await skillChat(profile);
 
   await editor.fill("/");
   await expect(more).toHaveCount(1);
@@ -58,6 +71,64 @@ test("the slash menu finds a late skill by name and pages to it by keyboard", as
   await editor.fill("/INVOICE");
   await editor.press("Enter");
   await expect(editor).toHaveValue("/weekly ");
+});
+
+test("a failed skill list, name lookup or next page can be retried without sending the draft", async ({
+  profile,
+}) => {
+  const { window, home, editor, more, weekly } = await skillChat(profile);
+  const retry = window.getByRole("option", { name: "Try again" });
+  // The host cannot open this agent's computer until its home is a directory again.
+  function unavailable() {
+    renameSync(home, `${home}-away`);
+    writeFileSync(home, "");
+  }
+  function restore() {
+    unlinkSync(home);
+    renameSync(`${home}-away`, home);
+  }
+
+  unavailable();
+  await editor.fill("/WEEK");
+  await expect(retry).toHaveAttribute("aria-selected", "true");
+  await expect(window.getByText("Couldn’t load skills")).toBeVisible();
+  restore();
+  const loading = await profile.holdReplies(["skill/list"]);
+  await editor.press("Enter");
+  await expect.poll(loading.held).toBe(1);
+  await expect(window.getByText("Loading skills…")).toBeVisible();
+  await editor.press("Enter");
+  await expect(editor).toHaveValue("/WEEK");
+  await loading.release();
+  await expect(more).toHaveAttribute("aria-selected", "true");
+
+  unavailable();
+  await editor.fill("/WEEKLY");
+  await expect(retry).toHaveAttribute("aria-selected", "true");
+  restore();
+  await editor.press("Tab");
+  await expect(weekly).toHaveAttribute("aria-selected", "true");
+  await expect(editor).toHaveValue("/WEEKLY");
+
+  await editor.fill("/INVOICE");
+  await expect(more).toHaveAttribute("aria-selected", "true");
+  unavailable();
+  await editor.press("Enter");
+  await expect(retry).toHaveAttribute("aria-selected", "true");
+  restore();
+  await retry.click();
+  await expect(weekly).toHaveAttribute("aria-selected", "true");
+  await editor.press("Enter");
+  await expect(editor).toHaveValue("/weekly ");
+
+  // The last page is cached, but a new opening still needs the host's answer.
+  const refresh = await profile.holdReplies(["skill/list"]);
+  await editor.fill("/unknown");
+  await expect.poll(refresh.held).toBe(1);
+  await editor.press("Enter");
+  await expect(editor).toHaveValue("/unknown");
+  await refresh.release();
+  await expect(more).toHaveAttribute("aria-selected", "true");
 });
 
 test("a message of the member's opens its More actions on right-click and Shift+F10, a right-click on selected text keeps the window's Copy, and a text field gets Cut, Copy, Paste and Select all", async ({

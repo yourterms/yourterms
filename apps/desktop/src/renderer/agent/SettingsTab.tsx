@@ -144,13 +144,9 @@ export function SettingsTab({
   const hint = useId();
   const change = changeOf(agent, shown, instructions);
   const load = useLoad(
-    () =>
-      ready && agent.features
-        ? menu.loadInstructions(agent.id)
-        : Promise.resolve(null),
-    `${agent.id} ${ready} ${!!agent.features}`,
+    () => (ready ? menu.loadInstructions(agent.id) : Promise.resolve(null)),
+    `${agent.id} ${ready}`,
   );
-  const features = agent.features;
   const advancedId = useId();
   const { valid, problem } = nameCheck(shown.name, draft?.name !== undefined);
 
@@ -210,18 +206,16 @@ export function SettingsTab({
             kind="agent"
           />
         </div>
-        {features && (
-          <div className="border-line border-b py-3">
-            {instructions === undefined && draft?.instructions === undefined ? (
-              <LoadState load={load} label="settings.loadingInstructions" />
-            ) : (
-              <Instructions
-                text={draft?.instructions ?? instructions ?? ""}
-                onChange={(instructions) => onDraft({ ...draft, instructions })}
-              />
-            )}
-          </div>
-        )}
+        <div className="border-line border-b py-3">
+          {instructions === undefined && draft?.instructions === undefined ? (
+            <LoadState load={load} label="settings.loadingInstructions" />
+          ) : (
+            <Instructions
+              text={draft?.instructions ?? instructions ?? ""}
+              onChange={(instructions) => onDraft({ ...draft, instructions })}
+            />
+          )}
+        </div>
         <ModelChoice
           value={shown.modelId}
           saved={agent.modelId}
@@ -235,42 +229,40 @@ export function SettingsTab({
           limit={models.find(({ id }) => id === shown.modelId)?.contextLimit}
           onChange={(compactAt) => onDraft({ ...draft, compactAt })}
         />
-        {features && (
-          <details className="group/advanced border-line border-t py-3">
-            <summary className="flex w-fit cursor-pointer list-none items-center gap-2 rounded-lg font-semibold [&>svg]:-rotate-90 [&>svg]:transition-transform [&>svg]:duration-150 group-open/advanced:[&>svg]:rotate-0">
-              <ChevronDownIcon />
-              {t("settings.advanced")}
-            </summary>
-            <p className="mt-1 mb-2 text-fg-3 text-ui">
-              {t("settings.advancedHint")}
-            </p>
-            {advanced.map((key) => (
-              <div
-                key={key}
-                className="flex items-center justify-between gap-4 border-line border-t py-3"
-              >
-                <div className="grid gap-1">
-                  <span className="font-medium">{t(`settings.${key}`)}</span>
-                  <p className="text-fg-3 text-ui" id={`${advancedId}-${key}`}>
-                    {t(`settings.${key}Hint`)}
-                  </p>
-                </div>
-                <Switch
-                  label={t(`settings.${key}`)}
-                  describedBy={`${advancedId}-${key}`}
-                  on={draft?.features?.[key] ?? features[key]}
-                  disabled={!ready || saving}
-                  onChange={(on) =>
-                    onDraft({
-                      ...draft,
-                      features: { ...draft?.features, [key]: on },
-                    })
-                  }
-                />
+        <details className="group/advanced border-line border-t py-3">
+          <summary className="flex w-fit cursor-pointer list-none items-center gap-2 rounded-lg font-semibold [&>svg]:-rotate-90 [&>svg]:transition-transform [&>svg]:duration-150 group-open/advanced:[&>svg]:rotate-0">
+            <ChevronDownIcon />
+            {t("settings.advanced")}
+          </summary>
+          <p className="mt-1 mb-2 text-fg-3 text-ui">
+            {t("settings.advancedHint")}
+          </p>
+          {advanced.map((key) => (
+            <div
+              key={key}
+              className="flex items-center justify-between gap-4 border-line border-t py-3"
+            >
+              <div className="grid gap-1">
+                <span className="font-medium">{t(`settings.${key}`)}</span>
+                <p className="text-fg-3 text-ui" id={`${advancedId}-${key}`}>
+                  {t(`settings.${key}Hint`)}
+                </p>
               </div>
-            ))}
-          </details>
-        )}
+              <Switch
+                label={t(`settings.${key}`)}
+                describedBy={`${advancedId}-${key}`}
+                on={draft?.features?.[key] ?? agent.features[key]}
+                disabled={!ready || saving}
+                onChange={(on) =>
+                  onDraft({
+                    ...draft,
+                    features: { ...draft?.features, [key]: on },
+                  })
+                }
+              />
+            </div>
+          ))}
+        </details>
       </div>
       {/* Save changes and the host's refusal stay in view below the scrolling fields, as Add
           connection's actions do. */}

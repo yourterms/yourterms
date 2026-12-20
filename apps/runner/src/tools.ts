@@ -73,7 +73,7 @@ import {
 /** What a tool call needs from the turn it runs in. */
 export type ToolCall = {
   /** Fixed for this turn, even if an agent setting changes during a model call. */
-  features?: AgentFeatures;
+  features: AgentFeatures;
   /** The agent whose computer it is. */
   agentId: string;
   computer: () => Promise<Computer>;
@@ -329,7 +329,7 @@ function filePath(path: string, call: ComputerCall, write = false) {
     : file.startsWith(`${HOME}/memory/`)
       ? "memory"
       : undefined;
-  if (store && call.features?.[store] === false)
+  if (store && !call.features[store])
     throw new Error(`The user has disabled ${store}.`);
   if (store && write)
     throw new Error(
@@ -1570,7 +1570,7 @@ export const describeTool = hostTool({
       return call.connectors
         ? searchConnectors(call.connectors(), query, offset)
         : failed("Connector search is unavailable in a review.");
-    const features = call.features ?? DEFAULT_AGENT_FEATURES;
+    const { features } = call;
     if (
       call.connectors &&
       features.routines &&

@@ -155,7 +155,7 @@ function saveSetup(
   instructions?: string,
 ) {
   if (features !== undefined) {
-    const before = agent.features ?? DEFAULT_AGENT_FEATURES;
+    const before = agent.features;
     agent.features = { ...before, ...features };
     if (
       agent.features.learning !== before.learning ||

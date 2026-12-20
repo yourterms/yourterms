@@ -26,7 +26,11 @@ import type {
   ThreadEventParams,
   Turn,
 } from "@yourterms/protocol";
-import { MAX_ROUTINE_RUNS, MAX_SIGN_INS } from "@yourterms/protocol";
+import {
+  DEFAULT_AGENT_FEATURES,
+  MAX_ROUTINE_RUNS,
+  MAX_SIGN_INS,
+} from "@yourterms/protocol";
 import { describe, expect, test, vi } from "vitest";
 import { home, useHost } from "./fixtures/host.ts";
 import { scriptedModel } from "./fixtures/scripted-model.ts";
@@ -53,6 +57,7 @@ function agent(id: string): Agent {
     chatId: `chat-${id}`,
     modelId: "scripted",
     compactAt: null,
+    features: DEFAULT_AGENT_FEATURES,
     primary: true,
     pinned: false,
     hidden: false,

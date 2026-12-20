@@ -1,4 +1,8 @@
-import type { Agent, Thread } from "@yourterms/protocol";
+import {
+  type Agent,
+  DEFAULT_AGENT_FEATURES,
+  type Thread,
+} from "@yourterms/protocol";
 import { expect, test } from "vitest";
 import {
   agentsMark,
@@ -24,6 +28,7 @@ const agent = (id: string, change: Partial<Agent> = {}): Agent => ({
   chatId: `chat-${id}`,
   modelId: "m1",
   compactAt: null,
+  features: DEFAULT_AGENT_FEATURES,
   primary: false,
   pinned: false,
   hidden: false,

@@ -4,7 +4,6 @@
 
 import {
   type AgentFeatures,
-  DEFAULT_AGENT_FEATURES,
   type Item,
   isThreadParent,
   type Language,
@@ -42,9 +41,15 @@ export function chatRequests({
   host,
   locale,
 }: Pick<Core, "store" | "prompts" | "host"> & { locale: string }) {
+  function featuresOf(agentId: string): AgentFeatures {
+    const agent = store.agent(agentId);
+    if (agent === undefined) throw new Error(`no agent ${agentId}`);
+    return agent.features;
+  }
+
   function setupOf(agentId: string): AgentSetup {
     return {
-      features: store.agent(agentId)?.features ?? DEFAULT_AGENT_FEATURES,
+      features: featuresOf(agentId),
       instructions: store.instructions(agentId),
     };
   }
@@ -163,7 +168,7 @@ export function chatRequests({
     model?: string,
     inheritedOnly = false,
     through?: string,
-    features = store.agent(thread.agentId)?.features ?? DEFAULT_AGENT_FEATURES,
+    features = featuresOf(thread.agentId),
   ) {
     const prefix = store.prefix(thread.id);
     if (prefix === undefined) throw new Error(`no prefix for ${thread.id}`);
@@ -187,11 +192,11 @@ export function chatRequests({
         return Buffer.from(stored.data).toString();
       },
       prompts,
+      features,
       compaction,
       model === undefined
         ? undefined
         : store.continuations(thread.id, model, from),
-      features,
     );
     return { ...request, builtAt };
   }

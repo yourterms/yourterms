@@ -24,7 +24,7 @@ import { mediaTypeOf } from "./tools.ts";
 import { Secret } from "./vault.ts";
 
 /** What this host can do that an older host lacks (the protocol's Versions). */
-const CAPABILITIES: string[] = ["agentSettings"];
+const CAPABILITIES: string[] = [];
 
 /**
  * Whether the app release `version` is older than `minimum`, both `YYYY.M.N`. A checkout's app

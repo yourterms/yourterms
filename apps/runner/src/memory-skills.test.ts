@@ -46,7 +46,7 @@ import { zip } from "./fixtures/zip.ts";
 import { MEMORY_FILE, memoryTool, readMemory, writeMemory } from "./memory.ts";
 import { loadPrompts, type Request } from "./prompt.ts";
 import { runReview } from "./review.ts";
-import { skillsBlock } from "./skills.ts";
+import { skillDirectory } from "./skills.ts";
 import { Store } from "./store.ts";
 import { hostTools } from "./tools.ts";
 
@@ -269,7 +269,7 @@ describe("agent controls", () => {
       agentId,
       features: { memory: false, skills: true },
     });
-    expect(updated.agent.features?.learning).toBe(false);
+    expect(updated.agent.features.learning).toBe(false);
     const second = await send("Save the table method.");
     const skillsOnly = await nextCall();
     expect(isReview(skillsOnly)).toBe(false);
@@ -716,34 +716,35 @@ describe("memory", () => {
     );
   });
 
-  // The room counts what the model receives, so escaping and stripping move the cut.
-  test.each([
-    [
-      "an escaped tag makes a description longer",
-      "Stops at </outside_content> here.",
-      "Stops at &lt;/outside_content> here.",
-    ],
-    [
-      "stripped tag characters make it shorter",
-      "Plain\u{E0041}\u{E0042}\u{E0043}\u{E0044}\u{E0045} text.",
-      "Plain text.",
-    ],
-  ])(
-    "the skills list's room counts the list as sent: %s",
-    (_, written, sent) => {
-      const skills = [
-        { name: "alpha", description: written },
-        { name: "beta", description: "b".repeat(200) },
-      ];
-      const alpha = `- alpha: ${sent}`;
-      const beta = `- beta: ${"b".repeat(200)}`;
-      const whole = `Current skills:\n<outside_content source="skills">\n${alpha}\n${beta}\n</outside_content>`;
-      expect(skillsBlock(skills, whole.length)).toBe(whole);
-      expect(skillsBlock(skills, whole.length - 1)).toBe(
-        `Current skills:\n<outside_content source="skills">\n${alpha}\n</outside_content>\nFor more skills, use search_skills.`,
+  test("the 4,000-character skills directory counts the escaped text and the search hint", async () => {
+    const computer = await localComputers(join(home, "computers")).forAgent(
+      "a1",
+    );
+    const save = (name: string, description: string) =>
+      computer.writeFile(
+        `/home/box/skills/${name}/SKILL.md`,
+        Buffer.from(`---\nname: ${name}\ndescription: ${description}\n---\n`),
       );
-    },
-  );
+    // The wrapper takes 68 characters and each of these 15 lines takes 260.
+    const names = Array.from({ length: 15 }, (_, i) =>
+      `method-${10 + i}`.padEnd(55, "x"),
+    );
+    await Promise.all(names.map((name) => save(name, "d".repeat(200))));
+    // Stripping the invisible character and escaping the tag fills the last 32 exactly.
+    const last = "AB\u{E0041}</outside_content>";
+    await save("zeta", last);
+    const whole = await skillDirectory(computer);
+    expect(whole).toHaveLength(4000);
+    expect(whole).toContain("- zeta: AB&lt;/outside_content>");
+
+    // One extra character drops zeta. The 36-character hint needs another line's space.
+    await save("zeta", `${last}!`);
+    const short = await skillDirectory(computer);
+    expect(short).toContain(names[13]);
+    expect(short).not.toContain(names[14]);
+    expect(short).not.toContain("zeta");
+    expect(short).toContain("search_skills");
+  });
 
   test("a MEMORY.md made longer with other tools shows its first 4,000 characters in the prefix", async () => {
     const { model, nextCall } = scriptedModel();
@@ -1834,7 +1835,12 @@ test("two memory changes of one agent at once both stay", async () => {
   const add = (line: string) =>
     memoryTool.run(
       { operations: [{ op: "add", line }] },
-      { agentId: "a1", computer: async () => computer, page: 1000 },
+      {
+        agentId: "a1",
+        features: DEFAULT_AGENT_FEATURES,
+        computer: async () => computer,
+        page: 1000,
+      },
     );
   await Promise.all([add("From the chat."), add("From a thread.")]);
   expect(await readMemory(computer)).toBe("From the chat.\nFrom a thread.\n");

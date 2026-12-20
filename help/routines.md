@@ -12,7 +12,9 @@ You can ask for a report in the chat after every run or only when something is n
 
 Each routine runs in its own thread. Point to a report in the chat and choose **View thread**. There you can see what the agent did, answer questions and follow up.
 
-To find a particular run, select the agent’s name above the chat and open **Routines**. Choose the routine, then select the run in **Run history**. If you deleted the thread, the entry stays but no longer opens.
+To find a particular run, select the agent’s name above the chat and open **Routines**. The list shows which routines need an answer or a sign-in and how many scheduled runs have failed in a row.
+
+Choose a routine, then select the run in **Run history**. If you deleted the thread, the entry stays but no longer opens.
 
 ## Manage a routine
 
@@ -34,6 +36,10 @@ After three scheduled runs fail in a row, **Activity** also offers **Pause routi
 ## Why didn’t it run?
 
 Find the reason under **Didn’t run** in **Run history**. For example, the agent host may have been off or the agent may have been busy in the thread. Choose **Run now** beside a missed run if the work still makes sense. The button disappears once the agent starts that run.
+
+**Limit reached** means this routine or the agent host has reached its hourly limit. The host counts runs across all agents. Look under **Failed** for scheduled runs that hit the limit. Later scheduled runs resume automatically. For **Test** or **Run now**, try again in an hour.
+
+For a routine scheduled to run once, **Schedule ended** means its time has passed. Check **Run history** to see whether it ran.
 
 ## Waiting for your answer
 

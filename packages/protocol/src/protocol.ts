@@ -296,8 +296,7 @@ export const agent = z.object({
    * model's, so a client applies this one to the meter itself.
    */
   compactAt: compactAt.nullable(),
-  /** Available on hosts that support per-agent controls and standing Instructions. */
-  features: agentFeatures.optional(),
+  features: agentFeatures,
   /**
    * The member's primary agent, which a new message starts on: while the host has agents,
    * one that is not archived is, and it cannot be hidden, archived or deleted.

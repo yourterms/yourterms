@@ -109,6 +109,14 @@ test.each([
     "invoice",
   ],
   [
+    "search_skills",
+    { query: "invoice" },
+    "Searching skills",
+    "Searched skills",
+    "Couldn’t search skills",
+    "invoice",
+  ],
+  [
     "read_chat_item",
     { id: "x1" },
     "Reading from a chat",

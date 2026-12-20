@@ -25,7 +25,6 @@ export type AgentLooks = Required<
 // the host, and the dialog stays open with the reason when it refuses.
 export function AgentDialog({
   open,
-  supportsInstructions,
   onOpenChange,
   color: firstColor,
   onSave,
@@ -33,7 +32,6 @@ export function AgentDialog({
   afterCreate,
 }: {
   open: boolean;
-  supportsInstructions: boolean;
   onOpenChange: (open: boolean) => void;
   /** The colour it starts on: the one after the newest agent's. */
   color: AgentLooks["color"];
@@ -105,8 +103,7 @@ export function AgentDialog({
               const failed = await onSave({
                 name: trimmed,
                 color,
-                ...(instructions.trim() &&
-                  supportsInstructions && { instructions }),
+                ...(instructions.trim() && { instructions }),
               });
               setSaving(false);
               setError(failed);
@@ -144,9 +141,7 @@ export function AgentDialog({
                 </NameHint>
               </div>
               <ColorChoice value={color} onChange={setColor} kind="agent" />
-              {supportsInstructions && (
-                <Instructions text={instructions} onChange={setInstructions} />
-              )}
+              <Instructions text={instructions} onChange={setInstructions} />
             </div>
             <div className="grid gap-3 border-line border-t px-6 py-4">
               {error && (
