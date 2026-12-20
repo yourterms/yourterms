@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import * as nodeFs from "node:fs";
 import {
   chmodSync,
   existsSync,
@@ -12,13 +13,21 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeEach, expect, test, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  test,
+  vi,
+} from "vitest";
 import releaseKeys from "../../../../packages/protocol/src/release-key.json" with {
   type: "json",
 };
 import type { Updates } from "../preload/bridge.ts";
 import { isRelease } from "./update-core.ts";
-import { createUpdater, runInstaller } from "./updates.ts";
+import { createUpdater, removeReplaced, runInstaller } from "./updates.ts";
 
 // Folder removals a test can hold, as a slow disk delays them; each one's promise is kept, so a
 // test can wait for them to end.
@@ -261,7 +270,7 @@ function startUpdater(
     idle = { seconds: 0 },
     folder = join(home, "Updates"),
     settingsFile = join(home, "updates.json"),
-    starts = [] as ("starts" | "fails" | "throws" | "hangs")[],
+    starts = [] as ("starts" | "fails" | "throws" | "hangs" | "waits")[],
     onChange = (_: Updates) => {},
   } = {},
 ) {
@@ -269,8 +278,13 @@ function startUpdater(
   /** The versions the profile held unresolved at each launch. */
   const recorded: unknown[] = [];
   const told: Updates[] = [];
-  /** Fails the launch that hangs, as PowerShell's start reporting an error later. */
+  /** Fails the launch that hangs, as an installer that never takes over. */
   let failLaunch = () => {};
+  /** Lets the launch that waits take over, as its installer does once it has started. */
+  let takeOver = () => {};
+  /** Each time the app closed, and each installer it stopped after it took over. */
+  const quits: string[] = [];
+  const stops: string[] = [];
   const updater = createUpdater({
     version,
     supported: true,
@@ -280,17 +294,32 @@ function startUpdater(
     idleSeconds: () => idle.seconds,
     install: (file) => {
       const start = starts.shift();
+      const stop = () => stops.push(file);
       if (start === "throws") throw new Error("spawn EINVAL");
       if (start === "hangs")
-        return new Promise<void>((_, reject) => {
-          failLaunch = () => reject(new Error("spawn powershell.exe ENOENT"));
+        return new Promise<() => void>((_, reject) => {
+          failLaunch = () =>
+            reject(new Error("the installer said nothing within a minute"));
         });
       if (start === "fails")
-        return Promise.reject(new Error("spawn powershell.exe ENOENT"));
+        return Promise.reject(
+          new Error("the installer said nothing within a minute"),
+        );
       installed.push(readFileSync(file, "utf8"));
       recorded.push(JSON.parse(readFileSync(settingsFile, "utf8")).unresolved);
-      return Promise.resolve();
+      if (start === "waits")
+        return new Promise<() => void>((resolve) => {
+          takeOver = () => resolve(stop);
+        });
+      return Promise.resolve(stop);
     },
+    quit: () => quits.push("quit"),
+    removeEarlier: () =>
+      removeReplaced(
+        join(home, "Programs", "YourTerms", "YourTerms.exe"),
+        join(home, "Programs", "YourTerms"),
+        nodeFs,
+      ),
     onChange: (updates) => {
       told.push(updates);
       onChange(updates);
@@ -329,6 +358,9 @@ function startUpdater(
     told,
     consent,
     failLaunch: () => failLaunch(),
+    takeOver: () => takeOver(),
+    quits,
+    stops,
     recorded,
   };
 }
@@ -552,7 +584,9 @@ test("a copy that does not update itself never reads the release list or touches
     folder: join(home, "Updates"),
     fetch,
     idleSeconds: () => 0,
-    install: async () => {},
+    install: async () => () => {},
+    quit: () => {},
+    removeEarlier: async () => null,
     onChange: () => {},
   });
   updater.start();
@@ -708,7 +742,7 @@ test("a download of a release that a newer one replaced meanwhile installs nothi
   await expect.poll(() => installed).toEqual(["installer of 2027.2.1"]);
 });
 
-// Once the installer is handed over, PowerShell waits for the app to quit and then runs that file:
+// Once the installer is handed over, it waits for the app to quit and then installs:
 // a check that finishes meanwhile must not replace the offer or remove its folder.
 test("a check that finishes after the installer was handed over changes nothing, and the installer stays", async () => {
   choose({ channel: "latest" });
@@ -1036,7 +1070,7 @@ test("a download folder that cannot be made fails that download only, and the ne
   await expect.poll(() => installed).toEqual(["installer of 2027.1.2"]);
 });
 
-// PowerShell can fail to start by an error it reports, or by `spawn` throwing.
+// The installer can fail to take over by an error it reports, or by `spawn` throwing.
 test.each(["fails", "throws"] as const)(
   "an installer whose launch %s leaves the app open, saying so, and Try again installs",
   async (start) => {
@@ -1154,8 +1188,9 @@ test("the app opening as a recorded version clears it and the older ones, and ke
   });
 });
 
-// PowerShell waits for the app to quit before it runs the installer, and the member may open the
-// app again meanwhile: its start keeps that installer until the app runs as its version.
+// The installer waits for the app to quit before it installs, and the member may open the app
+// again meanwhile: its start keeps that installer until the app runs as its version. The record of
+// attempts stays, and says each time the app started.
 test("an installer handed over outlives the app opening again, until the app runs as its version", async () => {
   choose({ channel: "stable", automatic: true });
   const github = gitHub([stable], stable);
@@ -1167,34 +1202,293 @@ test("an installer handed over outlives the app opening again, until the app run
     "",
   );
 
+  writeFileSync(join(home, "Updates", "update.log"), "an attempt\r\n");
+
   const reopened = startUpdater(github);
   await reopened.settled();
-  expect(downloaded()).toEqual([installerOf("2027.1.2")]);
+  expect(downloaded()).toEqual([installerOf("2027.1.2"), "update.log"]);
 
   startUpdater(github, { version: "2027.1.2" });
-  await expect.poll(downloaded).toEqual([]);
+  await expect.poll(downloaded).toEqual(["update.log"]);
+  expect(
+    readFileSync(join(home, "Updates", "update.log"), "utf8")
+      .split("\r\n")
+      .map((line) => line.replace(/^\S+ \S+Z /, "")),
+  ).toEqual([
+    "an attempt",
+    "app 2027.1.1: started",
+    "app 2027.1.2: started",
+    "",
+  ]);
 });
 
-// The stand-in for PowerShell is a shell script, which Windows does not run as `powershell.exe`.
-test.skipIf(process.platform === "win32")(
-  "the installer's launch quits the app once PowerShell has started, and leaves it open when PowerShell cannot start",
-  async () => {
-    const bin = join(home, "bin");
-    mkdirSync(bin);
-    vi.stubEnv("PATH", bin);
-    const quits: string[] = [];
-    const quit = () => quits.push("quit");
-    await expect(runInstaller(join(home, "setup.exe"), quit)).rejects.toThrow(
-      "ENOENT",
-    );
-    expect(quits).toEqual([]);
+// The installer takes a moment to start before it takes over; the member may come back meanwhile.
+test("an automatic install whose member came back while its installer started stops that installer and waits again, the app left open", async () => {
+  choose({ channel: "stable", automatic: true });
+  const idle = { seconds: 10 * 60 };
+  const github = gitHub([stable], stable);
+  const { installed, quits, stops, takeOver, status } = startUpdater(github, {
+    idle,
+    starts: ["waits"],
+  });
+  await expect.poll(() => installed).toHaveLength(1);
+  idle.seconds = 0;
+  takeOver();
+  await expect.poll(() => stops).toHaveLength(1);
+  expect(quits).toEqual([]);
+  expect(status()).toEqual({ state: "waiting", version: "2027.1.2" });
+  expect(
+    JSON.parse(readFileSync(join(home, "updates.json"), "utf8")).unresolved,
+  ).toEqual([]);
+});
 
-    // A harmless child in PowerShell's place.
-    writeFileSync(join(bin, "powershell.exe"), "#!/bin/sh\nexit 0\n", {
-      mode: 0o755,
+test("a clicked install closes the app once its installer takes over, whoever is at the computer", async () => {
+  const github = gitHub([stable], stable);
+  const { settled, consent, installed, quits, stops, takeOver } = startUpdater(
+    github,
+    { starts: ["waits"] },
+  );
+  await settled();
+  consent("2027.1.2");
+  await expect.poll(() => installed).toHaveLength(1);
+  expect(quits).toEqual([]);
+  takeOver();
+  await expect.poll(() => quits).toEqual(["quit"]);
+  expect(stops).toEqual([]);
+});
+
+// A failed take-back write leaves the version recorded, as every record write that fails does
+// (docs/releasing.md, rule 7): the app then shows it as on offer, for the member, not as waiting.
+test("an automatic install taken back whose record cannot be written stays recorded, and waits for the member", async () => {
+  choose({ channel: "stable", automatic: true });
+  const idle = { seconds: 10 * 60 };
+  const github = gitHub([stable], stable);
+  const { installed, quits, stops, takeOver, status } = startUpdater(github, {
+    idle,
+    starts: ["waits"],
+  });
+  await expect.poll(() => installed).toHaveLength(1);
+  mkdirSync(join(home, "updates.json.tmp"));
+  idle.seconds = 0;
+  takeOver();
+  await expect.poll(() => stops).toHaveLength(1);
+  expect(quits).toEqual([]);
+  expect(status()).toEqual({ state: "available", version: "2027.1.2" });
+  expect(
+    JSON.parse(readFileSync(join(home, "updates.json"), "utf8")).unresolved,
+  ).toEqual(["2027.1.2"]);
+});
+
+/** An installed copy in `home/Programs/<name>`, complete (with its mark) or not, and what runs it. */
+function installedCopy(name: string, complete: boolean): string {
+  const folder = join(home, "Programs", name);
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, "YourTerms.exe"), "");
+  if (complete) writeFileSync(join(folder, "Uninstall YourTerms.exe"), "");
+  return join(folder, "YourTerms.exe");
+}
+
+// installer.nsi keeps the version it replaced until the new one runs, the one proof that it starts.
+test("a start from the complete install removes the version it replaced, mark first, and says so in the record", async () => {
+  installedCopy("YourTerms", true);
+  installedCopy("YourTerms.old", true);
+  const { settled } = startUpdater(gitHub([stable], stable));
+  await settled();
+  expect(existsSync(join(home, "Programs", "YourTerms.old"))).toBe(false);
+  expect(readFileSync(join(home, "Updates", "update.log"), "utf8")).toMatch(
+    /Z app 2027\.1\.1: removed the version it replaced\r\n$/,
+  );
+});
+
+describe("removing the version the installer replaced", () => {
+  const install = () => join(home, "Programs", "YourTerms");
+  test.each([
+    ["the install it runs from is not complete", "YourTerms", false],
+    ["it runs from the replaced version itself", "YourTerms.old", true],
+    ["it runs from a copy elsewhere", "Copied", true],
+  ])("leaves every folder when %s", async (_, from, complete) => {
+    const exe = installedCopy(from, complete);
+    if (from !== "YourTerms") installedCopy("YourTerms", true);
+    installedCopy("YourTerms.old", true);
+    installedCopy(`${from}.old`, true);
+    expect(await removeReplaced(exe, install(), nodeFs)).toBe(null);
+    for (const folder of ["YourTerms.old", `${from}.old`])
+      expect(
+        existsSync(join(home, "Programs", folder, "Uninstall YourTerms.exe")),
+      ).toBe(true);
+  });
+
+  test("removes nothing when the replaced version's mark cannot go first", async () => {
+    const exe = installedCopy("YourTerms", true);
+    installedCopy("YourTerms.old", true);
+    const held = Object.assign(new Error("held"), { code: "EBUSY" });
+    await expect(
+      removeReplaced(exe, install(), {
+        ...nodeFs,
+        unlinkSync: () => {
+          throw held;
+        },
+      }),
+    ).rejects.toBe(held);
+    expect(
+      existsSync(join(home, "Programs", "YourTerms.old", "YourTerms.exe")),
+    ).toBe(true);
+  });
+});
+
+// A record that cannot be written where the clean-up writes still ends the clean-up, so checks go on.
+test("a start whose clean-up cannot write its record still checks", async () => {
+  installedCopy("YourTerms", true);
+  installedCopy("YourTerms.old", true);
+  writeFileSync(join(home, "Updates"), "");
+  const github = gitHub([stable], stable);
+  startUpdater(github);
+  await expect.poll(() => github.requests).toContain("latest");
+});
+
+// The stand-in installers are shell scripts, which Windows does not run as an .exe. Each says it
+// took over as installer.nsi does, with a file named for its attempt beside it, and then waits.
+const ATTEMPT =
+  'for arg; do case "$arg" in --attempt=*) id=$(echo "$arg" | cut -d= -f2);; esac; done\ncd "$(dirname "$0")"\n';
+const TAKES_OVER = `#!/bin/sh\n${ATTEMPT}touch "$id.taken"\nexec sleep 30\n`;
+
+describe.skipIf(process.platform === "win32")(
+  "the installer's hand-off",
+  () => {
+    const handover = () => join(home, "Updates", "handover");
+    const installer = (version: string, script: string) => {
+      mkdirSync(handover(), { recursive: true });
+      const file = join(handover(), `YourTerms-Setup-${version}-x64.exe`);
+      writeFileSync(file, script, { mode: 0o755 });
+      return file;
+    };
+    const record = () =>
+      readFileSync(join(home, "Updates", "update.log"), "utf8")
+        .split("\r\n")
+        .filter(Boolean)
+        .map((line) => line.replace(/^\S+ \S+Z app: attempt \w+: /, ""));
+    /** Waits, in real time, for the stand-in to create `name` in the handover folder. */
+    const created = async (name: string) => {
+      while (!existsSync(join(handover(), name)))
+        await new Promise((resolve) => setTimeout(resolve, 10));
+    };
+    afterEach(() => {
+      vi.useRealTimers();
     });
-    await runInstaller(join(home, "setup.exe"), quit);
-    expect(quits).toEqual(["quit"]);
+
+    test("takes over only on this attempt's own word, while its installer runs, and names no path or argument value", async () => {
+      const argv = process.argv;
+      process.argv = [...argv, "//example/share/file", "--host=example:4711"];
+      try {
+        const stop = await runInstaller(installer("2027.1.2", TAKES_OVER));
+        stop();
+      } finally {
+        process.argv = argv;
+      }
+      const args = argv
+        .slice(1)
+        .map((arg) =>
+          /^--?[A-Za-z]/.test(arg) ? arg.split("=")[0] : "<argument>",
+        );
+      expect(record()).toEqual([
+        `starting YourTerms-Setup-2027.1.2-x64.exe /S --attempt --updated ${args.join(" ")} <argument> --host`,
+        "the installer took over",
+        "stopped the waiting installer",
+      ]);
+      expect(record().join("\n")).not.toContain(home);
+    });
+
+    // 2026.12.1's helper started and ended at once without running a line, and the app quit; the
+    // first round of this hand-off took any line in the record as the installer's word.
+    test.each([
+      ["ends at once", "#!/bin/sh\nexit 0\n", "exit code 0"],
+      [
+        "writes to the record and ends without taking over",
+        '#!/bin/sh\nprintf "installer: gave up\\r\\n" >> "$(dirname "$0")/../update.log"\nexit 2\n',
+        "exit code 2",
+      ],
+    ])(
+      "an installer that %s leaves the app open, with one line saying so",
+      async (_, script, code) => {
+        await expect(
+          runInstaller(installer("2027.1.2", script)),
+        ).rejects.toThrow(`the installer ended, ${code}, before it took over`);
+        expect(
+          record().filter((line) => line.endsWith("staying open")),
+        ).toEqual([
+          `the installer ended, ${code}, before it took over; staying open`,
+        ]);
+      },
+    );
+
+    // The app looks while this installer still runs, with another attempt's word beside it.
+    test("another attempt's word does not count, while this attempt's installer runs", async () => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      const later = runInstaller(
+        installer(
+          "2027.1.3",
+          `#!/bin/sh\n${ATTEMPT}touch earlier.taken ready\nwhile [ ! -e go ]; do sleep 0.01; done\nexit 2\n`,
+        ),
+      );
+      await created("ready");
+      vi.advanceTimersByTime(100);
+      writeFileSync(join(handover(), "go"), "");
+      await expect(later).rejects.toThrow("exit code 2, before it took over");
+    });
+
+    // The installer withdraws its word before it gives up and starts the earlier version; the app
+    // claims it before it closes. Whichever comes first wins, and the other then sees it.
+    test("a word the app claimed cannot be withdrawn, and one withdrawn cannot be claimed", async () => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      const gives = `#!/bin/sh\n${ATTEMPT}touch "$id.taken" ready\nwhile [ ! -e go ]; do sleep 0.01; done\nif mv "$id.taken" withdrawn 2>/dev/null; then touch gaveup; exit 2; fi\ntouch stayed\nexec sleep 30\n`;
+      const claimed = runInstaller(installer("2027.1.2", gives));
+      await created("ready");
+      vi.advanceTimersByTime(100);
+      writeFileSync(join(handover(), "go"), "");
+      const stop = await claimed;
+      await created("stayed");
+      expect(existsSync(join(handover(), "gaveup"))).toBe(false);
+      stop();
+
+      for (const file of ["ready", "go", "stayed"])
+        rmSync(join(handover(), file));
+      const withdrawn = runInstaller(installer("2027.1.3", gives)).then(
+        () => "claimed",
+        (error: Error) => error.message,
+      );
+      await created("ready");
+      writeFileSync(join(handover(), "go"), "");
+      await created("gaveup");
+      vi.advanceTimersByTime(100);
+      expect(await withdrawn).toBe(
+        "the installer ended, exit code 2, before it took over",
+      );
+    });
+
+    // The installer could only start the app again with them cut, on another profile.
+    test("arguments longer than the installer can keep leave the app open, and start nothing", async () => {
+      const argv = process.argv;
+      process.argv = [...argv, `--long=${"x".repeat(900)}`];
+      try {
+        await expect(
+          runInstaller(installer("2027.1.2", "#!/bin/sh\ntouch started\n")),
+        ).rejects.toThrow("the app's arguments are too long to hand over");
+      } finally {
+        process.argv = argv;
+      }
+      expect(existsSync(join(handover(), "started"))).toBe(false);
+    });
+
+    test("an installer that cannot start leaves the app open, and the record names the error's code, not the path", async () => {
+      mkdirSync(handover(), { recursive: true });
+      await expect(
+        runInstaller(join(handover(), "YourTerms-Setup-2027.1.2-x64.exe")),
+      ).rejects.toThrow("could not start the installer (ENOENT)");
+      expect(record().at(-1)).toBe(
+        "could not start the installer (ENOENT); staying open",
+      );
+      expect(record().join("\n")).not.toContain(home);
+    });
   },
 );
 
@@ -1377,7 +1671,7 @@ test("the profile holds the version, and every version recorded before it, when 
   await expect.poll(() => recorded).toEqual([["2027.2.1", "2027.1.2"]]);
 });
 
-// PowerShell starts, the install does not end with the new version, and the member tries again.
+// The installer takes over, the install does not end with the new version, and the member tries again.
 test("each new try of a version replaces its earlier installer, so one installer per version stays on disk", async () => {
   const github = gitHub([stable], stable);
   const first = startUpdater(github);

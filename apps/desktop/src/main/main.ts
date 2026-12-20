@@ -1,5 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import originalFs from "node:original-fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import buildStamp from "virtual:build-stamp";
@@ -37,7 +38,7 @@ import { isWebLink } from "./links.ts";
 import { mcpSignIn } from "./mcp-sign-in.ts";
 import { createRunnerLink } from "./runner-link.ts";
 import { isRelease } from "./update-core.ts";
-import { createUpdater, runInstaller } from "./updates.ts";
+import { createUpdater, removeReplaced, runInstaller } from "./updates.ts";
 
 // Set by Forge's Vite plugin: the dev server URL under `electron-forge start`, undefined when packaged.
 declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string | undefined;
@@ -573,7 +574,15 @@ function updateApp(): void {
     folder: path.join(app.getPath("userData"), "Updates"),
     fetch: (url, init) => net.fetch(url, init),
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
-    install: (installer) => runInstaller(installer, () => app.quit()),
+    install: runInstaller,
+    quit: () => app.quit(),
+    // Electron's own fs reads app.asar as a folder, which rm cannot remove; original-fs does not.
+    removeEarlier: () =>
+      removeReplaced(
+        process.execPath,
+        path.join(process.env.LOCALAPPDATA ?? "", "Programs", "YourTerms"),
+        originalFs,
+      ),
     onChange: (updates) => {
       for (const window of BrowserWindow.getAllWindows())
         if (!window.webContents.isDestroyed())

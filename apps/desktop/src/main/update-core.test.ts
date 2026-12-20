@@ -64,9 +64,15 @@ type Ghost = {
   file: { job: number; version: string; sum: string } | null;
   /** The last failed download, and the newest check generation issued when it failed. */
   failure: { version: string; sum: string; after: number } | null;
-  /** The job whose installer was handed over, until its result; `done` once it started. */
+  /** The job whose installer was handed over, until its result; `done` once the app closes for it. */
   handing: number | null;
   done: boolean;
+  /** How the handover under way began: the member's click, and the version it recorded. */
+  handed: { clicked: boolean; added: string | null } | null;
+  /** An installer that just took over, until the app closes for it or stops it. */
+  takeover: { clicked: boolean; added: string | null } | null;
+  /** The version an automatic install that was stopped recorded, until its take-back is written. */
+  takingBack: string | null;
   /** The versions this profile handed over and has not seen running. */
   blocked: string[];
   maxG: number;
@@ -125,6 +131,9 @@ function seed(saved: Saved, supported = true): Node {
     file: null,
     failure: null,
     handing: null,
+    handed: null,
+    takeover: null,
+    takingBack: null,
     done: false,
     blocked: pendingOn(saved),
     maxG: 0,
@@ -287,7 +296,7 @@ const observers: {
   },
   handedOver(g, { result }) {
     g.handing = null;
-    g.done = result === "started";
+    if (result === "started") g.takeover = g.handed;
   },
   // The window takes a click on the action it shows; Try again only while no check is under way.
   click(g, { version, action }, before) {
@@ -395,7 +404,8 @@ const performers: {
     }
     const { version, sum } = file;
     named(g, "handover", version, sum, broken);
-    if (consented(g, version, sum, job)) g.grant = null;
+    const clicked = consented(g, version, sum, job);
+    if (clicked) g.grant = null;
     else {
       if (!g.automatic)
         broken(
@@ -421,11 +431,52 @@ const performers: {
       broken("I5 a handover's record dropped an unresolved version");
     const added = g.blocked.includes(version) ? null : version;
     next.pending.push({ kind: "handedOver", job, before: next.saved, added });
+    g.handed = { clicked, added };
     next.saved = saved;
     g.blocked = [...new Set([...g.blocked, version])];
     g.handing = job;
     g.live = null;
     g.retry = null;
+  },
+  quit(next, _, broken) {
+    const g = next.ghost;
+    const takeover = g.takeover;
+    if (!takeover) return broken("I7 the app closed for no installer");
+    if (!takeover.clicked && !(g.automatic && next.away && !g.filesHeld))
+      broken(
+        "I4 an automatic install closed the app after the member came back, held files or turned Automatic updates off",
+      );
+    g.takeover = null;
+    g.done = true;
+  },
+  stop(next, _, broken) {
+    const g = next.ghost;
+    const takeover = g.takeover;
+    if (!takeover)
+      return broken("I7 an installer stopped that had not taken over");
+    if (takeover.clicked || (g.automatic && next.away && !g.filesHeld))
+      broken(
+        "I9 an installer that took over was stopped, though the app could close",
+      );
+    reached.add("an automatic install taken back");
+    g.takeover = null;
+    g.takingBack = takeover.added;
+  },
+  // The version stays recorded until its write is done: `completions` gives the write's two ends.
+  takeBack(next, { saved }, broken) {
+    const g = next.ghost;
+    const version = g.takingBack;
+    g.takingBack = null;
+    if (version === null || saved.unresolved.includes(version))
+      broken(
+        "I5 a take-back that does not take back the version just recorded",
+      );
+    if (
+      g.blocked.some(
+        (each) => each !== version && !saved.unresolved.includes(each),
+      )
+    )
+      broken("I5 a take-back dropped another unresolved version");
   },
 };
 
@@ -437,6 +488,8 @@ function perform(next: Node, effect: Effect, broken: Broke): void {
     broken(`I12 ${effect.type} before the profile was read`);
   if (g.handing !== null || g.done)
     broken(`I7 ${effect.type} while the installer was handed over`);
+  if (g.takeover && !["quit", "stop", "takeBack"].includes(effect.type))
+    broken(`I7 ${effect.type} while an installer took over`);
   (performers[effect.type] as (n: Node, e: Effect, b: Broke) => void)(
     next,
     effect,
@@ -461,6 +514,10 @@ function promises(
   broken: Broke,
 ): void {
   const g = next.ghost;
+  if (g.takeover)
+    broken(
+      "I9 an installer took over, and the app neither closed nor stopped it",
+    );
   // A consent or Try again the window took that no download, install or check took up.
   if (event.type === "click" && g.grant?.job === null)
     broken("I9 an accepted Update now or Restart now started nothing");
@@ -752,11 +809,41 @@ function completions(node: Node, pending: Pending, out: Move[]): void {
     ...node,
     pending: node.pending.filter((each) => each !== pending),
   };
-  for (const [label, event] of results(pending, node.saved))
+  for (const [label, event] of results(pending, node.saved)) {
     out.push([
       `${label}${suffix}`,
       () => apply(unwritten(from, pending, event), `${label}${suffix}`, event),
     ]);
+    // An installer stopped as the member came back: its take-back is written, and reported, or
+    // the write fails, which leaves the version recorded.
+    const at = { now: node.t, idle: node.away ? AWAY : 0 };
+    const back = step(node.state, event, at).effects.find(
+      (each) => each.type === "takeBack",
+    );
+    if (event.type === "handedOver" && back?.type === "takeBack")
+      out.push([
+        `${label}${suffix}, its take-back written`,
+        () => {
+          const after = apply(from, `${label}${suffix}`, event);
+          const g = after.ghost;
+          const written = {
+            ...after,
+            saved: back.saved,
+            ghost: {
+              ...g,
+              blocked: g.blocked.filter((each) =>
+                back.saved.unresolved.includes(each),
+              ),
+            },
+          };
+          reached.add("an automatic install's take-back written");
+          return apply(written, "take-back written", {
+            type: "takenBack",
+            job: back.job,
+          });
+        },
+      ]);
+  }
 }
 
 /**
@@ -916,6 +1003,8 @@ const REACHED = [
   "a restart with an unresolved version",
   "a version whose install failed verified again",
   "an automatic install",
+  "an automatic install taken back",
+  "an automatic install's take-back written",
   "the check timer fired after an install failed",
   "the check timer fired after the clock was set back",
   "the profile could not be read",

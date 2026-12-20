@@ -8,6 +8,8 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  appendFileSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -259,50 +261,201 @@ async function fetchChecked(
   }
 }
 
-// The installer replaces the app's files, so it runs once the app has closed
-// (docs/releasing.md#installing-an-update): a hidden PowerShell waits for this process to end and
-// runs the installer silently, up to 30 times a second apart while it exits 2 because the app's
-// last processes still hold its files. When it succeeds PowerShell opens the new version; when it
-// does not, it opens the installer in view, so the member sees why and can finish it. `quit` runs
-// only once PowerShell has started; when it cannot start, this rejects or throws and the app stays
-// open. The paths reach PowerShell as environment variables, so no path is quoted into the script.
-export function runInstaller(
-  installer: string,
-  quit: () => void,
-): Promise<void> {
-  const script = [
-    "Wait-Process -Id $env:YOURTERMS_PID -ErrorAction SilentlyContinue",
-    "for ($i = 0; $i -lt 30; $i++) { $run = Start-Process -FilePath $env:YOURTERMS_INSTALLER -ArgumentList '/S' -Wait -PassThru; if ($run.ExitCode -ne 2) { break }; Start-Sleep -Seconds 1 }",
-    "if ($run.ExitCode -eq 0) { Start-Process -FilePath $env:YOURTERMS_APP } else { Start-Process -FilePath $env:YOURTERMS_INSTALLER }",
-  ].join("; ");
-  const powershell = spawn(
-    "powershell.exe",
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-WindowStyle",
-      "Hidden",
-      "-Command",
-      script,
-    ],
-    {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-      env: {
-        ...process.env,
-        YOURTERMS_PID: String(process.pid),
-        YOURTERMS_INSTALLER: installer,
-        YOURTERMS_APP: process.execPath,
-      },
-    },
+/**
+ * The record of update attempts, in the updater's folder beside `handover`, where the installer
+ * finds it too: a line, with the time in UTC, for each start of the app while it exists, each
+ * installer the app starts and how that went, and each step the installer takes, with its exit
+ * code. It names files and arguments, never paths or argument values, which can hold the account's
+ * name or a host's address, so a member can send it as it is. An attempt that finds it over 64 KB
+ * starts it over.
+ */
+const RECORD = "update.log";
+
+function sizeOf(file: string): number {
+  try {
+    return statSync(file).size;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Adds `line` to the record at `file`, or with `first`, the first line of an attempt, starts the
+ * record over when it is too long; a record that cannot be written stops nothing.
+ */
+function note(file: string, line: string, first = false): void {
+  const text = `${new Date().toISOString().slice(0, 19).replace("T", " ")}Z ${line}\r\n`;
+  try {
+    if (first && sizeOf(file) > 64 * 1024) writeFileSync(file, text);
+    else appendFileSync(file, text);
+  } catch (error) {
+    console.error("updates: could not write", file, error);
+  }
+}
+
+/**
+ * An argument as the record names it: a switch (`--name`, `--name=value`, `-n` or `/S`) by its name
+ * without its value, anything else, such as a path, only as given.
+ */
+const named = (arg: string) =>
+  /^--?[A-Za-z][\w-]*(=|$)/.test(arg)
+    ? arg.split("=")[0]
+    : /^\/[A-Za-z]$/.test(arg)
+      ? arg
+      : "<argument>";
+
+/** The file operations `removeReplaced` uses: Electron's original-fs in the app. */
+type ReplacedFs = {
+  existsSync: (file: string) => boolean;
+  openSync: (file: string, flags: string) => number;
+  closeSync: (fd: number) => void;
+  unlinkSync: (file: string) => void;
+  promises: {
+    rm: (
+      file: string,
+      options: { recursive: true; force: true; maxRetries: number },
+    ) => Promise<void>;
+  };
+};
+
+/**
+ * Removes the version the installer replaced (installer.nsi), `<install folder>.old`, which it
+ * keeps until the new version has started, this start being the proof. Only for an app running from
+ * `installFolder` whose own copy is complete (holds its mark, the uninstaller), never while a
+ * process runs the copy it removes, and that copy's mark first, so a removal cut off never leaves a
+ * gutted copy that looks complete. What it did, for the record; null when there was nothing to do.
+ */
+export async function removeReplaced(
+  execPath: string,
+  installFolder: string,
+  fs: ReplacedFs,
+): Promise<string | null> {
+  const own = path.dirname(execPath);
+  const earlier = `${installFolder}.old`;
+  const mark = "Uninstall YourTerms.exe";
+  if (
+    path.resolve(own).toLowerCase() !==
+    path.resolve(installFolder).toLowerCase()
+  )
+    return null;
+  if (!fs.existsSync(earlier) || !fs.existsSync(path.join(own, mark)))
+    return null;
+  const exe = path.join(earlier, "YourTerms.exe");
+  if (fs.existsSync(exe)) {
+    try {
+      fs.closeSync(fs.openSync(exe, "r+"));
+    } catch (error) {
+      return `left the version it replaced, which a process runs (${(error as NodeJS.ErrnoException).code}); the next start tries again`;
+    }
+  }
+  if (fs.existsSync(path.join(earlier, mark)))
+    fs.unlinkSync(path.join(earlier, mark));
+  await fs.promises.rm(earlier, {
+    recursive: true,
+    force: true,
+    maxRetries: 5,
+  });
+  return "removed the version it replaced";
+}
+
+/** The longest arguments the app hands the installer, to start it with again (installer.nsi). */
+const ARGUMENTS_MAX = 900;
+
+/** How long the installer has to say it took over before the app gives up on it and stays open. */
+const TAKEOVER_MS = 60_000;
+
+// The installer replaces the app's files, so the app hands over to it
+// (docs/releasing.md#installing-an-update), as Signal's and electron-builder's updaters do: it
+// starts the installer itself with `/S`, an attempt id, `--updated` and the arguments this app was
+// started with, which Electron's own relaunch would give too, and the installer waits until none
+// of the app's processes runs, installs, and starts the app again: the new version, or the one that
+// was there when it could not install. Detached, because Node puts every child it does not detach
+// in a job that ends it with the app. A started process proves nothing (2026.12.1's detached
+// PowerShell, which had no console, ended at once without running a line, and the app quit into
+// silence), so this resolves only once this attempt's installer has said it took over, with a file
+// named for the attempt in its folder, and still runs: then it waits for this app to close, having
+// changed nothing, and the stop this resolves with ends it. When it cannot start, ends first or
+// says nothing within a minute, it is stopped, this rejects and the app stays open.
+export function runInstaller(installer: string): Promise<() => void> {
+  const folder = path.dirname(installer);
+  const record = path.join(folder, "..", RECORD);
+  const attempt = randomUUID().slice(0, 8);
+  const taken = path.join(folder, `${attempt}.taken`);
+  const args = [
+    "/S",
+    `--attempt=${attempt}`,
+    "--updated",
+    ...process.argv.slice(1),
+  ];
+  note(
+    record,
+    `app: attempt ${attempt}: starting ${path.basename(installer)} ${args.map(named).join(" ")}`,
+    true,
   );
+  // The installer keeps the arguments in NSIS strings, of 1024 characters with its own: longer
+  // ones would come back cut, and start the app on another profile.
+  const length = process.argv.slice(1).join(" ").length;
+  if (length > ARGUMENTS_MAX) {
+    const why = `the app's arguments are too long to hand over (${length} characters)`;
+    note(record, `app: attempt ${attempt}: ${why}; staying open`);
+    return Promise.reject(new Error(why));
+  }
+  const child = spawn(installer, args, {
+    cwd: folder,
+    detached: true,
+    stdio: "ignore",
+  });
   return new Promise((resolve, reject) => {
-    powershell.once("error", reject);
-    powershell.once("spawn", () => {
-      powershell.unref();
-      resolve();
-      quit();
+    const since = performance.now();
+    let settled = false;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const fail = (why: string) => {
+      if (settled) return;
+      settled = true;
+      clearInterval(timer);
+      child.kill();
+      note(record, `app: attempt ${attempt}: ${why}; staying open`);
+      reject(new Error(why));
+    };
+    // The code only: Node's message holds the installer's path, and with it the account's name.
+    child.once("error", (error: NodeJS.ErrnoException) =>
+      fail(`could not start the installer (${error.code ?? "no code"})`),
+    );
+    child.once("exit", (code) =>
+      fail(`the installer ended, exit code ${code}, before it took over`),
+    );
+    // The app claims the installer's word by renaming its file, which the installer can no longer
+    // withdraw once it is claimed, and only while that installer still runs; a file it withdrew,
+    // as it gave up, cannot be claimed.
+    const claim = () => {
+      try {
+        renameSync(taken, path.join(folder, `${attempt}.accepted`));
+      } catch {
+        return false;
+      }
+      try {
+        // Exact on Windows, where a process that has ended no longer counts.
+        process.kill(child.pid ?? 0, 0);
+      } catch {
+        fail("the installer ended as it took over");
+        return true;
+      }
+      settled = true;
+      clearInterval(timer);
+      child.removeAllListeners("exit");
+      child.unref();
+      note(record, `app: attempt ${attempt}: the installer took over`);
+      resolve(() => {
+        child.kill();
+        note(record, `app: attempt ${attempt}: stopped the waiting installer`);
+      });
+      return true;
+    };
+    child.once("spawn", () => {
+      timer = setInterval(() => {
+        if (!claim() && performance.now() - since > TAKEOVER_MS)
+          fail("the installer said nothing within a minute");
+      }, 100);
     });
   });
 }
@@ -326,6 +479,8 @@ type Job = {
   file?: string;
   /** Where its installer was handed over, and that file's identity. */
   handed?: { file: string; ino: number };
+  /** Ends its installer, which took over and waits for the app to close. */
+  stop?: () => void;
   ended: boolean;
   /** The core dropped it: its folder goes once it has ended. */
   discarded: boolean;
@@ -341,18 +496,25 @@ export function createUpdater(options: {
   /**
    * Where releases are downloaded, each download in a folder of its own. The updater is its one
    * owner (main.ts lets one app run per profile): it empties it at start, keeping only an
-   * installer handed over that may still be running, and removes a download's folder once it is
-   * dropped.
+   * installer handed over that may still be running and the record of update attempts, and
+   * removes a download's folder once it is dropped.
    */
   folder: string;
   fetch: (url: string, init?: RequestInit) => Promise<Response>;
   /** Seconds since the member last used the computer. */
   idleSeconds: () => number;
   /**
-   * Starts the checked installer, which takes over once the app has closed, and closes the app;
-   * rejects or throws, leaving the app open, when it could not start it.
+   * Starts the checked installer and resolves, with what stops it, once it has taken over: it then
+   * waits for the app to close, having changed nothing; rejects or throws when it did not take over.
    */
-  install: (installer: string) => Promise<void>;
+  install: (installer: string) => Promise<() => void>;
+  /** Closes the app, for the installer that took over. */
+  quit: () => void;
+  /**
+   * Removes the version the installer replaced, as `removeReplaced` does, and says what it did for
+   * the record; null when there was nothing to do.
+   */
+  removeEarlier: () => Promise<string | null>;
   onChange: (updates: Updates) => void;
 }) {
   let state: State = initial(options.version, options.supported);
@@ -430,7 +592,9 @@ export function createUpdater(options: {
           dispatch({ type: "saved", choices: effect.saved });
         break;
       case "cleanUp":
-        void cleanUp(effect.keep).then(() => dispatch({ type: "cleanedUp" }));
+        void cleanUp(effect.keep)
+          .catch((error) => console.error("updates: could not clean up", error))
+          .then(() => dispatch({ type: "cleanedUp" }));
         break;
       case "fetchRelease":
         void released(effect.g, effect.channel);
@@ -447,6 +611,16 @@ export function createUpdater(options: {
       case "handOver":
         handOver(effect.job, effect.saved);
         break;
+      case "quit":
+        options.quit();
+        break;
+      case "stop":
+        stop(effect.job);
+        break;
+      case "takeBack":
+        if (writeSaved(options.settingsFile, effect.saved))
+          dispatch({ type: "takenBack", job: effect.job });
+        break;
     }
   }
 
@@ -461,12 +635,26 @@ export function createUpdater(options: {
   }
 
   // A download of an earlier start is of no use now; an installer it handed over stays while its
-  // version is recorded and newer than this one, as PowerShell may still be waiting to run it when
-  // the app is opened again. What cannot be listed is not removed.
+  // version is recorded and newer than this one, as it may still be waiting for the app to close
+  // when the app is opened again. The record of attempts stays. What cannot be listed is not removed.
   async function cleanUp(keep: string[]): Promise<void> {
+    const removed = await options
+      .removeEarlier()
+      .catch(
+        (error: NodeJS.ErrnoException) =>
+          `could not remove the version it replaced (${error.code}); the next start tries again`,
+      );
+    if (removed) {
+      await mkdir(options.folder, { recursive: true });
+      note(
+        path.join(options.folder, RECORD),
+        `app ${options.version}: ${removed}`,
+      );
+    }
     const kept = new Set(keep.map(installerName));
     for (const entry of await readdir(options.folder).catch(() => [])) {
-      if (entry !== "handover") await remove(path.join(options.folder, entry));
+      if (entry !== "handover" && entry !== RECORD)
+        await remove(path.join(options.folder, entry));
     }
     for (const file of await readdir(handover).catch(() => [...kept])) {
       if (!kept.has(file)) await remove(path.join(handover, file));
@@ -559,23 +747,37 @@ export function createUpdater(options: {
       handed("unrecorded");
       return;
     }
-    let started: Promise<void>;
+    let started: Promise<() => void>;
     try {
       mkdirSync(handover, { recursive: true });
+      // A handover the core took back left its installer there.
       const file = path.join(handover, path.basename(job.file));
-      renameSync(job.file, file);
+      if (file !== job.file) renameSync(job.file, file);
       job.handed = { file, ino: statSync(file).ino };
       started = options.install(file);
     } catch (error) {
       started = Promise.reject(error);
     }
     started.then(
-      () => handed("started"),
+      (stop) => {
+        job.stop = stop;
+        handed("started");
+      },
       (error: unknown) => {
         console.error("updates: could not start the installer", error);
         handed("failed");
       },
     );
+  }
+
+  // The core took the handover back: the installer, which has changed nothing, ends, and the
+  // download waits in `handover` for the next one.
+  function stop(id: number): void {
+    const job = jobs.get(id);
+    if (!job?.handed) return;
+    job.stop?.();
+    job.stop = undefined;
+    job.file = job.handed.file;
   }
 
   async function remove(folder: string): Promise<void> {
@@ -591,7 +793,12 @@ export function createUpdater(options: {
      * Stable after each check, and, while a download waits for the member to be away, looks every
      * half minute.
      */
-    start: () => dispatch({ type: "started" }),
+    start: () => {
+      const record = path.join(options.folder, RECORD);
+      if (options.supported && existsSync(record))
+        note(record, `app ${options.version}: started`);
+      dispatch({ type: "started" });
+    },
     check: () => dispatch({ type: "checkNow" }),
     setChannel: (channel: UpdateChannel) =>
       dispatch({ type: "choose", choice: { channel } }),
