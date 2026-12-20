@@ -263,3 +263,63 @@ test("the store says whether any draft holds a file, until the last one is sent,
   files.forget("d3");
   expect(files.holdFiles()).toBe(false);
 });
+
+// Up, Use again and a routine's Edit put a draft and its files into a recovery copy, which a
+// restart loses as well: the copy's files keep the update waiting until they come back, are
+// dismissed or the copy is dropped past the cap.
+test("files in a recovery copy still count, until the copy is dismissed or dropped past the cap", () => {
+  const files = setup();
+  files.add("d1", [text("notes.txt")]);
+  files.setAside("d1");
+  expect(files.get("d1")).toEqual([]);
+  expect(files.holdFiles()).toBe(true);
+  files.bringBack("d1", false);
+  expect(files.holdFiles()).toBe(true);
+
+  files.setAside("d1");
+  files.dropAside("d1");
+  expect(files.holdFiles()).toBe(false);
+
+  files.add("d2", [text("plan.txt")]);
+  files.setAside("d2");
+  for (let i = 0; i < MAX_RECOVERY_COPIES; i++) files.setAside("d2", false);
+  expect(files.holdFiles()).toBe(false);
+});
+
+test("bringing back a copy without files over a draft with files counts the draft's as the draft goes", () => {
+  const files = setup();
+  files.setAside("d1", false);
+  files.add("d1", [text("notes.txt")]);
+  files.bringBack("d1", true);
+  expect(files.holdFiles()).toBe(true);
+  files.bringBack("d1", false);
+  expect(files.holdFiles()).toBe(true);
+
+  files.setAside("d2", false);
+  files.add("d2", [text("plan.txt")]);
+  files.forget("d1");
+  files.bringBack("d2", false);
+  expect(files.holdFiles()).toBe(false);
+});
+
+// The count is kept, not worked out: adding refused files, which pile up without a cap, never
+// walks the draft's chips for it (the count of the reviewed head did, twice per file).
+test("adding refused files never walks the chips to count what is held", () => {
+  const files = setup();
+  const some = Array.prototype.some;
+  let walks = 0;
+  Array.prototype.some = function (...args) {
+    walks += 1;
+    return some.apply(this, args as Parameters<typeof some>);
+  };
+  try {
+    for (let i = 0; i < 100; i++)
+      files.add("d1", [
+        new File([new Uint8Array(MAX_FILE_BYTES + 1)], `big${i}.bin`),
+      ]);
+  } finally {
+    Array.prototype.some = some;
+  }
+  expect(walks).toBe(0);
+  expect(files.holdFiles()).toBe(false);
+});

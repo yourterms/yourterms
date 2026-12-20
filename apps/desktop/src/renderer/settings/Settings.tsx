@@ -1465,7 +1465,13 @@ function UpdatesSection() {
 type UpdateLine = {
   icon: "check" | "spinner" | "error" | null;
   words: string;
-  action: { label: MessageKey; primary?: boolean; run: () => void } | null;
+  /** The one action, which `restarts` the app once the update is ready. */
+  action: {
+    label: MessageKey;
+    primary?: boolean;
+    restarts?: boolean;
+    run: () => void;
+  } | null;
 };
 
 const failedWords = {
@@ -1493,7 +1499,12 @@ function updateLine({ checking, status }: Updates): UpdateLine {
       return {
         icon: null,
         words: `${t("update.available", version)} ${t("update.availableHint")}`,
-        action: { label: "update.install", primary: true, run: install },
+        action: {
+          label: "update.install",
+          primary: true,
+          run: install,
+          restarts: true,
+        },
       };
     case "downloading":
       return {
@@ -1505,7 +1516,7 @@ function updateLine({ checking, status }: Updates): UpdateLine {
       return {
         icon: null,
         words: t("update.waitingAway", version),
-        action: { label: "update.restartNow", run: install },
+        action: { label: "update.restartNow", run: install, restarts: true },
       };
     case "installing":
       return {
@@ -1523,7 +1534,7 @@ function updateLine({ checking, status }: Updates): UpdateLine {
       return {
         icon: "error",
         words: t(failedWords[status.reason], version),
-        action: { label: "runner.tryAgain", run: install },
+        action: { label: "runner.tryAgain", run: install, restarts: true },
       };
   }
 }
@@ -1546,6 +1557,9 @@ function UpdateState({ updates }: { updates: Updates }) {
         >
           {t(action.label)}
         </button>
+      )}
+      {action?.restarts && updates.filesHeld && (
+        <span className="text-fg-2 text-small">{t("update.filesLost")}</span>
       )}
     </>
   );

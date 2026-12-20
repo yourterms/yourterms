@@ -196,6 +196,11 @@ export type Updates = {
   automatic: boolean;
   /** A check of the release list is under way. */
   checking: boolean;
+  /**
+   * A draft or a recovery copy in the window holds attached files, which a restart loses: an
+   * automatic update waits, and Settings says so beside the actions that restart.
+   */
+  filesHeld: boolean;
   status: UpdateStatus;
 };
 

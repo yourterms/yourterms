@@ -669,11 +669,13 @@ const en = {
   "update.check": "Check for updates",
   "update.available": "YourTerms {version} is available.",
   "update.availableHint":
-    "Installing restarts YourTerms, which takes a few seconds; your agents keep working on the agent host meanwhile.",
+    "Installing restarts YourTerms; your agents keep working on the agent host meanwhile.",
+  "update.filesLost":
+    "Restarting removes the files attached to messages you haven’t sent.",
   "update.install": "Update now",
   "update.downloading": "Downloading YourTerms {version} and checking it…",
   "update.waitingAway":
-    "YourTerms {version} is ready. It installs once you’ve been away from the computer for 10 minutes and no message you haven’t sent has files attached.",
+    "YourTerms {version} is ready. It installs once you’ve been away from the computer for 10 minutes and no message you haven’t sent, an earlier draft included, has files attached.",
   "update.restartNow": "Restart now",
   "update.installing": "Restarting to install YourTerms {version}…",
   "update.checkFailed":
@@ -691,7 +693,7 @@ const en = {
   "update.latestHint": "Checks for the newest release, pre-releases included.",
   "update.automatic": "Automatic updates",
   "update.automaticHint":
-    "Installs new versions without asking, once you’ve been away from the computer for 10 minutes.",
+    "Installs new versions without asking, once you’ve been away from the computer for 10 minutes and no message you haven’t sent has files attached.",
   "update.button.available": "Update available",
   "update.button.downloading": "Updating…",
   "update.button.waiting": "Update ready",

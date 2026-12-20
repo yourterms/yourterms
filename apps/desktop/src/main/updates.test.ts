@@ -384,10 +384,38 @@ test.each([
   },
 );
 
-// Latest is for each build as soon as it is published; Stable changes rarely. Each check costs one
-// request to GitHub's API, which allows 60 an hour per address without a login.
-test("Latest checks every 15 minutes and Stable every 4 hours, a new channel's pace counting from the check it makes", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval"] });
+// Latest checks every 15 minutes, Stable every 4 hours, each counted from the last check whatever
+// started it, as a wake from sleep or a click does: a check never follows another a moment later.
+test.each([
+  { channel: "latest", every: 15 * 60 * 1000 },
+  { channel: "stable", every: 4 * 60 * 60 * 1000 },
+] as const)(
+  "on $channel, the next scheduled check comes a full interval after the last one, also one a wake started",
+  async ({ channel, every }) => {
+    vi.useFakeTimers({ toFake: ["setInterval", "setTimeout", "clearTimeout"] });
+    choose({ channel });
+    const github = gitHub([pre, stable], stable);
+    const { updater, settled } = startUpdater(github, { version: "2027.2.1" });
+    const checks = () =>
+      github.requests.filter((name) => name === "latest" || name === "list")
+        .length;
+    await updater.start();
+    await settled();
+    vi.advanceTimersByTime(every - 1000);
+    updater.check();
+    await settled();
+    expect(checks()).toBe(2);
+    vi.advanceTimersByTime(every - 1000);
+    await settled();
+    expect(checks()).toBe(2);
+    vi.advanceTimersByTime(1000);
+    await settled();
+    expect(checks()).toBe(3);
+  },
+);
+
+test("switching channel just before the old pace's next check times the next check from the switch", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "setTimeout", "clearTimeout"] });
   const github = gitHub([pre, stable], stable);
   const { updater, settled } = startUpdater(github, { version: "2027.2.1" });
   const checks = () =>
@@ -395,24 +423,33 @@ test("Latest checks every 15 minutes and Stable every 4 hours, a new channel's p
       .length;
   await updater.start();
   await settled();
-  expect(checks()).toBe(1);
-
-  vi.advanceTimersByTime(4 * 60 * 60 * 1000 - 15 * 60 * 1000);
-  await settled();
-  expect(checks()).toBe(1);
-  vi.advanceTimersByTime(15 * 60 * 1000);
-  await settled();
-  expect(checks()).toBe(2);
-
+  vi.advanceTimersByTime(4 * 60 * 60 * 1000 - 1000);
   updater.setChannel("latest");
   await settled();
+  expect(checks()).toBe(2);
+  vi.advanceTimersByTime(15 * 60 * 1000 - 1000);
+  await settled();
+  expect(checks()).toBe(2);
+  vi.advanceTimersByTime(1000);
+  await settled();
   expect(checks()).toBe(3);
-  vi.advanceTimersByTime(15 * 60 * 1000);
-  await settled();
-  expect(checks()).toBe(4);
-  vi.advanceTimersByTime(15 * 60 * 1000);
-  await settled();
-  expect(checks()).toBe(5);
+});
+
+// A second check started while one is on its way, as a wake during a check, does not start, so
+// its answer, such as a failure, cannot replace the first check's.
+test("a check started while another is on its way does not start, and the first one's answer stands", async () => {
+  choose({ channel: "latest" });
+  const github = gitHub([pre, stable], stable);
+  const { updater, settled } = startUpdater(github);
+  const letGo = github.hold("list");
+  updater.check();
+  await expect.poll(() => github.requests).toEqual(["list"]);
+  github.broken.set("list", "503");
+  updater.check();
+  github.broken.delete("list");
+  letGo();
+  expect(await settled()).toEqual({ state: "available", version: "2027.2.1" });
+  expect(github.requests.filter((name) => name === "list")).toEqual(["list"]);
 });
 
 // main.ts turns the updater on only for a release's version: a checkout says 0.0.0.
@@ -450,7 +487,7 @@ test("a copy that does not update itself never reads the release list or touches
 // streaming through one), so the member's consent restarts the app at once.
 test("a new version downloads only after the member's consent, and then installs at once", async () => {
   const github = gitHub([stable], stable);
-  const { updater, installed, settled } = startUpdater(github);
+  const { updater, installed, settled, told } = startUpdater(github);
   updater.check();
   expect(await settled()).toEqual({ state: "available", version: "2027.1.2" });
   // The signed list only, which decides whether the release is offered at all.
@@ -463,6 +500,8 @@ test("a new version downloads only after the member's consent, and then installs
     state: "installing",
     version: "2027.1.2",
   });
+  // Consent goes from downloading straight to installing, never through the automatic wait.
+  expect(told.map(({ status }) => status.state)).not.toContain("waiting");
   // After consent only the installer, compared with the list the check read.
   expect(github.requests).toEqual([
     "latest",
@@ -472,7 +511,7 @@ test("a new version downloads only after the member's consent, and then installs
 });
 
 test("automatic updates install without asking the member, once they have been away 10 minutes", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval"] });
+  vi.useFakeTimers({ toFake: ["setInterval", "setTimeout", "clearTimeout"] });
   choose({ channel: "stable", automatic: true });
   const idle = { seconds: 0 };
   const { updater, installed, settled } = startUpdater(
@@ -493,7 +532,7 @@ test("automatic updates install without asking the member, once they have been a
 // A restart loses the files attached to drafts, which only the window holds: an automatic update
 // waits while a draft holds some, and Update now, the member's own choice, does not.
 test("an automatic update holds while a draft has files attached, and installs once it has none", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval"] });
+  vi.useFakeTimers({ toFake: ["setInterval", "setTimeout", "clearTimeout"] });
   choose({ channel: "stable", automatic: true });
   const idle = { seconds: 0 };
   const { updater, installed, settled } = startUpdater(
@@ -523,7 +562,7 @@ test("Update now installs while a draft has files attached", async () => {
 });
 
 test("Automatic updates turned off while a version waits for the member to be away offers it again, held until consent", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval"] });
+  vi.useFakeTimers({ toFake: ["setInterval", "setTimeout", "clearTimeout"] });
   choose({ channel: "stable", automatic: true });
   const idle = { seconds: 0 };
   const { updater, installed, settled } = startUpdater(
@@ -545,7 +584,7 @@ test("Automatic updates turned off while a version waits for the member to be aw
 // With Automatic updates off, a download kept for consent must not stop the checks: a newer
 // release replaces it.
 test("a newer release found while a download waits for consent replaces it", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval"] });
+  vi.useFakeTimers({ toFake: ["setInterval", "setTimeout", "clearTimeout"] });
   choose({ channel: "latest", automatic: true });
   const github = gitHub([stable], stable);
   const { updater, installed, settled } = startUpdater(github, {
@@ -647,7 +686,7 @@ test.each([
 ] as const)(
   "on $channel, once a check finds a newer release and $newer, the older offer installs nothing when it $older",
   async ({ channel, newer, older }) => {
-    vi.useFakeTimers({ toFake: ["setInterval"] });
+    vi.useFakeTimers({ toFake: ["setInterval", "setTimeout", "clearTimeout"] });
     const waits = older === "waits for the member to be away";
     choose({ channel, automatic: waits });
     const idle = { seconds: 0 };
@@ -687,7 +726,7 @@ test.each([
 // Notes can change after publishing: a Stable release whose founder's signature was removed stops
 // Stable updates, also for a version already on offer or downloaded.
 test("on Stable, a release whose founder's signature left its notes is withdrawn at the next check, its download removed", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval"] });
+  vi.useFakeTimers({ toFake: ["setInterval", "setTimeout", "clearTimeout"] });
   choose({ channel: "stable", automatic: true });
   const idle = { seconds: 0 };
   const github = gitHub([stable], stable);
@@ -736,9 +775,64 @@ test("Try again after a download that did not match checks the release again fir
   expect(installed).toEqual([]);
 });
 
+// The older offer becomes eligible while the newer release's signed list is still on its way: it
+// was withdrawn the moment the newer release was found, so it does not install meanwhile.
+test.each(["stable", "latest"] as const)(
+  "on %s, an older download that becomes eligible while a newer release's list is on its way installs nothing",
+  async (channel) => {
+    vi.useFakeTimers({ toFake: ["setInterval", "setTimeout", "clearTimeout"] });
+    choose({ channel, automatic: true });
+    const idle = { seconds: 10 * 60 };
+    const github = gitHub([stable], stable);
+    const { updater, installed, settled } = startUpdater(github, { idle });
+    updater.setFilesHeld(true);
+    await updater.start();
+    expect(await settled()).toEqual({ state: "waiting", version: "2027.1.2" });
+
+    const next = release("2027.3.1", { stable: "stable" });
+    github.releases = [next, stable];
+    github.latest = next;
+    const letGo = github.hold("SHA256SUMS");
+    updater.check();
+    await expect.poll(() => github.held.size).toBe(1);
+    await expect.poll(() => github.requests.at(-1)).toBe("SHA256SUMS");
+    updater.setFilesHeld(false);
+    expect(installed).toEqual([]);
+    letGo();
+    expect(await settled()).toMatchObject({ version: "2027.3.1" });
+    expect(installed).not.toContain("installer of 2027.1.2");
+  },
+);
+
+// The installer is handed over while a check of the same version is still reading its list: the
+// check, failing or not, leaves the offer and the installer as they are.
+test("a same-version check whose list fails after the installer was handed over changes nothing", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "setTimeout", "clearTimeout"] });
+  choose({ channel: "stable", automatic: true });
+  const idle = { seconds: 10 * 60 };
+  const github = gitHub([stable], stable);
+  const { updater, installed, settled, status } = startUpdater(github, {
+    idle,
+  });
+  updater.setFilesHeld(true);
+  await updater.start();
+  expect(await settled()).toEqual({ state: "waiting", version: "2027.1.2" });
+
+  const letGo = github.hold("SHA256SUMS");
+  updater.check();
+  await expect.poll(() => github.requests.at(-1)).toBe("SHA256SUMS");
+  updater.setFilesHeld(false);
+  expect(installed).toEqual(["installer of 2027.1.2"]);
+  github.broken.set("SHA256SUMS", "503");
+  letGo();
+  await settled();
+  expect(status()).toEqual({ state: "installing", version: "2027.1.2" });
+  expect(downloaded()).toEqual([installerOf("2027.1.2")]);
+});
+
 // The updater's state is worked out from the channel chosen now, never kept from an earlier one.
 test("switching channels drops the old channel's download and installs the new channel's version", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval"] });
+  vi.useFakeTimers({ toFake: ["setInterval", "setTimeout", "clearTimeout"] });
   choose({ channel: "latest", automatic: true });
   const idle = { seconds: 10 * 60 };
   const { updater, installed, settled } = startUpdater(

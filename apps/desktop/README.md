@@ -248,16 +248,18 @@ While a message with files is on its way, its files uploading, Up, Use again and
 
 How the app checks for, downloads and installs a new version, and when it restarts, is in [releasing](../../docs/releasing.md#the-windows-app); this section is what the window shows of it (`window.updates`, [How it is built](#how-it-is-built)).
 
-**The update button** sits at the top bar's trailing end in the agents view (`UpdateButton.tsx`, as VS Code's title bar Update and the badge on Slack's) and opens Settings › Updates. It shows Update available, in the accent, while a new version waits for the member's consent; Updating… while it downloads and is checked; Update ready while a checked download waits, with Automatic updates, for the member to be away and no unsent message to hold files; Restarting…; and Update failed in the error colour when a download, its match with the signed list or starting the installer failed. It clears once the update installs or a check finds nothing to offer on the chosen channel, as after switching from Latest to Stable; a failed check shows only in Settings. Below 640 px of window width, where the search field becomes an icon too, it shows its icon alone, its words staying its accessible name, so it never covers the bar's leading buttons.
+**The update button** sits at the top bar's trailing end in the agents view (`UpdateButton.tsx`, as VS Code's title bar Update and the badge on Slack's) and opens Settings › Updates. It shows Update available, in the accent, while a new version waits for the member's consent; Updating… while it downloads and is checked; Update ready while a checked download waits, with Automatic updates, for the member to be away and no unsent message, an earlier draft included, to hold files; Restarting…; and Update failed in the error colour when a download, its match with the signed list or starting the installer failed. It clears once the update installs or a check finds nothing to offer on the chosen channel, as after switching from Latest to Stable; a failed check shows only in Settings. Below 640 px of window width, where the search field becomes an icon too, it shows its icon alone, its words staying its accessible name, so it never covers the bar's leading buttons.
 
 **Settings › Updates** (as Grok Bot's and OpenClaw's) shows YourTerms and its version, then where the update stands, with the one action that moves it on:
 
 - no update available on this channel, with Check for updates;
-- a new version, with Update now, the member's consent to that version, saying that installing restarts the app, which takes a few seconds, while the agents keep working on the agent host;
+- a new version, with Update now, the member's consent to that version, saying that installing restarts the app while the agents keep working on the agent host;
 - downloading and checking it against the signed list;
-- ready and waiting, with Automatic updates, for the member to be away and for no unsent message to hold attached files (the window tells the updater when that changes, from a count `attachments.ts` keeps), and Restart now, which restarts at once;
+- ready and waiting, with Automatic updates, for the member to be away and for no unsent message to hold attached files, in a draft or a recovery copy (the window tells the updater when that changes, from the count of held files `attachments.ts` keeps, adjusted wherever a file enters or leaves it), and Restart now, which restarts at once;
 - restarting;
 - why a check, a download, the download's match with the signed list or starting the installer failed, with Try again.
+
+While the window holds files attached to unsent messages, a line beside Update now, Restart now and a download's Try again says that restarting removes them.
 
 Under it, Release channel, Claude's Stable (the default) or Latest, in the menu Assistant language uses, saying what the chosen one gets; and Automatic updates, a switch, off until the member turns it on. A choice the app cannot save stays as it was. A copy that does not update itself, such as a checkout, shows its version and says so.
 

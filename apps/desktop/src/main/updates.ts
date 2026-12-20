@@ -243,8 +243,8 @@ export function createUpdater(options: {
   let filesHeld = false;
   /** The version Try again consented to, until the check it started has offered it again. */
   let retry: string | null = null;
-  /** Time since the last check began, in the check timer's ticks. */
-  let sinceCheck = 0;
+  /** The next scheduled check, timed from the last check, whatever started it. */
+  let nextCheck: ReturnType<typeof setTimeout> | undefined;
   /** The number of the newest check; only its answer applies. */
   let checks = 0;
   let checking = false;
@@ -278,6 +278,7 @@ export function createUpdater(options: {
       channel: settings.channel,
       automatic: settings.automatic,
       checking,
+      filesHeld,
       status: status(),
     };
   }
@@ -329,8 +330,13 @@ export function createUpdater(options: {
   // and one whose signed list is refused or cannot be read leaves nothing on offer, with no older
   // release in its place. Once the installer is handed over, nothing a check finds changes anything.
   async function check(): Promise<void> {
-    if (!options.supported || installing()) return;
-    sinceCheck = 0;
+    // A check started while one is on its way does not start: that one's answer stands.
+    if (!options.supported || installing() || checking) return;
+    clearTimeout(nextCheck);
+    nextCheck = setTimeout(
+      () => void check(),
+      settings.channel === "latest" ? LATEST_EVERY_MS : STABLE_EVERY_MS,
+    );
     const mine = ++checks;
     checking = true;
     changed();
@@ -402,8 +408,8 @@ export function createUpdater(options: {
     // A replaced offer's download goes, whatever it came to.
     if (target !== offer) return remove(target.folder);
     target.download = download;
-    changed();
     tryInstall();
+    changed();
   }
 
   /**
@@ -467,20 +473,12 @@ export function createUpdater(options: {
   return {
     state,
     /**
-     * Empties the download folder and checks, then checks every 15 minutes on Latest or 4 hours on
-     * Stable and, while a download waits for the member to be away, looks every half minute;
-     * resolves after the first check.
+     * Empties the download folder and checks, then checks again 15 minutes on Latest or 4 hours on
+     * Stable after each check, and, while a download waits for the member to be away, looks every
+     * half minute; resolves after the first check.
      */
     start(): Promise<void> {
       if (!options.supported) return Promise.resolve();
-      // One timer at Latest's pace; on Stable a check waits for as many of its ticks as 4 hours
-      // take. Each check counts from zero, so a new channel's pace starts with the check it makes.
-      setInterval(() => {
-        sinceCheck += LATEST_EVERY_MS;
-        const every =
-          settings.channel === "latest" ? LATEST_EVERY_MS : STABLE_EVERY_MS;
-        if (sinceCheck >= every) void check();
-      }, LATEST_EVERY_MS);
       setInterval(tryInstall, TRY_INSTALL_MS);
       return remove(options.folder).then(check);
     },
@@ -497,6 +495,8 @@ export function createUpdater(options: {
       if (!save({ ...settings, channel })) return;
       replaceOffer(null);
       checkFailed = false;
+      // The old channel's check, if one is on its way, is dropped for the new channel's.
+      checking = false;
       void check();
     },
     setAutomatic(automatic: boolean): void {
@@ -504,11 +504,13 @@ export function createUpdater(options: {
       if (automatic && offer) void fetchOffer(offer);
       tryInstall();
     },
-    /** The member's consent to `version`, the one they saw on offer; any other is ignored. */
+    /** Whether a draft or a recovery copy in the window holds attached files. */
     setFilesHeld(held: boolean): void {
       filesHeld = held;
+      changed();
       tryInstall();
     },
+    /** The member's consent to `version`, the one they saw on offer; any other is ignored. */
     install(version: string): void {
       if (!offer || offer.release.version !== version) {
         changed();
