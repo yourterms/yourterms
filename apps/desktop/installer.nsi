@@ -5,6 +5,7 @@
 !include MUI2.nsh
 !include FileFunc.nsh
 !include WordFunc.nsh
+!include LogicLib.nsh
 
 !define NAME "YourTerms"
 !define EXE "${NAME}.exe"
@@ -39,11 +40,13 @@ VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "FileDescription" "${NAME} installer"
 VIAddVersionKey "LegalCopyright" "YourTerms"
 
-; Set when the app's updater started this installer, as `/S --updated` followed by the arguments
-; the app was started with (runInstaller in src/main/updates.ts): the record of update attempts,
-; Updates\update.log beside the handover folder this installer runs from, and those arguments, to
-; start the app with again.
+; Set when the app's updater started this installer, as `/S --attempt=<id> --updated` followed by
+; the arguments the app was started with (runInstaller in src/main/updates.ts): the record of update
+; attempts, Updates\update.log beside the handover folder this installer runs from; the attempt,
+; whose file there tells the app this installer took over; and those arguments, to start the app
+; with again. The record names files, never paths or the arguments' values.
 Var Record
+Var Attempt
 Var AppArgs
 
 ; Adds a line, with the time in UTC, to the record of update attempts, when there is one.
@@ -82,63 +85,139 @@ FunctionEnd
 !define Record "!insertmacro Record"
 
 ; The folder is always this one, never one given with /D or the folder a copied uninstaller runs
-; from, because installing and uninstalling replace the whole folder.
+; from, because installing and uninstalling replace the whole folder. Beside it, $INSTDIR.old holds
+; the version an install replaced, until the new version has started (the app's start removes it).
+; A copy is complete when it holds the uninstaller, which every install, this one's and earlier
+; releases', writes after all the other files.
 Function .onInit
   StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${NAME}"
   ${GetParameters} $R0
   ClearErrors
   ; The space after it keeps what follows --updated from being empty when the app had no arguments.
   ${WordFind} "$R0 " "--updated" "E+1}" $AppArgs
-  IfErrors done
-  StrCpy $Record "$EXEDIR\..\update.log"
-  ; The updater waits for this line before the app quits (runInstaller).
-  ${Record} "started with $R0"
-done:
+  ${IfNot} ${Errors}
+    StrCpy $Record "$EXEDIR\..\update.log"
+    ${WordFind} "$R0 " "--attempt=" "E+1}" $Attempt
+    ${WordFind} "$Attempt" " " "+1" $Attempt
+  ${EndIf}
+  ; One installer at a time for this account, as every profile and a person's own run use the same
+  ; two folders: a second one stops before it changes anything.
+  ReadEnvStr $R1 USERNAME
+  System::Call 'kernel32::CreateMutex(p 0, i 1, t "Global\YourTerms-Setup-$R1") p .r2 ?e'
+  Pop $R2
+  ${If} $R2 = 183
+    ${Record} "another ${NAME} installer is running; stopping, exit code 2"
+    MessageBox MB_ICONSTOP "Another ${NAME} installer is running. Let it finish, then run this one again if you still need it." /SD IDOK
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
+  ${If} $Attempt != ""
+    ${Record} "started for attempt $Attempt"
+    ; The app closes only once this file is there (runInstaller).
+    FileOpen $R2 "$EXEDIR\$Attempt.taken" w
+    FileClose $R2
+  ${EndIf}
 FunctionEnd
 
 Function un.onInit
   StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${NAME}"
 FunctionEnd
 
-Section
-  ; An earlier version is moved aside whole, as $INSTDIR.old, so that it comes back if the new one
-  ; cannot be written. Only once none of the app's processes runs: Windows lets no one open the
-  ; .exe for writing while a process runs it, and lets no one move the folder while a process holds
-  ; a file in it or works in it, but does let a running program's folder move. A person's install
-  ; tries once; an update waits for the app that started it to close, up to 30 seconds.
-  IfFileExists "$INSTDIR\*.*" 0 write
-  RMDir /r "$INSTDIR.old"
-  StrCpy $R1 0
-wait:
-  ClearErrors
-  StrCpy $R3 "a process still runs ${EXE}"
-  IfFileExists "$INSTDIR\${EXE}" 0 move
-  FileOpen $R2 "$INSTDIR\${EXE}" a
-  IfErrors retry
-  FileClose $R2
-move:
-  StrCpy $R3 "a process holds a file in $INSTDIR, or works in it"
-  Rename "$INSTDIR" "$INSTDIR.old"
-  IfErrors retry moved
-retry:
-  StrCmp $Record "" locked
-  IntOp $R1 $R1 + 1
-  IntCmp $R1 60 timeout
-  Sleep 500
-  Goto wait
-timeout:
-  ${Record} "gave up after 30 s: $R3"
-  Goto locked
-moved:
-  IntOp $R1 $R1 * 500
-  ${Record} "${NAME} had closed; moved the version there aside after $R1 ms"
+; Puts the version in $INSTDIR.old back in $INSTDIR, removing what is there, trying for up to 30
+; seconds, as a scanner or a process just ending may still hold a file. Sets the error flag when it
+; could not. Only for a complete $INSTDIR.old, so nothing removes the only complete copy.
+Function PutBack
+  StrCpy $R6 0
+  ${Do}
+    RMDir /r "$INSTDIR"
+    ${IfNot} ${FileExists} "$INSTDIR\*.*"
+      ClearErrors
+      Rename "$INSTDIR.old" "$INSTDIR"
+      ${IfNot} ${Errors}
+        Return
+      ${EndIf}
+    ${EndIf}
+    IntOp $R6 $R6 + 1
+    ${If} $R6 >= 60
+      SetErrors
+      Return
+    ${EndIf}
+    Sleep 500
+  ${Loop}
+FunctionEnd
 
-write:
+Section
+  ; First, what a run cut off (a shutdown, a killed installer) can have left: a complete version in
+  ; $INSTDIR.old beside an install it did not finish goes back; one beside a complete install, or
+  ; one that is not complete itself, is no longer needed.
+  ${If} ${FileExists} "$INSTDIR.old\*.*"
+    ${If} ${FileExists} "$INSTDIR.old\${UNINSTALLER}"
+    ${AndIfNot} ${FileExists} "$INSTDIR\${UNINSTALLER}"
+      ${Record} "found ${NAME}.old beside an unfinished install; putting it back"
+      Call PutBack
+      ${If} ${Errors}
+        ${Record} "could not put it back; starting it from ${NAME}.old"
+        StrCpy $R5 "$INSTDIR.old"
+        Goto stop
+      ${EndIf}
+    ${Else}
+      RMDir /r "$INSTDIR.old"
+    ${EndIf}
+  ${EndIf}
+
+  ; A complete version moves aside whole, to come back if the new one cannot be written or started,
+  ; once none of the app's processes runs: Windows lets no one open the .exe for writing while a
+  ; process runs it, and lets no one move the folder while a process holds a file in it or works in
+  ; it, but does let a running program's folder move. A person's install tries once; an update waits
+  ; for the app that started it to close, up to 30 seconds. An unfinished one has nothing to keep.
+  ${If} ${FileExists} "$INSTDIR\${UNINSTALLER}"
+    StrCpy $R1 0
+    ${Do}
+      ClearErrors
+      StrCpy $R3 "a process still runs ${EXE}"
+      FileOpen $R2 "$INSTDIR\${EXE}" a
+      ${IfNot} ${Errors}
+        FileClose $R2
+        StrCpy $R3 "a process holds a file in ${NAME}, or works in it"
+        Rename "$INSTDIR" "$INSTDIR.old"
+        ${IfNot} ${Errors}
+          ${ExitDo}
+        ${EndIf}
+      ${EndIf}
+      ${If} $Record == ""
+        Goto giveup
+      ${EndIf}
+      IntOp $R1 $R1 + 1
+      ${If} $R1 >= 60
+        ${Record} "gave up after 30 s: $R3"
+        Goto giveup
+      ${EndIf}
+      Sleep 500
+    ${Loop}
+    IntOp $R1 $R1 * 500
+    ${Record} "${NAME} had closed; moved the version there aside after $R1 ms"
+  ${ElseIf} ${FileExists} "$INSTDIR\*.*"
+    RMDir /r "$INSTDIR"
+  ${EndIf}
+
   ClearErrors
   SetOutPath "$INSTDIR"
   File /r "out\${NAME}-win32-x64\*"
+  IfErrors failed
+  ; Last, as the mark of a complete copy.
   WriteUninstaller "$INSTDIR\${UNINSTALLER}"
   IfErrors failed
+  ; An update starts the new version; when Windows will not start it, the earlier one comes back.
+  ; Whether it then keeps running, Windows does not say: the earlier version stays beside it until
+  ; its start removes it.
+  ${If} $Record != ""
+    ClearErrors
+    Exec '"$INSTDIR\${EXE}"$AppArgs'
+    ${If} ${Errors}
+      ${Record} "Windows did not start the new version; putting the earlier one back"
+      Goto restore
+    ${EndIf}
+  ${EndIf}
   CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\${EXE}"
   CreateShortcut "$DESKTOP\${NAME}.lnk" "$INSTDIR\${EXE}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${NAME}"
@@ -150,28 +229,40 @@ write:
   WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\${UNINSTALLER}" /S'
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
-  RMDir /r "$INSTDIR.old"
-  StrCmp $Record "" done
-  ${Record} "installed; starting it, exit code 0"
-  Exec '"$INSTDIR\${EXE}"$AppArgs'
-done:
+  ${Record} "installed and started it, exit code 0"
   Return
 
 failed:
   ${Record} "could not write its files; putting the earlier version back"
+restore:
   ; Out of the folder, so that it can go.
   SetOutPath "$EXEDIR"
-  RMDir /r "$INSTDIR"
-  IfFileExists "$INSTDIR.old\*.*" 0 locked
-  ClearErrors
-  Rename "$INSTDIR.old" "$INSTDIR"
-  IfErrors 0 locked
-  ${Record} "could not put the earlier version back: it is in $INSTDIR.old"
-locked:
-  StrCmp $Record "" stop
-  ${Record} "not installed; starting the version that was there, exit code 2"
-  Exec '"$INSTDIR\${EXE}"$AppArgs'
+  StrCpy $R5 "$INSTDIR"
+  ${If} ${FileExists} "$INSTDIR.old\${UNINSTALLER}"
+    Call PutBack
+    ${If} ${Errors}
+      ; Never the unfinished copy: the earlier one starts from where it is, and the next run puts
+      ; it back first.
+      ${Record} "could not put the earlier version back; starting it from ${NAME}.old"
+      StrCpy $R5 "$INSTDIR.old"
+    ${EndIf}
+  ${Else}
+    RMDir /r "$INSTDIR"
+    StrCpy $R5 ""
+  ${EndIf}
+  Goto stop
+giveup:
+  StrCpy $R5 "$INSTDIR"
 stop:
+  ${If} $Record != ""
+  ${AndIf} $R5 != ""
+    ClearErrors
+    Exec '"$R5\${EXE}"$AppArgs'
+    ${If} ${Errors}
+      ${Record} "Windows did not start the version that was there either"
+    ${EndIf}
+    ${Record} "not installed; started the version that was there, exit code 2"
+  ${EndIf}
   MessageBox MB_ICONSTOP "${NAME} could not replace its files. Close ${NAME} and run this installer again." /SD IDOK
   SetErrorLevel 2
   Abort
@@ -191,6 +282,7 @@ Section "Uninstall"
   IfErrors locked
   RMDir /r "$INSTDIR"
   IfErrors locked
+  RMDir /r "$INSTDIR.old"
   Delete "$SMPROGRAMS\${NAME}.lnk"
   Delete "$DESKTOP\${NAME}.lnk"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"

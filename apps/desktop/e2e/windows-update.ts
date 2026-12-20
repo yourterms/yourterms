@@ -6,11 +6,13 @@
 //   version B, with a throwaway Stable key built in for the real one and a local stand-in for
 //   GitHub's release list, as the updater's tests put theirs, and signs B's list with that key. The
 //   checkout's files it changes for the builds are put back when it ends.
-// - `run <folder>`, on Windows: installs A, lets it update itself to B, served by the stand-in, and
-//   checks that B then runs in A's place with no one involved; then installs A again and lets it try
-//   B while Windows refuses B's files, as a full disk or a program in the way would, and checks that
-//   A comes back by itself and shows the update failed. Each update's record of attempts is printed,
-//   and left in `<folder>/records`.
+// - `run <folder>`, on Windows, in CI only: installs A and drives its Update now, against the
+//   stand-in serving B, and checks that B then runs in A's place with no one involved; that A comes
+//   back by itself, showing the update failed, when Windows will not start B or the disk fills while
+//   B is written; that an installer run after one was cut off puts A back first; and that a second
+//   installer while one writes stops at once. It refuses to run outside CI or where YourTerms is
+//   installed, as it replaces the installed app. Each update's record of attempts is printed, and
+//   left in `<folder>/records`.
 //
 // The full tier's windows-installer job runs the first, its windows-update job the second.
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
@@ -23,6 +25,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -241,13 +244,36 @@ const settledStatus = (window: string, states: string[]) =>
   ) as Promise<Status>;
 
 async function check(): Promise<void> {
-  const work = mkdtempSync(path.join(tmpdir(), "windows-update-"));
-  const records = path.join(folder, "records");
-  mkdirSync(records, { recursive: true });
   const programs = path.join(process.env.LOCALAPPDATA ?? "", "Programs");
   const installed = path.join(programs, "YourTerms");
+  const earlier = `${installed}.old`;
   const exe = path.join(installed, "YourTerms.exe");
+  const uninstallKey =
+    "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\YourTerms";
+  /** The version Windows lists as installed, from the entry the installer registers. */
+  const registered = () => {
+    try {
+      return run("reg", ["query", uninstallKey, "/v", "DisplayVersion"]).match(
+        /DisplayVersion\s+REG_SZ\s+(\S+)/,
+      )?.[1];
+    } catch {
+      return undefined; // no entry
+    }
+  };
+  // It kills every YourTerms, replaces the installed app with test builds and changes the
+  // permissions of the Programs folder, so it runs only where nothing of a person's is at stake.
+  if (process.env.CI !== "true" || registered() || existsSync(installed))
+    throw new Error(
+      "windows-update.ts run refuses to run outside CI or where YourTerms is installed (docs/testing.md#tiers-and-time-limits)",
+    );
+
+  // A profile path with a space and a letter outside ASCII, which the relaunch must keep whole.
+  const work = mkdtempSync(path.join(tmpdir(), "windows-update Ü "));
+  const records = path.join(folder, "records");
+  mkdirSync(records, { recursive: true });
   const user = `${process.env.USERDOMAIN}\\${process.env.USERNAME}`;
+  /** The profiles the steps used, whose records are kept whatever happens. */
+  const profiles: string[] = [];
 
   // The stand-in for GitHub: Stable's request for the release GitHub marks latest, and its files.
   const signature = readFileSync(path.join(folder, "SHA256SUMS.sig"), "utf8");
@@ -283,35 +309,40 @@ async function check(): Promise<void> {
     server.listen(Number(new URL(base).port), "127.0.0.1", resolve),
   );
 
-  /** The version Windows lists as installed, from the entry the installer registers. */
-  const registered = () =>
-    run("reg", [
-      "query",
-      "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\YourTerms",
-      "/v",
-      "DisplayVersion",
-    ]).match(/DisplayVersion\s+REG_SZ\s+(\S+)/)?.[1];
-
-  /** Installs A as a person's silent install does, once no app of an earlier step still runs. */
-  async function installA(): Promise<void> {
+  const stopAll = () => {
     try {
       run("taskkill", ["/F", "/T", "/IM", "YourTerms.exe"]);
     } catch {
       // taskkill fails when no YourTerms runs
     }
-    await until("A installing", 60, () => {
-      try {
-        run(path.join(folder, installerOf(A)), ["/S"]);
-        return true;
-      } catch {
-        return undefined; // exit code 2: the app's last processes still hold its files
-      }
+  };
+  /** The version of the app in `folder` when its copy is complete (it holds the uninstaller). */
+  const completeIn = (dir: string) =>
+    existsSync(path.join(dir, "Uninstall YourTerms.exe"))
+      ? run("powershell", [
+          "-NoProfile",
+          "-Command",
+          `(Get-Item -LiteralPath '${path.join(dir, "YourTerms.exe")}').VersionInfo.ProductVersion`,
+        ]).trim()
+      : undefined;
+  const removeInstall = () =>
+    until("the earlier step's install to go", 30, () => {
+      for (const dir of [installed, earlier])
+        rmSync(dir, { recursive: true, force: true });
+      return existsSync(installed) || existsSync(earlier) ? undefined : true;
     });
-    expect(registered(), A);
+  /** A fresh install of A, as a person's silent install makes it, with nothing beside it. */
+  async function installA(): Promise<void> {
+    stopAll();
+    await removeInstall();
+    run(path.join(folder, installerOf(A)), ["/S"]);
+    expect([registered(), completeIn(installed)], [A, A]);
   }
 
-  /** Lets A on a fresh profile update itself to B by the member's consent; returns A and the time. */
-  async function updateA(profile: string) {
+  /** Lets A on a fresh profile update itself to B by the member's click; returns A and the time. */
+  async function updateA(name: string) {
+    const profile = path.join(work, name);
+    profiles.push(profile);
     const app = launch(exe, profile);
     const window = await windowOf(profile, A);
     const offer = await settledStatus(window, ["available"]);
@@ -321,104 +352,264 @@ async function check(): Promise<void> {
       window,
       `window.updates.install(${JSON.stringify(B)}, ${offer.action})`,
     );
-    return { app, consented };
+    return { app, consented, profile };
   }
 
-  /** The record of attempts on `profile`, printed and kept, with the times taken off. */
-  function record(profile: string, name: string): string[] {
-    const text = readFileSync(
-      path.join(profile, "Updates", "update.log"),
-      "utf8",
-    );
-    writeFileSync(path.join(records, `${name}.log`), text);
-    log(`the record of ${name}:\n${text}`);
+  /** The lines of the record on `profile`, kept, with the times and attempt ids taken off. */
+  function record(profile: string): string[] {
+    const file = path.join(profile, "Updates", "update.log");
+    const text = existsSync(file) ? readFileSync(file, "utf8") : "";
+    log(`the record of ${path.basename(profile)}:\n${text}`);
     return text
       .split("\r\n")
       .filter(Boolean)
-      .map((line) => line.replace(/^\S+ \S+Z /, ""));
+      .map((line) =>
+        line
+          .replace(/^\S+ \S+Z /, "")
+          .replace(/(attempt )\w+/, "$1<id>")
+          .replace(/^app: attempt <id>: /, "app: ")
+          .replace(/ after \d+ ms$/, ""),
+      );
   }
 
-  /** Fails unless `lines` hold a line starting with each of `starts`, in that order. */
-  function inOrder(lines: string[], starts: string[]): void {
+  /** Fails unless `lines` hold each of `wanted`, in that order. */
+  function inOrder(lines: string[], wanted: string[]): void {
     let at = 0;
-    for (const start of starts) {
-      const found = lines.findIndex(
-        (line, i) => i >= at && line.startsWith(start),
-      );
+    for (const line of wanted) {
+      const found = lines.indexOf(line, at);
       if (found < 0)
-        throw new Error(`the record has no "${start}" after line ${at}`);
+        throw new Error(`the record has no "${line}" after line ${at}`);
       at = found + 1;
     }
   }
 
-  try {
-    // A updates itself to B: the app that comes up is B, in A's place, on A's profile and arguments.
-    await installA();
-    const good = path.join(work, "good");
-    const { app: appA, consented } = await updateA(good);
-    const windowB = await windowOf(good, B);
-    log(
-      `A gave its place to B, which opened its window, ${seconds(consented)} after Update now`,
+  /** A's update to B fails, and A comes back by itself, in its place, saying the update failed. */
+  async function failsAndComesBack(name: string, why: string[]) {
+    const { app, consented, profile } = await updateA(name);
+    await until("A closing", 60, () =>
+      app.exitCode === null ? undefined : true,
     );
-    expect(appA.exitCode !== null, true);
-    expect(registered(), B);
-    expect(existsSync(`${installed}.old`), false);
-    await until("B checking for updates", 60, () =>
-      asked
-        .slice(asked.lastIndexOf(`/files/${installerOf(B)}`))
-        .includes("/releases/latest")
-        ? true
-        : undefined,
-    );
+    const windowA = await windowOf(profile, A);
+    log(`${name}: A came back ${seconds(consented)} after Update now`);
+    const failed = await settledStatus(windowA, ["failed"]);
     expect(
-      (await settledStatus(windowB, ["current", "failed"])).state,
-      "current",
+      [failed.state, failed.version, failed.reason],
+      ["failed", B, "unfinished"],
     );
-    inOrder(record(good, "update"), [
-      "app: starting ",
-      `installer ${B}: started with /S --updated --user-data-dir=`,
-      "app: the installer took over; quitting",
+    expect([registered(), completeIn(installed)], [A, A]);
+    inOrder(record(profile), [
+      `app: starting ${installerOf(B)} /S --attempt --updated --user-data-dir --remote-debugging-port`,
+      `installer ${B}: started for attempt <id>`,
+      "app: the installer took over",
       `installer ${B}: YourTerms had closed; moved the version there aside`,
-      `installer ${B}: installed; starting it, exit code 0`,
-      `app ${B}: started`,
+      ...why,
+      `installer ${B}: not installed; started the version that was there, exit code 2`,
+      `app ${A}: started`,
     ]);
+  }
 
-    // B's installer fails, here because Windows refuses to create files in the new version's
-    // folders, and A comes back by itself, in its place, and says the update failed.
-    await installA();
-    run("icacls", [programs, "/deny", `${user}:(CI)(IO)(WD)`]);
-    try {
-      const failing = path.join(work, "failing");
-      const { app: firstA, consented: tried } = await updateA(failing);
-      await until("A closing", 60, () =>
-        firstA.exitCode === null ? undefined : true,
-      );
-      const windowA = await windowOf(failing, A);
-      log(`A came back ${seconds(tried)} after Update now`);
-      const failed = await settledStatus(windowA, ["failed"]);
-      expect(
-        [failed.state, failed.version, failed.reason],
-        ["failed", B, "unfinished"],
-      );
-      expect(registered(), A);
-      expect(existsSync(`${installed}.old`), false);
-      inOrder(record(failing, "failed-update"), [
-        "app: starting ",
-        `installer ${B}: started with /S --updated --user-data-dir=`,
-        "app: the installer took over; quitting",
-        `installer ${B}: YourTerms had closed; moved the version there aside`,
-        `installer ${B}: could not write its files; putting the earlier version back`,
-        `installer ${B}: not installed; starting the version that was there, exit code 2`,
-        `app ${A}: started`,
-      ]);
-    } finally {
-      run("icacls", [programs, "/remove:d", user]);
+  /** Each case, run in turn from a fresh install of A; every failure is reported, then the run fails. */
+  const cases: [string, () => Promise<void>][] = [
+    [
+      // A updates itself to B: B comes up in A's place, on A's profile and arguments, and once it
+      // runs it removes A, which the installer kept beside it until then.
+      "an update",
+      async () => {
+        const good = await updateA("good");
+        const windowB = await windowOf(good.profile, B);
+        log(
+          `A gave its place to B, which opened its window, ${seconds(good.consented)} after Update now`,
+        );
+        expect(good.app.exitCode !== null, true);
+        expect([registered(), completeIn(installed)], [B, B]);
+        await until("B removing the version it replaced", 30, () =>
+          existsSync(earlier) ? undefined : true,
+        );
+        await until("B checking for updates", 60, () =>
+          asked
+            .slice(asked.lastIndexOf(`/files/${installerOf(B)}`))
+            .includes("/releases/latest")
+            ? true
+            : undefined,
+        );
+        expect(
+          (await settledStatus(windowB, ["current", "failed"])).state,
+          "current",
+        );
+        const lines = record(good.profile);
+        inOrder(lines, [
+          `app: starting ${installerOf(B)} /S --attempt --updated --user-data-dir --remote-debugging-port`,
+          `installer ${B}: started for attempt <id>`,
+          "app: the installer took over",
+          `installer ${B}: YourTerms had closed; moved the version there aside`,
+          `installer ${B}: installed and started it, exit code 0`,
+          `app ${B}: started`,
+          `app ${B}: removed the version it replaced`,
+        ]);
+        if (lines.join("\n").includes(work))
+          throw new Error("the record names the profile's path");
+      },
+    ],
+    [
+      // Windows refuses to start B, here because the new files may not be run: B goes, A comes
+      // back in its place and starts. A's own files keep what they were given.
+      "Windows not starting B",
+      async () => {
+        run("icacls", [installed, "/inheritance:d"]);
+        run("icacls", [programs, "/deny", `${user}:(OI)(IO)(X)`]);
+        try {
+          await failsAndComesBack("not started", [
+            `installer ${B}: Windows did not start the new version; putting the earlier one back`,
+          ]);
+        } finally {
+          run("icacls", [programs, "/remove:d", user]);
+        }
+      },
+    ],
+    [
+      // An install cut off after it moved A aside and wrote part of B leaves A beside the
+      // unfinished copy. The next installer puts A back before anything else, and keeps it
+      // beside B.
+      "an installer after one was cut off",
+      async () => {
+        renameSync(installed, earlier);
+        mkdirSync(installed);
+        copyFileSync(path.join(earlier, "YourTerms.exe"), exe);
+        run(path.join(folder, installerOf(B)), ["/S"]);
+        expect(
+          [registered(), completeIn(installed), completeIn(earlier)],
+          [B, B, A],
+        );
+      },
+    ],
+    [
+      // A second installer while one writes B stops at once and touches nothing: A stays beside B.
+      "a second installer while one writes",
+      async () => {
+        const first = spawn(path.join(folder, installerOf(B)), ["/S"], {
+          stdio: "ignore",
+        });
+        const firstEnded = new Promise((resolve) =>
+          first.once("exit", resolve),
+        );
+        await until(
+          "the first installer moving A aside",
+          60,
+          () => (existsSync(earlier) ? true : undefined),
+          20,
+        );
+        let second = 0;
+        try {
+          run(path.join(folder, installerOf(B)), ["/S"]);
+        } catch (error) {
+          second = (error as { status: number }).status;
+        }
+        try {
+          process.kill(first.pid ?? 0, 0);
+        } catch {
+          throw new Error("the first installer ended before the second ran");
+        }
+        expect(second, 2);
+        expect(await firstEnded, 0);
+        expect(
+          [registered(), completeIn(installed), completeIn(earlier)],
+          [B, B, A],
+        );
+      },
+    ],
+    [
+      // The disk fills while B is written, and a scanner holds one of B's new files for a few
+      // seconds: B goes once it can, A comes back. The Programs folder moves to a small disk of
+      // its own for this, with room for A and part of B.
+      "a full disk, and a file of B held",
+      async () => {
+        stopAll();
+        const unpacked = Number(
+          run("powershell", [
+            "-NoProfile",
+            "-Command",
+            `(Get-ChildItem -LiteralPath '${installed}' -Recurse -File | Measure-Object Length -Sum).Sum`,
+          ]),
+        );
+        await removeInstall();
+        // Room for A and half of B.
+        const megabytes = Math.ceil((unpacked * 1.5) / 1e6) + 32;
+        const disk = path.join(tmpdir(), "windows-update-small.vhdx");
+        const script = path.join(tmpdir(), "windows-update-small.txt");
+        writeFileSync(
+          script,
+          [
+            `create vdisk file="${disk}" maximum=${megabytes} type=expandable`,
+            `select vdisk file="${disk}"`,
+            "attach vdisk",
+            "create partition primary",
+            "format fs=ntfs quick",
+            "assign letter=R",
+            "",
+          ].join("\r\n"),
+        );
+        run("diskpart", ["/s", script]);
+        renameSync(programs, `${programs}.real`);
+        mkdirSync("R:\\Programs");
+        run("cmd", ["/c", "mklink", "/J", programs, "R:\\Programs"]);
+        try {
+          run(path.join(folder, installerOf(A)), ["/S"]);
+          expect([registered(), completeIn(installed)], [A, A]);
+          // Once A has moved aside, holds the first of B's files it can open alone, for 5 s.
+          const holder = spawn(
+            "powershell",
+            [
+              "-NoProfile",
+              "-Command",
+              `while (-not (Test-Path -LiteralPath '${earlier}')) { Start-Sleep -Milliseconds 20 }
+              while ($true) {
+                foreach ($f in Get-ChildItem -LiteralPath '${installed}' -File -ErrorAction SilentlyContinue) {
+                  try { $held = [IO.File]::Open($f.FullName, 'Open', 'Read', 'None'); Start-Sleep 5; $held.Close(); exit 0 } catch {}
+                }
+                Start-Sleep -Milliseconds 20
+              }`,
+            ],
+            { stdio: "ignore" },
+          );
+          try {
+            await failsAndComesBack("disk full", [
+              `installer ${B}: could not write its files; putting the earlier version back`,
+            ]);
+          } finally {
+            holder.kill();
+          }
+        } finally {
+          stopAll();
+          run("cmd", ["/c", "rmdir", programs]);
+          renameSync(`${programs}.real`, programs);
+        }
+      },
+    ],
+  ];
+
+  const started = Date.now();
+  const failed: string[] = [];
+  try {
+    for (const [name, steps] of cases) {
+      const since = Date.now();
+      try {
+        await installA();
+        await steps();
+        log(`${name}: passed in ${seconds(since)}`);
+      } catch (error) {
+        log(`${name}: FAILED in ${seconds(since)}: ${error}`);
+        failed.push(name);
+      }
     }
+    log(`all cases ran in ${seconds(started)}`);
+    if (failed.length > 0) throw new Error(`failed: ${failed.join(", ")}`);
   } finally {
-    try {
-      run("taskkill", ["/F", "/T", "/IM", "YourTerms.exe"]);
-    } catch {
-      // taskkill fails when no YourTerms runs
+    stopAll();
+    // Every profile's record is kept, whatever failed.
+    for (const profile of profiles) {
+      const file = path.join(profile, "Updates", "update.log");
+      if (existsSync(file))
+        copyFileSync(file, path.join(records, `${path.basename(profile)}.log`));
     }
     server.close();
     rmSync(work, { recursive: true, force: true, maxRetries: 5 });

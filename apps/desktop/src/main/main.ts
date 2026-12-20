@@ -573,7 +573,9 @@ function updateApp(): void {
     folder: path.join(app.getPath("userData"), "Updates"),
     fetch: (url, init) => net.fetch(url, init),
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
-    install: (installer) => runInstaller(installer, () => app.quit()),
+    install: runInstaller,
+    quit: () => app.quit(),
+    earlier: `${path.dirname(process.execPath)}.old`,
     onChange: (updates) => {
       for (const window of BrowserWindow.getAllWindows())
         if (!window.webContents.isDestroyed())

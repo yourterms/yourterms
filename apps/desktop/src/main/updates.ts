@@ -265,7 +265,9 @@ async function fetchChecked(
  * The record of update attempts, in the updater's folder beside `handover`, where the installer
  * finds it too: a line, with the time in UTC, for each start of the app while it exists, each
  * installer the app starts and how that went, and each step the installer takes, with its exit
- * code. Started over once it passes 64 KB.
+ * code. It names files and arguments, never paths or argument values, which can hold the account's
+ * name or a host's address, so a member can send it as it is. An attempt that finds it over 64 KB
+ * starts it over.
  */
 const RECORD = "update.log";
 
@@ -277,72 +279,103 @@ function sizeOf(file: string): number {
   }
 }
 
-/** Adds `line` to the record at `file`; a record that cannot be written stops nothing. */
-function note(file: string, line: string): void {
+/**
+ * Adds `line` to the record at `file`, or with `first`, the first line of an attempt, starts the
+ * record over when it is too long; a record that cannot be written stops nothing.
+ */
+function note(file: string, line: string, first = false): void {
   const text = `${new Date().toISOString().slice(0, 19).replace("T", " ")}Z ${line}\r\n`;
   try {
-    if (sizeOf(file) > 64 * 1024) writeFileSync(file, text);
+    if (first && sizeOf(file) > 64 * 1024) writeFileSync(file, text);
     else appendFileSync(file, text);
   } catch (error) {
     console.error("updates: could not write", file, error);
   }
 }
 
-/** How long the installer has to say it started before the app gives up on it and stays open. */
+/** An argument as the record names it: a switch without its value, or that a value was given. */
+const named = (arg: string) =>
+  /^[-/]/.test(arg) ? arg.split("=")[0] : "<argument>";
+
+/** How long the installer has to say it took over before the app gives up on it and stays open. */
 const TAKEOVER_MS = 60_000;
 
-// The installer replaces the app's files, so the app hands over to it and quits
+// The installer replaces the app's files, so the app hands over to it
 // (docs/releasing.md#installing-an-update), as Signal's and electron-builder's updaters do: it
-// starts the installer itself with `/S --updated` and the arguments this app was started with,
-// which Electron's own relaunch would give too, and the installer waits until none of the app's
-// processes runs, installs, and starts the app again: the new version, or the one that was there
-// when it could not install. Detached, because Node puts every child it does not detach in a job
-// that ends it with the app. A started process proves nothing (2026.12.1's detached PowerShell,
-// which had no console, ended at once without running a line, and the app quit into silence), so
-// `quit` runs only once the installer has written its first line to the record and still runs;
-// when it cannot start, ends first or says nothing within a minute, it is stopped, this rejects
-// and the app stays open.
-export function runInstaller(
-  installer: string,
-  quit: () => void,
-): Promise<void> {
-  const record = path.join(path.dirname(installer), "..", RECORD);
-  const args = ["/S", "--updated", ...process.argv.slice(1)];
-  note(record, `app: starting ${installer} ${args.join(" ")}`);
-  const from = sizeOf(record);
+// starts the installer itself with `/S`, an attempt id, `--updated` and the arguments this app was
+// started with, which Electron's own relaunch would give too, and the installer waits until none
+// of the app's processes runs, installs, and starts the app again: the new version, or the one that
+// was there when it could not install. Detached, because Node puts every child it does not detach
+// in a job that ends it with the app. A started process proves nothing (2026.12.1's detached
+// PowerShell, which had no console, ended at once without running a line, and the app quit into
+// silence), so this resolves only once this attempt's installer has said it took over, with a file
+// named for the attempt in its folder, and still runs: then it waits for this app to close, having
+// changed nothing, and the stop this resolves with ends it. When it cannot start, ends first or
+// says nothing within a minute, it is stopped, this rejects and the app stays open.
+export function runInstaller(installer: string): Promise<() => void> {
+  const folder = path.dirname(installer);
+  const record = path.join(folder, "..", RECORD);
+  const attempt = randomUUID().slice(0, 8);
+  const taken = path.join(folder, `${attempt}.taken`);
+  const args = [
+    "/S",
+    `--attempt=${attempt}`,
+    "--updated",
+    ...process.argv.slice(1),
+  ];
+  note(
+    record,
+    `app: attempt ${attempt}: starting ${path.basename(installer)} ${args.map(named).join(" ")}`,
+    true,
+  );
   const child = spawn(installer, args, {
-    cwd: path.dirname(installer),
+    cwd: folder,
     detached: true,
     stdio: "ignore",
   });
   return new Promise((resolve, reject) => {
-    const since = Date.now();
+    const since = performance.now();
+    let settled = false;
     let timer: ReturnType<typeof setInterval> | undefined;
-    const fail = (error: Error) => {
+    const fail = (why: string) => {
+      if (settled) return;
+      settled = true;
       clearInterval(timer);
       child.kill();
-      note(record, `app: ${error.message}; staying open`);
-      reject(error);
+      note(record, `app: attempt ${attempt}: ${why}; staying open`);
+      reject(new Error(why));
     };
-    child.once("error", fail);
-    child.once("exit", (code) =>
-      fail(
-        new Error(
-          `the installer ended, exit code ${code}, before it took over`,
-        ),
-      ),
+    child.once("error", (error) =>
+      fail(`could not start the installer: ${error.message}`),
     );
+    child.once("exit", (code) =>
+      fail(`the installer ended, exit code ${code}, before it took over`),
+    );
+    const tookOver = () => {
+      if (settled) return;
+      try {
+        // Exact on Windows, where a process that has ended no longer counts.
+        process.kill(child.pid ?? 0, 0);
+      } catch {
+        return fail("the installer ended as it took over");
+      }
+      settled = true;
+      child.removeAllListeners("exit");
+      child.unref();
+      note(record, `app: attempt ${attempt}: the installer took over`);
+      resolve(() => {
+        child.kill();
+        note(record, `app: attempt ${attempt}: stopped the waiting installer`);
+      });
+    };
     child.once("spawn", () => {
       timer = setInterval(() => {
-        if (sizeOf(record) > from) {
+        if (existsSync(taken)) {
           clearInterval(timer);
-          child.removeAllListeners("exit");
-          child.unref();
-          note(record, `app: the installer took over; quitting`);
-          resolve();
-          quit();
-        } else if (Date.now() - since > TAKEOVER_MS)
-          fail(new Error("the installer said nothing within a minute"));
+          // An exit that came before the file is handled first: it is read in this turn's poll.
+          setImmediate(tookOver);
+        } else if (performance.now() - since > TAKEOVER_MS)
+          fail("the installer said nothing within a minute");
       }, 100);
     });
   });
@@ -367,6 +400,8 @@ type Job = {
   file?: string;
   /** Where its installer was handed over, and that file's identity. */
   handed?: { file: string; ino: number };
+  /** Ends its installer, which took over and waits for the app to close. */
+  stop?: () => void;
   ended: boolean;
   /** The core dropped it: its folder goes once it has ended. */
   discarded: boolean;
@@ -390,10 +425,17 @@ export function createUpdater(options: {
   /** Seconds since the member last used the computer. */
   idleSeconds: () => number;
   /**
-   * Starts the checked installer, which takes over once the app has closed, and closes the app;
-   * rejects or throws, leaving the app open, when the installer did not take over.
+   * Starts the checked installer and resolves, with what stops it, once it has taken over: it then
+   * waits for the app to close, having changed nothing; rejects or throws when it did not take over.
    */
-  install: (installer: string) => Promise<void>;
+  install: (installer: string) => Promise<() => void>;
+  /** Closes the app, for the installer that took over. */
+  quit: () => void;
+  /**
+   * Where the installer keeps the version it replaced (installer.nsi) until the new one runs: this
+   * running proves the new version starts, so its start removes it.
+   */
+  earlier: string;
   onChange: (updates: Updates) => void;
 }) {
   let state: State = initial(options.version, options.supported);
@@ -488,6 +530,12 @@ export function createUpdater(options: {
       case "handOver":
         handOver(effect.job, effect.saved);
         break;
+      case "quit":
+        options.quit();
+        break;
+      case "stop":
+        stop(effect.job);
+        break;
     }
   }
 
@@ -505,6 +553,14 @@ export function createUpdater(options: {
   // version is recorded and newer than this one, as it may still be waiting for the app to close
   // when the app is opened again. The record of attempts stays. What cannot be listed is not removed.
   async function cleanUp(keep: string[]): Promise<void> {
+    if (existsSync(options.earlier)) {
+      await remove(options.earlier);
+      await mkdir(options.folder, { recursive: true });
+      note(
+        path.join(options.folder, RECORD),
+        `app ${options.version}: removed the version it replaced`,
+      );
+    }
     const kept = new Set(keep.map(installerName));
     for (const entry of await readdir(options.folder).catch(() => [])) {
       if (entry !== "handover" && entry !== RECORD)
@@ -601,23 +657,37 @@ export function createUpdater(options: {
       handed("unrecorded");
       return;
     }
-    let started: Promise<void>;
+    let started: Promise<() => void>;
     try {
       mkdirSync(handover, { recursive: true });
+      // A handover the core took back left its installer there.
       const file = path.join(handover, path.basename(job.file));
-      renameSync(job.file, file);
+      if (file !== job.file) renameSync(job.file, file);
       job.handed = { file, ino: statSync(file).ino };
       started = options.install(file);
     } catch (error) {
       started = Promise.reject(error);
     }
     started.then(
-      () => handed("started"),
+      (stop) => {
+        job.stop = stop;
+        handed("started");
+      },
       (error: unknown) => {
         console.error("updates: could not start the installer", error);
         handed("failed");
       },
     );
+  }
+
+  // The core took the handover back: the installer, which has changed nothing, ends, and the
+  // download waits in `handover` for the next one.
+  function stop(id: number): void {
+    const job = jobs.get(id);
+    if (!job?.handed) return;
+    job.stop?.();
+    job.stop = undefined;
+    job.file = job.handed.file;
   }
 
   async function remove(folder: string): Promise<void> {
