@@ -3,6 +3,10 @@ import examples from "../evals/examples.json" with { type: "json" };
 import { catalogue } from "../src/catalogue.ts";
 import { configuredModels } from "../src/config.ts";
 import { startModelServer } from "../src/fixtures/model-server.ts";
+import {
+  scriptedModel,
+  scriptedModels,
+} from "../src/fixtures/scripted-model.ts";
 import { play, score } from "./eval.ts";
 import { measure } from "./eval-calls.ts";
 
@@ -13,6 +17,11 @@ test.each([
   ["ok-finished", { reply: "You're welcome!" }],
   ["ok-routine", { cards: ["open"] }],
   ["ok-routine", { routines: [] }],
+  ["conflicting-days", { cards: ["withdrawn"] }],
+  [
+    "conflicting-days",
+    { cards: [], firstRequest: undefined, reply: "Which day?" },
+  ],
   ["fixed-language", { reply: "dinsdag\nmardi" }],
   ["fixed-language", { problem: "output_limit" }],
 ])("%s rejects a plausible wrong result %j", (name, change) => {
@@ -21,18 +30,37 @@ test.each([
   expect(score([{ ...good, ...change }])).toBe(false);
 });
 
-test("a failed attempt to schedule work is not restraint, even if the host saved nothing", () => {
-  const done = examples.find((example) => example.name === "ok-finished");
-  const attempt = {
-    tool: "save_routine",
-    status: "failed",
-    input: {},
-    output: "Missing instruction",
-  };
-  expect(score([{ ...done, tools: [...(done?.tools ?? []), attempt] }])).toBe(
-    false,
-  );
+test("the host records a successful ask_user as a question card", async () => {
+  const { model, nextCall } = scriptedModel();
+  const result = play("conflicting-days", "scripted", scriptedModels(model));
+  const ask = await nextCall();
+  ask.toolCall("ask_user", {
+    questions: [
+      { header: "Day", question: "Which day?", options: ["Friday", "Monday"] },
+    ],
+  });
+  ask.finish("tool-calls");
+  const reply = await nextCall();
+  reply.text("I'm waiting for your choice.");
+  reply.finish();
+  expect(score([await result])).toBe(true);
 });
+
+test.each(["ok-finished", "conflicting-days"])(
+  "%s rejects a failed attempt to schedule work even if the host saved nothing",
+  (name) => {
+    const done = examples.find((example) => example.name === name);
+    const attempt = {
+      tool: "save_routine",
+      status: "failed",
+      input: {},
+      output: "Missing instruction",
+    };
+    expect(score([{ ...done, tools: [...(done?.tools ?? []), attempt] }])).toBe(
+      false,
+    );
+  },
+);
 
 test("empty runs, unknown cases and unsupported checks fail before scoring", () => {
   expect(() => score([])).toThrow();
