@@ -2162,14 +2162,21 @@ describe("store", () => {
       { stdio: ["ignore", "pipe", "inherit"] },
     );
     let output = "";
-    // Its "starting" line, however long a loaded machine takes to start Node: `vi.waitFor` gave up
-    // after a second.
-    const starting = new Promise<void>((resolve) =>
+    // Its "starting" line, however long a loaded machine takes to start Node (`vi.waitFor` gave up
+    // after a second), or how it ended without one.
+    const starting = new Promise<void>((resolve, reject) => {
       second.stdout.on("data", (chunk) => {
         output += chunk;
         if (output.includes("starting")) resolve();
-      }),
-    );
+      });
+      second.once("close", (code, signal) =>
+        reject(
+          new Error(
+            `the second start ended with ${signal ?? `exit code ${code}`} before "starting", having printed ${JSON.stringify(output)}`,
+          ),
+        ),
+      );
+    });
     const exited = once(second, "exit");
     await starting;
     // Time in which a start that does not wait for the lock would read the version, make a key

@@ -1290,13 +1290,17 @@ test("a chat left past its log total by a lost runner is brought within it as th
   );
   // Both ended before the turn takes one more step, their notices go in that step and no wake
   // follows the turn; whether one did, and how many, depended on when each command ended.
-  await first.client.until(() =>
-    commandsOf(first.client, threadId).filter(
-      ({ status }) => status === "completed",
-    ).length === 2
-      ? true
-      : undefined,
-  );
+  const ended = await first.client.until(() => {
+    const tasks = commandsOf(first.client, threadId);
+    return tasks.length === 2 &&
+      tasks.every(({ status }) => status !== "running")
+      ? tasks
+      : undefined;
+  });
+  expect(ended.map(({ status, exitCode }) => ({ status, exitCode }))).toEqual([
+    { status: "completed", exitCode: 0 },
+    { status: "completed", exitCode: 0 },
+  ]);
   await toolSteps(nextCall, 1);
   await reply(nextCall, "Two run.");
   await first.client.turnCompleted(turnId);
