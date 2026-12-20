@@ -261,7 +261,7 @@ How the Windows app checks for, downloads and installs a new version, and when i
 
 Update now, Restart now and Try again send back the version and the action the window shows (`status.action`, new each time the update moves on), so a click meant for something the window showed earlier does nothing, and each counts for one try ([what the updates promise](../../docs/releasing.md#what-the-updates-promise)).
 
-While the window holds files attached to unsent messages, a line beside Update now, Restart now and a download's Try again says that restarting removes them.
+While the window holds files attached to unsent messages, a line beside Update now, Restart now and a failed update's Try again says that restarting removes them.
 
 Under it, Release channel, Claude's Stable (the default) or Latest, in the menu Assistant language uses, saying what the chosen one gets; and Automatic updates, a switch, off until the member turns it on. A choice the app cannot save stays as it was. A copy that does not update itself, such as a checkout or the Mac app, which a member replaces ([updating it](../../help/updating.md#the-app-on-a-mac)), shows its version and says so.
 
