@@ -139,7 +139,10 @@ test.each([
 
 test("a zip that holds more than one app is refused", async () => {
   const { applications, bundle, zip, noteFile } = setUp();
-  mkdirSync(join(zip, "Other.app"));
+  // Each app would pass the checks on its own.
+  cpSync(join(zip, "YourTerms.app"), join(zip, "Another.app"), {
+    recursive: true,
+  });
   await expect(
     installBundle({
       zip,
