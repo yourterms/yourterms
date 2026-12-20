@@ -12,7 +12,7 @@ The commands below write `<version>` where the release's version goes. Put the v
 
 The agent host needs Linux on x64 with systemd and Python 3, and two things set up once per machine, as an administrator:
 
-- **Docker with gVisor.** Docker runs the agents' computers, and gVisor wraps each one in a kernel of its own, so an agent cannot reach the machine through it. Install Docker, nftables, iproute2 (whose `ip` command the agent host reads the machine's routes with) and gVisor, from [gVisor's own package source](https://gvisor.dev/docs/user_guide/install/), and register gVisor in Docker; on Ubuntu:
+- **Docker with gVisor.** Docker runs the agents' computers, and gVisor wraps each one in a kernel of its own, so an agent cannot reach the machine through it. Install Docker, nftables, iproute2 (whose `ip` command the agent host reads the machine's routes with) and gVisor, from [gVisor's own package source](https://gvisor.dev/docs/user_guide/install/), and register gVisor in Docker. If Docker is already installed from Docker's own packages, keep it: when `dpkg-query -W -f '${Status}' docker-ce` prints `install ok installed`, leave `docker.io` out of the first line below, because Ubuntu's `docker.io` cannot be installed beside it. On Ubuntu:
 
   ```sh
   sudo apt-get update && sudo apt-get install -y docker.io nftables iproute2 curl gpg
@@ -22,8 +22,6 @@ The agent host needs Linux on x64 with systemd and Python 3, and two things set 
   sudo runsc install --runtime=runsc -- --allow-suid
   sudo systemctl reload docker
   ```
-
-  If Docker is already installed from Docker's own packages (`dpkg -s docker-ce` shows it), keep that Docker: leave `docker.io` out of the first line, because Ubuntu's `docker.io` cannot be installed beside it.
 
   Check by hand, because the installer does not: `sudo docker info --format '{{json .Runtimes.runsc}}'` shows `--allow-suid`. Without it, `sudo` fails inside the agents' computers. Other containers on the machine keep running as before.
 

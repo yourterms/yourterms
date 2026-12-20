@@ -284,6 +284,18 @@ def active(unit: str) -> str:
     return output("systemctl", "show", "-p", "ActiveState", "--value", unit)
 
 
+def machine_commands() -> str:
+    """The page's machine step, without docker.io where its check finds Docker's own packages
+    installed, as on the full tier's runner."""
+    commands = block("help/installing.md", MACHINE, 0)
+    check = sh("bash", "-c", inline("help/installing.md", MACHINE, "dpkg-query"), check=False).stdout.strip()
+    if check == inline("help/installing.md", MACHINE, "install ok"):
+        print("Docker's own packages are installed: the page's commands without docker.io")
+        expect(commands.count(" docker.io") == 1, f"help/installing.md, {MACHINE}, to install docker.io once")
+        commands = commands.replace(" docker.io", "")
+    return commands
+
+
 def allows_suid(runtime: dict) -> bool:
     """Whether Docker's runtime entry for runsc turns --allow-suid on, its last say on it."""
     suid = [arg for arg in runtime.get("runtimeArgs") or [] if arg.split("=")[0] == "--allow-suid"]
@@ -365,13 +377,7 @@ def run(work: Path) -> None:
 
     begin("prepare the machine as help/installing.md says")
     expect(not Path("/opt/yourterms").exists() and not Path("/var/lib/yourterms").exists(), "no host installed on this machine, since the test installs its own")
-    commands = block("help/installing.md", MACHINE, 0)
-    if succeeds("dpkg", "-s", "docker-ce"):
-        # The page's way for a machine with Docker's own packages, as the full tier's runner has.
-        print("Docker's own packages are installed: the page's commands without docker.io")
-        expect(commands.count(" docker.io") == 1, f"help/installing.md, {MACHINE}, to install docker.io once")
-        commands = commands.replace(" docker.io", "")
-    sh("bash", "-ec", commands)
+    sh("bash", "-ec", machine_commands())
     runtime = json.loads(sh("bash", "-ec", inline("help/installing.md", MACHINE, "sudo docker info")).stdout) or {}
     expect(allows_suid(runtime), f"Docker's runtime runsc with --allow-suid on, not {runtime}")
 
@@ -427,6 +433,10 @@ def run(work: Path) -> None:
     sudo("mkdir", "-p", str(Path(standin).parent))
     sudo("tee", standin, input="[Service]\nExecStart=\nExecStart=/bin/sleep 3\n")
     sudo("systemctl", "daemon-reload")
+    # Nightly updates on, as an owner who uses them has them, which the page's block turns off.
+    sh("bash", "-ec", inline("help/updating.md", "### With the update command", "sudo systemctl enable"))
+    timer = "yourterms-host-update.timer"
+    expect(output("systemctl", "is-enabled", timer) == "enabled" and active(timer) == "active", "the page's command to turn nightly updates on")
     sudo("systemctl", "start", "--no-block", "yourterms-host-update.service")
     deadline = time.monotonic() + 10
     while active("yourterms-host-update.service") != "activating":
@@ -437,8 +447,10 @@ def run(work: Path) -> None:
     timer_off()
     sudo("rm", standin)
     sudo("systemctl", "daemon-reload")
-    # The page's one placeholder here: the example version after `v=`.
-    text, put = re.subn(r"^v=[0-9]{4}\.[0-9]+\.[0-9]+", f"v={FIRST}", block("help/updating.md", heading, 1), flags=re.M)
+    # The page's one placeholder here, the example version after `v=`, is what its listing shows.
+    had = sh("bash", "-ec", inline("help/updating.md", heading, "sudo ls")).stdout.strip()
+    expect(had == FIRST, f"the page's listing of the backups to show {FIRST}, not {had!r}")
+    text, put = re.subn(r"^v=[0-9]{4}\.[0-9]+\.[0-9]+", f"v={had}", block("help/updating.md", heading, 1), flags=re.M)
     expect(put == 1, f"help/updating.md, {heading}, to set v= to an example version once")
     result = sh("bash", "-ec", text, cwd=downloads)
     expect("runs as yourterms-host.service" in result.stdout, "the older release's installer to end with `runs as yourterms-host.service`")
