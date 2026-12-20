@@ -141,7 +141,8 @@ test("the thread pane widens until the chat keeps 300 px, and as the window narr
   const host = await profile.startHost();
   const window = await profile.launch({ host });
   await window.setViewportSize({ width: 1440, height: 800 });
-  const { chat, editor, transcript } = parts(window);
+  const { chat, editor, transcript, pane, paneEditor, paneTranscript } =
+    parts(window);
   const listHandle = window.getByRole("separator", {
     name: "Resize the agents list",
   });
@@ -179,6 +180,21 @@ test("the thread pane widens until the chat keeps 300 px, and as the window narr
     await value(paneHandle, "aria-valuemin"),
   );
   expect(await chatWidth()).toBeGreaterThanOrEqual(300);
+
+  // At minimum width the placeholder wraps and the queue shortcut needs a line above
+  // Also send to the chat. The first keystroke must leave the editor in place.
+  const reply = profile.model.stream();
+  await paneEditor.fill("Book the movers");
+  await paneEditor.press("Enter");
+  await reply.write("Checking availability");
+  await expect(paneTranscript).toContainText("Checking availability");
+  const shortcut = pane.getByText(/sends after this reply/);
+  await expect(shortcut).toBeHidden();
+  const box = await paneEditor.boundingBox();
+  await paneEditor.press("a");
+  await expect(shortcut).toBeVisible();
+  expect(await paneEditor.boundingBox()).toEqual(box);
+  await reply.close();
 });
 
 // The app restarts to install an update without waiting for the agents (docs/releasing.md,

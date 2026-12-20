@@ -230,15 +230,6 @@ export function ArrowDownIcon() {
   );
 }
 
-// Jump to unread messages above. ChevronUpIcon collapses a section.
-export function ArrowUpIcon() {
-  return (
-    <Icon>
-      <path d="M11.4 20v-15.6M5.15 10.5l6.25-6.25 6.25 6.25" />
-    </Icon>
-  );
-}
-
 export function CopyIcon() {
   return (
     <Icon>
@@ -395,12 +386,12 @@ export function Spinner({ small = false }: { small?: boolean }) {
   );
 }
 
-// The small drawing keeps the serifs legible at 16 to 32 px.
 export function Logo({ className }: { className: string }) {
   return (
-    <span aria-hidden="true" className={`@container inline-block ${className}`}>
-      <span className="block h-full bg-monogram [mask:url(../../icon/yt-small.svg)_center/contain_no-repeat] @max-[16px]:hidden @[33px]:[mask-image:url(../../icon/yt.svg)]" />
-    </span>
+    <span
+      aria-hidden="true"
+      className={`inline-block bg-monogram [mask:url(../../icon/yt.svg)_center/contain_no-repeat] ${className}`}
+    />
   );
 }
 
@@ -539,122 +530,11 @@ export function StopTaskIcon() {
   );
 }
 
-// Additional workspace controls.
-
-// The small disclosure mark in group headings.
-export function CaretIcon() {
-  return (
-    <Icon>
-      <path fill="currentColor" stroke="none" d="M7 9.5h10l-5 6z" />
-    </Icon>
-  );
-}
-
-// An outlined warning for general use. ErrorIcon is the separate status mark.
-export function AlertIcon() {
-  return (
-    <Icon>
-      <circle cx="12" cy="12" r="8.5" />
-      <path d="M12 7.5v5.5M12 16.5h.01" />
-    </Icon>
-  );
-}
-
-export function BuildingIcon() {
-  return (
-    <Icon>
-      <path d="M5.35 20.15V6.4q0-1.3 1.35-1.3h6.2q1.35 0 1.35 1.3v13.75M14.25 9.9h3.25q1.25 0 1.25 1.35v8.9M3.25 20.15h17.5M8.85 9.7h1.9M8.85 14.2h1.9" />
-    </Icon>
-  );
-}
-
-export function ClockIcon() {
-  return (
-    <Icon>
-      <circle cx="12" cy="12" r="8.5" />
-      <path d="M12 7.5V12l3 2" />
-    </Icon>
-  );
-}
-
-// A channel in the workspace.
-export function HashIcon() {
-  return (
-    <Icon>
-      <path d="M9.9 3.6 6.6 20.4M17.4 3.6 14.1 20.4M3.9 8.4h16.8M3 15.6h16.8" />
-    </Icon>
-  );
-}
-
-export function KeyIcon() {
-  return (
-    <Icon>
-      <circle cx="7.05" cy="11.45" r="4.55" />
-      <path d="M11.65 11.45h9.75v4.1M16.95 11.45v3" />
-    </Icon>
-  );
-}
-
-export function ListIcon() {
-  return (
-    <Icon>
-      <path d="M9.3 5.35h10.95M9.3 11.35h10.95M9.3 17.35h10.95" />
-      <circle cx="4.05" cy="5.35" r="1.22" fill="currentColor" stroke="none" />
-      <circle cx="4.05" cy="11.35" r="1.22" fill="currentColor" stroke="none" />
-      <circle cx="4.05" cy="17.35" r="1.22" fill="currentColor" stroke="none" />
-    </Icon>
-  );
-}
-
-export function LockIcon() {
-  return (
-    <Icon>
-      <rect x="5" y="11" width="14" height="9" rx="2" />
-      <path d="M8 11V8a4 4 0 0 1 8 0v3" />
-    </Icon>
-  );
-}
-
-// Maximise the window.
-export function MaxIcon() {
-  return (
-    <Icon>
-      <rect x="5.5" y="5.5" width="13" height="13" rx="0.75" />
-    </Icon>
-  );
-}
-
-// Minimise the window.
-export function MinIcon() {
-  return (
-    <Icon>
-      <path d="M6 12.65h12" />
-    </Icon>
-  );
-}
-
 // A plain message. ThreadIcon carries the reply lines.
 export function MsgIcon() {
   return (
     <Icon>
       <path d="M4 5h16v11H9l-5 4z" />
-    </Icon>
-  );
-}
-
-export function PeopleIcon() {
-  return (
-    <Icon>
-      <circle cx="9" cy="8" r="3.5" />
-      <path d="M2.5 19c.8-3.4 3.4-5 6.5-5s5.7 1.6 6.5 5M16 4.5a3.5 3.5 0 0 1 0 7M18 14c2 .6 3.2 2.2 3.6 5" />
-    </Icon>
-  );
-}
-
-export function PlayIcon() {
-  return (
-    <Icon>
-      <path d="M8 5l11 7-11 7z" />
     </Icon>
   );
 }
@@ -679,137 +559,10 @@ export function MailIcon() {
   );
 }
 
-export function CalendarIcon() {
-  return (
-    <Icon>
-      <path d="M3.55 9.25q0-4.2 4.2-4.2h8.5q4.2 0 4.2 4.2v7.35q0 4.2-4.2 4.2h-8.5q-4.2 0-4.2-4.2ZM3.7 9.8h16.6M8.25 2.45v4.4m7.5-4.4v4.4" />
-    </Icon>
-  );
-}
-
-export function PhoneIcon() {
-  return (
-    <Icon>
-      <path d="M3.2 6.85q-.2-2.25 1.65-2.95l2.3-.85q1.7-.6 2.4 1.05l1.2 2.95q.5 1.25-.6 2.2l-1.6 1.4q1.85 3.35 5.05 4.95l1.45-1.6q.95-1.1 2.2-.55l2.75 1.2q1.65.7 1.05 2.45l-.85 2.2q-.75 2-3.1 1.7C10.25 20.1 3.9 13.95 3.2 6.85Z" />
-    </Icon>
-  );
-}
-
-export function LinkIcon() {
-  return (
-    <Icon>
-      <path d="M9.3 7.15H7.4q-5.15 0-5.15 4.85t5.15 4.85h1.9M14.7 7.15h1.9q5.15 0 5.15 4.85t-5.15 4.85h-1.9M7.25 11.55h9.5" />
-    </Icon>
-  );
-}
-
 export function ExternalLinkIcon() {
   return (
     <Icon>
       <path d="M10.1 5.25H7.8q-4.05 0-4.05 4.2V16q0 4.25 4.35 4.25h6.55q4.1 0 4.1-4.15v-2.3M10.15 13.85 20.25 3.75M13.7 3.75h6.55v6.55" />
-    </Icon>
-  );
-}
-
-// An arrow above a rule. The open tray belongs to ShareIcon.
-export function UploadIcon() {
-  return (
-    <Icon>
-      <path d="M11.5 16V3.55M5.5 9.5l6-6 6 6M2.95 20.25h17.1" />
-    </Icon>
-  );
-}
-
-export function InfoIcon() {
-  return (
-    <Icon>
-      <circle cx="12" cy="12" r="8.5" />
-      <path d="M11.55 11.1v5.35" />
-      <circle cx="11.55" cy="7.55" r="1.08" fill="currentColor" stroke="none" />
-    </Icon>
-  );
-}
-
-export function FilterIcon() {
-  return (
-    <Icon>
-      <path d="M4.5 4.4h15q2.25 0 .85 1.75l-5.45 6.6q-.6.7-.6 1.9v3.5L9.7 20.6v-5.95q0-1.2-.6-1.9l-5.45-6.6Q2.25 4.4 4.5 4.4Z" />
-    </Icon>
-  );
-}
-
-export function HomeIcon() {
-  return (
-    <Icon>
-      <path d="M3.65 11.6q0-1.65 1.35-2.8l5.6-4.9q1.4-1.2 2.8 0L19 8.8q1.35 1.15 1.35 2.8v5.8q0 3-3.2 3h-2.4v-5.2q0-1.4-1.45-1.4h-2.6q-1.45 0-1.45 1.4v5.2h-2.4q-3.2 0-3.2-3Z" />
-    </Icon>
-  );
-}
-
-export function MicIcon() {
-  return (
-    <Icon>
-      <path d="M8.4 6.4q0-3.9 3.6-3.9t3.6 3.9v3.4q0 3.85-3.6 3.85T8.4 9.8ZM5.25 10.1q0 7.15 6.75 7.15t6.75-7.15M12 17.25v4.25" />
-    </Icon>
-  );
-}
-
-export function SunIcon() {
-  return (
-    <Icon>
-      <circle cx="12" cy="12" r="4.35" />
-      <path d="M12 2.1v2.15M12 19.75v2.15M2.1 12h2.15m15.5 0h2.15M5 5l1.55 1.55M17.45 17.45 19 19M5 19l1.55-1.55M17.45 6.55 19 5" />
-    </Icon>
-  );
-}
-
-export function MoonIcon() {
-  return (
-    <Icon>
-      <path d="M20.65 14.45A8.95 8.95 0 1 1 9.55 3.35c-1.2 3.1-.55 6.75 1.85 9.2s6.15 3.1 9.25 1.9Z" />
-    </Icon>
-  );
-}
-
-export function LogOutIcon() {
-  return (
-    <Icon>
-      <path d="M10.5 3.75H7.6q-4.05 0-4.05 4.15v8.2q0 4.15 4.05 4.15h2.9M9 11.55h12.1M16.8 7l4.6 4.55-4.6 4.55" />
-    </Icon>
-  );
-}
-
-export function ShieldIcon() {
-  return (
-    <Icon>
-      <path d="M12 2.85q3.7 2.25 8.05 2.9v4.5q0 7.7-8.05 11.25Q3.95 17.95 3.95 10.25v-4.5Q8.3 5.1 12 2.85Z" />
-    </Icon>
-  );
-}
-
-export function CloudIcon() {
-  return (
-    <Icon>
-      <path d="M7.05 18.85q-4.95 0-4.95-4.65 0-3.65 3.7-4.5.95-4.6 5.95-4.6 5.8 0 6.25 6 3.9.45 3.9 3.9 0 3.85-4.2 3.85Z" />
-    </Icon>
-  );
-}
-
-export function DatabaseIcon() {
-  return (
-    <Icon>
-      <ellipse cx="12" cy="6.4" rx="6.95" ry="2.85" />
-      <path d="M5.05 6.4v11.2c0 1.65 3 2.85 6.95 2.85s6.95-1.2 6.95-2.85V6.4M5.05 12c0 1.6 3.1 2.8 6.95 2.8s6.95-1.2 6.95-2.8" />
-    </Icon>
-  );
-}
-
-export function ChipIcon() {
-  return (
-    <Icon>
-      <rect x="5.15" y="5.15" width="13.7" height="13.7" rx="2.4" />
-      <path d="M8.25 2.95v2.2M15.75 2.95v2.2M8.25 18.85v2.2M15.75 18.85v2.2M2.95 8.25h2.2M2.95 15.75h2.2M18.85 8.25h2.2M18.85 15.75h2.2" />
-      <rect x="9.75" y="9.75" width="4.5" height="4.5" rx="0.4" />
     </Icon>
   );
 }
@@ -820,23 +573,6 @@ export function EyeIcon() {
     <Icon>
       <path d="M2.35 12Q5.75 5.55 12 5.55T21.65 12Q18.25 18.45 12 18.45T2.35 12Z" />
       <circle cx="12" cy="12" r="3.05" />
-    </Icon>
-  );
-}
-
-// Earlier activity, separate from a scheduled routine.
-export function HistoryIcon() {
-  return (
-    <Icon>
-      <path d="M3.55 4.75v5h5M4.05 9.5a8.45 8.45 0 1 1-.2 4.75M11.55 7.5v4.7l3.2 2.1" />
-    </Icon>
-  );
-}
-
-export function UndoIcon() {
-  return (
-    <Icon>
-      <path d="M8.4 3.7 3.5 8.55l4.9 4.85M3.9 8.55h10.75q5.75 0 5.75 5.25 0 5.1-5.75 5.1H8.5" />
     </Icon>
   );
 }

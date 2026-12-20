@@ -7,6 +7,16 @@ export const errorBox =
 /** A modal's scrim under its z-index (z-40, or z-50 above another dialog). */
 export const dialogOverlay = "fixed inset-0 bg-scrim";
 
+const field = "rounded-lg border border-line-strong bg-window text-body";
+
+export const textField = `${field} h-8 min-w-0 px-3 placeholder:text-fg-3 aria-invalid:border-error-edge`;
+
+/** The model picker needs room for a second line when it shows the provider. */
+export const selectTrigger = `${field} control flex min-h-8 items-center gap-2 px-3 py-1 hover:bg-hover data-[state=open]:bg-hover [&>svg]:text-fg-2`;
+
+/** Search in a popup, with an inset ring around the query and its icon. */
+export const searchField = `${field} h-8 w-full ps-9 pe-3 placeholder:text-fg-3 focus:focus-ring focus:-outline-offset-2`;
+
 const button =
   "inline-flex h-8 flex-none items-center justify-center gap-2 rounded-lg px-3 font-semibold text-ui";
 

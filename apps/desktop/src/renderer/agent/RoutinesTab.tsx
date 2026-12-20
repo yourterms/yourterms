@@ -91,19 +91,17 @@ export function RoutinesTab({
           label="routines.loading"
         />
       ) : routines.length === 0 ? (
-        <div className="grid grid-cols-[minmax(0,1fr)] justify-items-center gap-1 rounded-lg border border-line border-dashed px-4 py-8 text-center">
+        <div className="grid grid-cols-[minmax(0,1fr)] justify-items-center gap-1 rounded-xl border border-line-strong border-dashed px-4 py-8 text-center">
           <span className="text-fg-3 [&>svg]:size-5">
             <RoutineIcon />
           </span>
-          <p className="font-black font-display tracking-[-0.01em]">
-            {t("routines.empty")}
-          </p>
-          <p className="text-fg-2 text-ui">
+          <p className="title">{t("routines.empty")}</p>
+          <p className="text-fg-3 text-ui">
             {t("routines.emptyHint", { name: agent.name })}
           </p>
         </div>
       ) : (
-        <ul className="grid grid-cols-[minmax(0,1fr)] divide-y divide-line rounded-lg border border-line">
+        <ul className="grid grid-cols-[minmax(0,1fr)] divide-y divide-line rounded-xl border border-line-strong">
           {routines.map((routine) => (
             <RoutineRow
               key={routine.id}

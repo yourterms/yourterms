@@ -9,15 +9,18 @@ import {
 import { type RefObject, useId, useState } from "react";
 import { IconButton } from "../IconButton.tsx";
 import { CloseIcon, Spinner } from "../icons.tsx";
-import { dialogOverlay, primaryButton, secondaryButton } from "../look.ts";
+import {
+  dialogOverlay,
+  primaryButton,
+  secondaryButton,
+  textField,
+} from "../look.ts";
 import { type MessageKey, t } from "../messages.ts";
 import { Problem } from "../Problem.tsx";
 import type { AgentMenu } from "../runner/agentMenu.ts";
 
 type Transport = ClientParams<"mcpServer/add">["transport"];
 
-const field =
-  "h-9 min-w-0 rounded-lg border border-line-strong bg-window px-3 text-body";
 const lines =
   "min-h-16 resize-y rounded-lg border border-line-strong bg-window px-3 py-1.5 font-mono text-ui";
 
@@ -81,7 +84,7 @@ export function AddServerDialog({
             event.preventDefault();
             returnFocus.current?.focus();
           }}
-          className="fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100vh-32px)] w-[min(480px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-line bg-card text-fg shadow-xl"
+          className="fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100vh-32px)] w-[min(480px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-line-strong bg-card text-fg shadow-xl"
         >
           <div className="px-5 pt-5 pe-12">
             <Dialog.Title className="title">
@@ -123,18 +126,18 @@ export function AddServerDialog({
                   id={`${id}-name`}
                   value={form.name}
                   onChange={(event) => set({ name: event.target.value })}
-                  className={field}
+                  className={textField}
                 />
               </Field>
-              <fieldset className="grid gap-1.5">
-                <legend className="mb-1.5 font-medium text-ui">
+              <fieldset className="grid gap-1">
+                <legend className="mb-1 font-medium">
                   {t("addServer.type")}
                 </legend>
                 <div className="flex gap-1 rounded-lg bg-surface-2 p-0.5">
                   {(["http", "stdio"] as const).map((type) => (
                     <label
                       key={type}
-                      className={`control flex h-8 flex-1 items-center justify-center rounded-md font-medium has-focus-visible:focus-ring ${form.type === type ? "bg-card shadow-sm" : "text-fg-2 hover:text-fg"}`}
+                      className={`control relative flex min-h-8 flex-1 items-center justify-center rounded-md px-3 text-center font-semibold text-ui has-focus-visible:focus-ring ${form.type === type ? "bg-card shadow-sm" : "text-fg-2 hover:text-fg"}`}
                     >
                       <input
                         type="radio"
@@ -163,7 +166,7 @@ export function AddServerDialog({
                       placeholder="https://"
                       value={form.url}
                       onChange={(event) => set({ url: event.target.value })}
-                      className={field}
+                      className={textField}
                     />
                   </Field>
                   <Field
@@ -189,7 +192,7 @@ export function AddServerDialog({
                       onChange={(event) =>
                         set({ clientId: event.target.value })
                       }
-                      className={field}
+                      className={textField}
                     />
                   </Field>
                   <Field id={`${id}-secret`} label="addServer.clientSecret">
@@ -200,7 +203,7 @@ export function AddServerDialog({
                       onChange={(event) =>
                         set({ clientSecret: event.target.value })
                       }
-                      className={field}
+                      className={textField}
                     />
                   </Field>
                 </>
@@ -212,7 +215,7 @@ export function AddServerDialog({
                       placeholder="npx"
                       value={form.command}
                       onChange={(event) => set({ command: event.target.value })}
-                      className={`${field} font-mono`}
+                      className={`${textField} font-mono`}
                     />
                   </Field>
                   <Field
@@ -299,15 +302,15 @@ function Field({
   children: React.ReactNode;
 }) {
   return (
-    <div className="grid gap-1.5">
-      <label htmlFor={id} className="font-medium text-ui">
+    <div className="grid gap-1">
+      <label htmlFor={id} className="font-medium">
         {t(label)}
       </label>
       {children}
       {problem ? (
-        <p className="text-error-fg text-small">{t(problem)}</p>
+        <p className="text-error-fg text-ui">{t(problem)}</p>
       ) : (
-        hint && <p className="text-fg-2 text-small">{t(hint)}</p>
+        hint && <p className="text-fg-3 text-ui">{t(hint)}</p>
       )}
     </div>
   );

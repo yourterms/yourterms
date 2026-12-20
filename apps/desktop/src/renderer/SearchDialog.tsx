@@ -27,7 +27,7 @@ import {
 import type { OnHeader } from "./chat/Threads.tsx";
 import { SearchIcon, Spinner, ThreadIcon } from "./icons.tsx";
 import { ListRow, listRowFrame, rowFill } from "./ListRow.tsx";
-import { dialogOverlay, secondaryButton } from "./look.ts";
+import { dialogOverlay, searchField, secondaryButton } from "./look.ts";
 import type { Sender } from "./Message.tsx";
 import { type MessageKey, t } from "./messages.ts";
 import { memberName, type Profile, useProfile } from "./profile.ts";
@@ -231,8 +231,8 @@ function Results({
 
   return (
     <>
-      <div className="relative flex-none border-line border-b">
-        <span className="pointer-events-none absolute inset-y-0 start-4 grid place-items-center text-fg-2">
+      <div className="relative mx-3 mt-3 flex-none">
+        <span className="pointer-events-none absolute inset-y-0 start-3 grid place-items-center text-fg-2">
           <SearchIcon />
         </span>
         <input
@@ -250,7 +250,7 @@ function Results({
             setActive(0);
           }}
           onKeyDown={onKeyDown}
-          className="h-12 w-full rounded-t-xl bg-transparent ps-10 pe-4 placeholder:text-fg-3 focus:focus-ring focus:-outline-offset-2"
+          className={searchField}
         />
       </div>
       <div className="min-h-0 overflow-y-auto p-2">

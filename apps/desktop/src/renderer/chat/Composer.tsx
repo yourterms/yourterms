@@ -139,6 +139,8 @@ export function Composer({
   box: DraftBox;
 }) {
   const editorId = useId();
+  const editorSpace =
+    "message-text col-start-1 row-start-1 max-h-[min(calc(8lh+16px),30vh)] min-h-10 px-4 pt-4 [@media(max-height:760px)]:min-h-8 [@media(max-height:760px)]:pt-2";
   const drop = useFileDrop(attach);
   // Why an empty Send did not start.
   const failed = useFailure(box);
@@ -232,23 +234,32 @@ export function Composer({
         <label htmlFor={editorId} className="sr-only">
           {t("composer.label")}
         </label>
-        <textarea
-          ref={editorRef}
-          id={editorId}
-          value={draft}
-          onChange={(event) => {
-            sent.current = null;
-            onDraftChange(event.target.value);
-            picker.onTyped();
-            picker.onCaret(event.target.selectionStart);
-          }}
-          onKeyDown={onEditorKeyDown}
-          onPaste={drop.onPaste}
-          placeholder={placeholder}
-          aria-describedby={note ? `${editorId}-notice` : undefined}
-          {...picker.editorProps}
-          className="message-text field-sizing-content block max-h-[min(calc(8lh+16px),30vh)] min-h-10 w-full resize-none bg-transparent px-4 pt-4 outline-none placeholder:text-fg-3 [@media(max-height:760px)]:min-h-8 [@media(max-height:760px)]:pt-2"
-        />
+        {/* A wrapping placeholder makes a content-sized field taller. Keep that space when
+            the first character replaces it, so the caret stays in place. */}
+        <div className="grid grid-cols-1">
+          <span
+            className={`${editorSpace} invisible overflow-hidden whitespace-pre-wrap wrap-anywhere`}
+          >
+            {placeholder}
+          </span>
+          <textarea
+            ref={editorRef}
+            id={editorId}
+            value={draft}
+            onChange={(event) => {
+              sent.current = null;
+              onDraftChange(event.target.value);
+              picker.onTyped();
+              picker.onCaret(event.target.selectionStart);
+            }}
+            onKeyDown={onEditorKeyDown}
+            onPaste={drop.onPaste}
+            placeholder={placeholder}
+            aria-describedby={note ? `${editorId}-notice` : undefined}
+            {...picker.editorProps}
+            className={`${editorSpace} field-sizing-content w-full resize-none bg-transparent outline-none placeholder:text-fg-3`}
+          />
+        </div>
         <div className="flex h-12 items-center gap-2 px-2 [@media(max-height:760px)]:h-10">
           {attach && <AddFiles onAdd={attach.onAdd} />}
           <span className="ms-auto" />
@@ -276,8 +287,8 @@ export function Composer({
           />
         </div>
       </div>
-      {/* The status row: notes on the draft, then why Send is unavailable, and the row's end. Its
-          height stays reserved, also while it is empty, so nothing above it ever moves. */}
+      {/* Reserve the shortcut even before typing. In a narrow thread it takes a line of
+          its own above Also send to the chat. */}
       <div className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-3 px-1 text-fg-2 text-small">
         {status}
         {earlier.notes}
@@ -292,8 +303,11 @@ export function Composer({
         >
           {note}
         </p>
-        {followUp && draft.trim() !== "" && (
-          <span className="ms-auto flex-none text-fg-3">
+        {followUp && (
+          <span
+            aria-hidden={draft.trim() === ""}
+            className="ms-auto max-w-full text-fg-3 aria-hidden:invisible motion-safe:aria-[hidden=false]:animate-status-in"
+          >
             {t("composer.queueHint")}
           </span>
         )}

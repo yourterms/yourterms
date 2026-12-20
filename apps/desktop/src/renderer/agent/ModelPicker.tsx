@@ -17,6 +17,7 @@ import {
   ChevronUpIcon,
   SearchIcon,
 } from "../icons.tsx";
+import { searchField, selectTrigger } from "../look.ts";
 import { t } from "../messages.ts";
 import {
   folded,
@@ -256,7 +257,7 @@ function PickerContent({
 
   const row = (option: Option) => {
     const selected = option === current;
-    const className = `relative flex h-8 cursor-default select-none items-center gap-2 rounded-md px-2 text-ui ${selected ? "bg-selected" : ""}`;
+    const className = `relative flex h-8 cursor-default select-none items-center gap-2 rounded-row px-3 text-body ${selected ? "bg-selected font-medium" : ""}`;
     if (option.kind !== "model")
       return (
         // biome-ignore lint/a11y/useKeyWithClickEvents: the keys reach an option through the field (aria-activedescendant)
@@ -329,7 +330,7 @@ function PickerContent({
         field.current?.focus();
       }}
       onCloseAutoFocus={(event) => managing.current && event.preventDefault()}
-      className="z-50 flex h-[min(440px,var(--radix-popover-content-available-height))] w-[min(600px,calc(100vw-32px))] flex-col overflow-hidden rounded-xl border border-line bg-card text-fg shadow-lg outline-none data-[state=open]:animate-fade-in"
+      className="z-50 flex h-[min(440px,var(--radix-popover-content-available-height))] w-[min(600px,calc(100vw-32px))] flex-col overflow-hidden rounded-xl border border-line-strong bg-card text-fg shadow-lg outline-none data-[state=open]:animate-fade-in"
     >
       {note && (
         <div className="flex-none border-line border-b bg-sunk px-3 py-2 text-fg-2 text-small">
@@ -338,7 +339,7 @@ function PickerContent({
       )}
       <div className="flex min-h-0 flex-1">
         <div className="flex w-[320px] min-w-0 flex-none flex-col border-line border-e">
-          <div className="relative flex-none border-line border-b">
+          <div className="relative mx-2 mt-2 flex-none">
             <span className="pointer-events-none absolute inset-y-0 start-3 grid place-items-center text-fg-2">
               <SearchIcon />
             </span>
@@ -354,10 +355,10 @@ function PickerContent({
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={onKeyDown}
-              className="h-10 w-full bg-transparent ps-9 pe-3 text-body outline-none"
+              className={searchField}
             />
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+          <div className="min-h-0 flex-1 overflow-y-auto p-2">
             <div id={list} role="listbox" aria-label={t("modelPicker.title")}>
               {groups.map((group) =>
                 group.provider === null ? (
@@ -388,7 +389,7 @@ function PickerContent({
               managing.current = true;
               onManage();
             }}
-            className="control flex h-8 w-full items-center rounded-md px-2 text-start text-ui hover:bg-hover"
+            className="control flex h-8 w-full items-center rounded-row px-3 text-start text-body hover:bg-hover"
           >
             {t("modelPicker.manage")}
           </button>
@@ -407,7 +408,7 @@ function Section({ name, children }: { name: string; children: ReactNode }) {
       <div
         id={heading}
         role="presentation"
-        className="px-2 pt-2 pb-1 font-semibold text-fg-2 text-small uppercase tracking-wide"
+        className="px-3 pt-2 pb-1 font-semibold text-fg-2 text-small uppercase tracking-wide"
       >
         {name}
       </div>
@@ -489,7 +490,7 @@ export function ModelField({
     <button
       type="button"
       {...props}
-      className={`control flex items-center gap-3 rounded-lg border border-line-contrast bg-window px-3 py-1.5 text-start hover:bg-hover disabled:text-fg-2 data-[state=open]:bg-hover ${className}`}
+      className={`${selectTrigger} text-start disabled:text-fg-2 ${className}`}
     >
       <span id={valueId} className="grid min-w-0 flex-1">
         {model ? (

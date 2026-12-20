@@ -90,7 +90,7 @@ export function Avatar({
 }) {
   const initials = initialsOf(name);
   const nameless = kind === "person" && initials === "";
-  // Two wide initials at 12 px would spill out of a 20 px recipient chip.
+  // Two wide initials at 12 px would spill out of a 20 px search result avatar.
   const type =
     kind === "person" || size === "xs" ? "text-initials" : "text-small";
   return (
@@ -120,13 +120,13 @@ export function ColorChoice({
   const group = useId();
   return (
     <fieldset>
-      <legend className="mb-1.5 font-medium">{t("agent.color")}</legend>
+      <legend className="mb-1 font-medium">{t("agent.color")}</legend>
       <div className="grid w-fit grid-cols-6 gap-2">
         {agentColor.options.map((option) => (
           <label
             key={option}
             title={t(colorNames[option])}
-            className={`size-7 ${tints[option]} ${shapes[kind]} has-checked:focus-ring has-focus-visible:focus-ring`}
+            className={`relative size-7 ${tints[option]} ${shapes[kind]} has-checked:focus-ring has-focus-visible:focus-ring`}
           >
             <input
               type="radio"
@@ -198,7 +198,7 @@ export function NameHint({
   return (
     <span
       id={id}
-      className={`flex items-start gap-1.5 text-small [&>svg]:mt-px [&>svg]:size-3.5 ${problem ? "text-error-fg" : "text-fg-2"}`}
+      className={`flex items-start gap-1 text-ui [&>svg]:mt-px ${problem ? "text-error-fg" : "text-fg-3"}`}
     >
       {problem && <ErrorIcon />}
       {problem === "blank" ? t("name.blank") : children}

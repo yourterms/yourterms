@@ -4,7 +4,7 @@ import { useId, useRef, useState } from "react";
 import { ColorChoice, NameHint, nameCheck } from "../Avatar.tsx";
 import { shortTokens } from "../chat/context.ts";
 import { CheckIcon, ChevronDownIcon, ErrorIcon, Spinner } from "../icons.tsx";
-import { primaryButton } from "../look.ts";
+import { primaryButton, selectTrigger, textField } from "../look.ts";
 import { menuItem, selectContent } from "../menu.ts";
 import { type MessageKey, t } from "../messages.ts";
 import type { AgentChange } from "../sidebar/AgentRow.tsx";
@@ -113,7 +113,7 @@ export function SettingsTab({
 
   return (
     <form
-      className="grid gap-5"
+      className="grid gap-3"
       onSubmit={async (event) => {
         event.preventDefault();
         if (change === null || !valid || !ready || saving) return;
@@ -134,8 +134,8 @@ export function SettingsTab({
       }}
     >
       {/* The fields wait while Save changes is on its way, so no edit is lost when it lands. */}
-      <fieldset disabled={saving} className="grid max-w-md gap-5">
-        <div className="grid gap-1.5">
+      <fieldset disabled={saving} className="grid max-w-md gap-2">
+        <div className="grid gap-1">
           <label htmlFor={field} className="font-medium">
             {t("agent.name")}
           </label>
@@ -147,7 +147,7 @@ export function SettingsTab({
             onChange={(event) =>
               onDraft({ ...draft, name: event.target.value })
             }
-            className="h-9 rounded-lg border border-line-contrast bg-window px-3 text-body aria-invalid:border-error-edge"
+            className={textField}
           />
           <NameHint id={hint} problem={problem}>
             {t("agent.nameDescription")}
@@ -174,7 +174,7 @@ export function SettingsTab({
       </fieldset>
       {/* Save changes and the host's refusal stay in view below the scrolling fields, as Add
           connection's actions do. */}
-      <div className="sticky -bottom-5 -mx-5 -mb-5 grid gap-3 border-line border-t bg-card px-5 py-4">
+      <div className="sticky -bottom-5 -mx-5 -mb-5 grid gap-3 border-line border-t bg-card px-5 py-3">
         {error && (
           <p role="alert" className="flex items-start gap-2 text-ui">
             <ErrorIcon />
@@ -220,7 +220,7 @@ function ModelChoice({
   const label = useId();
   const control = useRef<HTMLButtonElement>(null);
   return (
-    <div className="grid justify-items-start gap-1.5">
+    <div className="grid justify-items-start gap-1">
       <span id={label} className="font-medium">
         {t("settings.model")}
       </span>
@@ -242,7 +242,7 @@ function ModelChoice({
           className="min-w-72 max-w-full"
         />
       </ModelPicker>
-      <span id={`${label}-hint`} className="text-fg-2 text-small">
+      <span id={`${label}-hint`} className="text-fg-3 text-ui">
         {t(verified ? "settings.modelHint" : "model.loading")}
       </span>
     </div>
@@ -273,7 +273,7 @@ function CompactChoice({
       ? t("settings.compactWhenFull")
       : t("settings.compactAtTokens", { size: shortTokens(amount) });
   return (
-    <div className="grid justify-items-start gap-1.5">
+    <div className="grid justify-items-start gap-1">
       <span id={label} className="font-medium">
         {t("settings.compactAt")}
       </span>
@@ -281,7 +281,7 @@ function CompactChoice({
         <Menu.Trigger
           aria-labelledby={label}
           aria-describedby={`${label}-value ${label}-hint`}
-          className="control flex h-9 min-w-60 max-w-full items-center gap-2 rounded-lg border border-line-contrast bg-window px-3 text-body hover:bg-hover data-[state=open]:bg-hover"
+          className={`${selectTrigger} min-w-60 max-w-full`}
         >
           <span
             id={`${label}-value`}
@@ -324,7 +324,7 @@ function CompactChoice({
           </Menu.Content>
         </Menu.Portal>
       </Menu.Root>
-      <span id={`${label}-hint`} className="text-fg-2 text-small">
+      <span id={`${label}-hint`} className="text-fg-3 text-ui">
         {capped
           ? t("settings.compactAtCapped", {
               limit: shortTokens(limit),

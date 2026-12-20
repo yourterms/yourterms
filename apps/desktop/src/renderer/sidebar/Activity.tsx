@@ -268,7 +268,7 @@ export function ActivityList({
                     const why = await onAction(row, action);
                     if (why !== null) setFailed({ id: row.id, error: why });
                   }}
-                  className="control mb-2 ms-12 rounded-md border border-line px-2 py-0.5 font-medium text-small hover:bg-hover"
+                  className="control mb-2 ms-12 rounded-lg border border-line-strong px-2 py-0.5 font-medium text-small hover:bg-hover"
                 >
                   {t(
                     action === "reconnect"
