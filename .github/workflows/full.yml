@@ -1,7 +1,8 @@
 # The full tier (docs/testing.md, "Tiers and time limits"), on demand for a branch
 # (`gh workflow run full.yml --ref <branch>`) and before a release: the fast tier's jobs (ci.yml),
-# the end-to-end flows, the Windows installer's build, the proof that each check of the release gate
-# has a test, and the container tests, so one run gives the whole tier's result for its commit.
+# the end-to-end flows, the builds of the Windows installer and the macOS disk image, the proof that
+# each check of the release gate has a test, and the container tests, so one run gives the whole
+# tier's result for its commit.
 name: full
 
 on:
@@ -74,6 +75,33 @@ jobs:
           path: apps/desktop/out/YourTerms-Setup-*-x64.exe
           if-no-files-found: error
           # The installer itself, named as it is, rather than a zip holding it.
+          archive: false
+
+  # The desktop app's macOS disk image, built on a Mac and started once as docs/releasing.md#the-macos-app
+  # says; kept as the run's artifact so the build can be tried on a Mac.
+  macos-app:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: just@1.59.0
+          fallback: none
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - run: pnpm install --frozen-lockfile
+      - run: just desktop-dmg
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: apps/desktop/out/YourTerms-*-arm64.dmg
+          if-no-files-found: error
+          # The disk image itself, named as it is, rather than a zip holding it.
           archive: false
 
   # Every check of the release gate has a test that fails without it (docs/releasing.md#the-gate).

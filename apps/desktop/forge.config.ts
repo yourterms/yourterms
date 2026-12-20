@@ -16,6 +16,12 @@ export default {
     icon: "icon/icon",
     extraResource: ["icon/png", "icon/icon.ico"],
     ...(debugBuild && { name: "YourTerms Debug" }),
+    // macOS knows the app by its bundle ID, so it never changes, and a debug build has its own
+    // (docs/releasing.md#the-macos-app).
+    appBundleId: debugBuild
+      ? "be.yourterms.desktop.debug"
+      : "be.yourterms.desktop",
+    appCategoryType: "public.app-category.productivity",
     // Electron's download is checked against the checksums the lockfile-pinned `electron` package
     // ships, not against a list fetched from the same release as the download
     // (docs/releasing.md#the-supply-chain-rule).

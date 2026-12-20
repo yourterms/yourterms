@@ -18,7 +18,7 @@ Node.js, pnpm and Rust have one version each, pinned in their standard files, so
 | NSIS (`makensis`) | Ubuntu's | `sudo apt install nsis`; only building the [Windows installer](releasing.md#the-windows-app) (`just desktop-installer`, on Linux) needs it |
 | GitHub CLI (`gh`) | any recent | your system's package manager or [its releases](https://github.com/cli/cli/releases) |
 | GnuPG (`gpg`, `gpgv`) | any recent | Ubuntu ships it; elsewhere your system's package manager. [Docker and gVisor](#docker-and-gvisor) installs `gpg` and uses it for gVisor's signing key; building the [host release](releasing.md#the-host) (`just host-release`) checks Node.js's signature with `gpgv`; that build's tests make their keys with `gpg` and are skipped unless both are there |
-| OpenSSH's `ssh-keygen` | any recent | comes with Linux, macOS and Git for Windows; `just test` uses it, `ssh-agent` and `ssh-add` to sign and check a release's [signed list](releasing.md#the-signed-list) with throwaway keys and a throwaway agent; [the founder's promotion to Stable](releasing.md#the-founders-key) signs with it and `ssh-add`, through 1Password's agent |
+| OpenSSH's `ssh-keygen` | any recent | comes with Linux, macOS and Git for Windows; on Windows, signing with the founder's own key needs Windows' own **OpenSSH Client** instead (Settings › System › Optional features), because the command runs that one; `just test` uses it, `ssh-agent` and `ssh-add` to sign and check a release's [signed list](releasing.md#the-signed-list) with throwaway keys and a throwaway agent; [the founder's promotion to Stable with his own key](releasing.md#the-founders-own-key) signs with it and `ssh-add`, through his SSH agent |
 
 Node.js follows the Node.js line that the current stable Electron bundles, so the tools and the desktop app run on the same Node.js.
 
@@ -121,6 +121,13 @@ A Windows PC that uses YourTerms, rather than working on it, installs the deskto
 
 - **Check:** YourTerms is in the Start menu, and Settings > Apps lists it with its version.
 - **Undo:** close YourTerms, then Settings > Apps > YourTerms > Uninstall, which removes the app, its shortcuts and its entry. The app's data stays in `%APPDATA%\YourTerms` until you delete it.
+
+### Installing on macOS
+
+A Mac that uses YourTerms installs the desktop app from its disk image ([what it is](releasing.md#the-macos-app)): a Mac with Apple Silicon and macOS 13 or later. A release's image, from GitHub Releases, installs as [the member page](../help/installing.md#the-app-on-a-mac) says, macOS's Open Anyway step included. A branch's build installs the same way: in the `full` run found as for [Windows](#installing-on-windows), Artifacts lists the image itself as `YourTerms-0.0.0-arm64.dmg`, 0.0.0 because the full tier stamps no version.
+
+- **Check:** YourTerms is in the Applications folder and opens with a double-click, and YourTerms › About YourTerms shows its version.
+- **Undo:** quit YourTerms, then drag it from the Applications folder to the Trash. The app's data stays in `~/Library/Application Support/YourTerms` until you delete it.
 
 ## Agent host
 

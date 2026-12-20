@@ -246,8 +246,33 @@ function setMenu(): void {
     for (const window of BrowserWindow.getAllWindows())
       window.webContents.send("menu", command);
   };
+  const settings: MenuItemConstructorOptions = {
+    id: "settings",
+    label: "Settings…",
+    accelerator: "CmdOrCtrl+,",
+    registerAccelerator: false,
+    click: send("settings"),
+  };
+  // On macOS, Settings sits in the app menu after About, where Mac users look for it (Apple's
+  // Human Interface Guidelines, "The menu bar"); elsewhere it ends the File menu.
+  const appMenu: MenuItemConstructorOptions = {
+    role: "appMenu",
+    submenu: [
+      { role: "about" },
+      { type: "separator" },
+      settings,
+      { type: "separator" },
+      { role: "services" },
+      { type: "separator" },
+      { role: "hide" },
+      { role: "hideOthers" },
+      { role: "unhide" },
+      { type: "separator" },
+      { role: "quit" },
+    ],
+  };
   const template: MenuItemConstructorOptions[] = [
-    ...(isMac ? [{ role: "appMenu" } as const] : []),
+    ...(isMac ? [appMenu] : []),
     {
       label: "&File",
       submenu: [
@@ -259,17 +284,14 @@ function setMenu(): void {
           click: send("newMessage"),
         },
         { id: "newAgent", label: "New agent…", click: send("newAgent") },
-        { type: "separator" },
-        {
-          id: "settings",
-          label: "Settings…",
-          accelerator: "CmdOrCtrl+,",
-          registerAccelerator: false,
-          click: send("settings"),
-        },
         ...(isMac
           ? []
-          : [{ type: "separator" } as const, { role: "quit" } as const]),
+          : [
+              { type: "separator" } as const,
+              settings,
+              { type: "separator" } as const,
+              { role: "quit" } as const,
+            ]),
       ],
     },
     isMac

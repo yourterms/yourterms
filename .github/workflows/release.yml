@@ -1,7 +1,8 @@
 # Builds a release when its tag is pushed (docs/releasing.md#making-a-release): the agent host's
-# release and the Windows installer, with the tag's version, and SHA256SUMS, their list of sums,
-# kept as this run's artifact. This job installs and runs npm code, so it holds no secret and
-# cannot write to the repository; publish.yml checks the release rules and publishes what it built.
+# release, the Windows installer, and the macOS disk image and update zip, with the tag's version,
+# and SHA256SUMS, their list of sums, kept as this run's artifact `release`. These jobs install and
+# run npm code, so they hold no secret and cannot write to the repository; publish.yml checks the
+# release rules and publishes what they built.
 name: release
 
 on:
@@ -17,7 +18,39 @@ defaults:
     shell: bash
 
 jobs:
+  # The macOS disk image needs Apple's codesign, so it is built on a Mac; `build` lists it with the rest.
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: just@1.59.0
+          fallback: none
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - run: pnpm install --frozen-lockfile
+      - name: Stamp the tag's version
+        run: python3 scripts/version.py stamp "${TAG#v}"
+      - run: just desktop-dmg
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos
+          path: |
+            apps/desktop/out/YourTerms-*-arm64.dmg
+            apps/desktop/out/YourTerms-*-mac-arm64.zip
+          if-no-files-found: error
+
   build:
+    needs: macos
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -42,6 +75,10 @@ jobs:
         run: python3 scripts/version.py stamp "${TAG#v}"
       - run: just host-release
       - run: just desktop-installer
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos
+          path: apps/desktop/out
       - name: Collect the release's files and list their sums
         run: python3 scripts/release.py collect "$TAG"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

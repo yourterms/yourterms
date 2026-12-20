@@ -4,7 +4,7 @@ Your agents think with an AI model from a provider such as Anthropic or OpenAI. 
 
 ## Add a key
 
-1. In the YourTerms app, open Settings: click your picture in the bottom-left corner and choose **Settings…**, or press Ctrl+,. Choose **Models**: it lists the providers YourTerms works with.
+1. In the YourTerms app, open Settings: click your picture in the bottom-left corner and choose **Settings…**, or press Ctrl+, (⌘, on a Mac). Choose **Models**: it lists the providers YourTerms works with.
 2. Get an API key on the website of one of them, and copy it.
 3. Under that provider, paste the key into its **API key** field and choose **Save key**. The agent host checks the key with the provider before it saves it.
 

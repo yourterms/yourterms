@@ -9,7 +9,12 @@ so the promotion command also runs as this one file outside a checkout.
                                                          their SHA256SUMS, in release/
   python3 scripts/release.py publish <tag>               publish.yml: the rules again, then signs
                                                          with LATEST_KEY and publishes a pre-release
-  python3 scripts/release.py promote <tag>               the maintainer's promotion to Stable
+  python3 scripts/release.py promote <tag>               the maintainer's promotion to Stable with
+                                                         his own key, from his SSH agent
+  python3 scripts/release.py check-promotion <tag>       promote.yml's first job: the promotion checks
+                                                         and what he sees before he approves
+  python3 scripts/release.py promote-approved <tag>      promote.yml's job after his approval: the
+                                                         checks again, then signs with STABLE_KEY
 
 Every comparison is exact and every lookup fails closed: a failed or empty answer from gh refuses.
 GH_REPO names the repository; without it, gh takes the checkout's.
@@ -19,6 +24,7 @@ from __future__ import annotations
 
 import datetime
 import hashlib
+import html
 import json
 import os
 import re
@@ -43,8 +49,9 @@ REQUIRED_CHECK = "ci-ok"
 SHIPPED = ("apps/", "packages/", "help/")
 # Each channel's keys sign in their own namespace, as release.ts checks them.
 NAMESPACES = {"latest": "yourterms-latest", "stable": "yourterms-stable"}
-# Where 1Password's SSH agent listens on macOS and Linux. On Windows it takes the pipe of Windows'
-# own OpenSSH, which Git for Windows' copy of OpenSSH does not reach, so signing uses Windows' own.
+# Where 1Password's SSH agent listens on macOS and Linux, used when SSH_AUTH_SOCK names no agent. On
+# Windows it takes the pipe of Windows' own OpenSSH agent, which Git for Windows' copy of OpenSSH does
+# not reach, so signing uses Windows' own OpenSSH.
 ONEPASSWORD_SOCKETS = ["Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock", ".1password/agent.sock"]
 WINDOWS_OPENSSH = Path(os.environ.get("SystemRoot", "C:\\Windows")) / "System32" / "OpenSSH"
 
@@ -58,6 +65,8 @@ def release_files(version: str) -> dict[str, Path]:
     relative to the checkout, where the build writes it."""
     return {
         f"YourTerms-Setup-{version}-x64.exe": Path("apps/desktop/out"),
+        f"YourTerms-{version}-arm64.dmg": Path("apps/desktop/out"),
+        f"YourTerms-{version}-mac-arm64.zip": Path("apps/desktop/out"),
         f"yourterms-host-{version}-linux-x64.tar.gz": Path("apps/runner/out"),
     }
 
@@ -144,7 +153,7 @@ def keys(repo: str, commit: str, channel: str) -> list[str]:
     raw = gh("api", "-H", "Accept: application/vnd.github.raw", f"repos/{repo}/contents/packages/protocol/src/release-key.json?ref={commit}")
     listed = json.loads(raw).get(channel)
     if not listed or not all(re.match(r"ssh-ed25519 [A-Za-z0-9+/]+=*( |$)", str(key)) for key in listed):
-        raise Refused(f"release-key.json at {commit} holds no {channel} keys: {listed!r}")
+        raise Refused(f"release-key.json at {commit}, the list this release's installs trust, holds no {channel} keys: {listed!r}")
     return [" ".join(key.split()[:2]) for key in listed]
 
 
@@ -344,18 +353,20 @@ def build_run(repo: str, tag: str, commit: str) -> str:
     return str(found["workflow_runs"][0]["id"])
 
 
-def sign_latest(sums: Path) -> None:
-    """Signs `sums` with the automation key, which publish.yml's environment gives as LATEST_KEY."""
-    secret = os.environ.get("LATEST_KEY", "").strip()
+def sign_with_secret(sums: Path, channel: str) -> None:
+    """Signs `sums`, into SHA256SUMS.sig beside it, with the channel's key that a workflow's
+    environment gives: LATEST_KEY in publish.yml, STABLE_KEY in promote.yml."""
+    variable = f"{channel.upper()}_KEY"
+    secret = os.environ.get(variable, "").strip()
     if not secret:
-        raise Refused("LATEST_KEY, the automation key, is not set")
-    key = sums.parent.parent / "latest-key"
+        raise Refused(f"{variable} is not set")
+    key = sums.parent.parent / f"{channel}-key"
     with os.fdopen(os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
         file.write(secret + "\n")
-    signed = subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", str(key), "-n", NAMESPACES["latest"], str(sums)], capture_output=True, text=True)
+    signed = subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", str(key), "-n", NAMESPACES[channel], str(sums)], capture_output=True, text=True)
     key.unlink()
     if signed.returncode != 0:
-        raise Refused(f"signing with LATEST_KEY failed: {signed.stderr.strip()}")
+        raise Refused(f"signing with {variable} failed: {signed.stderr.strip()}")
 
 
 def draft_holds(repo: str, release: str, want: list[str]) -> None:
@@ -383,7 +394,7 @@ def publish(tag: str) -> None:
                 raise Refused(f"{name} does not match its sum")
         # Signed here, and put on the draft only once every check has passed, so a draft the gate
         # refused never carries a signature that Latest installs take.
-        sign_latest(folder / "SHA256SUMS")
+        sign_with_secret(folder / "SHA256SUMS", "latest")
         verify(folder / "SHA256SUMS", folder / "SHA256SUMS.sig", "latest", keys(repo, commit, "latest"))
         unsigned = sorted([*(f"{name} sha256:{digest}" for name, digest in sums.items()), f"SHA256SUMS sha256:{sha256(folder / 'SHA256SUMS')}"])
         signed = sorted([*unsigned, f"SHA256SUMS.sig sha256:{sha256(folder / 'SHA256SUMS.sig')}"])
@@ -463,19 +474,82 @@ def plain(text: str) -> str:
     return re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", text or "")
 
 
-def sign_stable(sums: Path, signers: list[str]) -> Path:
-    """Signs `sums` with the stable key that the SSH agent holds, 1Password's where it runs; the
-    private key stays in the agent."""
+def newer_than_stable(repo: str, tag: str) -> str | None:
+    """Refuses unless `tag` is newer than the release GitHub marks as latest, which it returns, so
+    a promotion never takes Stable back to an older release."""
+    stable = stable_release(repo)
+    if stable and numbers(version_of(tag)) <= numbers(version_of(stable)):
+        raise Refused(f"{tag} is not newer than the Stable release, {stable}")
+    return stable
+
+
+def candidate(repo: str, tag: str, folder: Path) -> tuple[dict, str, list[str], str]:
+    """The checks every promotion to Stable makes, whichever way it is signed: a published, immutable
+    pre-release newer than the Stable one, whose list a latest key signed, whose files on GitHub are
+    exactly that list's, whose own commit lists stable keys, and that no open regression rules out.
+    It downloads the list and its signature into `folder` and returns the release, its commit, the
+    stable keys its installs trust, and what the founder sees before he signs or approves."""
+    version = version_of(tag)
+    release = api(f"repos/{repo}/releases/tags/{tag}")
+    if [release.get(field) for field in ["draft", "prerelease", "immutable"]] != [False, True, True]:
+        raise Refused(f"{tag} is not a published, immutable pre-release: draft, prerelease, immutable = {[release.get(f) for f in ['draft', 'prerelease', 'immutable']]}")
+    _, commit, _ = resolve_tag(repo, tag)
+    stable = newer_than_stable(repo, tag)
+    blocking = regressions(repo, version, stable)
+    if blocking:
+        raise Refused(f"open regression issues name {tag} or a release since {stable or 'the first'}: {'; '.join(blocking)}")
+
+    quiet("release", "download", tag, "-R", repo, "-p", "SHA256SUMS", "-p", "SHA256SUMS.sig", "-D", str(folder))
+    sums = read_sums(folder / "SHA256SUMS", version)
+    verify(folder / "SHA256SUMS", folder / "SHA256SUMS.sig", "latest", keys(repo, commit, "latest"))
+    # Only a key listed at the release's own commit can promote it, so a release cut before a key
+    # was listed is refused here, before anyone signs or approves.
+    signers = keys(repo, commit, "stable")
+    attached = sorted(f"{asset.get('name')} {asset.get('digest')}" for asset in release.get("assets", []))
+    want = sorted([*(f"{name} sha256:{digest}" for name, digest in sums.items()), *(f"{name} sha256:{sha256(folder / name)}" for name in LISTS)])
+    if attached != want:
+        raise Refused(f"the release holds {attached}, not exactly the signed {want}")
+
+    published_at = release.get("published_at", "")
+    published = datetime.datetime.fromisoformat(published_at.replace("Z", "+00:00"))
+    days = (datetime.datetime.now(datetime.timezone.utc) - published).total_seconds() / 86400
+    shown = [
+        f"Promote {tag} to Stable: commit {commit}, after {stable or 'no Stable release yet'}",
+        f"On Latest since {published:%Y-%m-%d %H:%M} UTC: {days:.1f} days (a proposal needs 3)",
+        f"No open regression issue names it or a release since {stable or 'the first'}.",
+    ]
+    # What GitHub holds, not what the gate that published it required, which may have been less:
+    # a passed run that finished, as its last update shows, before the release was published.
+    for workflow in REQUIRED_TESTS:
+        runs = api(f"repos/{repo}/actions/workflows/{workflow}/runs?head_sha={commit}&status=success&per_page=100").get("workflow_runs", [])
+        done = [run for run in runs if run.get("updated_at", "") < published_at]
+        shown.append(f"{workflow}: " + (f"passed on it, finished {done[0].get('updated_at')} before it was published, {done[0].get('html_url')}" if done else "no passed run on it finished before it was published"))
+    shown.append(f"The automation key signed its files' sums, and GitHub holds exactly these:\n{(folder / 'SHA256SUMS').read_text()}")
+    proposals = api("-X", "GET", "search/issues", "-f", f'q=repo:{repo} is:issue is:open in:title "Promote {tag} to Stable"').get("items", [])
+    shown += [f"Proposal {proposal.get('html_url')}:\n{plain(proposal.get('body'))}\n" for proposal in proposals]
+    if not proposals:
+        shown.append(f'No open issue titled "Promote {tag} to Stable" gives the evidence.\n')
+    return release, commit, signers, "\n".join(shown)
+
+
+def sign_with_agent(sums: Path, signers: list[str]) -> Path:
+    """Signs a copy of `sums` with the stable key that the founder's SSH agent holds: on macOS and
+    Linux the one SSH_AUTH_SOCK names or else 1Password's, on Windows the one at Windows' own
+    OpenSSH's pipe, whatever SSH_AUTH_SOCK says. The private key stays in the agent."""
     env = dict(os.environ)
-    for socket in ONEPASSWORD_SOCKETS:
-        if (Path.home() / socket).exists():
-            env["SSH_AUTH_SOCK"] = str(Path.home() / socket)
-            break
+    if os.name == "nt":
+        # Windows' own OpenSSH then asks its agent's pipe, not an agent Git Bash may have started.
+        env.pop("SSH_AUTH_SOCK", None)
+    elif not env.get("SSH_AUTH_SOCK"):
+        for socket in ONEPASSWORD_SOCKETS:
+            if (Path.home() / socket).exists():
+                env["SSH_AUTH_SOCK"] = str(Path.home() / socket)
+                break
     ssh_add, ssh_keygen = (str(WINDOWS_OPENSSH / f"{tool}.exe") if os.name == "nt" else tool for tool in ["ssh-add", "ssh-keygen"])
     held = subprocess.run([ssh_add, "-L"], env=env, capture_output=True, text=True).stdout.splitlines()
     key = next((" ".join(line.split()[:2]) for line in held if " ".join(line.split()[:2]) in signers), None)
     if not key:
-        raise Refused("the SSH agent holds none of release-key.json's stable keys: docs/releasing.md#the-founders-key")
+        raise Refused("the SSH agent holds none of release-key.json's stable keys: docs/releasing.md#the-founders-own-key")
     folder = sums.parent / "stable"
     folder.mkdir()
     (folder / "key.pub").write_text(key + "\n")
@@ -492,66 +566,75 @@ def sign_stable(sums: Path, signers: list[str]) -> Path:
     return folder / "SHA256SUMS.sig"
 
 
-def promote(tag: str) -> None:
-    version = version_of(tag)
-    repo = repository()
-    release = api(f"repos/{repo}/releases/tags/{tag}")
-    if [release.get(field) for field in ["draft", "prerelease", "immutable"]] != [False, True, True]:
-        raise Refused(f"{tag} is not a published, immutable pre-release: draft, prerelease, immutable = {[release.get(f) for f in ['draft', 'prerelease', 'immutable']]}")
-    _, commit, _ = resolve_tag(repo, tag)
-    stable = stable_release(repo)
-    blocking = regressions(repo, version, stable)
-    if blocking:
-        raise Refused(f"open regression issues name {tag} or a release since {stable or 'the first'}: {'; '.join(blocking)}")
-
-    with tempfile.TemporaryDirectory() as temporary:
-        folder = Path(temporary)
-        quiet("release", "download", tag, "-R", repo, "-p", "SHA256SUMS", "-p", "SHA256SUMS.sig", "-D", str(folder))
-        sums = read_sums(folder / "SHA256SUMS", version)
-        verify(folder / "SHA256SUMS", folder / "SHA256SUMS.sig", "latest", keys(repo, commit, "latest"))
-        attached = sorted(f"{asset.get('name')} {asset.get('digest')}" for asset in release.get("assets", []))
-        want = sorted([*(f"{name} sha256:{digest}" for name, digest in sums.items()), *(f"{name} sha256:{sha256(folder / name)}" for name in LISTS)])
-        if attached != want:
-            raise Refused(f"the release holds {attached}, not exactly the signed {want}")
-
-        published_at = release.get("published_at", "")
-        published = datetime.datetime.fromisoformat(published_at.replace("Z", "+00:00"))
-        days = (datetime.datetime.now(datetime.timezone.utc) - published).total_seconds() / 86400
-        proposals = api("-X", "GET", "search/issues", "-f", f'q=repo:{repo} is:issue is:open in:title "Promote {tag} to Stable"').get("items", [])
-        print(f"Promote {tag} to Stable: commit {commit}, after {stable or 'no Stable release yet'}")
-        print(f"On Latest since {published:%Y-%m-%d %H:%M} UTC: {days:.1f} days (a proposal needs 3)")
-        print(f"No open regression issue names it or a release since {stable or 'the first'}.")
-        # What GitHub holds, not what the gate that published it required, which may have been less:
-        # a passed run that finished, as its last update shows, before the release was published.
-        for workflow in REQUIRED_TESTS:
-            runs = api(f"repos/{repo}/actions/workflows/{workflow}/runs?head_sha={commit}&status=success&per_page=100").get("workflow_runs", [])
-            done = [run for run in runs if run.get("updated_at", "") < published_at]
-            print(f"{workflow}: " + (f"passed on it, finished {done[0].get('updated_at')} before it was published, {done[0].get('html_url')}" if done else "no passed run on it finished before it was published"))
-        print(f"The automation key signed its files' sums, and GitHub holds exactly these:\n{(folder / 'SHA256SUMS').read_text()}")
-        for proposal in proposals:
-            print(f"Proposal {proposal.get('html_url')}:\n{plain(proposal.get('body'))}\n")
-        if not proposals:
-            print(f'No open issue titled "Promote {tag} to Stable" gives the evidence.\n')
-        if input(f"Type {version} to sign it for Stable: ").strip() != version:
-            raise Refused("not confirmed; nothing was signed")
-
-        signers = keys(repo, commit, "stable")
-        signature = sign_stable(folder / "SHA256SUMS", signers)
-        verify(folder / "SHA256SUMS", signature, "stable", signers)
-        body = f"{(release.get('body') or '').rstrip()}\n\n### Stable signature\n\n```\n{signature.read_text().strip()}\n```\n"
-
+def make_stable(repo: str, tag: str, release: dict, signers: list[str], sums: Path, signature: Path) -> None:
+    """Checks `signature` of `sums` against the stable keys at the release's commit, adds it to the
+    release's notes, clears the pre-release flag and marks the release as GitHub's latest."""
+    verify(sums, signature, "stable", signers)
+    body = f"{(release.get('body') or '').rstrip()}\n\n### Stable signature\n\n```\n{signature.read_text().strip()}\n```\n"
+    # The last read before the edit, as a release may have gone Stable since the checks, while he
+    # typed the version or another promotion ran.
+    newer_than_stable(repo, tag)
     api("-X", "PATCH", f"repos/{repo}/releases/{release.get('id')}", "-f", f"body={body}", "-F", "prerelease=false", "-f", "make_latest=true")
     if stable_release(repo) != tag:
         raise Refused(f"{tag} was signed and edited, but GitHub does not show it as the latest release: gh release view {tag} -R {repo}")
     print(f"promote: {tag} is Stable")
 
 
+def promote(tag: str) -> None:
+    """The founder's promotion with his own key: shows the release, asks him to type its version,
+    then signs with his SSH agent."""
+    version = version_of(tag)
+    repo = repository()
+    with tempfile.TemporaryDirectory() as temporary:
+        folder = Path(temporary)
+        release, _, signers, shown = candidate(repo, tag, folder)
+        print(shown)
+        if input(f"Type {version} to sign it for Stable: ").strip() != version:
+            raise Refused("not confirmed; nothing was signed")
+        signature = sign_with_agent(folder / "SHA256SUMS", signers)
+        make_stable(repo, tag, release, signers, folder / "SHA256SUMS", signature)
+
+
+def check_promotion(tag: str) -> None:
+    """promote.yml's first job: the checks, a required reviewer on the environment stable, and what
+    the founder sees before he approves, for the job's summary. The proposal is text an agent wrote, so it is shown as text, never as Markdown,
+    and with its colons escaped too, so no line of it is a workflow command (`::warning::`)."""
+    repo = repository()
+    with tempfile.TemporaryDirectory() as temporary:
+        *_, shown = candidate(repo, tag, Path(temporary))
+    # Without a required reviewer, the next job would get the approval key with no approval at all.
+    # Only a required-reviewers rule lists reviewers; a missing environment refuses as GitHub's 404.
+    if not any(rule.get("reviewers") for rule in api(f"repos/{repo}/environments/stable").get("protection_rules", [])):
+        raise Refused("the environment stable names no required reviewer, so its job would sign without an approval: docs/releasing.md#the-founders-own-key")
+    print(f"<pre>\n{html.escape(shown).replace(':', '&#58;')}\n</pre>")
+
+
+def promote_approved(tag: str) -> None:
+    """promote.yml's job after the founder approved it on GitHub: the checks again, because days may
+    have passed, then signs with STABLE_KEY, the key the environment gives only after approval. It
+    prints nothing of what the first job showed, because a line of an issue's text printed here
+    could be a workflow command in the job that holds the key."""
+    repo = repository()
+    with tempfile.TemporaryDirectory() as temporary:
+        folder = Path(temporary)
+        release, _, signers, _ = candidate(repo, tag, folder)
+        # A copy apart from the downloaded SHA256SUMS.sig, the automation key's.
+        sums = folder / "stable" / "SHA256SUMS"
+        sums.parent.mkdir()
+        shutil.copy(folder / "SHA256SUMS", sums)
+        sign_with_secret(sums, "stable")
+        make_stable(repo, tag, release, signers, sums, folder / "stable" / "SHA256SUMS.sig")
+
+
 def main(argv: list[str]) -> int:
-    commands = {"ready": (ready, 5), "collect": (collect, 3), "publish": (publish, 3), "promote": (promote, 3)}
+    commands = {
+        "ready": (ready, 5), "collect": (collect, 3), "publish": (publish, 3),
+        "promote": (promote, 3), "check-promotion": (check_promotion, 3), "promote-approved": (promote_approved, 3),
+    }  # fmt: skip
     # An unknown command has no count that argv can have.
     command, count = commands.get(argv[1] if len(argv) > 1 else "", (None, 0))
     if len(argv) != count:
-        print("usage: release.py ready <tag> <commit> <notes.md> | collect <tag> | publish <tag> | promote <tag>", file=sys.stderr)
+        print("usage: release.py ready <tag> <commit> <notes.md> | collect <tag> | publish <tag> | promote <tag> | check-promotion <tag> | promote-approved <tag>", file=sys.stderr)
         return 2
     try:
         command(*argv[2:])
