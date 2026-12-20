@@ -449,9 +449,12 @@ const performers: {
   stop(next, _, broken) {
     const g = next.ghost;
     const takeover = g.takeover;
-    if (!takeover) return broken("I7 an installer stopped that had not taken over");
+    if (!takeover)
+      return broken("I7 an installer stopped that had not taken over");
     if (takeover.clicked || (g.automatic && next.away && !g.filesHeld))
-      broken("I9 an installer that took over was stopped, though the app could close");
+      broken(
+        "I9 an installer that took over was stopped, though the app could close",
+      );
     reached.add("an automatic install taken back");
     g.takeover = null;
     const added = takeover.added;
@@ -498,7 +501,9 @@ function promises(
 ): void {
   const g = next.ghost;
   if (g.takeover)
-    broken("I9 an installer took over, and the app neither closed nor stopped it");
+    broken(
+      "I9 an installer took over, and the app neither closed nor stopped it",
+    );
   // A consent or Try again the window took that no download, install or check took up.
   if (event.type === "click" && g.grant?.job === null)
     broken("I9 an accepted Update now or Restart now started nothing");

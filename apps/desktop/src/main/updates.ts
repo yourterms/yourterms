@@ -432,10 +432,10 @@ export function createUpdater(options: {
   /** Closes the app, for the installer that took over. */
   quit: () => void;
   /**
-   * Where the installer keeps the version it replaced (installer.nsi) until the new one runs: this
-   * running proves the new version starts, so its start removes it.
+   * Removes the version the installer replaced (installer.nsi), which it keeps until the new one
+   * runs: this running proves the new version starts. Resolves whether there was one.
    */
-  earlier: string;
+  removeEarlier: () => Promise<boolean>;
   onChange: (updates: Updates) => void;
 }) {
   let state: State = initial(options.version, options.supported);
@@ -553,16 +553,12 @@ export function createUpdater(options: {
   // version is recorded and newer than this one, as it may still be waiting for the app to close
   // when the app is opened again. The record of attempts stays. What cannot be listed is not removed.
   async function cleanUp(keep: string[]): Promise<void> {
-    if (existsSync(options.earlier)) {
-      const removed = await rm(options.earlier, {
-        recursive: true,
-        force: true,
-        maxRetries: 5,
-      }).then(
-        () => "removed the version it replaced",
-        (error: NodeJS.ErrnoException) =>
-          `could not remove the version it replaced (${error.code}); the next start tries again`,
-      );
+    const removed = await options.removeEarlier().then(
+      (there) => there && "removed the version it replaced",
+      (error: NodeJS.ErrnoException) =>
+        `could not remove the version it replaced (${error.code}); the next start tries again`,
+    );
+    if (removed) {
       await mkdir(options.folder, { recursive: true });
       note(
         path.join(options.folder, RECORD),

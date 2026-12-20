@@ -313,7 +313,12 @@ function startUpdater(
       return Promise.resolve(stop);
     },
     quit: () => quits.push("quit"),
-    earlier: join(home, "Programs", "YourTerms.old"),
+    removeEarlier: async () => {
+      const earlier = join(home, "Programs", "YourTerms.old");
+      if (!existsSync(earlier)) return false;
+      rmSync(earlier, { recursive: true });
+      return true;
+    },
     onChange: (updates) => {
       told.push(updates);
       onChange(updates);
@@ -580,7 +585,7 @@ test("a copy that does not update itself never reads the release list or touches
     idleSeconds: () => 0,
     install: async () => () => {},
     quit: () => {},
-    earlier: join(home, "Programs", "YourTerms.old"),
+    removeEarlier: async () => false,
     onChange: () => {},
   });
   updater.start();
@@ -1238,8 +1243,10 @@ test("an automatic install whose member came back while its installer started st
 
 test("a clicked install closes the app once its installer takes over, whoever is at the computer", async () => {
   const github = gitHub([stable], stable);
-  const { settled, consent, installed, quits, stops, takeOver } =
-    startUpdater(github, { starts: ["waits"] });
+  const { settled, consent, installed, quits, stops, takeOver } = startUpdater(
+    github,
+    { starts: ["waits"] },
+  );
   await settled();
   consent("2027.1.2");
   await expect.poll(() => installed).toHaveLength(1);
@@ -1257,9 +1264,9 @@ test("a start removes the version the installer replaced, and says so in the rec
   const { settled } = startUpdater(gitHub([stable], stable));
   await settled();
   expect(existsSync(earlier)).toBe(false);
-  expect(
-    readFileSync(join(home, "Updates", "update.log"), "utf8"),
-  ).toMatch(/Z app 2027\.1\.1: removed the version it replaced\r\n$/);
+  expect(readFileSync(join(home, "Updates", "update.log"), "utf8")).toMatch(
+    /Z app 2027\.1\.1: removed the version it replaced\r\n$/,
+  );
 });
 
 // The stand-in installers are shell scripts, which Windows does not run as an .exe. Each says it
@@ -1268,70 +1275,78 @@ test("a start removes the version the installer replaced, and says so in the rec
 const TAKES_OVER =
   '#!/bin/sh\nfor arg; do case "$arg" in --attempt=*) touch "$(dirname "$0")/${arg#--attempt=}.taken";; esac; done\nexec sleep 30\n';
 
-describe.skipIf(process.platform === "win32")("the installer's hand-off", () => {
-  const handover = () => join(home, "Updates", "handover");
-  const installer = (version: string, script: string) => {
-    mkdirSync(handover(), { recursive: true });
-    const file = join(handover(), `YourTerms-Setup-${version}-x64.exe`);
-    writeFileSync(file, script, { mode: 0o755 });
-    return file;
-  };
-  const record = () =>
-    readFileSync(join(home, "Updates", "update.log"), "utf8")
-      .split("\r\n")
-      .filter(Boolean)
-      .map((line) => line.replace(/^\S+ \S+Z app: attempt \w+: /, ""));
+describe.skipIf(process.platform === "win32")(
+  "the installer's hand-off",
+  () => {
+    const handover = () => join(home, "Updates", "handover");
+    const installer = (version: string, script: string) => {
+      mkdirSync(handover(), { recursive: true });
+      const file = join(handover(), `YourTerms-Setup-${version}-x64.exe`);
+      writeFileSync(file, script, { mode: 0o755 });
+      return file;
+    };
+    const record = () =>
+      readFileSync(join(home, "Updates", "update.log"), "utf8")
+        .split("\r\n")
+        .filter(Boolean)
+        .map((line) => line.replace(/^\S+ \S+Z app: attempt \w+: /, ""));
 
-  test("takes over only on this attempt's own word, while its installer runs, and names no path or argument value", async () => {
-    const stop = await runInstaller(installer("2027.1.2", TAKES_OVER));
-    stop();
-    const args = process.argv
-      .slice(1)
-      .map((arg) => (/^[-/]/.test(arg) ? arg.split("=")[0] : "<argument>"));
-    expect(record()).toEqual([
-      `starting YourTerms-Setup-2027.1.2-x64.exe /S --attempt --updated ${args.join(" ")}`,
-      "the installer took over",
-      "stopped the waiting installer",
-    ]);
-    expect(record().join("\n")).not.toContain(home);
-  });
+    test("takes over only on this attempt's own word, while its installer runs, and names no path or argument value", async () => {
+      const stop = await runInstaller(installer("2027.1.2", TAKES_OVER));
+      stop();
+      const args = process.argv
+        .slice(1)
+        .map((arg) => (/^[-/]/.test(arg) ? arg.split("=")[0] : "<argument>"));
+      expect(record()).toEqual([
+        `starting YourTerms-Setup-2027.1.2-x64.exe /S --attempt --updated ${args.join(" ")}`,
+        "the installer took over",
+        "stopped the waiting installer",
+      ]);
+      expect(record().join("\n")).not.toContain(home);
+    });
 
-  // 2026.12.1's helper started and ended at once without running a line, and the app quit; the
-  // first round of this hand-off took any line in the record as the installer's word.
-  test.each([
-    ["ends at once", "#!/bin/sh\nexit 0\n", "exit code 0"],
-    [
-      "writes to the record and ends without taking over",
-      '#!/bin/sh\nprintf "installer: gave up\\r\\n" >> "$(dirname "$0")/../update.log"\nexit 2\n',
-      "exit code 2",
-    ],
-  ])("an installer that %s leaves the app open, with one line saying so", async (_, script, code) => {
-    await expect(runInstaller(installer("2027.1.2", script))).rejects.toThrow(
-      `the installer ended, ${code}, before it took over`,
+    // 2026.12.1's helper started and ended at once without running a line, and the app quit; the
+    // first round of this hand-off took any line in the record as the installer's word.
+    test.each([
+      ["ends at once", "#!/bin/sh\nexit 0\n", "exit code 0"],
+      [
+        "writes to the record and ends without taking over",
+        '#!/bin/sh\nprintf "installer: gave up\\r\\n" >> "$(dirname "$0")/../update.log"\nexit 2\n',
+        "exit code 2",
+      ],
+    ])(
+      "an installer that %s leaves the app open, with one line saying so",
+      async (_, script, code) => {
+        await expect(
+          runInstaller(installer("2027.1.2", script)),
+        ).rejects.toThrow(`the installer ended, ${code}, before it took over`);
+        expect(
+          record().filter((line) => line.endsWith("staying open")),
+        ).toEqual([
+          `the installer ended, ${code}, before it took over; staying open`,
+        ]);
+      },
     );
-    expect(record().filter((line) => line.endsWith("staying open"))).toEqual([
-      `the installer ended, ${code}, before it took over; staying open`,
-    ]);
-  });
 
-  test("an earlier attempt's installer saying it took over does not count for a later one", async () => {
-    const stop = await runInstaller(installer("2027.1.2", TAKES_OVER));
-    const later = runInstaller(
-      installer(
-        "2027.1.3",
-        '#!/bin/sh\nfor f in "$(dirname "$0")"/*.taken; do touch "$f"; done\nprintf "installer: started\\r\\n" >> "$(dirname "$0")/../update.log"\nexit 2\n',
-      ),
-    );
-    await expect(later).rejects.toThrow("exit code 2, before it took over");
-    stop();
-  });
+    test("an earlier attempt's installer saying it took over does not count for a later one", async () => {
+      const stop = await runInstaller(installer("2027.1.2", TAKES_OVER));
+      const later = runInstaller(
+        installer(
+          "2027.1.3",
+          '#!/bin/sh\nfor f in "$(dirname "$0")"/*.taken; do touch "$f"; done\nprintf "installer: started\\r\\n" >> "$(dirname "$0")/../update.log"\nexit 2\n',
+        ),
+      );
+      await expect(later).rejects.toThrow("exit code 2, before it took over");
+      stop();
+    });
 
-  test("an installer that cannot start leaves the app open", async () => {
-    await expect(
-      runInstaller(join(handover(), "YourTerms-Setup-2027.1.2-x64.exe")),
-    ).rejects.toThrow("ENOENT");
-  });
-});
+    test("an installer that cannot start leaves the app open", async () => {
+      await expect(
+        runInstaller(join(handover(), "YourTerms-Setup-2027.1.2-x64.exe")),
+      ).rejects.toThrow("ENOENT");
+    });
+  },
+);
 
 test("a launch that fails after the next check was due checks once at once, then at the usual pace", async () => {
   fakeTime();

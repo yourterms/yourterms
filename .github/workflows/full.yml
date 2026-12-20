@@ -86,12 +86,13 @@ jobs:
           retention-days: 1
 
   # The Windows app updating itself on Windows (docs/releasing.md#installing-an-update): version A
-  # of the installer the job above built updates to B, and comes back when B's install fails
+  # of the installer the job above built updates to B; comes back when Windows will not start B or
+  # the disk fills while B is written; and an installer cut off, or a second one, loses nothing
   # (apps/desktop/e2e/windows-update.ts).
   windows-update:
     needs: windows-installer
     runs-on: windows-2025
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

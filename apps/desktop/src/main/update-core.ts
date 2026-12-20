@@ -257,12 +257,7 @@ function download(d: Draft, offer: Offer, granted: boolean): void {
 
 // The last step before the installer runs: the check on its way is dropped, so nothing it finds
 // can touch the installer, and the version is recorded before anything starts it.
-function handOver(
-  d: Draft,
-  offer: Offer,
-  job: number,
-  clicked: boolean,
-): void {
+function handOver(d: Draft, offer: Offer, job: number, clicked: boolean): void {
   const { s } = d;
   s.check = null;
   const added = !offer.held;

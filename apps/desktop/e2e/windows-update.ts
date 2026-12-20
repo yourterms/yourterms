@@ -472,7 +472,15 @@ async function check(): Promise<void> {
       // beside B.
       "an installer after one was cut off",
       async () => {
-        renameSync(installed, earlier);
+        // The folder an install just wrote can be held for a moment, as by Windows' indexer.
+        await until("A moving aside", 30, () => {
+          try {
+            renameSync(installed, earlier);
+            return true;
+          } catch {
+            return undefined;
+          }
+        });
         mkdirSync(installed);
         copyFileSync(path.join(earlier, "YourTerms.exe"), exe);
         run(path.join(folder, installerOf(B)), ["/S"]);

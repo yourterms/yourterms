@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
+import originalFs from "original-fs";
 import { pathToFileURL } from "node:url";
 import buildStamp from "virtual:build-stamp";
 import {
@@ -575,7 +576,17 @@ function updateApp(): void {
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
     install: runInstaller,
     quit: () => app.quit(),
-    earlier: `${path.dirname(process.execPath)}.old`,
+    // Electron's own fs reads app.asar as a folder, which rm cannot remove; original-fs does not.
+    removeEarlier: async () => {
+      const earlier = `${path.dirname(process.execPath)}.old`;
+      if (!originalFs.existsSync(earlier)) return false;
+      await originalFs.promises.rm(earlier, {
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+      });
+      return true;
+    },
     onChange: (updates) => {
       for (const window of BrowserWindow.getAllWindows())
         if (!window.webContents.isDestroyed())
