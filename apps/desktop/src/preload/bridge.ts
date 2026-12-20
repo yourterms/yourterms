@@ -167,7 +167,10 @@ export type UpdateStatus =
   | { state: "current" }
   /** A newer release on the member's channel, waiting for their consent. */
   | { state: "available"; version: string; action: number }
-  /** Consented to, or automatic: downloading the installer and checking it against the signed list. */
+  /**
+   * Consented to, or automatic: downloading the installer and checking it against the signed list;
+   * on macOS also unpacking the app beside the installed one and checking it.
+   */
   | { state: "downloading"; version: string }
   /**
    * Downloaded and checked by Automatic updates, without the member's consent: it installs once
@@ -186,14 +189,21 @@ export type UpdateStatus =
   /**
    * The update of `version` failed: `download` when the installer could not be fetched, `verify`
    * when it does not match the signed list, so it is never installed, `install` when the installer
-   * could not be started, `unrecorded` when the version could not be written to the profile first,
+   * could not be started or, on macOS, the new bundle not put in place, `prepare` when macOS's
+   * download could not be unpacked and checked, `unrecorded` when the version could not be written to the profile first,
    * so the installer was not started, `unfinished` when the app decided to install it earlier and
    * has not run it since. Try again checks the release again first.
    */
   | {
       state: "failed";
       version: string;
-      reason: "download" | "verify" | "install" | "unrecorded" | "unfinished";
+      reason:
+        | "download"
+        | "verify"
+        | "install"
+        | "unrecorded"
+        | "unfinished"
+        | "prepare";
       action: number;
     };
 
@@ -201,8 +211,12 @@ export type UpdateStatus =
 export type Updates = {
   /** This app's version: a release's `YYYY.M.N`, or `0.0.0` from a checkout. */
   version: string;
-  /** Whether this app updates itself: an installed release on Windows does; a checkout does not. */
-  supported: boolean;
+  /**
+   * Whether this app updates itself: an installed release on Windows or macOS does, a checkout does
+   * not. A Mac release that cannot replace itself says why: `location` outside an Applications
+   * folder, such as on its disk image; `permission` in one this Mac account cannot change.
+   */
+  supported: boolean | "location" | "permission";
   channel: UpdateChannel;
   /** Install a new version without asking first. */
   automatic: boolean;

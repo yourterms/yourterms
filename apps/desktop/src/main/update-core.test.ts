@@ -1,5 +1,5 @@
-// The updater's rules (docs/releasing.md#the-windows-app), checked on every order of events up to
-// a fixed length. A walk starts from each seed and applies every event the world can send next:
+// The updater's rules (docs/releasing.md#the-apps-updates), checked on every order of events up to
+// a fixed length, on Windows and on macOS, whose install first prepares the download. A walk starts from each seed and applies every event the world can send next:
 // the member's clicks and choices, the clock, the window's files, a restart, and the results of
 // the requests, downloads and installs the updater started, an earlier one's included. Beside
 // the updater's state it keeps its own record of what has been observed (which version and sum the
@@ -16,6 +16,7 @@ import {
   type Event,
   initial,
   isNewer,
+  type Platform,
   polls,
   type Saved,
   type State,
@@ -36,12 +37,19 @@ type Pending =
   | { kind: "transfer"; job: number }
   /** `before` is what the profile held before the handover wrote it; `added` the version it added. */
   | { kind: "handedOver"; job: number; before: Saved; added: string | null }
+  /** macOS: the download being unpacked and checked, as `version`. */
+  | { kind: "prepare"; job: number; version: string }
   | { kind: "cleanedUp" }
   | { kind: "load" };
 
 /** What the walk has observed, from events and effects only. */
 type Ghost = {
-  supported: boolean;
+  supported: State["supported"];
+  platform: Platform;
+  /** The newest version a preparing found installed in place of the app's bundle. */
+  floor: string;
+  /** macOS: the checked download being prepared, until its result or its discard. */
+  preparing: { job: number; version: string; sum: string } | null;
   /** The updater has read the profile. */
   loaded: boolean;
   started: boolean;
@@ -107,10 +115,17 @@ const labelOf = (status: UpdateStatus) =>
 const pendingOn = (saved: Saved) =>
   saved.unresolved.filter((each) => isNewer(each, RUNNING));
 
-function seed(saved: Saved, supported = true): Node {
-  const state = initial(RUNNING, supported);
+function seed(
+  saved: Saved,
+  supported: State["supported"] = true,
+  platform: Platform = "win32",
+): Node {
+  const state = initial(RUNNING, supported, platform);
   const ghost: Ghost = {
     supported,
+    platform,
+    floor: RUNNING,
+    preparing: null,
     loaded: false,
     started: false,
     channel: "stable",
@@ -139,7 +154,7 @@ function seed(saved: Saved, supported = true): Node {
     shown: [],
     effects: [],
     parent: null,
-    label: `start: ${saved.channel}, Automatic ${saved.automatic ? "on" : "off"}${saved.unresolved.length ? `, ${saved.unresolved} unresolved` : ""}${supported ? "" : ", not supported"}`,
+    label: `start on ${platform}: ${saved.channel}, Automatic ${saved.automatic ? "on" : "off"}${saved.unresolved.length ? `, ${saved.unresolved} unresolved` : ""}${supported === true ? "" : `, not supported (${supported})`}`,
   };
   return apply(start, "app starts", { type: "started" });
 }
@@ -193,6 +208,8 @@ function isStale({ ghost }: Node, event: Event): boolean {
       return ghost.job?.id !== event.job;
     case "handedOver":
       return ghost.handing !== event.job;
+    case "prepared":
+      return ghost.preparing?.job !== event.job;
     default:
       return false;
   }
@@ -236,7 +253,7 @@ const observers: {
     if (
       result !== "unknown" &&
       result !== null &&
-      isNewer(result.version, RUNNING)
+      isNewer(result.version, g.floor)
     ) {
       if (g.verified && g.verified.version !== result.version) {
         g.superseded = g.verified.version;
@@ -289,6 +306,27 @@ const observers: {
     g.handing = null;
     g.done = result === "started";
   },
+  prepared(g, { result }) {
+    const prepared = g.preparing;
+    g.preparing = null;
+    if (result === "ready" || !prepared) return;
+    if (result === "failed") {
+      reached.add("a Mac download that could not be prepared");
+      // Nothing was tried, so this counts as a failed download of that version.
+      g.failure = {
+        version: prepared.version,
+        sum: prepared.sum,
+        after: g.maxG,
+      };
+      if (g.grant?.job === prepared.job) g.grant = null;
+      g.file = null;
+      return;
+    }
+    reached.add("a newer version found installed in the app's place");
+    if (isNewer(result.installed, g.floor)) g.floor = result.installed;
+    g.file = null;
+    withdraw(g);
+  },
   // The window takes a click on the action it shows; Try again only while no check is under way.
   click(g, { version, action }, before) {
     const shown = offered(before);
@@ -302,7 +340,10 @@ const observers: {
 
 type Broke = (rule: string) => never;
 
-/** Checks that `version` and `sum` are what the live check verified, and newer than the app. */
+/**
+ * Checks that `version` and `sum` are what the live check verified, and newer than the app and
+ * than any version found installed in its place.
+ */
 function named(
   g: Ghost,
   what: string,
@@ -310,8 +351,8 @@ function named(
   sum: string,
   broken: Broke,
 ) {
-  if (!isNewer(version, RUNNING))
-    broken(`I2 ${what} of ${version}, not newer than ${RUNNING}`);
+  if (!isNewer(version, g.floor))
+    broken(`I2 ${what} of ${version}, not newer than ${g.floor}`);
   if (g.superseded === version)
     broken(`I2 ${what} of ${version} after a check found a newer one`);
   if (g.verified?.version !== version || g.verified.sum !== sum)
@@ -385,6 +426,28 @@ const performers: {
     if (g.job?.id === job) g.job = null;
     if (g.file?.job === job) g.file = null;
     if (g.grant?.job === job) g.grant = null;
+    if (g.preparing?.job === job) g.preparing = null;
+  },
+  // Preparing begins the install: it keeps the rules a handover keeps, and the handover keeps
+  // them again once it is done.
+  prepare(next, { job, version }, broken) {
+    const g = next.ghost;
+    if (g.platform !== "darwin") broken("I1 a Windows install prepared");
+    const file = g.file;
+    if (file?.job !== job || file.version !== version) {
+      broken("I1 a preparing of a file that is not the checked download");
+      return;
+    }
+    named(g, "preparing", version, file.sum, broken);
+    // The consent Restart now gave goes with this download to its handover.
+    if (allowed(next, version, file.sum, job, "prepared", broken) && g.grant)
+      g.grant.job = job;
+    g.preparing = { job, version, sum: file.sum };
+    push(next, { kind: "prepare", job, version });
+  },
+  unprepare(next, { job }, broken) {
+    if (next.ghost.preparing !== null || next.ghost.file?.job !== job)
+      broken("I1 unpreparing a download that was not just prepared");
   },
   handOver(next, { job, saved }, broken) {
     const g = next.ghost;
@@ -395,26 +458,9 @@ const performers: {
     }
     const { version, sum } = file;
     named(g, "handover", version, sum, broken);
-    if (consented(g, version, sum, job)) g.grant = null;
-    else {
-      if (!g.automatic)
-        broken(
-          `I3 ${version} installed without consent while Automatic updates were off`,
-        );
-      if (g.blocked.includes(version))
-        broken(
-          `I5 ${version} installed again by itself after its install failed`,
-        );
-      if (!next.away)
-        broken(
-          `I4 ${version} installed by itself while the member was at the computer`,
-        );
-      if (g.filesHeld)
-        broken(
-          `I4 ${version} installed by itself while unsent files were held`,
-        );
+    if (!allowed(next, version, sum, job, "installed", broken))
       reached.add("an automatic install");
-    }
+    g.grant = consented(g, version, sum, job) ? null : g.grant;
     if (!saved.unresolved.includes(version))
       broken("I5 a handover that does not record its version first");
     if (g.blocked.some((each) => !saved.unresolved.includes(each)))
@@ -429,9 +475,38 @@ const performers: {
   },
 };
 
+/**
+ * Whether the member's consent covers this attempt; without it, the rules for installing by
+ * itself must hold, now.
+ */
+function allowed(
+  next: Node,
+  version: string,
+  sum: string,
+  job: number,
+  what: string,
+  broken: Broke,
+): boolean {
+  const g = next.ghost;
+  if (consented(g, version, sum, job)) return true;
+  if (!g.automatic)
+    broken(
+      `I3 ${version} ${what} without consent while Automatic updates were off`,
+    );
+  if (g.blocked.includes(version))
+    broken(`I5 ${version} ${what} again by itself after its install failed`);
+  if (!next.away)
+    broken(
+      `I4 ${version} ${what} by itself while the member was at the computer`,
+    );
+  if (g.filesHeld)
+    broken(`I4 ${version} ${what} by itself while unsent files were held`);
+  return false;
+}
+
 function perform(next: Node, effect: Effect, broken: Broke): void {
   const g = next.ghost;
-  if (!g.supported && effect.type !== "save")
+  if (g.supported !== true && effect.type !== "save")
     broken(`I11 an app that does not update itself ran ${effect.type}`);
   if (!g.loaded && effect.type !== "load")
     broken(`I12 ${effect.type} before the profile was read`);
@@ -452,6 +527,49 @@ function push(next: Node, pending: Pending): void {
   next.pending.push(pending);
 }
 
+/**
+ * On macOS a handover follows only the preparing of its own download, and a prepared install goes
+ * on exactly when it may: by the member's consent, or with them still away and no files held.
+ */
+function preparing(
+  before: Node,
+  next: Node,
+  event: Event,
+  effects: Effect[],
+  broken: Broke,
+): void {
+  const g = next.ghost;
+  const handing = effects.find((each) => each.type === "handOver");
+  const ready =
+    event.type === "prepared" &&
+    event.result === "ready" &&
+    !isStale(before, event);
+  if (handing && g.platform === "darwin" && !ready)
+    broken("I1 a Mac handover that did not follow its preparing");
+  if (event.type !== "prepared" || isStale(before, event)) return;
+  const p = before.ghost.preparing;
+  if (!ready || !p) return;
+  // What held before the step, as the handover records its version.
+  const b = before.ghost;
+  const go =
+    consented(b, p.version, p.sum, p.job) ||
+    (b.automatic &&
+      next.away &&
+      !b.filesHeld &&
+      !b.blocked.includes(p.version));
+  if (go && handing?.job !== p.job)
+    broken("I9 a prepared Mac install that may go on did not go on");
+  if (!go && handing)
+    broken(
+      "I4 a prepared Mac install went on after the member came back or held files",
+    );
+  reached.add(
+    go
+      ? "a Mac handover after its preparing"
+      : "a Mac install called off at its last gate",
+  );
+}
+
 /** What the step must have started, given what was observed. */
 function promises(
   before: Node,
@@ -461,6 +579,7 @@ function promises(
   broken: Broke,
 ): void {
   const g = next.ghost;
+  preparing(before, next, event, effects, broken);
   // A consent or Try again the window took that no download, install or check took up.
   if (event.type === "click" && g.grant?.job === null)
     broken("I9 an accepted Update now or Restart now started nothing");
@@ -470,7 +589,8 @@ function promises(
     broken(
       "I9 a checked download waited past the half-minute look although the member was away",
     );
-  const idle = g.started && g.supported && g.handing === null && !g.done;
+  const idle =
+    g.started && g.supported === true && g.handing === null && !g.done;
   if (idle && !g.live && checkDue(next.state) === null)
     broken("I8 no check under way and no check timer");
   readsAgain(next, broken);
@@ -530,6 +650,7 @@ function waitingWhileAway({ ghost: g, away }: Node): boolean {
     file !== null &&
     away &&
     g.handing === null &&
+    g.preparing === null &&
     !g.done &&
     g.verified?.version === file.version &&
     g.verified.sum === file.sum &&
@@ -727,6 +848,18 @@ function results(pending: Pending, saved: Saved): [string, Event][] {
         `download: ${r}`,
         { type: "transfer", job: pending.job, result: r },
       ]);
+    case "prepare":
+      return [
+        ["prepared", { type: "prepared", job: pending.job, result: "ready" }],
+        [
+          "could not prepare",
+          { type: "prepared", job: pending.job, result: "failed" },
+        ],
+        [
+          `${B} found installed`,
+          { type: "prepared", job: pending.job, result: { installed: B } },
+        ],
+      ];
     case "handedOver":
       return [
         [
@@ -807,7 +940,7 @@ function isDue({ state, t }: Node): boolean {
 function restart(node: Node): Node {
   if (node.saved.unresolved.length > 0)
     reached.add("a restart with an unresolved version");
-  const fresh = seed(node.saved, node.ghost.supported);
+  const fresh = seed(node.saved, node.ghost.supported, node.ghost.platform);
   return {
     ...fresh,
     away: node.away,
@@ -902,7 +1035,8 @@ const FOUND = [
   `release list: ${A}`,
   `signed list of ${A}: sum 1`,
 ];
-const found = (saved: Saved) => last(replay(saved, FOUND));
+const found = (saved: Saved, platform: Platform) =>
+  last(replay(seed(saved, true, platform), FOUND));
 
 const REACHED = [
   "Try again's check verified the failed version",
@@ -922,33 +1056,81 @@ const REACHED = [
   "the same version verified with another sum",
 ];
 
-test.each([
-  {
-    from: "each start",
-    depth: 8,
-    seeds: () => [
-      ...SEEDS.map((saved) => seed(saved)),
-      seed({ channel: "stable", automatic: true, unresolved: [] }, false),
-    ],
-  },
-  {
-    from: "a release found, Automatic updates off",
-    depth: 6,
-    seeds: () => SEEDS.filter((saved) => !saved.automatic).map(found),
-  },
-  {
-    from: "a release found, Automatic updates on",
-    depth: 6,
-    seeds: () => SEEDS.filter((saved) => saved.automatic).map(found),
-  },
-])(
-  "the updater keeps its rules in every order of events from $from, up to $depth events",
-  ({ seeds, depth }) => {
+/** What the walk must reach on each platform: on macOS, every way preparing can end too. */
+const REACHED_ON: Record<Platform, string[]> = {
+  win32: REACHED,
+  darwin: [
+    ...REACHED,
+    "a Mac download that could not be prepared",
+    "a Mac handover after its preparing",
+    "a Mac install called off at its last gate",
+    "a late prepared",
+    "a newer version found installed in the app's place",
+  ].sort(),
+};
+
+test.each(
+  (["win32", "darwin"] as const).flatMap((platform) => [
+    {
+      platform,
+      from: "each start",
+      depth: 8,
+      // On macOS an install takes one event more, its preparing, so a failed install and the timer
+      // after it lie beyond this depth; the walks from a found release reach them.
+      beyond:
+        platform === "darwin"
+          ? ["the check timer fired after an install failed"]
+          : ([] as string[]),
+      seeds: () => [
+        ...SEEDS.map((saved) => seed(saved, true, platform)),
+        seed(
+          { channel: "stable", automatic: true, unresolved: [] },
+          false,
+          platform,
+        ),
+        // A Mac app that cannot replace its bundle is supported "location" or "permission".
+        ...(platform === "darwin"
+          ? [
+              seed(
+                { channel: "stable", automatic: true, unresolved: [] },
+                "location",
+                platform,
+              ),
+            ]
+          : []),
+      ],
+    },
+    {
+      platform,
+      from: "a release found, Automatic updates off",
+      depth: 6,
+      beyond: [] as string[],
+      seeds: () =>
+        SEEDS.filter((saved) => !saved.automatic).map((saved) =>
+          found(saved, platform),
+        ),
+    },
+    {
+      platform,
+      from: "a release found, Automatic updates on",
+      depth: 6,
+      beyond: [] as string[],
+      seeds: () =>
+        SEEDS.filter((saved) => saved.automatic).map((saved) =>
+          found(saved, platform),
+        ),
+    },
+  ]),
+)(
+  "the updater keeps its rules on $platform in every order of events from $from, up to $depth events",
+  ({ platform, seeds, depth, beyond }) => {
     reached.clear();
     const { states, transitions } = explore(seeds(), depth);
     expect(states).toBeGreaterThan(3000);
     expect(transitions).toBeGreaterThan(states);
-    expect([...reached].sort()).toEqual(REACHED);
+    expect([...reached].sort()).toEqual(
+      REACHED_ON[platform].filter((each) => !beyond.includes(each)),
+    );
   },
 );
 
@@ -1243,7 +1425,7 @@ test("an event that does not change the record does not read it", () => {
     },
   });
   const running: State = {
-    ...initial(RUNNING, true),
+    ...initial(RUNNING, true, "win32"),
     run: "running",
     unresolved,
   };
@@ -1310,7 +1492,7 @@ test("a waiting download's looks and file changes do not read the record", () =>
     },
   });
   const waiting: State = {
-    ...initial(RUNNING, true),
+    ...initial(RUNNING, true, "win32"),
     run: "running",
     automatic: true,
     unresolved,

@@ -1,22 +1,31 @@
-// The Mac app's install step (docs/releasing.md#installing-on-macos): the updater (updates.ts)
-// hands it the release's zip, checked against the signed list, and this puts the app inside in
-// place of the running one, so that each failure leaves the bundle the member had at its path,
-// or, when even undoing a rename fails, beside it for the next attempt to put back. Free of
+// The Mac app's install step (docs/releasing.md#installing-on-macos), which carries out what the
+// updater's core decides (update-core.ts): `prepare` unpacks the release's zip, checked against
+// the signed list, beside the installed bundle and checks the app in it; `swap` puts it in place
+// of the running one by two renames; `unprepare` and `removeLeftovers` clear what is left. Every
+// failure leaves the bundle the member had at its path, or, when even undoing a rename fails,
+// beside it, where the next attempt and the next start put it back first. A lock beside the
+// bundle keeps two copies of the app, on two profiles, from working on it at once. Free of
 // Electron, so it runs under test: main.ts passes the bundle's path, the system commands and
 // renaming.
 import {
   accessSync,
   constants,
   existsSync,
+  readdirSync,
   readFileSync,
   rmSync,
+  statSync,
+  writeFileSync,
 } from "node:fs";
-import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir } from "node:fs/promises";
 import path from "node:path";
-import { isNewer } from "./updates.ts";
+import { isNewer } from "./update-core.ts";
+import type { Prepared } from "./updates.ts";
 
 /** Runs a system command and resolves with what it printed; rejects when it fails. */
 export type Run = (command: string, args: string[]) => Promise<string>;
+/** Renames at once, so nothing else runs between a decision and the rename it allows. */
+export type Rename = (from: string, to: string) => void;
 
 /** The `.app` bundle the app runs from, given its executable, `<bundle>/Contents/MacOS/<name>`. */
 export const bundleOf = (executable: string) =>
@@ -24,11 +33,14 @@ export const bundleOf = (executable: string) =>
 
 /**
  * Where an update is unpacked: a hidden folder beside the bundle, so on its volume, where renames
- * move it in and out. Nothing else is ever in it, so it is removed whole at each start, once it
- * holds no bundle that belongs at the bundle's path ([putBack]).
+ * move it in and out. Nothing else is ever in it, so it is removed whole, once it holds no bundle
+ * that belongs at the bundle's path ([putBack]).
  */
 const updateFolder = (bundle: string) =>
   path.join(path.dirname(bundle), `.${path.basename(bundle)}.update`);
+
+/** The lock on the update folder and the bundle: a file holding its owner's process ID. */
+const lockFile = (bundle: string) => `${updateFolder(bundle)}.lock`;
 
 /**
  * Whether the app can replace its bundle by renames, which needs this account to be able to write
@@ -55,16 +67,54 @@ export function canReplace(
 }
 
 /**
+ * How long a lock can be held: from preparing to the swap, seconds. One older is left from a copy
+ * that ended without releasing it, whose process ID may since belong to another program.
+ */
+const LOCK_MS = 10 * 60 * 1000;
+
+/**
+ * Takes the lock, which another live process may hold, as another profile's copy of the app; one
+ * whose owner has ended, or older than any update takes, is taken over. False when it is held.
+ */
+function lock(bundle: string): boolean {
+  const file = lockFile(bundle);
+  for (const _ of [1, 2]) {
+    try {
+      writeFileSync(file, String(process.pid), { flag: "wx" });
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") return false;
+    }
+    if (held(file)) return false;
+    rmSync(file, { force: true });
+  }
+  return false;
+}
+
+/** Whether the lock in `file` is held: recent, and its owner runs or is still writing its ID. */
+function held(file: string): boolean {
+  try {
+    if (Date.now() - statSync(file).mtimeMs > LOCK_MS) return false;
+    const pid = Number(readFileSync(file, "utf8"));
+    if (!Number.isInteger(pid) || pid <= 0) return true;
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // Gone meanwhile, or its owner has ended.
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+const unlock = (bundle: string) => rmSync(lockFile(bundle), { force: true });
+
+/**
  * Puts the bundle an update set aside back at its path when nothing is there: an update whose
  * second rename failed and whose first could not be undone leaves it in the update folder, and
- * that folder is never removed while it holds the only app.
+ * that folder is never removed while it holds the only app. Throws when it cannot.
  */
-async function putBack(
-  bundle: string,
-  rename: (from: string, to: string) => Promise<void>,
-): Promise<void> {
+function putBack(bundle: string, rename: Rename): void {
   const old = path.join(updateFolder(bundle), "old.app");
-  if (!existsSync(bundle) && existsSync(old)) await rename(old, bundle);
+  if (!existsSync(bundle) && existsSync(old)) rename(old, bundle);
 }
 
 /**
@@ -82,40 +132,35 @@ async function infoKey(run: Run, bundle: string, key: string): Promise<string> {
 }
 
 /**
- * Puts the app in `zip` in place of `bundle`, once it is the app `version` should be: unpacked
- * beside it, its signature intact, the same bundle ID as `bundle`, `version` its version, and
- * newer than the bundle installed at that moment, which another profile's app may have updated.
- * Right before the swap it asks `stillAllowed` and, when the member may no longer be restarted,
- * removes what it unpacked and resolves "held". The swap is two renames, the running bundle aside
- * and the new one into its place, so no moment holds half an app; when the second fails the first
- * is undone, as in Tauri's updater, which does the same where macOS's atomic swap (`renamex_np`)
- * is not at hand, as it is not in Node. Then it notes `version` in `noteFile` for the next start
- * ([installedOther]) and resolves "installed"; the caller relaunches. The bundle set aside goes at
- * the next start ([removeLeftovers]). Rejects on any failure, with `bundle` as it was, except when
- * the first rename cannot be undone either: the old bundle then stays in the update folder, which
- * the next attempt and the next start put back first.
+ * Unpacks `zip` beside `bundle` and checks that it holds the app `version` should be: one app,
+ * its signature intact, the same bundle ID as `bundle` and `version` its version. Last, it reads
+ * the version installed at `bundle` now, which another copy of the app may have updated: a
+ * version no older than `version` there ends it with `{ installed }`. "ready" keeps the lock and
+ * what it unpacked for `swap` or `unprepare`; anything else releases both.
  */
-export async function installBundle({
+export async function prepare({
   zip,
   version,
   bundle,
-  noteFile,
   run,
   rename,
-  stillAllowed,
 }: {
   zip: string;
   version: string;
   bundle: string;
-  noteFile: string;
   run: Run;
-  rename: (from: string, to: string) => Promise<void>;
-  stillAllowed: () => boolean;
-}): Promise<"installed" | "held"> {
+  rename: Rename;
+}): Promise<Prepared> {
+  if (!lock(bundle)) return "failed";
   const folder = updateFolder(bundle);
-  const old = path.join(folder, "old.app");
-  await putBack(bundle, rename);
-  let unpacked = "";
+  try {
+    putBack(bundle, rename);
+  } catch (error) {
+    // The only app is in the update folder, which stays as it is.
+    console.error("updates: could not put the app back", error);
+    unlock(bundle);
+    return "failed";
+  }
   try {
     await remove(run, folder);
     await mkdir(folder);
@@ -124,7 +169,7 @@ export async function installBundle({
     const entries = await readdir(path.join(folder, "new"));
     if (entries.length !== 1 || !entries[0]?.endsWith(".app"))
       throw new Error(`the zip holds ${JSON.stringify(entries)}, not one app`);
-    unpacked = path.join(folder, "new", entries[0]);
+    const unpacked = path.join(folder, "new", entries[0]);
     await run("/usr/bin/codesign", [
       "--verify",
       "--deep",
@@ -140,68 +185,69 @@ export async function installBundle({
     if (unpackedVersion !== version)
       throw new Error(`the zip's app is ${unpackedVersion}, not ${version}`);
     const installed = await infoKey(run, bundle, "CFBundleShortVersionString");
-    if (!isNewer(version, installed))
-      throw new Error(`${installed} is installed, so ${version} is no update`);
-    if (!stillAllowed()) {
-      await remove(run, folder);
-      return "held";
-    }
-    await rename(bundle, old);
+    if (isNewer(version, installed)) return "ready";
+    await unprepare(bundle, run);
+    return { installed };
   } catch (error) {
-    await remove(run, folder);
-    throw error;
+    console.error(`updates: ${version} could not be prepared`, error);
+    await unprepare(bundle, run);
+    return "failed";
   }
-  try {
-    await rename(unpacked, bundle);
-  } catch (error) {
-    // The update folder is removed only once the bundle is back, since it holds it until then.
-    await rename(old, bundle);
-    await remove(run, folder);
-    throw error;
-  }
-  await writeFile(noteFile, version).catch((error) =>
-    console.error("updates: could not note the version installed", error),
+}
+
+/** Removes what `prepare` unpacked and releases the lock. */
+export async function unprepare(bundle: string, run: Run): Promise<void> {
+  await remove(run, updateFolder(bundle)).catch((error) =>
+    console.error("updates: could not remove", error),
   );
-  return "installed";
+  unlock(bundle);
 }
 
 /**
- * Removes what an update left beside `bundle`: the bundle it replaced, or all of an update cut off
- * before its renames, once a bundle set aside with nothing at its path is back there. Run at each
- * start, in the background, since the folder can hold a whole app.
+ * Puts the app `prepare` unpacked in place of `bundle`, by two renames at once: the running bundle
+ * aside, into the update folder, and the new one into its place, so no moment holds half an app;
+ * when the second fails the first is undone, as in Tauri's updater, which does the same where
+ * macOS's atomic swap (`renamex_np`) is not at hand, as it is not in Node. The bundle set aside
+ * goes at the next start ([removeLeftovers]). Throws on any failure, with `bundle` as it was,
+ * unless undoing fails too: the old bundle then stays in the update folder for the next attempt
+ * and the next start to put back. Releases the lock either way.
+ */
+export function swap(bundle: string, rename: Rename): void {
+  const folder = updateFolder(bundle);
+  const old = path.join(folder, "old.app");
+  try {
+    const [entry] = readdirSync(path.join(folder, "new"));
+    const unpacked = path.join(folder, "new", entry ?? "");
+    rename(bundle, old);
+    try {
+      rename(unpacked, bundle);
+    } catch (error) {
+      rename(old, bundle);
+      throw error;
+    }
+  } finally {
+    unlock(bundle);
+  }
+}
+
+/**
+ * Removes what an update left beside `bundle`: the bundle it replaced, or what an update cut off
+ * midway left, once a bundle set aside with nothing at its path is back there. Run at each start,
+ * in the background, since the folder can hold a whole app; skipped while another copy of the app
+ * holds the lock.
  */
 export async function removeLeftovers(
   bundle: string,
   run: Run,
-  rename: (from: string, to: string) => Promise<void>,
+  rename: Rename,
 ): Promise<void> {
+  if (!lock(bundle)) return;
   try {
-    await putBack(bundle, rename);
+    putBack(bundle, rename);
     await remove(run, updateFolder(bundle));
   } catch (error) {
     console.error("updates: could not clear the update folder", error);
+  } finally {
+    unlock(bundle);
   }
-}
-
-/**
- * The version the last update installed, read once from `noteFile` and removed, when the app that
- * started is not it, `running`; null when it is, when no update was installed, or when the note
- * cannot be read, since it runs before the window opens and must never keep it from opening.
- */
-export function installedOther(
-  noteFile: string,
-  running: string,
-): string | null {
-  let installed: string;
-  try {
-    installed = readFileSync(noteFile, "utf8").trim();
-  } catch {
-    return null; // no update installed since the last start, or a note that cannot be read
-  }
-  try {
-    rmSync(noteFile, { force: true });
-  } catch (error) {
-    console.error("updates: could not remove the version note", error);
-  }
-  return installed === running || installed === "" ? null : installed;
 }

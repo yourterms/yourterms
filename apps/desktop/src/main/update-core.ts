@@ -1,5 +1,5 @@
-// The app updater's decisions (docs/releasing.md#the-windows-app), apart from the work that carries
-// them out (updates.ts): `step` takes the state and one event and returns the next state and the
+// The app updater's decisions on Windows and macOS (docs/releasing.md#the-apps-updates), apart from
+// the work that carries them out (updates.ts, and on macOS mac-update.ts): `step` takes the state and one event and returns the next state and the
 // effects to perform, with no input or output of its own. Every result names the operation that
 // asked for it, a check by its generation and a download by its job, so a result whose operation
 // was dropped meanwhile changes nothing; the member's consent belongs to one attempt; and what the
@@ -57,12 +57,22 @@ export type Choices = { channel: UpdateChannel; automatic: boolean };
  */
 export type Saved = Choices & { unresolved: string[] };
 
+/** The platforms whose app updates itself, which differ in how a download is installed. */
+export type Platform = "win32" | "darwin";
+
 /**
- * Why the offer's update failed: `install` when its installer could not be started, `unrecorded`
- * when its version could not be written to the profile first, so nothing was started, `unfinished`
- * when an earlier install of it has not ended with the app running as it.
+ * Why the offer's update failed: `install` when its installer could not be started, or on macOS
+ * its bundle not put in place, `unrecorded` when its version could not be written to the profile
+ * first, so nothing was started, `unfinished` when an earlier install of it has not ended with the
+ * app running as it, `prepare` when macOS's download could not be unpacked and checked.
  */
-type Failure = "download" | "verify" | "install" | "unrecorded" | "unfinished";
+type Failure =
+  | "download"
+  | "verify"
+  | "install"
+  | "unrecorded"
+  | "unfinished"
+  | "prepare";
 
 /**
  * Where the offer stands. `id` is new each time the phase changes: the window's action on it
@@ -74,6 +84,11 @@ type Phase =
   /** `granted`: the member's consent, which the install of this download uses up. */
   | { kind: "downloading"; id: number; granted: boolean }
   | { kind: "ready"; id: number; job: number }
+  /**
+   * macOS only: the download is being unpacked beside the app and checked, which takes seconds and
+   * can still be called off; `granted` is the member's consent, which the handover uses up.
+   */
+  | { kind: "preparing"; id: number; job: number; granted: boolean }
   /** `added`: this handover added the version to `unresolved`, which taking it back undoes. */
   | { kind: "handingOver"; id: number; job: number; added: boolean }
   | { kind: "failed"; id: number; reason: Failure };
@@ -104,7 +119,17 @@ type Check = {
 export type State = {
   /** The running version. */
   version: string;
-  supported: boolean;
+  /**
+   * The newest version known to be installed: the running one, or a newer one another copy put in
+   * place of this app's bundle on macOS, as its preparing found. Only a newer release is offered.
+   */
+  installed: string;
+  platform: Platform;
+  /**
+   * Whether this app updates itself; a Mac release that cannot replace its bundle says why:
+   * `location` outside an Applications folder, `permission` in one this account cannot change.
+   */
+  supported: boolean | "location" | "permission";
   /**
    * Where startup stands: reading `updates.json`; `unread` when that failed, so nothing it could
    * forbid happens and nothing is written until it is read; cleaning the download folder; then
@@ -164,6 +189,15 @@ export type Event =
   /** The half-minute look whether a waiting download may install. */
   | { type: "poll" }
   /**
+   * macOS: how preparing job `job` went: `ready`, unpacked and checked beside the app; `failed`; or
+   * `installed`, a version no older than the download's already in place of the app's bundle.
+   */
+  | {
+      type: "prepared";
+      job: number;
+      result: "ready" | "failed" | { installed: string };
+    }
+  /**
    * How handing over job `job`'s installer went: `started`, `failed` to start once its version was
    * written, or `unrecorded` when the version could not be written, so nothing was started.
    */
@@ -189,12 +223,25 @@ export type Effect =
   | { type: "download"; job: number; version: string; url: string; sum: string }
   /** Stop job `job` and remove its files once it has ended. */
   | { type: "discard"; job: number }
-  /** Write `Saved`, then start job `job`'s installer, which is not started if writing fails. */
+  /** macOS: unpack and check job `job`'s download beside the app, then report it with `prepared`. */
+  | { type: "prepare"; job: number; version: string }
+  /** macOS: remove what preparing job `job` unpacked, which is not to be put in place now. */
+  | { type: "unprepare"; job: number }
+  /**
+   * Write `Saved`, then start job `job`'s installer, which is not started if writing fails; on
+   * macOS, put its prepared bundle in place of the app's and relaunch.
+   */
   | { type: "handOver"; job: number; saved: Saved };
 
-export function initial(version: string, supported: boolean): State {
+export function initial(
+  version: string,
+  supported: State["supported"],
+  platform: Platform,
+): State {
   return {
     version,
+    installed: version,
+    platform,
     supported,
     run: "loading",
     channel: "stable",
@@ -229,7 +276,7 @@ function withdraw({ s, effects }: Draft): void {
   const phase = s.offer?.phase;
   if (phase?.kind === "downloading")
     effects.push({ type: "discard", job: phase.id });
-  if (phase?.kind === "ready")
+  if (phase?.kind === "ready" || phase?.kind === "preparing")
     effects.push({ type: "discard", job: phase.job });
   s.offer = null;
 }
@@ -252,6 +299,23 @@ function handOver(d: Draft, offer: Offer, job: number): void {
   offer.phase = { kind: "handingOver", id: fresh(d), job, added };
   d.effects.push({ type: "handOver", job, saved: record(s) });
 }
+
+// Installing, decided: Windows hands the installer over; macOS first unpacks and checks the app
+// beside its bundle, which can still be called off, and hands over once that is done
+// (`prepared`), if the member may still be restarted then.
+function install(d: Draft, offer: Offer, job: number, granted: boolean): void {
+  if (d.s.platform === "win32") {
+    handOver(d, offer, job);
+    return;
+  }
+  offer.phase = { kind: "preparing", id: fresh(d), job, granted };
+  d.effects.push({ type: "prepare", job, version: offer.version });
+}
+
+// Without the member's consent, the app restarts by itself only while Automatic updates are on,
+// the member has been away for 10 minutes and no unsent message holds attached files.
+const mayRestart = (d: Draft, offer: Offer) =>
+  automaticMay(d.s, offer) && !d.s.filesHeld && d.at.idle >= AWAY_S;
 
 // A check that would start while one is on its way does not start, so that one's answer stands.
 function startCheck(d: Draft, retry: Check["retry"] = null): void {
@@ -295,15 +359,9 @@ function offerVerified(d: Draft, version: string, sum: string, url: string) {
 // events that can open this are the ones that look: the half-minute look, the files' release, the
 // download's end and Automatic updates turned on.
 function autoInstall(d: Draft): void {
-  const { s } = d;
-  const offer = s.offer;
-  if (
-    offer?.phase.kind === "ready" &&
-    automaticMay(s, offer) &&
-    !s.filesHeld &&
-    d.at.idle >= AWAY_S
-  )
-    handOver(d, offer, offer.phase.job);
+  const offer = d.s.offer;
+  if (offer?.phase.kind === "ready" && mayRestart(d, offer))
+    install(d, offer, offer.phase.job, false);
 }
 
 type Handlers = {
@@ -319,7 +377,7 @@ function load(d: Draft): void {
 
 const on: Handlers = {
   started(d) {
-    if (d.s.supported) d.effects.push({ type: "load" });
+    if (d.s.supported === true) d.effects.push({ type: "load" });
   },
   loaded(d, { saved }) {
     const { s } = d;
@@ -390,7 +448,7 @@ const on: Handlers = {
     if (check?.g !== g || check.candidate !== null) return;
     // An answer that did not come tells nothing, so what is on offer stays.
     if (result === "unknown") return endCheck(d, true);
-    if (result === null || !isNewer(result.version, s.version)) {
+    if (result === null || !isNewer(result.version, s.installed)) {
       withdraw(d);
       return endCheck(d, false);
     }
@@ -405,6 +463,11 @@ const on: Handlers = {
     if (result === "refused" || result === "unreadable") {
       withdraw(d);
       return endCheck(d, result === "unreadable");
+    }
+    // A version found installed in the app's place since the check began is no update.
+    if (!isNewer(check.candidate, d.s.installed)) {
+      withdraw(d);
+      return endCheck(d, false);
     }
     const offer = offerVerified(d, check.candidate, result.sum, result.url);
     const phase = offer.phase;
@@ -423,7 +486,7 @@ const on: Handlers = {
     if (result !== "ready") {
       offer.phase = { kind: "failed", id: fresh(d), reason: result };
       d.effects.push({ type: "discard", job });
-    } else if (offer.phase.granted) handOver(d, offer, job);
+    } else if (offer.phase.granted) install(d, offer, job, true);
     else {
       offer.phase = { kind: "ready", id: fresh(d), job };
       autoInstall(d);
@@ -436,7 +499,7 @@ const on: Handlers = {
     if (!offer || shown?.version !== version || shown.action !== action) return;
     const phase = offer.phase;
     if (phase.kind === "available") download(d, offer, true);
-    else if (phase.kind === "ready") handOver(d, offer, phase.job);
+    else if (phase.kind === "ready") install(d, offer, phase.job, true);
     // Try again checks the release again first.
     else if (phase.kind === "failed")
       startCheck(d, { offer: offer.id, failure: phase.id });
@@ -448,6 +511,28 @@ const on: Handlers = {
   poll(d) {
     load(d);
     autoInstall(d);
+  },
+  // The last point where the swap can still be called off: with the member's consent it goes on;
+  // without it, only if the member is still away and no files are held, as when it began. Else
+  // what was unpacked goes, and the download waits again.
+  prepared(d, { job, result }) {
+    const { s } = d;
+    const offer = s.offer;
+    if (offer?.phase.kind !== "preparing" || offer.phase.job !== job) return;
+    if (result === "failed") {
+      offer.phase = { kind: "failed", id: fresh(d), reason: "prepare" };
+      d.effects.push({ type: "discard", job });
+    } else if (result !== "ready") {
+      // Another copy of the app already put this version or a newer one in place: nothing to do.
+      if (isNewer(result.installed, s.installed))
+        s.installed = result.installed;
+      withdraw(d);
+    } else if (offer.phase.granted || mayRestart(d, offer))
+      handOver(d, offer, job);
+    else {
+      offer.phase = { kind: "ready", id: fresh(d), job };
+      d.effects.push({ type: "unprepare", job });
+    }
   },
   handedOver(d, { job, result }) {
     const { s } = d;
@@ -518,6 +603,7 @@ function status(s: State): UpdateStatus {
     case "available":
       return { state: "available", version, action: phase.id };
     case "downloading":
+    case "preparing":
       return { state: "downloading", version };
     case "ready":
       // Automatic updates turned off since it came leave it to the member's consent.
@@ -545,7 +631,7 @@ export function view(s: State): Updates {
     automatic: s.automatic,
     checking:
       s.check !== null ||
-      (s.supported && (s.run === "loading" || s.run === "cleaning")),
+      (s.supported === true && (s.run === "loading" || s.run === "cleaning")),
     filesHeld: s.filesHeld,
     status: status(s),
   };

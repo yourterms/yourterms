@@ -663,7 +663,11 @@ const en = {
   "appSettings.updates": "Updates",
   "update.version": "YourTerms {version}",
   "update.unsupported":
-    "This copy of YourTerms doesn’t update itself. The app installed on Windows from a release does.",
+    "This copy of YourTerms doesn’t update itself. The app installed from a release does.",
+  "update.location":
+    "YourTerms can’t update itself from here. Quit it, move it to the Applications folder and open it from there.",
+  "update.permission":
+    "This Mac account can’t change YourTerms, so it can’t update itself. Update it by hand, or ask whoever manages this Mac.",
   "update.checking": "Checking for updates…",
   "update.current": "No update available on this channel.",
   "update.check": "Check for updates",
@@ -682,7 +686,9 @@ const en = {
     "Couldn’t check for updates. Check your internet connection and try again.",
   "update.downloadFailed": "Couldn’t download YourTerms {version}.",
   "update.installFailed":
-    "Couldn’t start the installer for YourTerms {version}.",
+    "Couldn’t install YourTerms {version}, so you’re still on your current version.",
+  "update.prepareFailed":
+    "Couldn’t unpack and check YourTerms {version}, so it wasn’t installed.",
   "update.unrecorded":
     "Couldn’t get YourTerms {version} ready to install, so nothing changed. Closing other programs that may be using YourTerms’ files can help; then select Try again.",
   "update.unfinished":

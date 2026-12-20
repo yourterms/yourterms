@@ -1,10 +1,11 @@
-// The app's own updater (docs/releasing.md#the-windows-app), Signal's pattern: it reads the
-// release list on GitHub Releases for the member's channel, announces a newer version whose SHA-256
-// list a key of that channel signed, and only with the member's consent, or by itself if they
-// turned on automatic updates, downloads its installer, checks it against that list, and hands it
-// over. update-core.ts makes every decision; this file carries them out and turns what comes back
-// into the core's events, one at a time. Free of Electron, so it runs under test: main.ts passes
-// the fetch, the folders and what installing does.
+// The app's own updater on Windows and macOS (docs/releasing.md#the-apps-updates), Signal's
+// pattern: it reads the release list on GitHub Releases for the member's channel, announces a newer
+// version whose SHA-256 list a key of that channel signed, and only with the member's consent, or
+// by itself if they turned on automatic updates, downloads its platform's file of the release,
+// checks it against that list, and hands it over: on macOS once mac-update.ts has unpacked and
+// checked it. update-core.ts makes every decision; this file carries them out and turns what comes
+// back into the core's events, one at a time. Free of Electron, so it runs under test: main.ts
+// passes the fetch, the folders and what preparing and installing do.
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -28,6 +29,7 @@ import {
   initial,
   isNewer,
   isRelease,
+  type Platform,
   polls,
   type Saved,
   type State,
@@ -40,9 +42,14 @@ const RELEASES = "https://api.github.com/repos/yourterms/yourterms/releases";
 /** A release as the updater uses it: its version, its notes and its files' download URLs by name. */
 type Release = { version: string; notes: string; files: Map<string, string> };
 
-/** The installer a release carries for this app (docs/releasing.md#the-windows-app). */
-export const installerName = (version: string) =>
-  `YourTerms-Setup-${version}-x64.exe`;
+/**
+ * The file a release carries for this app's update, by its name in the signed list: the installer
+ * on Windows, the zip of the app on macOS (docs/releasing.md#the-windows-app, #the-macos-app).
+ */
+export const installerName = (version: string, platform: Platform) =>
+  platform === "darwin"
+    ? `YourTerms-${version}-mac-arm64.zip`
+    : `YourTerms-Setup-${version}-x64.exe`;
 
 /** A release from GitHub's release JSON, or null for a draft or a tag that is not a version. */
 function readRelease(json: unknown): Release | null {
@@ -115,6 +122,7 @@ async function signedInstallerSum(
   fetch: (url: string, init?: RequestInit) => Promise<Response>,
   release: Release,
   channel: UpdateChannel,
+  platform: Platform,
 ): Promise<string | null | "failed"> {
   const get = async (file: string) => {
     const url = release.files.get(file);
@@ -140,7 +148,7 @@ async function signedInstallerSum(
       notes: release.notes,
       signature,
     });
-    return signed.get(installerName(release.version)) ?? null;
+    return signed.get(installerName(release.version, platform)) ?? null;
   } catch (error) {
     console.error(
       `updates: ${release.version} is refused on ${channel}`,
@@ -221,7 +229,8 @@ const STALL_MS = 60_000;
  */
 async function fetchChecked(
   fetch: (url: string, init?: RequestInit) => Promise<Response>,
-  { version, url, sum }: { version: string; url: string; sum: string },
+  { url, sum }: { url: string; sum: string },
+  name: string,
   folder: string,
   abort: AbortSignal,
 ): Promise<string> {
@@ -232,7 +241,6 @@ async function fetchChecked(
     const response = await fetch(url, { signal });
     if (!response.ok || !response.body) throw new UpdateFailure("download");
     await mkdir(folder, { recursive: true });
-    const name = installerName(version);
     const partial = path.join(folder, `${name}.part`);
     const hash = createHash("sha256");
     // Opened before the first byte is read, as the folder's owner leaves it.
@@ -329,13 +337,23 @@ type Job = {
   ended: boolean;
   /** The core dropped it: its folder goes once it has ended. */
   discarded: boolean;
+  /** macOS: its download is being unpacked and checked beside the app. */
+  preparing?: boolean;
 };
+
+/** How macOS's preparing of a download ended (update-core.ts, `prepared`). */
+export type Prepared = "ready" | "failed" | { installed: string };
 
 export function createUpdater(options: {
   /** This app's version. */
   version: string;
-  /** False where the app does not update itself; it then never checks or touches `folder`. */
-  supported: boolean;
+  /** Which file of a release it takes, and how it installs it. */
+  platform: Platform;
+  /**
+   * Anything but true where the app does not update itself; it then never checks or touches
+   * `folder`. A Mac release that cannot replace its bundle says why (update-core.ts, `State`).
+   */
+  supported: State["supported"];
   /** Where the member's choices and unresolved installs are saved. */
   settingsFile: string;
   /**
@@ -350,12 +368,23 @@ export function createUpdater(options: {
   idleSeconds: () => number;
   /**
    * Starts the checked installer, which takes over once the app has closed, and closes the app;
-   * rejects or throws, leaving the app open, when it could not start it.
+   * on macOS, puts the prepared bundle in place of the app's and relaunches. Rejects or throws,
+   * leaving the app open, when it could not.
    */
   install: (installer: string) => Promise<void>;
+  /** macOS: unpacks and checks the downloaded zip of `version` beside the app (mac-update.ts). */
+  prepare?: (zip: string, version: string) => Promise<Prepared>;
+  /** macOS: removes what `prepare` unpacked, which is not put in place now. */
+  unprepare?: () => Promise<void>;
   onChange: (updates: Updates) => void;
 }) {
-  let state: State = initial(options.version, options.supported);
+  let state: State = initial(
+    options.version,
+    options.supported,
+    options.platform,
+  );
+  const fileName = (version: string) =>
+    installerName(version, options.platform);
   /** Where the installer goes when it is handed over: one file per version, which a new start keeps. */
   const handover = path.join(options.folder, "handover");
   const queue: Event[] = [];
@@ -447,6 +476,12 @@ export function createUpdater(options: {
       case "handOver":
         handOver(effect.job, effect.saved);
         break;
+      case "prepare":
+        prepare(effect.job, effect.version);
+        break;
+      case "unprepare":
+        void options.unprepare?.();
+        break;
     }
   }
 
@@ -464,7 +499,7 @@ export function createUpdater(options: {
   // version is recorded and newer than this one, as PowerShell may still be waiting to run it when
   // the app is opened again. What cannot be listed is not removed.
   async function cleanUp(keep: string[]): Promise<void> {
-    const kept = new Set(keep.map(installerName));
+    const kept = new Set(keep.map(fileName));
     for (const entry of await readdir(options.folder).catch(() => [])) {
       if (entry !== "handover") await remove(path.join(options.folder, entry));
     }
@@ -476,8 +511,14 @@ export function createUpdater(options: {
   async function listed(g: number, channel: UpdateChannel): Promise<void> {
     const release = found;
     const sum =
-      release && (await signedInstallerSum(options.fetch, release, channel));
-    const url = release?.files.get(installerName(release.version));
+      release &&
+      (await signedInstallerSum(
+        options.fetch,
+        release,
+        channel,
+        options.platform,
+      ));
+    const url = release?.files.get(fileName(release.version));
     dispatch({
       type: "list",
       g,
@@ -490,7 +531,7 @@ export function createUpdater(options: {
     // A new attempt ends the one before it: one installer per version at most. At once, so it
     // can never remove the installer this attempt moves there later.
     try {
-      rmSync(path.join(handover, installerName(effect.version)), {
+      rmSync(path.join(handover, fileName(effect.version)), {
         force: true,
       });
     } catch (error) {
@@ -503,7 +544,13 @@ export function createUpdater(options: {
       discarded: false,
     };
     jobs.set(effect.job, job);
-    void fetchChecked(options.fetch, effect, job.folder, job.abort.signal)
+    void fetchChecked(
+      options.fetch,
+      effect,
+      fileName(effect.version),
+      job.folder,
+      job.abort.signal,
+    )
       .then(
         (file) => {
           job.file = file;
@@ -522,13 +569,40 @@ export function createUpdater(options: {
   }
 
   // A download dropped while under way may still be writing: its folder goes once it has ended,
-  // whatever it came to.
+  // whatever it came to. One dropped while it is being prepared goes once preparing has ended, with
+  // what preparing unpacked.
   function discard(id: number): void {
     const job = jobs.get(id);
     if (!job) return;
     job.discarded = true;
     job.abort.abort();
-    if (job.ended) void forget(id);
+    if (job.ended && !job.preparing) void forget(id);
+  }
+
+  // The zip stays in its download's folder; what is unpacked goes beside the app (mac-update.ts).
+  function prepare(id: number, version: string): void {
+    const job = jobs.get(id);
+    const prepared = (result: Prepared) =>
+      dispatch({ type: "prepared", job: id, result });
+    if (!job?.file || !options.prepare) {
+      prepared("failed");
+      return;
+    }
+    job.preparing = true;
+    void options
+      .prepare(job.file, version)
+      .catch((error: unknown) => {
+        console.error(`updates: ${version} could not be prepared`, error);
+        return "failed" as const;
+      })
+      .then(async (result) => {
+        job.preparing = false;
+        if (job.discarded) {
+          if (result === "ready") await options.unprepare?.();
+          void forget(id);
+        }
+        prepared(result);
+      });
   }
 
   async function forget(id: number): Promise<void> {

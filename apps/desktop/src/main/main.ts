@@ -1,7 +1,9 @@
-import { writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { renameSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import buildStamp from "virtual:build-stamp";
 import {
   app,
@@ -12,7 +14,6 @@ import {
   Menu,
   type MenuItemConstructorOptions,
   nativeTheme,
-  net,
   powerMonitor,
   screen,
   session,
@@ -34,6 +35,14 @@ import {
   saveHostAddress,
 } from "./host.ts";
 import { isWebLink } from "./links.ts";
+import {
+  bundleOf,
+  canReplace,
+  prepare,
+  removeLeftovers,
+  swap,
+  unprepare,
+} from "./mac-update.ts";
 import { mcpSignIn } from "./mcp-sign-in.ts";
 import { createRunnerLink } from "./runner-link.ts";
 import { isRelease } from "./update-core.ts";
@@ -75,16 +84,27 @@ function isAppPage(url: string | undefined): boolean {
 // Every renderer runs in Chromium's sandbox, whatever a window asks for.
 app.enableSandbox();
 
-/**
- * Whether this app updates itself (updates.ts): an installed release on Windows, the one platform
- * with an installer; a checkout's version is 0.0.0, which no release carries.
- */
-const updatesSupported =
-  process.platform === "win32" && isRelease(app.getVersion());
+/** The app's bundle on macOS, which an update replaces (mac-update.ts). */
+const bundle = bundleOf(process.execPath);
 
-// An installed release runs once per profile, as Slack's does: starting it again brings the open
-// window forward. So one process owns the profile, and with it the updater's download folder.
-if (updatesSupported && !app.requestSingleInstanceLock()) app.exit();
+/**
+ * Whether this app updates itself (updates.ts): an installed release on Windows or macOS; a
+ * checkout's version is 0.0.0, which no release carries. A Mac release that cannot replace its
+ * bundle says why: "location" outside an Applications folder, such as on its disk image, and
+ * "permission" in one this account cannot change.
+ */
+function updatesSupport(): boolean | "location" | "permission" {
+  if (!isRelease(app.getVersion())) return false;
+  if (process.platform === "win32") return true;
+  if (process.platform !== "darwin") return false;
+  return canReplace(bundle, app.getPath("home"));
+}
+const updatesSupported = updatesSupport();
+
+// A release that updates itself runs once per profile, as Slack's does: starting it again brings
+// the open window forward. So one process owns the profile, and with it the updater's download
+// folder. Copies on other profiles share a Mac app's bundle, which mac-update.ts locks.
+if (updatesSupported === true && !app.requestSingleInstanceLock()) app.exit();
 app.on("second-instance", () => {
   const [window] = BrowserWindow.getAllWindows();
   if (window?.isMinimized()) window.restore();
@@ -566,14 +586,26 @@ function stampBuild(): void {
 // The app's own updater (updates.ts), where `updatesSupported`. The window shows its state and takes
 // the member's choices and consent on the `updates` IPC channels.
 function updateApp(): void {
+  const mac = process.platform === "darwin";
+  if (mac && updatesSupported === true)
+    void removeLeftovers(bundle, runCommand, renameSync);
   const updater = createUpdater({
     version: app.getVersion(),
+    platform: mac ? "darwin" : "win32",
     supported: updatesSupported,
     settingsFile: path.join(app.getPath("userData"), "updates.json"),
     folder: path.join(app.getPath("userData"), "Updates"),
-    fetch: (url, init) => net.fetch(url, init),
+    // An in-memory session, so the update's requests never wait for the default session's cookie
+    // store, which on macOS a new version holds until the member answers macOS's Keychain prompt
+    // (docs/releasing.md#installing-on-macos).
+    fetch: (url, init) => session.fromPartition("updates").fetch(url, init),
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
-    install: (installer) => runInstaller(installer, () => app.quit()),
+    install: mac
+      ? replaceBundle
+      : (installer) => runInstaller(installer, () => app.quit()),
+    prepare: (zip, version) =>
+      prepare({ zip, version, bundle, run: runCommand, rename: renameSync }),
+    unprepare: () => unprepare(bundle, runCommand),
     onChange: (updates) => {
       for (const window of BrowserWindow.getAllWindows())
         if (!window.webContents.isDestroyed())
@@ -601,6 +633,20 @@ function updateApp(): void {
   void updater.start();
   // A computer that slept may have missed releases; checking at once on waking, as VS Code does.
   powerMonitor.on("resume", () => updater.check());
+}
+
+// On macOS the app puts the prepared bundle in place of its own while it runs, as Tauri's updater
+// does, since a running program keeps the files it opened (docs/releasing.md#installing-on-macos),
+// then relaunches: Electron's relauncher waits for this process to end and starts the program at
+// its path, now the new version's, with the same arguments. The renames run at once, before
+// anything else can, right after the core's last check that the member may be restarted.
+const execFileAsync = promisify(execFile);
+const runCommand = async (command: string, args: string[]) =>
+  (await execFileAsync(command, args)).stdout;
+async function replaceBundle(): Promise<void> {
+  swap(bundle, renameSync);
+  app.relaunch();
+  app.quit();
 }
 
 app.on("window-all-closed", () => {

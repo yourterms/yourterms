@@ -1417,13 +1417,19 @@ function UpdatesSection() {
             <span className="font-medium">
               {t("update.version", { version: updates.version })}
             </span>
-            {updates.supported ? (
+            {updates.supported === true ? (
               <UpdateState updates={updates} />
             ) : (
-              <p className="text-fg-2">{t("update.unsupported")}</p>
+              <p className="text-fg-2">
+                {t(
+                  updates.supported === false
+                    ? "update.unsupported"
+                    : `update.${updates.supported}`,
+                )}
+              </p>
             )}
           </div>
-          {updates.supported && (
+          {updates.supported === true && (
             <>
               <SelectMenu
                 label="update.channel"
@@ -1480,6 +1486,7 @@ const failedWords = {
   install: "update.installFailed",
   unrecorded: "update.unrecorded",
   unfinished: "update.unfinished",
+  prepare: "update.prepareFailed",
 } as const;
 
 function updateLine({ checking, status }: Updates): UpdateLine {
