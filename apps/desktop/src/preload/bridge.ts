@@ -154,7 +154,11 @@ export type AppBuild = {
  */
 export type UpdateChannel = "stable" | "latest";
 
-/** Where the app's own update stands (src/main/updates.ts). */
+/**
+ * Where the app's own update stands (src/main/updates.ts). `action` names the action the window
+ * offers on it (Update now, Restart now, Try again), which `install` sends back, so a click meant
+ * for what the window showed earlier does nothing.
+ */
 export type UpdateStatus =
   /**
    * Nothing on offer: none checked yet, or the last check found no newer release whose signed list
@@ -162,7 +166,7 @@ export type UpdateStatus =
    */
   | { state: "current" }
   /** A newer release on the member's channel, waiting for their consent. */
-  | { state: "available"; version: string }
+  | { state: "available"; version: string; action: number }
   /** Consented to, or automatic: downloading the installer and checking it against the signed list. */
   | { state: "downloading"; version: string }
   /**
@@ -170,19 +174,25 @@ export type UpdateStatus =
    * they have been away for 10 minutes. With Automatic updates turned off since, it is `available`
    * again, its download kept, until the member consents.
    */
-  | { state: "waiting"; version: string }
+  | { state: "waiting"; version: string; action: number }
   /** The app is closing for the installer, which opens the new version when it ends. */
   | { state: "installing"; version: string }
   /**
-   * The last check or download failed: `check` when the release list or its signed list could not
-   * be read and no newer version is known, `download` when the installer could not be fetched,
-   * `verify` when it does not match the signed list, so it is never installed, `install` when the
-   * installer could not be started. A release whose signed list its channel refuses is not offered.
+   * The release list or its signed list could not be read, and no newer version is known. A
+   * release whose signed list its channel refuses is not offered.
+   */
+  | { state: "failed"; version: null; reason: "check" }
+  /**
+   * The update of `version` failed: `download` when the installer could not be fetched, `verify`
+   * when it does not match the signed list, so it is never installed, `install` when the installer
+   * could not be started, or an install of this version that the app started earlier has not
+   * ended with it running. Only Try again, which checks the release again first, tries it again.
    */
   | {
       state: "failed";
-      version: string | null;
-      reason: "check" | "download" | "verify" | "install";
+      version: string;
+      reason: "download" | "verify" | "install";
+      action: number;
     };
 
 /** The app's own updates, as the window shows them. */
@@ -215,11 +225,12 @@ export type AppUpdates = {
   /** Checks the release list now. */
   check(): void;
   /**
-   * The member's consent to `version`, the one the window shows on offer: downloads it, checks it
-   * and installs it at once, without waiting for the member to be away. A version no longer on
-   * offer changes nothing.
+   * The member's consent to `version` and `action`, the ones the window shows: Update now and
+   * Restart now download it, check it and install it at once, without waiting for the member to be
+   * away; Try again checks the release again first. It is for one attempt: a failed one needs the
+   * member's consent again. One the window no longer shows changes nothing.
    */
-  install(version: string): void;
+  install(version: string, action: number): void;
   /**
    * Whether a draft holds attached files, which a restart loses, so an automatic update waits;
    * the window says so each time it changes.

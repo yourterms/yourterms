@@ -1482,12 +1482,12 @@ const failedWords = {
 
 function updateLine({ checking, status }: Updates): UpdateLine {
   const { check } = window.updates;
-  const shown = ("version" in status && status.version) || "";
-  // The member's consent is for the version they see here, and for no other.
-  const install = () => window.updates.install(shown);
+  // The member's consent is for the version and action they see here, and for no other.
+  const install = () =>
+    "action" in status && window.updates.install(status.version, status.action);
   if (checking)
     return { icon: "spinner", words: t("update.checking"), action: null };
-  const version = { version: shown };
+  const version = { version: ("version" in status && status.version) || "" };
   switch (status.state) {
     case "current":
       return {
