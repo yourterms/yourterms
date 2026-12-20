@@ -282,7 +282,35 @@ try {
     readdirSync(first.applications).join() === "YourTerms.app"
       ? true
       : undefined,
-  );
+  ).catch(async (error) => {
+    // What is left, and what the app that came up says of itself, to tell why.
+    log(
+      run("ls", ["-laR", first.applications])
+        .split("\n")
+        .slice(0, 40)
+        .join("\n"),
+    );
+    log(
+      run("ps", ["-axo", "pid,args"])
+        .split("\n")
+        .filter((line) => line.includes(work))
+        .join("\n"),
+    );
+    log(
+      JSON.stringify(
+        await settledStatus(windowB, ["current", "failed", "available"]),
+      ),
+    );
+    log(
+      JSON.stringify(
+        await evaluate(
+          windowB,
+          "new Promise((resolve) => window.updates.onChange(resolve))",
+        ),
+      ),
+    );
+    throw error;
+  });
   // B confirms it is the version A installed: nothing failed, nothing newer on offer.
   expect(await settledStatus(windowB, ["current", "failed"]), {
     state: "current",

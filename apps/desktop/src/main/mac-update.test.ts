@@ -105,7 +105,7 @@ test("an update puts the new bundle in place, notes its version and leaves the o
 // Each check comes before the running bundle moves, so a refused update leaves it where it was
 // and nothing beside it.
 test.each([
-  { case: "the zip cannot be unpacked", fails: ["ditto"], zip: {} },
+  { case: "its zip cannot be unpacked", fails: ["ditto"], zip: {} },
   { case: "its app's signature is broken", fails: ["codesign"], zip: {} },
   {
     case: "its app is another app",
@@ -118,7 +118,7 @@ test.each([
     zip: { version: "2027.1.3" },
   },
 ])(
-  "an update whose $case leaves the app as it was",
+  "an update is refused, leaving the app as it was, when $case",
   async ({ fails, zip: made }) => {
     const { applications, bundle, zip, noteFile } = setUp(made);
     await expect(
