@@ -58,6 +58,7 @@ def release_files(version: str) -> dict[str, Path]:
     relative to the checkout, where the build writes it."""
     return {
         f"YourTerms-Setup-{version}-x64.exe": Path("apps/desktop/out"),
+        f"YourTerms-{version}-arm64.dmg": Path("apps/desktop/out"),
         f"yourterms-host-{version}-linux-x64.tar.gz": Path("apps/runner/out"),
     }
 

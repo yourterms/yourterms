@@ -37,6 +37,7 @@ VERSION = "2027.1.3"
 # The release's files as docs/releasing.md names them, and where the build writes them.
 FILES = {
     "YourTerms-Setup-2027.1.3-x64.exe": "apps/desktop/out",
+    "YourTerms-2027.1.3-arm64.dmg": "apps/desktop/out",
     "yourterms-host-2027.1.3-linux-x64.tar.gz": "apps/runner/out",
 }
 OBJECT = "1" * 40
@@ -468,7 +469,7 @@ class Publish(Gate):
     def test_refuses_a_list_the_updaters_reader_would_refuse_or_for_other_files(self):
         lines = (self.built / "SHA256SUMS").read_bytes()
         first, second = lines.split(b"\n")[:2]
-        two = b"".join(f"{'a' * 64}  {n}\n".encode() for n in ["YourTerms-Setup-2027.1.3-2027.1.4-x64.exe", "yourterms-host-2027.1.3-2027.1.4-linux-x64.tar.gz"])
+        two = b"".join(f"{'a' * 64}  {n}\n".encode() for n in ["YourTerms-2027.1.3-2027.1.4-arm64.dmg", "YourTerms-Setup-2027.1.3-2027.1.4-x64.exe", "yourterms-host-2027.1.3-2027.1.4-linux-x64.tar.gz"])
         cases = [
             ("lines ending in CRLF", lines.replace(b"\n", b"\r\n"), "not a sum line"),
             ("lines ending in CR", lines.replace(b"\n", b"\r"), "does not end with a newline"),

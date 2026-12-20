@@ -125,6 +125,59 @@ desktop-installer:
     pnpm --filter @yourterms/desktop exec electron-forge package --platform=win32 --arch=x64
     makensis -V2 -WX -DVERSION="$(node -p 'require("./apps/desktop/package.json").version')" apps/desktop/installer.nsi
 
+# Build the desktop app's macOS disk image on a Mac, apps/desktop/out/YourTerms-<version>-arm64.dmg, with the version in its package.json, then start the app from it once to check that it opens its window and reports that version (docs/releasing.md#the-macos-app).
+[macos]
+desktop-dmg:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version=$(node -p 'require("./apps/desktop/package.json").version')
+    pnpm --filter @yourterms/desktop exec electron-forge package --platform=darwin --arch=arm64
+    cd apps/desktop/out
+    app=YourTerms-darwin-arm64/YourTerms.app
+    dmg="YourTerms-$version-arm64.dmg"
+    # The packager leaves Electron's licences beside the bundle, which the image does not hold.
+    cp YourTerms-darwin-arm64/LICENSE YourTerms-darwin-arm64/LICENSES.chromium.html "$app/Contents/Resources/"
+    # The packager changes the bundle after Electron signed it, so the whole bundle is signed
+    # again, ad hoc, and must then pass the strict check; with a broken signature macOS would call
+    # the download damaged and offer no way to open it.
+    codesign --force --deep --sign - "$app"
+    codesign --verify --deep --strict --verbose=2 "$app"
+    # The image holds the app and a link to Applications to drag it onto; ditto keeps the bundle's
+    # links, modes and attributes.
+    stage=$(mktemp -d)
+    mount=$(mktemp -d)
+    profile=$(mktemp -d)
+    pid=
+    cleanup() {
+        if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+        hdiutil detach -quiet -force "$mount" 2>/dev/null || true
+        rm -rf "$stage" "$profile"
+    }
+    trap cleanup EXIT
+    ditto "$app" "$stage/YourTerms.app"
+    ln -s /Applications "$stage/Applications"
+    hdiutil create -quiet -volname YourTerms -srcfolder "$stage" -format UDZO -ov "$dmg"
+    # Start the app as the image holds it, on a profile of its own, and ask Chromium's debugging
+    # endpoint for its user agent, which carries the app's version, and for its window's page.
+    hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mount" "$dmg"
+    codesign --verify --deep --strict "$mount/YourTerms.app"
+    "$mount/YourTerms.app/Contents/MacOS/YourTerms" --user-data-dir="$profile" --remote-debugging-port=0 &
+    pid=$!
+    for _ in $(seq 60); do
+        kill -0 "$pid" 2>/dev/null || { echo "desktop-dmg: the app quit as it started" >&2; exit 1; }
+        port=$(head -n 1 "$profile/DevToolsActivePort" 2>/dev/null || true)
+        pages=$([ -z "$port" ] || curl -fsS "http://127.0.0.1:$port/json/list" || true)
+        if [[ $pages == *'/main_window/index.html"'* ]]; then
+            [[ $(curl -fsS "http://127.0.0.1:$port/json/version") == *" YourTerms/$version "* ]] ||
+                { echo "desktop-dmg: the app does not report version $version" >&2; exit 1; }
+            echo "desktop-dmg: $dmg opens its window and reports version $version"
+            exit 0
+        fi
+        sleep 1
+    done
+    echo "desktop-dmg: the app opened no window within 60 seconds" >&2
+    exit 1
+
 # Start the desktop app on a VNC virtual screen, for a machine without a display (docs/install.md#trying-the-app-over-vnc).
 desktop-vnc:
     #!/usr/bin/env bash
