@@ -2,6 +2,8 @@
 
 This repository holds YourTerms: the desktop app, its agent host and the protocol between them, with their docs and the agent setup that builds them. The tree and what each folder holds are in [docs/layout.md](docs/layout.md), and every doc on how the repository works is listed in [docs/README.md](docs/README.md).
 
+Before adding a product setting, name who would choose differently and why. Offer a choice when it materially changes cost, privacy, access, retained information or behaviour. Keep a useful default so most members never need the control. Keep safeguards mandatory. Where practical, design the same action for an agent acting within the member's permissions, because a member may ask for it in chat.
+
 <!-- `just sync` copies what lies between the next marker and its end into a repository that uses these conventions. -->
 <!-- BEGIN SHARED RULES -->
 
