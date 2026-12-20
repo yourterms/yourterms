@@ -284,6 +284,23 @@ def active(unit: str) -> str:
     return output("systemctl", "show", "-p", "ActiveState", "--value", unit)
 
 
+def allows_suid(runtime: dict) -> bool:
+    """Whether Docker's runtime entry for runsc turns --allow-suid on, its last say on it."""
+    suid = [arg for arg in runtime.get("runtimeArgs") or [] if arg.split("=")[0] == "--allow-suid"]
+    return suid[-1:] in (["--allow-suid"], ["--allow-suid=true"])
+
+
+def went_back(result: subprocess.CompletedProcess) -> None:
+    """Each stage of an update to BROKEN that went back to SECOND: BROKEN switched in and
+    started, failed, and the data it changed was set aside for the backup."""
+    for line in (f"update: {BROKEN} did not start; going back to {SECOND} and the data as it was", f"update: the host runs {SECOND} again, on the data as it was"):
+        expect(line in result.stdout, f"the update to say {line!r}")
+    expect(result.returncode == 1, f"the update to end with status 1, not {result.returncode}")
+    started = f"machine test: {BROKEN} started from /opt/yourterms/{BROKEN}/app/apps/runner/src/main.ts"
+    expect(started in output("journalctl", "-u", "yourterms-host", "--no-pager"), f"{BROKEN} switched in and started, its journal saying {started!r}")
+    expect(not succeeds("test", "-e", BROKEN_MARK), f"the data {BROKEN} changed set aside, so no {BROKEN_MARK}")
+
+
 def timer_off() -> None:
     timer = "yourterms-host-update.timer"
     expect(output("systemctl", "is-enabled", timer) == "disabled" and active(timer) == "inactive", "the nightly update's timer to be neither enabled nor active")
@@ -356,8 +373,7 @@ def run(work: Path) -> None:
         commands = commands.replace(" docker.io", "")
     sh("bash", "-ec", commands)
     runtime = json.loads(sh("bash", "-ec", inline("help/installing.md", MACHINE, "sudo docker info")).stdout) or {}
-    suid = [arg for arg in runtime.get("runtimeArgs") or [] if arg.split("=")[0] == "--allow-suid"]
-    expect(suid[-1:] in (["--allow-suid"], ["--allow-suid=true"]), f"Docker's runtime runsc with --allow-suid on, not {runtime}")
+    expect(allows_suid(runtime), f"Docker's runtime runsc with --allow-suid on, not {runtime}")
 
     begin(f"build {FIRST} and {SECOND} as release.yml does")
     build(work, downloads)
@@ -440,13 +456,7 @@ def run(work: Path) -> None:
     host.check(SECOND, kept=("machine test message one", "machine test message three"))
 
     begin(f"update {SECOND} to {BROKEN}, which stops as it starts, and go back")
-    result = update(work, BROKEN, broken(work, downloads))
-    for line in (f"update: {BROKEN} did not start; going back to {SECOND} and the data as it was", f"update: the host runs {SECOND} again, on the data as it was"):
-        expect(line in result.stdout, f"the update to say {line!r}")
-    expect(result.returncode == 1, f"the update to end with status 1, not {result.returncode}")
-    started = f"machine test: {BROKEN} started from /opt/yourterms/{BROKEN}/app/apps/runner/src/main.ts"
-    expect(started in output("journalctl", "-u", "yourterms-host", "--no-pager"), f"{BROKEN} switched in and started, its journal saying {started!r}")
-    expect(not succeeds("test", "-e", BROKEN_MARK), f"the data {BROKEN} changed set aside, so no {BROKEN_MARK}")
+    went_back(update(work, BROKEN, broken(work, downloads)))
     host.check(SECOND, kept=("machine test message one", "machine test message three"))
     expect(output("ls", "/opt/yourterms").split() == sorted(["current", SECOND]), f"/opt/yourterms to keep {SECOND} alone")
     expect(not succeeds("test", "-e", "/var/lib/yourterms.failed"), "/var/lib/yourterms.failed deleted once the host ran again")
