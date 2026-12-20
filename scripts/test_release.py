@@ -40,6 +40,8 @@ VERSION = "2027.1.3"
 # The release's files as docs/releasing.md names them, and where the build writes them.
 FILES = {
     "YourTerms-Setup-2027.1.3-x64.exe": "apps/desktop/out",
+    "YourTerms-2027.1.3-arm64.dmg": "apps/desktop/out",
+    "YourTerms-2027.1.3-mac-arm64.zip": "apps/desktop/out",
     "yourterms-host-2027.1.3-linux-x64.tar.gz": "apps/runner/out",
 }
 OBJECT = "1" * 40
@@ -473,14 +475,14 @@ class Publish(Gate):
 
     def test_refuses_a_list_the_updaters_reader_would_refuse_or_for_other_files(self):
         lines = (self.built / "SHA256SUMS").read_bytes()
-        first, second = lines.split(b"\n")[:2]
-        two = b"".join(f"{'a' * 64}  {n}\n".encode() for n in ["YourTerms-Setup-2027.1.3-2027.1.4-x64.exe", "yourterms-host-2027.1.3-2027.1.4-linux-x64.tar.gz"])
+        first, second, *rest = lines.split(b"\n")
+        two = b"".join(f"{'a' * 64}  {n}\n".encode() for n in ["YourTerms-2027.1.3-2027.1.4-arm64.dmg", "YourTerms-2027.1.3-2027.1.4-mac-arm64.zip", "YourTerms-Setup-2027.1.3-2027.1.4-x64.exe", "yourterms-host-2027.1.3-2027.1.4-linux-x64.tar.gz"])
         cases = [
             ("lines ending in CRLF", lines.replace(b"\n", b"\r\n"), "not a sum line"),
             ("lines ending in CR", lines.replace(b"\n", b"\r"), "does not end with a newline"),
             ("no newline at the end", lines[:-1], "does not end with a newline"),
             ("a name twice", lines + first + b"\n", "not a sum line"),
-            ("names out of order", second + b"\n" + first + b"\n", "not exactly"),
+            ("names out of order", b"\n".join([second, first, *rest]), "not exactly"),
             ("names that hold two versions", two, "not exactly"),
         ]
         for name, sums, reason in cases:
