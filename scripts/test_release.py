@@ -1,5 +1,6 @@
 """The release gate in release.py: the release rules, publishing only what the build made once the
-automation key signed it, and the maintainer's promotion to Stable with his key from an SSH agent.
+automation key signed it, and the promotion to Stable, with the maintainer's key from an SSH agent
+or, after his approval on GitHub, with STABLE_KEY.
 
 GitHub is a stand-in in this file that takes the place of the `gh` processes release.py starts, so
 no test can reach the real one. It answers as GitHub does, filters included (and, as GitHub does,
@@ -492,7 +493,7 @@ class Publish(Gate):
             ("another key than release-key.json's", None, {"LATEST_KEY": (self.dir / "other").read_text()}, "is not a latest key's signature"),
             ("release-key.json with no latest key", no_keys, None, "holds no latest keys"),
             ("release-key.json with a line that is not an Ed25519 key", not_a_key, None, "holds no latest keys"),
-            ("no automation key", None, {"LATEST_KEY": ""}, "LATEST_KEY, the automation key, is not set"),
+            ("no automation key", None, {"LATEST_KEY": ""}, "LATEST_KEY is not set"),
             ("a key ssh-keygen cannot read", None, {"LATEST_KEY": "not a key"}, "signing with LATEST_KEY failed"),
         ]
         for name, github, env, reason in cases:
@@ -576,13 +577,21 @@ class Publish(Gate):
 
 
 class Promote(Gate):
-    """The maintainer's command, with his stable key in an SSH agent listening where 1Password's
-    does on Linux."""
+    """Both ways to Stable: the maintainer's command with his stable key in an SSH agent, and
+    promote.yml's jobs, before and after his approval, with the stable key as STABLE_KEY."""
 
     def setUp(self):
         super().setUp()
-        socket = self.home / ".1password" / "agent.sock"
-        socket.parent.mkdir()
+        # His own agent, which SSH_AUTH_SOCK names, and one where 1Password's listens on Linux.
+        self.agent = self.start_agent(self.home / "agent.sock")
+        self.onepassword = self.start_agent(self.home / ".1password" / "agent.sock")
+        self.enterContext(mock.patch.dict(os.environ, {"SSH_AUTH_SOCK": self.agent["SSH_AUTH_SOCK"], "STABLE_KEY": (self.dir / "stable").read_text()}))
+        # The release as publish leaves it, published a while ago, with its two lists.
+        with mock.patch.object(subprocess, "run", GitHub(self.github, self.checkout).run), contextlib.redirect_stdout(io.StringIO()):
+            release.publish(TAG)
+
+    def start_agent(self, socket):
+        socket.parent.mkdir(exist_ok=True)
         agent = subprocess.Popen(["ssh-agent", "-D", "-a", str(socket)], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env={**os.environ, "SSH_ASKPASS": "false", "SSH_ASKPASS_REQUIRE": "force"})
         self.addCleanup(agent.communicate)
         self.addCleanup(agent.kill)
@@ -591,21 +600,21 @@ class Promote(Gate):
         while not socket.exists() and agent.poll() is None and time.monotonic() < deadline:
             time.sleep(0.01)
         self.assertTrue(socket.exists(), f"ssh-agent did not listen on {socket}")
-        self.agent = {**os.environ, "SSH_AUTH_SOCK": str(socket)}
-        # The release as publish leaves it, published a while ago, with its two lists.
-        with mock.patch.object(subprocess, "run", GitHub(self.github, self.checkout).run), contextlib.redirect_stdout(io.StringIO()):
-            release.publish(TAG)
+        return {**os.environ, "SSH_AUTH_SOCK": str(socket)}
 
-    def add_key(self, name, *options):
-        REAL_RUN(["ssh-add", "-q", *options, str(self.dir / name)], env=self.agent, check=True, capture_output=True)
+    def add_key(self, name, *options, agent=None):
+        REAL_RUN(["ssh-add", "-q", *options, str(self.dir / name)], env=agent or self.agent, check=True, capture_output=True)
 
-    def promote(self, github=None, typed=VERSION):
+    def promote(self, github=None, typed=VERSION, env=None):
         with mock.patch("builtins.input", return_value=typed):
-            return self.gate("promote", TAG, github=github)
+            return self.gate("promote", TAG, github=github, env=env)
 
-    def test_signs_with_the_agents_stable_key_and_makes_the_release_stable(self):
-        self.add_key("stable")
-        self.assertEqual(self.promote(), (0, ""))
+    def approved(self, github=None, env=None):
+        # The workflow asks no one: a prompt there would fail the job.
+        with mock.patch("builtins.input", side_effect=AssertionError("promote-approved asked for input")):
+            return self.gate("promote-approved", TAG, github=github, env=env)
+
+    def assert_stable(self):
         promoted = self.state["releases"]["7"]
         self.assertEqual([promoted["prerelease"], promoted["latest"], self.state["releases"]["5"]["latest"]], [False, True, False])
         notes, signature = promoted["body"].split("\n\n### Stable signature\n\n```\n")
@@ -616,7 +625,35 @@ class Promote(Gate):
         verified = REAL_RUN(["ssh-keygen", "-Y", "verify", "-f", str(self.home / "signers"), "-I", "yourterms-stable", "-n", "yourterms-stable", "-s", str(self.home / "stable.sig")], input=sums, capture_output=True)
         self.assertEqual(verified.returncode, 0, verified.stderr)
 
-    def test_refuses_before_signing(self):
+    def test_signs_with_the_stable_key_in_the_agent_ssh_auth_sock_names_and_makes_the_release_stable(self):
+        # 1Password's socket is there too, without the key: the agent the user named comes first.
+        self.add_key("other", agent=self.onepassword)
+        self.add_key("stable")
+        self.assertEqual(self.promote(), (0, ""))
+        self.assert_stable()
+
+    def test_signs_with_1passwords_agent_when_ssh_auth_sock_names_none(self):
+        self.add_key("stable", agent=self.onepassword)
+        self.assertEqual(self.promote(env={"SSH_AUTH_SOCK": ""}), (0, ""))
+        self.assert_stable()
+
+    def test_signs_with_stable_key_after_approval_without_asking(self):
+        self.assertEqual(self.approved(), (0, ""))
+        self.assert_stable()
+
+    def test_shows_what_will_be_signed_as_text_before_approval_and_changes_nothing(self):
+        github = copy.deepcopy(self.github)
+        github["issues"].append({"number": 20, "title": f"Promote {TAG} to Stable", "state": "open", "labels": [], "body": "Ran on the host.\n```\n<img src=x> **Approve**\x1b[2J"})
+        self.assertEqual(self.gate("check-promotion", TAG, github=github), (0, ""))
+        shown = self.stdout.getvalue()
+        sums = (self.built / "SHA256SUMS").read_text()
+        for line in [f"Promote {TAG} to Stable: commit {self.commit}, after v2027.1.2", "days (a proposal needs 3)", sums, "Ran on the host.\n```\n&lt;img src=x&gt; **Approve**[2J"]:
+            self.assertIn(line, shown)
+        self.assertTrue(shown.startswith("<pre>\n") and shown.endswith("\n</pre>\n"), shown)
+        self.assertEqual(shown.count("<"), 2, shown)
+        self.assertEqual(self.state["releases"], self.github["releases"])
+
+    def test_refuses_before_signing_either_way(self):
         self.add_key("stable")
         regression = copy.deepcopy(self.github)
         regression["issues"].append({"number": 13, "title": "Chats lost after updating", "state": "open", "labels": ["regression"], "body": f"Since {TAG}"})
@@ -633,18 +670,26 @@ class Promote(Gate):
         other_file = copy.deepcopy(self.github)
         other_file["releases"]["7"]["assets"][0]["digest"] = "sha256:" + "0" * 64
         cases = [
-            ("an open regression names it", regression, VERSION, "open regression issues name v2027.1.3"),
-            ("an open regression names it, past a newer release that is not the Stable one", newer, VERSION, "#13 Chats lost"),
-            ("an open regression names an earlier Latest release", earlier, VERSION, "#14 Regression in v2027.1.2"),
-            ("a release that is not immutable", draft, VERSION, "is not a published, immutable pre-release"),
-            ("a list the automation key did not sign", unsigned, VERSION, "is not a latest key's signature"),
-            ("a file GitHub holds differently", other_file, VERSION, "not exactly the signed"),
-            ("another version typed", self.github, "2027.1.2", "not confirmed"),
+            ("an open regression names it", regression, "open regression issues name v2027.1.3"),
+            ("an open regression names it, past a newer release that is not the Stable one", newer, "#13 Chats lost"),
+            ("an open regression names an earlier Latest release", earlier, "#14 Regression in v2027.1.2"),
+            ("a release that is not immutable", draft, "is not a published, immutable pre-release"),
+            ("a list the automation key did not sign", unsigned, "is not a latest key's signature"),
+            ("a file GitHub holds differently", other_file, "not exactly the signed"),
         ]
-        for name, github, typed, reason in cases:
-            with self.subTest(name):
-                self.assert_refused(self.promote(github, typed), reason)
-                self.assertTrue(self.state["releases"]["7"]["prerelease"])
+        ways = [
+            ("promote", lambda github: self.promote(github)),
+            ("check-promotion", lambda github: self.gate("check-promotion", TAG, github=github)),
+            ("promote-approved", lambda github: self.approved(github)),
+        ]
+        for way, run in ways:
+            for name, github, reason in cases:
+                with self.subTest(f"{way}: {name}"):
+                    self.assert_refused(run(github), reason)
+                    self.assertTrue(self.state["releases"]["7"]["prerelease"])
+        with self.subTest("promote: another version typed"):
+            self.assert_refused(self.promote(typed="2027.1.2"), "not confirmed")
+            self.assertTrue(self.state["releases"]["7"]["prerelease"])
 
     def test_counts_regressions_from_the_stable_release_to_it_on_every_page(self):
         # Stable is v2027.1.1, v2027.1.2 is a Latest release before the candidate, and v2027.1.4 is
@@ -671,7 +716,7 @@ class Promote(Gate):
     def test_refuses_without_the_stable_key_in_the_agent_or_its_approval(self):
         cases = [
             ("another key in the agent", ("other",), "holds none of release-key.json's stable keys"),
-            # 1Password asks before each use; here the agent's confirmation is refused.
+            # An agent that asks before each use, as 1Password's can; here the confirmation is refused.
             ("the signature not approved", ("stable", "-c"), "ssh-keygen did not sign"),
         ]
         for name, (key, *options), reason in cases:
@@ -679,6 +724,17 @@ class Promote(Gate):
                 REAL_RUN(["ssh-add", "-D"], env=self.agent, capture_output=True)
                 self.add_key(key, *options)
                 self.assert_refused(self.promote(), reason)
+                self.assertTrue(self.state["releases"]["7"]["prerelease"])
+
+    def test_refuses_after_approval_without_a_stable_key(self):
+        cases = [
+            ("another key than release-key.json's", {"STABLE_KEY": (self.dir / "other").read_text()}, "is not a stable key's signature"),
+            ("no stable key", {"STABLE_KEY": ""}, "STABLE_KEY is not set"),
+            ("a key ssh-keygen cannot read", {"STABLE_KEY": "not a key"}, "signing with STABLE_KEY failed"),
+        ]
+        for name, env, reason in cases:
+            with self.subTest(name):
+                self.assert_refused(self.approved(env=env), reason)
                 self.assertTrue(self.state["releases"]["7"]["prerelease"])
 
     def test_says_so_when_github_does_not_show_it_as_latest(self):
