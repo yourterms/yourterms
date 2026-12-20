@@ -348,6 +348,7 @@ def run(work: Path) -> None:
 
     begin(f"go back to {FIRST} as help/updating.md says after the update command")
     send(host.address, "machine test message two")
+    host.check(SECOND, kept=("machine test message one", "machine test message two"))
     heading = "### Going back after the update command"
     page("help/updating.md", heading, 0, downloads)
     text = blocks("help/updating.md", heading)[1]
@@ -363,6 +364,7 @@ def run(work: Path) -> None:
     page("help/installing.md", "### Install it", 0, downloads, **{"<version>": SECOND})
     host.check(SECOND, kept=("machine test message one",))
     send(host.address, "machine test message three")
+    host.check(SECOND, kept=("machine test message one", "machine test message three"))
 
     begin(f"update {SECOND} to {BROKEN}, which cannot start, and go back")
     result = update(work, BROKEN, broken(work, downloads))
