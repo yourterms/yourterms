@@ -112,11 +112,7 @@ function offer(zip: Buffer): void {
 function launch(applications: string, profile: string): ChildProcess {
   return spawn(
     path.join(applications, "YourTerms.app/Contents/MacOS/YourTerms"),
-    [
-      `--user-data-dir=${profile}`,
-      "--remote-debugging-port=0",
-      `--log-net-log=${profile}.netlog.json`,
-    ],
+    [`--user-data-dir=${profile}`, "--remote-debugging-port=0"],
     { stdio: "inherit" },
   );
 }
@@ -264,7 +260,12 @@ try {
     log(`built ${version} in ${seconds(since)}`);
   }
   const zip = readFileSync(path.join(out, zipName));
-  log(`${zipName}: ${(zip.length / 1e6).toFixed(0)} MB`);
+  const unpacked = run("du", ["-sk", path.join(work, "B/YourTerms.app")]).split(
+    "\t",
+  )[0];
+  log(
+    `${zipName}: ${(zip.length / 1e6).toFixed(0)} MB, the app unpacked ${(Number(unpacked) / 1e3).toFixed(0)} MB`,
+  );
 
   // A updates itself to B: the app that comes up is B, in A's place, and nothing else is left.
   offer(zip);
@@ -286,80 +287,11 @@ try {
     readdirSync(first.applications).join() === "YourTerms.app"
       ? true
       : undefined,
-  ).catch(async (error) => {
-    // What is left, and what the app that came up says of itself, to tell why.
-    log(
-      run("ls", ["-laR", first.applications])
-        .split("\n")
-        .slice(0, 40)
-        .join("\n"),
-    );
-    log(
-      run("ps", ["-axo", "pid,args"])
-        .split("\n")
-        .filter((line) => line.includes(work))
-        .join("\n"),
-    );
-    log(
-      JSON.stringify(
-        await settledStatus(windowB, ["current", "failed", "available"]),
-      ),
-    );
-    log(
-      JSON.stringify(
-        await evaluate(
-          windowB,
-          "new Promise((resolve) => window.updates.onChange(resolve))",
-        ),
-      ),
-    );
-    throw error;
-  });
+  );
   // B confirms it is the version A installed: nothing failed, nothing newer on offer.
-  const statusB = await settledStatus(windowB, ["current", "failed"]);
-  if (JSON.stringify(statusB) !== JSON.stringify({ state: "current" })) {
-    log(`B's first status: ${JSON.stringify(statusB)}`);
-    const text = readFileSync(`${first.profile}.netlog.json`, "utf8").trimEnd();
-    const netlog = JSON.parse(
-      text.endsWith("]}") ? text : `${text.replace(/,$/, "")}]}`,
-    ) as {
-      constants: {
-        logEventTypes: Record<string, number>;
-        logSourceType: Record<string, number>;
-      };
-      events: {
-        type: number;
-        phase: number;
-        time: string;
-        source: { id: number; type: number };
-        params?: unknown;
-      }[];
-    };
-    const typeName = Object.fromEntries(
-      Object.entries(netlog.constants.logEventTypes).map(([k, v]) => [v, k]),
-    );
-    const sourceName = Object.fromEntries(
-      Object.entries(netlog.constants.logSourceType).map(([k, v]) => [v, k]),
-    );
-    const start = netlog.events.find((event) =>
-      JSON.stringify(event.params ?? "").includes("releases/latest"),
-    );
-    for (const event of netlog.events
-      .filter((each) => Number(each.time) >= Number(start?.time ?? 0))
-      .slice(0, 80))
-      log(
-        `${event.time} ${sourceName[event.source.type]}#${event.source.id} ${typeName[event.type]} ${event.phase} ${JSON.stringify(event.params ?? "").slice(0, 200)}`,
-      );
-    log(
-      `the stand-in answers the script: ${(await fetch(`${base}/releases/latest`)).status}`,
-    );
-    log(run("lsof", ["-nP", `-iTCP:${new URL(base).port}`]));
-    await evaluate(windowB, "window.updates.check()");
-    log(
-      `B's status after another check: ${JSON.stringify(await settledStatus(windowB, ["current", "failed"]))}`,
-    );
-  }
-  expect(statusB, { state: "current" });
+  expect(await settledStatus(windowB, ["current", "failed"]), {
+    state: "current",
+  });
 
   // A refuses a B whose bundle was changed after signing, and keeps running as A.
   const damaged = path.join(work, "damaged");

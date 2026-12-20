@@ -14,7 +14,6 @@ import {
   Menu,
   type MenuItemConstructorOptions,
   nativeTheme,
-  net,
   powerMonitor,
   screen,
   session,
@@ -597,7 +596,10 @@ function updateApp(): void {
         : null,
     settingsFile: path.join(app.getPath("userData"), "updates.json"),
     folder: path.join(app.getPath("userData"), "Updates"),
-    fetch: (url, init) => net.fetch(url, init),
+    // An in-memory session, so the update's requests never wait for the cookie store: on macOS a
+    // new version holds it until the member answers macOS's Keychain prompt
+    // (docs/releasing.md#installing-on-macos).
+    fetch: (url, init) => session.fromPartition("updates").fetch(url, init),
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
     install: mac
       ? (zip, version) => replaceBundle(zip, version, noteFile)
