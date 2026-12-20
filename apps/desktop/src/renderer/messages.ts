@@ -684,7 +684,7 @@ const en = {
   "update.installFailed":
     "Couldn’t start the installer for YourTerms {version}.",
   "update.unrecorded":
-    "Couldn’t get YourTerms {version} ready to install, so nothing changed. Check that your disk has free space, then select Try again.",
+    "Couldn’t get YourTerms {version} ready to install, so nothing changed. Closing other programs that may be using YourTerms’ files can help; then select Try again.",
   "update.unfinished":
     "The update to YourTerms {version} didn’t finish. YourTerms won’t try it again by itself: select Try again to install it.",
   "update.unread":
