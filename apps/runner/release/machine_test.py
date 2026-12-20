@@ -566,6 +566,8 @@ def run(work: Path) -> None:
 
     begin(f"go back to {FIRST} by hand, as help/updating.md says for an older release")
     heading = "### Going back to an older release"
+    # The one command unpacked it in a folder it deleted, so it is unpacked again, as the page says.
+    sh("tar", "xzf", archive(FIRST), cwd=downloads)
     page("help/updating.md", heading, 0, downloads, **{"<older version>": FIRST})
     host.check(FIRST, kept=("machine test message one", "machine test message three"))
     page("help/updating.md", heading, 1, downloads, **{"<older version>": FIRST, "<your copy>": copy})
