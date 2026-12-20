@@ -208,7 +208,7 @@ The installer waits, up to 30 seconds, until no process runs the app's `.exe` an
 
 `Updates/update.log` is the record of update attempts, so that a failed update can be diagnosed from one file: each line has the time in UTC and says who wrote it, the app or the installer with its version. The app writes the installer it starts with its arguments, and whether the installer took over; the installer writes each step, how long it waited for the app and why it stopped waiting, and its exit code; and each start of the app while the file exists writes the version that started. It starts over once it passes 64 KB.
 
-The full tier's `windows-update` job ([windows-update.ts](../apps/desktop/e2e/windows-update.ts)) shows this on a Windows runner: version A of the installer, built from the checkout as a release builds it, updates itself to B with no one involved, and comes back by itself, saying the update failed, when B's files cannot be written. A runner differs from a member's PC: it runs as an administrator with User Account Control not asking, and with Microsoft Defender's real-time scanning off.
+The full tier's `windows-update` job ([windows-update.ts](../apps/desktop/e2e/windows-update.ts)) shows this on a Windows runner: version A of the installer, built from the checkout as a release builds it but compressed faster, updates itself to B with no one involved, and comes back by itself, saying the update failed, when B's files cannot be written. A runner differs from a member's PC: it runs as an administrator with User Account Control not asking, and with Microsoft Defender's real-time scanning off.
 
 ## The macOS app
 
