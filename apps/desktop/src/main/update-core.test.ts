@@ -134,6 +134,14 @@ function seed(saved: Saved, supported = true): Node {
   return apply(start, "app starts", { type: "started" });
 }
 
+/** A copy of the record whose parts the next step may change. */
+const copy = (g: Ghost): Ghost => ({
+  ...g,
+  live: g.live && { ...g.live },
+  grant: g.grant && { ...g.grant },
+  retry: g.retry && { ...g.retry },
+});
+
 /** The node after `event`, with every rule checked on the step; throws `Broken` when one fails. */
 function apply(node: Node, label: string, event: Event): Node {
   const at = { now: node.t, idle: node.away ? AWAY : 0 };
@@ -141,7 +149,7 @@ function apply(node: Node, label: string, event: Event): Node {
   const next: Node = {
     ...node,
     state,
-    ghost: JSON.parse(JSON.stringify(node.ghost)),
+    ghost: copy(node.ghost),
     pending: [...node.pending],
     shown: node.shown,
     effects,
@@ -720,36 +728,52 @@ function replay(from: Saved | Node, labels: string[]): Node[] {
 
 const last = (nodes: Node[]) => nodes.at(-1) as Node;
 
-// Each start, and each start with a release already found, so the walk's depth goes further: a
-// Try again after a failed download is 7 events after a found offer.
+// The walk starts from each start, and from each start with a release already found, so its
+// depth goes further: a Try again after a failed download is 5 events after a found release. The
+// starts are split in three, so each walk stays well within a test's time.
 const FOUND = [
   "folder cleaned",
   `release list: ${A}`,
   `signed list of ${A}: sum 1`,
 ];
+const found = (saved: Saved) => last(replay(saved, FOUND));
 
-test("the updater keeps its rules in every order of events, up to the walk's depth", () => {
-  const seeds = [
-    ...SEEDS.map((saved) => seed(saved)),
-    ...SEEDS.map((saved) => last(replay(saved, FOUND))),
-    seed({ channel: "stable", automatic: true, unresolved: [] }, false),
-  ];
-  reached.clear();
-  const { states, transitions } = explore(seeds, DEPTH);
-  expect(states).toBeGreaterThan(10_000);
-  expect(transitions).toBeGreaterThan(states);
-  expect([...reached].sort()).toEqual([
-    "Try again's check verified the failed version",
-    "a late list",
-    "a late release",
-    "a late transfer",
-    "a restart with an unresolved version",
-    "a version whose install failed verified again",
-    "an automatic install",
-    "the check timer fired after an install failed",
-    "the same version verified with another sum",
-  ]);
-});
+test.each([
+  {
+    from: "each start",
+    seeds: () => [
+      ...SEEDS.map((saved) => seed(saved)),
+      seed({ channel: "stable", automatic: true, unresolved: [] }, false),
+    ],
+  },
+  {
+    from: "a release found, Automatic updates off",
+    seeds: () => SEEDS.filter((saved) => !saved.automatic).map(found),
+  },
+  {
+    from: "a release found, Automatic updates on",
+    seeds: () => SEEDS.filter((saved) => saved.automatic).map(found),
+  },
+])(
+  "the updater keeps its rules in every order of events from $from, up to the walk's depth",
+  ({ seeds }) => {
+    reached.clear();
+    const { states, transitions } = explore(seeds(), DEPTH);
+    expect(states).toBeGreaterThan(5000);
+    expect(transitions).toBeGreaterThan(states);
+    expect([...reached].sort()).toEqual([
+      "Try again's check verified the failed version",
+      "a late list",
+      "a late release",
+      "a late transfer",
+      "a restart with an unresolved version",
+      "a version whose install failed verified again",
+      "an automatic install",
+      "the check timer fired after an install failed",
+      "the same version verified with another sum",
+    ]);
+  },
+);
 
 const OFF: Saved = { channel: "stable", automatic: false, unresolved: [] };
 const ON: Saved = { channel: "stable", automatic: true, unresolved: [] };

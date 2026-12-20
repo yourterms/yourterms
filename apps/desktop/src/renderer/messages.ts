@@ -682,7 +682,7 @@ const en = {
     "Couldn’t check for updates. Check your internet connection and try again.",
   "update.downloadFailed": "Couldn’t download YourTerms {version}.",
   "update.installFailed":
-    "Couldn’t start the installer for YourTerms {version}, so YourTerms stayed open.",
+    "Couldn’t install YourTerms {version}, so YourTerms stayed on this version.",
   "update.verifyFailed":
     "The download of YourTerms {version} didn’t match what YourTerms signed, so it wasn’t installed.",
   "update.channel": "Release channel",

@@ -565,10 +565,9 @@ test("automatic updates install without asking the member, once they have been a
   fakeTime();
   choose({ channel: "stable", automatic: true });
   const idle = { seconds: 0 };
-  const { updater, installed, settled } = startUpdater(
-    gitHub([stable], stable),
-    { idle },
-  );
+  const { installed, settled } = startUpdater(gitHub([stable], stable), {
+    idle,
+  });
   expect(await settled()).toEqual({ state: "waiting", version: "2027.1.2" });
 
   idle.seconds = 10 * 60 - 1;
@@ -778,7 +777,7 @@ test("on Stable, a release whose founder's signature left its notes is withdrawn
   choose({ channel: "stable", automatic: true });
   const idle = { seconds: 0 };
   const github = gitHub([stable], stable);
-  const { updater, installed, settled, consent } = startUpdater(github, {
+  const { installed, settled, consent } = startUpdater(github, {
     idle,
   });
   expect(await settled()).toMatchObject({

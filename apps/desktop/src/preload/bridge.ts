@@ -220,7 +220,10 @@ export type AppUpdates = {
   onChange(listener: (updates: Updates) => void): () => void;
   /** Saves the channel and checks it at once. */
   setChannel(channel: UpdateChannel): void;
-  /** Saves the choice; turned on, a version already found starts to install. */
+  /**
+   * Saves the choice; turned on, a version on offer downloads and installs once the member is away,
+   * unless its install failed, which waits for Try again.
+   */
   setAutomatic(on: boolean): void;
   /** Checks the release list now. */
   check(): void;

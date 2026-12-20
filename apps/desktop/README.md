@@ -248,7 +248,7 @@ While a message with files is on its way, its files uploading, Up, Use again and
 
 How the Windows app checks for, downloads and installs a new version, and when it restarts, is in [releasing](../../docs/releasing.md#the-windows-app); this section is what the window shows of it (`window.updates`, [How it is built](#how-it-is-built)).
 
-**The update button** sits at the top bar's trailing end in the agents view (`UpdateButton.tsx`, as VS Code's title bar Update and the badge on Slack's) and opens Settings › Updates. It shows Update available, in the accent, while a new version waits for the member's consent; Updating… while it downloads and is checked; Update ready while a checked download waits, with Automatic updates, for the member to be away and no unsent message, an earlier draft included, to hold files; Restarting…; and Update failed in the error colour when a download, its match with the signed list or starting the installer failed. It clears once the update installs or a check finds nothing to offer on the chosen channel, as after switching from Latest to Stable; a failed check shows only in Settings. Below 640 px of window width, where the search field becomes an icon too, it shows its icon alone, its words staying its accessible name, so it never covers the bar's leading buttons.
+**The update button** sits at the top bar's trailing end in the agents view (`UpdateButton.tsx`, as VS Code's title bar Update and the badge on Slack's) and opens Settings › Updates. It shows Update available, in the accent, while a new version waits for the member's consent; Updating… while it downloads and is checked; Update ready while a checked download waits, with Automatic updates, for the member to be away and no unsent message, an earlier draft included, to hold files; Restarting…; and Update failed in the error colour when a download, its match with the signed list or starting the installer failed, or an install of that version the app started earlier has not ended with the app running as it. It clears once the update installs or a check finds nothing to offer on the chosen channel, as after switching from Latest to Stable; a failed check shows only in Settings. Below 640 px of window width, where the search field becomes an icon too, it shows its icon alone, its words staying its accessible name, so it never covers the bar's leading buttons.
 
 **Settings › Updates** (as Grok Bot's and OpenClaw's) shows YourTerms and its version, then where the update stands, with the one action that moves it on:
 
@@ -257,7 +257,9 @@ How the Windows app checks for, downloads and installs a new version, and when i
 - downloading and checking it against the signed list;
 - ready and waiting, with Automatic updates, for the member to be away and for no unsent message to hold attached files, in a draft or a recovery copy (the window tells the updater when that changes, from the count of held files `attachments.ts` keeps, adjusted wherever a file enters or leaves it), and Restart now, which restarts at once;
 - restarting;
-- why a check, a download, the download's match with the signed list or starting the installer failed, with Try again.
+- why a check, a download, the download's match with the signed list or the install failed, with Try again.
+
+Update now, Restart now and Try again send back the version and the action the window shows (`status.action`, new each time the update moves on), so a click meant for something the window showed earlier does nothing, and each counts for one try ([what the updates promise](../../docs/releasing.md#what-the-updates-promise)).
 
 While the window holds files attached to unsent messages, a line beside Update now, Restart now and a download's Try again says that restarting removes them.
 
