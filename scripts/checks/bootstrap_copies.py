@@ -49,7 +49,7 @@ if heredoc(script, "signers() {") != expected:
     problems.append(f"{SCRIPT}:1: its allowed signers in signers() differ from {KEYS}; write each key as `yourterms-<channel> namespaces=\"yourterms-<channel>\" <key>`")
 
 block = first_sh_block((ROOT / PAGE).read_text().splitlines(), MACHINE)
-printed = [line.strip() for line in heredoc(script, '[ -z "$gvisor" ] || cat')]
+printed = [line.strip() for line in heredoc(script, '[ -z "$gvisor" ] ||')]
 if not block or printed != block[1:]:
     problems.append(f"{SCRIPT}:1: the gVisor lines it prints differ from the first ```sh block of {PAGE}, {MACHINE!r}, after its first line")
 

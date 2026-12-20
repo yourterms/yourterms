@@ -29,19 +29,21 @@ The agent host needs Linux on x64 with systemd and Python 3, and two things set 
 
 ### Install it
 
-On the machine, as the user you log in with rather than as root, run:
+To install the agent host for the first time, run this on the machine, as the user you log in with rather than as root:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/yourterms/yourterms/main/apps/runner/release/bootstrap.sh | sh
 ```
 
-That installs from the **Stable** channel, the releases the maintainer has promoted. To install from **Latest** instead, which gets every release as soon as it is published, put `YOURTERMS_CHANNEL=latest` before `sh` ([channels](updating.md#with-the-update-command)):
+That installs from the **Stable** channel, the releases the maintainer has promoted, and saves it as the agent host's channel. To install from **Latest** instead, which gets every release as soon as it is published, put `YOURTERMS_CHANNEL=latest` before `sh` ([channels](updating.md#with-the-update-command)):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/yourterms/yourterms/main/apps/runner/release/bootstrap.sh | YOURTERMS_CHANNEL=latest sh
 ```
 
 If no release has been promoted to Stable, the first command installs nothing: it prints `No release is on the Stable channel yet` and shows the second.
+
+On a machine that has the agent host already, either command does not install: it updates, without asking, to the newest release of the agent host's saved channel, Stable when none is saved. With `YOURTERMS_CHANNEL`, it saves that channel first, also when no newer release is there to install ([running it again](updating.md#with-the-update-command)).
 
 The command first checks that the commands the agent host needs are installed, such as Docker, gVisor's `runsc` and nftables; whether they work, the installer checks later. If any is missing, it prints `Missing on this machine:` with the commands that install them, and downloads nothing. Then it finds the newest release of your channel, checks that YourTerms signed its list of files and that the download is the file the list gives, and stops before anything is installed if either check fails. Only then does it ask for your password for `sudo` and run the release's own installer.
 
@@ -75,15 +77,15 @@ cd yourterms-host-<version>-linux-x64
 sudo ./install.sh
 ```
 
-Unlike the command, this checks no signature, and it writes no channel, so the update command takes Stable until you choose Latest ([channels](updating.md#with-the-update-command)). The installer ends as above, and leaves nightly updates as they were. If you had them on and the version you installed is the newest of your channel, turn them on again with `sudo systemctl enable --now yourterms-host-update.timer`; if it is an older one, leave them off, because the next nightly update would install the newer release again.
+Unlike the command, this checks no signature, and it writes no channel: the update command keeps the channel saved before, or takes Stable when none is saved ([channels](updating.md#with-the-update-command)). The installer ends as above, and leaves nightly updates as they were. If you had them on and the version you installed is the newest of your channel, turn them on again with `sudo systemctl enable --now yourterms-host-update.timer`; if it is an older one, leave them off, because the next nightly update would install the newer release again.
 
 ### If the installer stops
 
 What stopped tells you what to do:
 
 - `Missing on this machine:` comes from the command, before it downloads anything: install what it lists with the commands it prints, then run the command again.
-- `Stopped:` and a reason comes from the command: the release failed a check, a download failed, or the machine is not one the agent host runs on. Nothing was installed.
-- `install:` and a reason comes from the installer, below. Once you have fixed it, run the command again, or, if the installer had already put the agent host in `/opt/yourterms`, `sudo /opt/yourterms/current/install.sh`, because the command would hand over to the update, which only installs a newer release.
+- `Stopped:` and a reason comes from the command before the installer runs: the release failed a check, a download failed, `sudo` refused, or the machine is not one the agent host runs on. Nothing was installed; fix the reason and run the command again.
+- `Not finished:` comes from the command after the installer stopped, with the installer's own `install:` line and its reason above it. (On a machine that has the agent host, it comes after the update instead, whose `update:` lines above say what happened, as [updating](updating.md#with-the-update-command) explains.) The release may already be in `/opt/yourterms` and the agent host not started. Fix the reason as below, then run `sudo /opt/yourterms/current/install.sh` if `/opt/yourterms/current` exists, or the command again if it does not. Running the command again on a machine where the release is in place hands over to the update, which installs only a newer release.
 
 What to do for each of the installer's reasons:
 
@@ -116,7 +118,7 @@ The agent host gives each agent's computer a small network of its own, from the 
 
 ### Removing the agent host
 
-First turn nightly updates off and wait for one that is running, as step 1 of [going back after the update command](updating.md#going-back-after-the-update-command) shows, so no update puts the agent host back meanwhile. Then stop the agent host and its agents' computers, and remove it and its settings, the address and the channel included:
+First turn nightly updates off and wait for one that is running, as step 1 of [going back after the update command](updating.md#going-back-after-the-update-command) shows, so no update puts the agent host back meanwhile. Then stop the agent host and its agents' computers, and remove it and its settings, the address and the channel included, with the block below. It always stops the agent host and its computers first; the firewall comes off only after them, so no agent's computer runs without it. If another YourTerms on this machine, such as a developer's, still uses the firewall, leave out the one line `sudo python3 /opt/yourterms/current/host-firewall.py remove`.
 
 ```sh
 sudo systemctl disable --now yourterms-host
@@ -126,8 +128,6 @@ sudo rm -rf /etc/systemd/system/yourterms-host.service /etc/systemd/system/yourt
 sudo systemctl daemon-reload
 sudo rm -rf /opt/yourterms
 ```
-
-The firewall goes last of the running parts, so no agent's computer runs without it. If another YourTerms on this machine, such as a developer's, still uses it, leave out the `host-firewall.py remove` line.
 
 Your agents, their chats and the rest of the agent host's data stay in `/var/lib/yourterms`, an update's backup of them in `/var/lib/yourterms-backups`, the agents' computers in Docker, stopped, and the vault's key in `/etc/yourterms/vault.key`, so installing again brings them all back. Delete the key only together with the data, never before: an install over that data needs it. To delete them all, which cannot be undone:
 

@@ -8,19 +8,15 @@ Releases are on this repository's [GitHub Releases](https://github.com/yourterms
 
 YourTerms has two parts: the **agent host**, which runs your agents on a Linux machine that stays on, and the **app**, which everyone installs on their Windows PC or Mac.
 
-**The agent host** needs Linux on x64 with systemd, Docker with gVisor and Tailscale ([what the machine needs first](help/installing.md#what-the-machine-needs-first)). On that machine, as your user rather than as root, run:
+**The agent host** runs on Linux on x64, once the machine has [what it needs first](help/installing.md#what-the-machine-needs-first). To install it, run this on the machine as your user:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/yourterms/yourterms/main/apps/runner/release/bootstrap.sh | sh
 ```
 
-That installs from the Stable channel, the releases the maintainer has promoted. To follow Latest instead, which gets every release as soon as it is published, put `YOURTERMS_CHANNEL=latest` before `sh`. If no release has been promoted to Stable, the plain command installs nothing, says so and shows that form. The command checks that the machine has the commands the agent host needs, finds the newest release of the channel, checks its signature and the download, and only then asks for `sudo` and installs it. It ends by printing the address to enter in the app. [Installing the agent host](help/installing.md#install-it) has the whole story.
+[Installing the agent host](help/installing.md#install-it) says what it does, how to choose the Latest channel instead of Stable, what it does on a machine that has the agent host already, and how to turn on nightly updates. [Removing the agent host](help/installing.md#removing-the-agent-host) and [updating](help/updating.md#the-agent-host) have their own pages.
 
-**The app:** from the newest release on the [releases page](https://github.com/yourterms/yourterms/releases), download `YourTerms-Setup-<version>-x64.exe` on Windows, or `YourTerms-<version>-arm64.dmg` on a Mac with Apple silicon. Neither carries a Microsoft or Apple developer certificate yet, so the first start asks you to confirm it. On Windows, SmartScreen says "Windows protected your PC": choose **More info**, then **Run anyway**; Smart App Control or a work policy can block it outright ([the app on Windows](help/installing.md#the-app-on-windows)). On a Mac, macOS blocks the first open: allow it in System Settings › Privacy & Security with **Open Anyway** ([the app on a Mac](help/installing.md#the-app-on-a-mac)).
-
-**Updates:** the agent host updates when you run the command again, or `sudo yourterms-host-update`. Updating it each night is your choice: the command prints the one line that turns it on, `sudo systemctl enable --now yourterms-host-update.timer`. Either way it backs up its data first and tries to go back if the new release does not start ([how an update ends](help/updating.md#with-the-update-command)). The Windows app updates itself once you agree; on a Mac, install the newer disk image. [Updating](help/updating.md) says how, and how to change the channel.
-
-**Removing the agent host:** [the steps](help/installing.md#removing-the-agent-host), which keep your data unless you delete it too.
+**The app**, from the newest release on the [releases page](https://github.com/yourterms/yourterms/releases): `YourTerms-Setup-<version>-x64.exe` on [Windows](help/installing.md#the-app-on-windows), or `YourTerms-<version>-arm64.dmg` on a [Mac](help/installing.md#the-app-on-a-mac) with Apple silicon. Each link says what the first start asks of you.
 
 ## Licence
 

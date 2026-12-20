@@ -29,12 +29,13 @@ SCRIPT = (HERE / "bootstrap.sh").read_text()
 URL = "https://raw.githubusercontent.com/yourterms/yourterms/main/apps/runner/release/bootstrap.sh"
 # The machine's tools the script runs, from this machine; the host's own (Docker, gVisor, nftables,
 # iproute2, systemd) are stand-ins that only need to be there, and note any call.
-TOOLS = ("sh", "curl", "python3", "ssh-keygen", "sha256sum", "tar", "gzip", "mktemp", "rm", "cat", "grep", "mkdir")
+TOOLS = ("sh", "curl", "python3", "ssh-keygen", "sha256sum", "tar", "gzip", "mktemp", "rm", "cat", "grep", "mkdir", "sed")
 HOST_TOOLS = ("docker", "runsc", "nft", "ip", "systemctl")
 STANDINS = {
     "id": '#!/bin/sh\necho 1000\n',
     "uname": '#!/bin/sh\ncase $1 in -s) echo Linux ;; -m) echo x86_64 ;; esac\n',
-    "sudo": '#!/bin/sh\necho "switched to root" >>"$LOG"\nexec "$@"\n',
+    # It refuses, as when the password is wrong, once the test made the file $REFUSE.
+    "sudo": '#!/bin/sh\n[ -e "$REFUSE" ] && exit 1\necho "switched to root" >>"$LOG"\nexec "$@"\n',
 }
 # What GitHub and the machine would be, in the system's place; nothing in the copy may name them.
 REAL = ("api.github.com", "github.com/yourterms", "/opt/yourterms", "/etc/yourterms", "/usr/local/sbin")
@@ -103,6 +104,8 @@ class Bootstrap(unittest.TestCase):
             "installed": self.installed,
             "config": self.config,
             "updater": self.bin / "updater",
+            # The test's folder alone is the whole search path, without the sbin folders it adds.
+            "PATH": "$PATH",
         }
         text = SCRIPT
         for name, value in ours.items():
@@ -117,15 +120,16 @@ class Bootstrap(unittest.TestCase):
         self.standin("updater", '#!/bin/sh\necho "the updater ran with $*" >>"$LOG"\n')
         return text
 
-    def publish(self, version: str, *, sig: str | None = "latest", notes: str | None = None, archive: bytes | None = None, listed: str | None = None) -> None:
+    def publish(self, version: str, *, sig: str | None = "latest", notes: str | None = None, archive: bytes | None = None, listed: str | None = None, installer: str = "") -> None:
         """Offers `version` on both channels' addresses: SHA256SUMS naming its archive (`listed`'s
         bytes if given), SHA256SUMS.sig signed by the key `sig` in the Latest namespace, and a
         Stable signature in its notes by the key `notes`, as promotion writes it, in CRLF lines as
-        GitHub may return them. The archive served is `archive` if given."""
+        GitHub may return them. The archive served is `archive` if given; its installer notes that it
+        ran, then runs `installer`."""
         name = f"yourterms-host-{version}-linux-x64"
         packed = io.BytesIO()
         with tarfile.open(fileobj=packed, mode="w:gz") as tar:
-            body = f'#!/bin/sh\necho "the installer of {version} ran" >>"$LOG"\n'.encode()
+            body = f'#!/bin/sh\necho "the installer of {version} ran" >>"$LOG"\n{installer}'.encode()
             info = tarfile.TarInfo(f"{name}/install.sh")
             info.size, info.mode = len(body), 0o755
             tar.addfile(info, io.BytesIO(body))
@@ -154,7 +158,7 @@ class Bootstrap(unittest.TestCase):
 
     def run_script(self, text: str | None = None, channel: str | None = None) -> subprocess.CompletedProcess:
         (self.dir / "tmp").mkdir(exist_ok=True)
-        env = {"PATH": str(self.bin), "HOME": str(self.dir), "TMPDIR": str(self.dir / "tmp"), "LOG": str(self.dir / "log")}
+        env = {"PATH": str(self.bin), "HOME": str(self.dir), "TMPDIR": str(self.dir / "tmp"), "LOG": str(self.dir / "log"), "REFUSE": str(self.dir / "refuse")}
         if channel:
             env["YOURTERMS_CHANNEL"] = channel
         return subprocess.run(["sh"], input=self.script if text is None else text, env=env, capture_output=True, text=True, timeout=20)
@@ -172,7 +176,7 @@ class Bootstrap(unittest.TestCase):
         result = self.run_script(channel="latest")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("The list of v2000.1.2's files carries a good latest signature.", result.stdout)
-        self.assertEqual(self.as_root(), "switched to root\nthe installer of 2000.1.2 ran\n")
+        self.assertEqual(self.as_root(), "switched to root\nswitched to root\nthe installer of 2000.1.2 ran\n")
         self.assertEqual(self.channel_file(), "latest\n")
         self.assertEqual(list((self.dir / "tmp").iterdir()), [], "the temporary folder removed")
 
@@ -182,14 +186,14 @@ class Bootstrap(unittest.TestCase):
         result = self.run_script(channel="latest")
         self.assertIn("\n  sudo systemctl enable --now yourterms-host-update.timer\n", result.stdout)
         self.assertIn("without asking", result.stdout)
-        self.assertEqual(self.as_root(), "switched to root\nthe installer of 2000.1.2 ran\n")
+        self.assertEqual(self.as_root(), "switched to root\nswitched to root\nthe installer of 2000.1.2 ran\n")
 
     def test_stable_takes_a_stable_keys_signature_from_the_notes(self):
         self.publish("2000.1.2", sig=None, notes="stable")
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("carries a good stable signature", result.stdout)
-        self.assertEqual(self.as_root(), "switched to root\nthe installer of 2000.1.2 ran\n")
+        self.assertEqual(self.as_root(), "switched to root\nswitched to root\nthe installer of 2000.1.2 ran\n")
         self.assertEqual(self.channel_file(), "stable\n")
         self.assertNotIn("/download/v2000.1.2/SHA256SUMS.sig", self.server.asked)
 
@@ -248,6 +252,39 @@ class Bootstrap(unittest.TestCase):
         self.assertNotIn("sudo apt-get", result.stdout + result.stderr)
         self.assertEqual(self.server.asked, [])
 
+    def test_as_root_every_command_it_prints_is_without_sudo(self):
+        self.standin("id", "#!/bin/sh\necho 0\n")
+        (self.bin / "sudo").unlink()
+        (self.bin / "docker").unlink()
+        missing = self.run_script(channel="latest")
+        self.assertIn("\n  apt-get update && apt-get install -y docker.io\n", missing.stdout)
+        self.assertNotIn("sudo ", missing.stdout)
+        self.standin("docker", "#!/bin/sh\n")
+        self.publish("2000.1.2")
+        installed = self.run_script(channel="latest")
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        self.assertIn("\n  systemctl enable --now yourterms-host-update.timer\n", installed.stdout)
+        self.assertNotIn("sudo ", installed.stdout)
+
+    def test_an_installer_that_stops_says_the_release_may_be_in_place_and_how_to_run_it_again(self):
+        # The installer can stop after it put the release in place, such as when the host does not
+        # answer; then running the command again would hand over to the update instead.
+        self.publish("2000.1.2", installer='echo "install: the host did not answer within 30 seconds" >&2\nexit 1\n')
+        result = self.run_script(channel="latest")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Not finished: the installer stopped", result.stderr)
+        self.assertIn(f"\n  sudo {self.installed}/current/install.sh\n", result.stderr)
+        self.assertNotIn("nothing was installed", result.stderr)
+        self.assertNotIn("Stopped:", result.stderr)
+
+    def test_sudo_refused_runs_no_installer_and_says_nothing_was_installed(self):
+        self.publish("2000.1.2")
+        (self.dir / "refuse").write_text("")
+        result = self.run_script(channel="latest")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Stopped: the latest channel could not be saved as root, so the installer did not run; nothing was installed.", result.stderr)
+        self.assertEqual((self.as_root(), self.channel_file()), ("", None))
+
     def test_a_channel_it_does_not_know_stops_before_anything_is_asked(self):
         result = self.run_script(channel="beta")
         self.assertEqual(result.returncode, 1)
@@ -267,9 +304,18 @@ class Bootstrap(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("The agent host 2000.1.1 is installed here", result.stdout)
         self.assertIn("This host follows the latest channel from now on", result.stdout)
-        self.assertEqual(self.as_root(), "switched to root\nthe updater ran with --yes\n")
+        self.assertEqual(self.as_root(), "switched to root\nswitched to root\nthe updater ran with --yes\n")
         self.assertEqual(self.channel_file(), "latest\n")
         self.assertEqual(self.server.asked, [])
+
+    def test_where_a_host_is_installed_a_channel_sudo_refuses_to_save_is_not_said_to_be_followed(self):
+        self.installed_host("latest\n")
+        (self.dir / "refuse").write_text("")
+        result = self.run_script(channel="stable")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("follows the stable channel", result.stdout)
+        self.assertIn("Stopped: the stable channel could not be saved as root, so this host follows the channel it had and nothing was updated.", result.stderr)
+        self.assertEqual((self.as_root(), self.channel_file()), ("", "latest\n"))
 
     def test_where_a_host_is_installed_and_no_channel_is_given_its_channel_stays(self):
         # The channel file may be root's alone: read as the user, it once fell back to Stable and

@@ -36,7 +36,7 @@ Running the [install command](installing.md#install-it) again on a machine that 
 
 The update keeps the release you had in `/opt/yourterms/<version>` and your data from before the update in `/var/lib/yourterms-backups/<version>`; your chats since the update are then set aside.
 
-1. Turn nightly updates off and wait until an update that is running has finished, so none moves your data meanwhile:
+1. Turn nightly updates off and wait until an update that is running has finished, so none moves your data meanwhile. The block below waits for a nightly one; one you started yourself in a terminal, with `sudo yourterms-host-update` or the install command, let finish there. Start none until you are done:
 
    ```sh
    sudo systemctl disable --now yourterms-host-update.timer

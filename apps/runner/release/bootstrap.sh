@@ -23,6 +23,12 @@ stop() {
 	exit 1
 }
 
+# Prints the commands on its input for the person to run, indented: as written, with sudo, or
+# without it when this script runs as root, where sudo may be missing.
+commands() {
+	if [ -n "$sudo" ]; then sed 's/^/  /'; else sed -e 's/sudo //g' -e 's/^/  /'; fi
+}
+
 # The release keys of packages/protocol/src/release-key.json, as ssh-keygen's allowed signers, each
 # accepted in its own channel's namespace only. `just check` fails when they differ from that file
 # (scripts/checks/bootstrap_copies.py).
@@ -50,15 +56,15 @@ check_machine() {
 	[ -z "$gvisor" ] || missing="$missing curl gpg"
 	say "Missing on this machine: what the agent host needs. Nothing was downloaded. On Ubuntu, install it with:"
 	say ""
-	say "  sudo apt-get update && sudo apt-get install -y$missing"
+	say "sudo apt-get update && sudo apt-get install -y$missing" | commands
 	# gVisor's own package source and its registration in Docker, the lines of help/installing.md's
 	# machine step after its first (`just check` holds the two the same).
-	[ -z "$gvisor" ] || cat <<'EOF'
-  curl -fsSL https://gvisor.dev/archive.key | sudo gpg --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
-  echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" | sudo tee /etc/apt/sources.list.d/gvisor.list
-  sudo apt-get update && sudo apt-get install -y runsc
-  sudo runsc install --runtime=runsc -- --allow-suid
-  sudo systemctl reload docker
+	[ -z "$gvisor" ] || commands <<'EOF'
+curl -fsSL https://gvisor.dev/archive.key | sudo gpg --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" | sudo tee /etc/apt/sources.list.d/gvisor.list
+sudo apt-get update && sudo apt-get install -y runsc
+sudo runsc install --runtime=runsc -- --allow-suid
+sudo systemctl reload docker
 EOF
 	say ""
 	say "If Docker is installed from Docker's own packages, leave docker.io out. Then run this command again."
@@ -130,13 +136,21 @@ EOF
 	say "$name.tar.gz is the file the signed list gives."
 	tar -xzf "$dir/$name.tar.gz" -C "$dir" || stop "could not unpack $name.tar.gz; nothing was installed."
 
-	say "Running its installer as root${sudo:+, with sudo}:"
-	$sudo sh -c 'mkdir -p "$1" && printf "%s\n" "$2" >"$1/channel" && exec "$3/install.sh"' install "$config" "$channel" "$dir/$name" ||
-		stop "the installer did not finish; its output above says why."
+	say "Saving the $channel channel and running its installer as root${sudo:+, with sudo}:"
+	$sudo sh -c 'mkdir -p "$1" && printf "%s\n" "$2" >"$1/channel"' save "$config" "$channel" ||
+		stop "the $channel channel could not be saved as root, so the installer did not run; nothing was installed."
+	if ! $sudo "$dir/$name/install.sh"; then
+		{
+			say "Not finished: the installer stopped, and its install: line above says why. The release may already be in $installed and the agent host not started. Once you have fixed that, run"
+			say "sudo $installed/current/install.sh" | commands
+			say "if $installed/current exists, or this command again if it does not: on a machine with the release in place, this command hands over to the update, which installs only a newer release."
+		} >&2
+		exit 1
+	fi
 	say ""
 	say "Running this command again updates the host. To have it update itself each night between 04:00 and 05:00 from the $channel channel, run:"
 	say ""
-	say "  sudo systemctl enable --now yourterms-host-update.timer"
+	say "sudo systemctl enable --now yourterms-host-update.timer" | commands
 	say ""
 	say "Each night it then installs a newer release without asking, after backing up the host's data, and tries to bring back the release and the data you had if the new release does not start."
 }
@@ -147,8 +161,15 @@ update_host() {
 	on="its"
 	[ -z "$channel" ] || on="the $channel"
 	say "The agent host $(cat "$installed/current/VERSION") is installed here, so its updater takes over: if a newer release is on $on channel, it installs it without asking, after backing up the host's data, and tries to bring back the release and the data it has now if the new release does not start."
-	[ -z "$channel" ] || say "This host follows the $channel channel from now on, also if no update follows."
-	$sudo sh -c 'if [ -n "$2" ]; then printf "%s\n" "$2" >"$1/channel" || exit 1; fi; exec "$3" --yes' update "$config" "$channel" "$updater"
+	if [ -n "$channel" ]; then
+		$sudo sh -c 'printf "%s\n" "$2" >"$1/channel"' save "$config" "$channel" ||
+			stop "the $channel channel could not be saved as root, so this host follows the channel it had and nothing was updated."
+		say "This host follows the $channel channel from now on, also if no update follows."
+	fi
+	if ! $sudo "$updater" --yes; then
+		say "Not finished: the update did not end with a newer release running. Its update: lines above say what happened; without any, it did not run and nothing was updated." >&2
+		exit 1
+	fi
 }
 
 main() {
