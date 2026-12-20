@@ -12,6 +12,15 @@ public static class Native {
     bool r; IsProcessInJob(h, IntPtr.Zero, out r); CloseHandle(h);
     return r ? "job=yes" : "job=no";
   }
+  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] public struct STARTUPINFO { public int cb; public string lpReserved, lpDesktop, lpTitle; public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags; public short wShowWindow, cbReserved2; public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError; }
+  [StructLayout(LayoutKind.Sequential)] public struct PROCESS_INFORMATION { public IntPtr hProcess, hThread; public int dwProcessId, dwThreadId; }
+  [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool CreateProcess(string app, string cmd, IntPtr pa, IntPtr ta, bool inherit, uint flags, IntPtr env, string cwd, ref STARTUPINFO si, out PROCESS_INFORMATION pi);
+  public static string Breakaway(string cmd) {
+    STARTUPINFO si = new STARTUPINFO(); si.cb = Marshal.SizeOf(si);
+    PROCESS_INFORMATION pi;
+    bool ok = CreateProcess(null, cmd, IntPtr.Zero, IntPtr.Zero, false, 0x01000000 | 0x08000000, IntPtr.Zero, null, ref si, out pi);
+    return ok ? ("breakaway pid " + pi.dwProcessId) : ("breakaway error " + Marshal.GetLastWin32Error());
+  }
   // The limit flags of the job this process is in (0x2000 kill on job close, 0x800 breakaway ok, 0x1000 silent breakaway).
   public static string MyJob() {
     IntPtr buffer = Marshal.AllocHGlobal(256);
