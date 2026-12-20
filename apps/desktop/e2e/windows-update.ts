@@ -162,13 +162,36 @@ function build(): void {
  * shortcut does: working in its own folder, which then no helper of its may keep working in.
  */
 function launch(exe: string, profile: string): ChildProcess {
-  const app = spawn(
-    exe,
-    [`--user-data-dir=${profile}`, "--remote-debugging-port=0"],
-    { cwd: path.dirname(exe), detached: true, stdio: "ignore" },
-  );
+  const app = spawn(exe, [...LONG, `--user-data-dir=${profile}`], {
+    cwd: path.dirname(exe),
+    detached: true,
+    stdio: "ignore",
+  });
   app.unref();
   return app;
+}
+
+/**
+ * Arguments before the profile, which comes last, as the relaunch must keep them whole: a switch
+ * Chromium ignores makes the command line long, near what the app hands over (runInstaller).
+ */
+const LONG = [
+  "--remote-debugging-port=0",
+  `--yourterms-test=${"x".repeat(600)}`,
+];
+
+/** The arguments of the app's main process on `profile`, as Windows has them. */
+function commandLine(profile: string): string {
+  const lines = run("powershell", [
+    "-NoProfile",
+    "-Command",
+    "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter \"Name='YourTerms.exe'\" | ForEach-Object CommandLine",
+  ]).split(/\r?\n/);
+  const main = lines.find(
+    (line) => line.includes(profile) && !line.includes("--type="),
+  );
+  if (!main) throw new Error(`no YourTerms runs on ${profile}`);
+  return main.slice(main.indexOf(" --"));
 }
 
 /** The debugging address of the window of the app on `profile`, once it runs `version`. */
@@ -350,6 +373,7 @@ async function check(): Promise<void> {
     profiles.push(profile);
     const app = launch(exe, profile);
     const window = await windowOf(profile, A);
+    const args = commandLine(profile);
     const offer = await settledStatus(window, ["available"]);
     expect([offer.state, offer.version], ["available", B]);
     const consented = Date.now();
@@ -357,12 +381,16 @@ async function check(): Promise<void> {
       window,
       `window.updates.install(${JSON.stringify(B)}, ${offer.action})`,
     );
-    return { app, consented, profile };
+    return { app, consented, profile, args };
   }
 
   /** The lines of the record on `profile`, kept, with the times and attempt ids taken off. */
   function record(profile: string): string[] {
-    const file = path.join(profile, "Updates", "update.log");
+    const file =
+      [
+        path.join(profile, "Updates", "update.log"),
+        path.join(profile, "update.log"),
+      ].find((each) => existsSync(each)) ?? "";
     const text = existsSync(file) ? readFileSync(file, "utf8") : "";
     log(`the record of ${path.basename(profile)}:\n${text}`);
     return text
@@ -377,6 +405,21 @@ async function check(): Promise<void> {
       );
   }
 
+  /**
+   * Fails unless the lines `writer` wrote hold each of `wanted`, in that order. Only per writer:
+   * the app that starts and the installer that started it write at the same time.
+   */
+  function wrote(
+    lines: string[],
+    writer: "app" | "installer",
+    wanted: string[],
+  ) {
+    inOrder(
+      lines.filter((line) => line.startsWith(writer)),
+      wanted,
+    );
+  }
+
   /** Fails unless `lines` hold each of `wanted`, in that order. */
   function inOrder(lines: string[], wanted: string[]): void {
     let at = 0;
@@ -388,36 +431,72 @@ async function check(): Promise<void> {
     }
   }
 
-  /** A's update to B fails, and A comes back by itself, in its place, saying the update failed. */
-  async function failsAndComesBack(name: string, why: string[]) {
-    const { app, consented, profile } = await updateA(name);
+  /**
+   * A's update to B fails, and A comes back by itself, in its place, on its profile and arguments,
+   * saying the update failed. `meanwhile` runs once Update now was given.
+   */
+  async function failsAndComesBack(
+    name: string,
+    why: string[],
+    meanwhile: (profile: string) => Promise<void> = async () => {},
+  ) {
+    const { app, consented, profile, args } = await updateA(name);
+    await meanwhile(profile);
     await until("A closing", 60, () =>
       app.exitCode === null ? undefined : true,
     );
     const windowA = await windowOf(profile, A);
     log(`${name}: A came back ${seconds(consented)} after Update now`);
+    expect(commandLine(profile), args);
     const failed = await settledStatus(windowA, ["failed"]);
     expect(
       [failed.state, failed.version, failed.reason],
       ["failed", B, "unfinished"],
     );
     expect([registered(), completeIn(installed)], [A, A]);
-    inOrder(record(profile), [
-      `app: starting ${installerOf(B)} /S --attempt --updated --user-data-dir --remote-debugging-port`,
-      `installer ${B}: started for attempt <id>`,
+    const lines = record(profile);
+    wrote(lines, "app", [
+      `app: starting ${installerOf(B)} /S --attempt --updated --remote-debugging-port --yourterms-test --user-data-dir`,
       "app: the installer took over",
-      `installer ${B}: YourTerms had closed; moved the version there aside`,
-      ...why,
-      `installer ${B}: not installed; started the version that was there, exit code 2`,
       `app ${A}: started`,
     ]);
+    wrote(lines, "installer", [
+      `installer ${B}: started for attempt <id>`,
+      `installer ${B}: YourTerms had closed`,
+      `installer ${B}: moved the version there aside`,
+      ...why,
+      `installer ${B}: not installed; started the version that was there, exit code 2`,
+    ]);
+  }
+
+  /** Runs B's installer as an update with no app behind it, from `<work>/<name>/handover`. */
+  function updateByHand(name: string): {
+    run: () => number;
+    record: () => string[];
+  } {
+    const handover = path.join(work, name, "handover");
+    mkdirSync(handover, { recursive: true });
+    const copy = path.join(handover, installerOf(B));
+    copyFileSync(path.join(folder, installerOf(B)), copy);
+    profiles.push(path.join(work, name));
+    return {
+      run: () => {
+        try {
+          run(copy, ["/S", `--attempt=${name}`, "--updated"]);
+          return 0;
+        } catch (error) {
+          return (error as { status: number }).status;
+        }
+      },
+      record: () => record(path.join(work, name)),
+    };
   }
 
   /** Each case, run in turn from a fresh install of A; every failure is reported, then the run fails. */
   const cases: [string, () => Promise<void>][] = [
     [
-      // A updates itself to B: B comes up in A's place, on A's profile and arguments, and once it
-      // runs it removes A, which the installer kept beside it until then.
+      // A updates itself to B: B comes up in A's place, on A's profile and its long arguments,
+      // and once it runs it removes A, which the installer kept beside it until then.
       "an update",
       async () => {
         const good = await updateA("good");
@@ -426,6 +505,7 @@ async function check(): Promise<void> {
           `A gave its place to B, which opened its window, ${seconds(good.consented)} after Update now`,
         );
         expect(good.app.exitCode !== null, true);
+        expect(commandLine(good.profile), good.args);
         expect([registered(), completeIn(installed)], [B, B]);
         await until("B removing the version it replaced", 30, () =>
           existsSync(earlier) ? undefined : true,
@@ -442,14 +522,17 @@ async function check(): Promise<void> {
           "current",
         );
         const lines = record(good.profile);
-        inOrder(lines, [
-          `app: starting ${installerOf(B)} /S --attempt --updated --user-data-dir --remote-debugging-port`,
-          `installer ${B}: started for attempt <id>`,
+        wrote(lines, "app", [
+          `app: starting ${installerOf(B)} /S --attempt --updated --remote-debugging-port --yourterms-test --user-data-dir`,
           "app: the installer took over",
-          `installer ${B}: YourTerms had closed; moved the version there aside`,
-          `installer ${B}: installed and started it, exit code 0`,
           `app ${B}: started`,
           `app ${B}: removed the version it replaced`,
+        ]);
+        wrote(lines, "installer", [
+          `installer ${B}: started for attempt <id>`,
+          `installer ${B}: YourTerms had closed`,
+          `installer ${B}: moved the version there aside`,
+          `installer ${B}: installed and started it, exit code 0`,
         ]);
         if (lines.join("\n").includes(work))
           throw new Error("the record names the profile's path");
@@ -473,8 +556,8 @@ async function check(): Promise<void> {
     ],
     [
       // An install cut off after it moved A aside and wrote part of B leaves A beside the
-      // unfinished copy. The next installer puts A back before anything else, and keeps it
-      // beside B.
+      // unfinished copy, which the shortcut still starts. The next installer puts A back first,
+      // as only its own record can show, and then installs B in its place.
       "an installer after one was cut off",
       async () => {
         // The folder an install just wrote can be held for a moment, as by Windows' indexer.
@@ -488,15 +571,21 @@ async function check(): Promise<void> {
         });
         mkdirSync(installed);
         copyFileSync(path.join(earlier, "YourTerms.exe"), exe);
-        run(path.join(folder, installerOf(B)), ["/S"]);
-        expect(
-          [registered(), completeIn(installed), completeIn(earlier)],
-          [B, B, A],
-        );
+        const byHand = updateByHand("cutoff");
+        expect(byHand.run(), 0);
+        wrote(byHand.record(), "installer", [
+          `installer ${B}: started for attempt <id>`,
+          `installer ${B}: YourTerms had closed`,
+          `installer ${B}: found YourTerms.old beside an unfinished install; putting it back`,
+          `installer ${B}: moved the version there aside`,
+          `installer ${B}: installed and started it, exit code 0`,
+        ]);
+        expect([registered(), completeIn(installed)], [B, B]);
       },
     ],
     [
-      // A second installer while one writes B stops at once and touches nothing: A stays beside B.
+      // A second installer while one writes B stops at once and touches nothing, which its own
+      // record shows: the first one held the mutex then. A stays beside B.
       "a second installer while one writes",
       async () => {
         const first = spawn(path.join(folder, installerOf(B)), ["/S"], {
@@ -511,18 +600,11 @@ async function check(): Promise<void> {
           () => (existsSync(earlier) ? true : undefined),
           20,
         );
-        let second = 0;
-        try {
-          run(path.join(folder, installerOf(B)), ["/S"]);
-        } catch (error) {
-          second = (error as { status: number }).status;
-        }
-        try {
-          process.kill(first.pid ?? 0, 0);
-        } catch {
-          throw new Error("the first installer ended before the second ran");
-        }
-        expect(second, 2);
+        const second = updateByHand("second");
+        expect(second.run(), 2);
+        expect(second.record(), [
+          `installer ${B}: another YourTerms installer is running (error 183); stopping, exit code 2`,
+        ]);
         expect(await firstEnded, 0);
         expect(
           [registered(), completeIn(installed), completeIn(earlier)],
@@ -531,9 +613,45 @@ async function check(): Promise<void> {
       },
     ],
     [
-      // The disk fills while B is written, and a scanner holds one of B's new files for a few
-      // seconds: B goes once it can, A comes back. The Programs folder moves to a small disk of
-      // its own for this, with room for A and part of B.
+      // A runs from the copy the installer kept, under one profile, while B starts under another:
+      // B leaves that copy, which a process runs, and removes it at a start once A has closed.
+      "B starting while A runs from the copy kept",
+      async () => {
+        run(path.join(folder, installerOf(B)), ["/S"]);
+        expect(
+          [registered(), completeIn(installed), completeIn(earlier)],
+          [B, B, A],
+        );
+        const first = path.join(work, "kept A");
+        const second = path.join(work, "beside B");
+        profiles.push(first, second);
+        launch(path.join(earlier, "YourTerms.exe"), first);
+        await windowOf(first, A);
+        launch(exe, second);
+        await windowOf(second, B);
+        await until("B leaving the copy A runs from", 30, () =>
+          record(second).some((line) =>
+            line.startsWith(
+              `app ${B}: left the version it replaced, which a process runs`,
+            ),
+          )
+            ? true
+            : undefined,
+        );
+        expect([completeIn(earlier)], [A]);
+        await windowOf(first, A);
+        stopAll();
+        launch(exe, second);
+        await until("B removing the copy once A has closed", 60, () =>
+          existsSync(earlier) ? undefined : true,
+        );
+      },
+    ],
+    [
+      // The disk fills while B is written, and a file of B is held while the installer puts A
+      // back, until the record shows it waiting for that file: B goes once it can, A comes back.
+      // The Programs folder moves to a small disk of its own for this, with room for A and part
+      // of B.
       "a full disk, and a file of B held",
       async () => {
         stopAll();
@@ -565,10 +683,13 @@ async function check(): Promise<void> {
         renameSync(programs, `${programs}.real`);
         mkdirSync("R:\\Programs");
         run("cmd", ["/c", "mklink", "/J", programs, "R:\\Programs"]);
+        const held = path.join(work, "held");
+        const release = path.join(work, "release");
         try {
           run(path.join(folder, installerOf(A)), ["/S"]);
           expect([registered(), completeIn(installed)], [A, A]);
-          // Once A has moved aside, holds the first of B's files it can open alone, for 5 s.
+          // Once A has moved aside, holds the first of B's files it can open alone, says which,
+          // and lets it go only when told.
           const holder = spawn(
             "powershell",
             [
@@ -577,17 +698,46 @@ async function check(): Promise<void> {
               `while (-not (Test-Path -LiteralPath '${earlier}')) { Start-Sleep -Milliseconds 20 }
               while ($true) {
                 foreach ($f in Get-ChildItem -LiteralPath '${installed}' -File -ErrorAction SilentlyContinue) {
-                  try { $held = [IO.File]::Open($f.FullName, 'Open', 'Read', 'None'); Start-Sleep 5; $held.Close(); exit 0 } catch {}
+                  try { $h = [IO.File]::Open($f.FullName, 'Open', 'Read', 'None') } catch { continue }
+                  Set-Content -LiteralPath '${held}' $f.Name
+                  while (-not (Test-Path -LiteralPath '${release}')) { Start-Sleep -Milliseconds 20 }
+                  $h.Close(); exit 0
                 }
                 Start-Sleep -Milliseconds 20
               }`,
             ],
             { stdio: "ignore" },
           );
+          const holderEnded = new Promise((resolve) =>
+            holder.once("exit", resolve),
+          );
           try {
-            await failsAndComesBack("disk full", [
-              `installer ${B}: the install stopped while writing its files; putting the earlier version back`,
-            ]);
+            await failsAndComesBack(
+              "disk full",
+              [
+                `installer ${B}: the install stopped while writing its files; putting the earlier version back`,
+              ],
+              async (profile) => {
+                await until("a file of B held", 60, () =>
+                  existsSync(held) ? true : undefined,
+                );
+                log(`held ${readFileSync(held, "utf8").trim()} of B`);
+                await until(
+                  "the installer waiting for the held file",
+                  60,
+                  () =>
+                    record(profile).some((line) =>
+                      line.startsWith(
+                        `installer ${B}: could not remove YourTerms yet`,
+                      ),
+                    )
+                      ? true
+                      : undefined,
+                );
+                writeFileSync(release, "");
+                expect(await holderEnded, 0);
+              },
+            );
           } finally {
             holder.kill();
           }
@@ -619,11 +769,16 @@ async function check(): Promise<void> {
   } finally {
     stopAll();
     // Every profile's record is kept, whatever failed.
-    for (const profile of profiles) {
-      const file = path.join(profile, "Updates", "update.log");
-      if (existsSync(file))
-        copyFileSync(file, path.join(records, `${path.basename(profile)}.log`));
-    }
+    for (const profile of profiles)
+      for (const file of [
+        path.join(profile, "Updates", "update.log"),
+        path.join(profile, "update.log"),
+      ])
+        if (existsSync(file))
+          copyFileSync(
+            file,
+            path.join(records, `${path.basename(profile)}.log`),
+          );
     server.close();
     rmSync(work, { recursive: true, force: true, maxRetries: 5 });
   }

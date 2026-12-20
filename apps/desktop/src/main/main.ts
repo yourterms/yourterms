@@ -38,7 +38,7 @@ import { isWebLink } from "./links.ts";
 import { mcpSignIn } from "./mcp-sign-in.ts";
 import { createRunnerLink } from "./runner-link.ts";
 import { isRelease } from "./update-core.ts";
-import { createUpdater, runInstaller } from "./updates.ts";
+import { createUpdater, removeReplaced, runInstaller } from "./updates.ts";
 
 // Set by Forge's Vite plugin: the dev server URL under `electron-forge start`, undefined when packaged.
 declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string | undefined;
@@ -577,16 +577,12 @@ function updateApp(): void {
     install: runInstaller,
     quit: () => app.quit(),
     // Electron's own fs reads app.asar as a folder, which rm cannot remove; original-fs does not.
-    removeEarlier: async () => {
-      const earlier = `${path.dirname(process.execPath)}.old`;
-      if (!originalFs.existsSync(earlier)) return false;
-      await originalFs.promises.rm(earlier, {
-        recursive: true,
-        force: true,
-        maxRetries: 5,
-      });
-      return true;
-    },
+    removeEarlier: () =>
+      removeReplaced(
+        process.execPath,
+        path.join(process.env.LOCALAPPDATA ?? "", "Programs", "YourTerms"),
+        originalFs,
+      ),
     onChange: (updates) => {
       for (const window of BrowserWindow.getAllWindows())
         if (!window.webContents.isDestroyed())

@@ -89,8 +89,11 @@ FunctionEnd
 ; The folder is always this one, never one given with /D or the folder a copied uninstaller runs
 ; from, because installing and uninstalling replace the whole folder. Beside it, $INSTDIR.old holds
 ; the version an install replaced, until the new version has started (the app's start removes it).
-; A copy is complete when it holds the uninstaller, which every install, this one's and earlier
-; releases', writes after all the other files.
+;
+; One rule keeps a working copy whatever is cut off or held: a copy is complete only while its mark,
+; the uninstaller, is there; every install, this one's and earlier releases', writes it after all
+; the other files, and removing a copy deletes it first and stops if it cannot; and nothing removes
+; or overwrites a complete copy unless the other folder holds a complete copy at that moment.
 Function .onInit
   StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${NAME}"
   ${GetParameters} $R0
@@ -102,20 +105,23 @@ Function .onInit
     ${WordFind} "$R0 " "--attempt=" "E+1}" $Attempt
     ${WordFind} "$Attempt" " " "+1" $Attempt
   ${EndIf}
-  ; One installer at a time for this account, as every profile and a person's own run use the same
-  ; two folders: a second one stops before it changes anything.
-  ReadEnvStr $R1 USERNAME
-  System::Call 'kernel32::CreateMutex(p 0, i 1, t "Global\YourTerms-Setup-$R1") p .r2 ?e'
+  ; One installer at a time for these two folders, whatever started it: every profile's update and
+  ; a person's own run use them. A mutex named for the folder; any failure to get it counts as
+  ; another installer running, and this one stops before it changes anything.
+  ${WordReplace} "$INSTDIR" "\" "/" "+" $R1
+  System::Call 'kernel32::CreateMutexW(p 0, i 1, w "Global\YourTerms-Setup:$R1") p .r2 ?e'
   Pop $R2
-  ${If} $R2 = 183
-    ${Record} "another ${NAME} installer is running; stopping, exit code 2"
+  ${If} $2 = 0
+  ${OrIf} $R2 <> 0
+    ${Record} "another ${NAME} installer is running (error $R2); stopping, exit code 2"
     MessageBox MB_ICONSTOP "Another ${NAME} installer is running. Let it finish, then run this one again if you still need it." /SD IDOK
     SetErrorLevel 2
     Quit
   ${EndIf}
   ${If} $Attempt != ""
     ${Record} "started for attempt $Attempt"
-    ; The app closes only once this file is there (runInstaller).
+    ; The app closes only once it has claimed this file, renaming it to $Attempt.accepted
+    ; (runInstaller); this installer withdraws it before it gives up (Withdraw).
     FileOpen $R2 "$EXEDIR\$Attempt.taken" w
     FileClose $R2
   ${EndIf}
@@ -125,19 +131,84 @@ Function un.onInit
   StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${NAME}"
 FunctionEnd
 
-; Puts the version in $INSTDIR.old back in $INSTDIR, removing what is there, trying for up to 30
-; seconds, as a scanner or a process just ending may still hold a file. Sets the error flag when it
-; could not. Only for a complete $INSTDIR.old, so nothing removes the only complete copy.
+; Withdraws this attempt's word that it took over, unless the app has claimed it: $Accepted is 1
+; when the app had, and is closing for this installer.
+Var Accepted
+Function Withdraw
+  StrCpy $Accepted 0
+  ${If} $Attempt != ""
+    Delete "$EXEDIR\$Attempt.taken"
+    ${If} ${FileExists} "$EXEDIR\$Attempt.accepted"
+      StrCpy $Accepted 1
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+; Sets the error flag while a process runs the .exe in folder $R9: Windows lets no one open a
+; running program's .exe for writing.
+Function Running
+  ClearErrors
+  ${If} ${FileExists} "$R9\${EXE}"
+    FileOpen $R2 "$R9\${EXE}" a
+    ${IfNot} ${Errors}
+      FileClose $R2
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+; Removes the copy in folder $R7, whose other folder is $R8: not while a process runs it, and a
+; complete one only while $R8 holds a complete copy; its mark first. Sets the error flag, with what
+; stopped it in $R3, when it could not, having removed nothing but files of a copy no longer marked.
+Function RemoveCopy
+  StrCpy $R9 $R7
+  Call Running
+  ${If} ${Errors}
+    StrCpy $R3 "a process runs ${EXE} there"
+    SetErrors
+    Return
+  ${EndIf}
+  ${If} ${FileExists} "$R7\${UNINSTALLER}"
+    ${IfNot} ${FileExists} "$R8\${UNINSTALLER}"
+      StrCpy $R3 "it is the only complete copy"
+      SetErrors
+      Return
+    ${EndIf}
+    Delete "$R7\${UNINSTALLER}"
+    ${If} ${FileExists} "$R7\${UNINSTALLER}"
+      StrCpy $R3 "its mark is held"
+      SetErrors
+      Return
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+  RMDir /r "$R7"
+  ${If} ${FileExists} "$R7\*.*"
+    StrCpy $R3 "a file in it is held"
+    SetErrors
+  ${EndIf}
+FunctionEnd
+
+; Puts the complete version in $INSTDIR.old back in $INSTDIR, removing what is there, trying for
+; up to 30 seconds while a scanner or a process just ending still holds a file, and recording once
+; that it waits. Sets the error flag when it could not.
 Function PutBack
   StrCpy $R6 0
   ${Do}
-    RMDir /r "$INSTDIR"
-    ${IfNot} ${FileExists} "$INSTDIR\*.*"
-      ClearErrors
+    ClearErrors
+    ${If} ${FileExists} "$INSTDIR\*.*"
+      StrCpy $R7 "$INSTDIR"
+      StrCpy $R8 "$INSTDIR.old"
+      Call RemoveCopy
+    ${EndIf}
+    ${IfNot} ${Errors}
+      StrCpy $R3 "${NAME}.old could not move back"
       Rename "$INSTDIR.old" "$INSTDIR"
       ${IfNot} ${Errors}
         Return
       ${EndIf}
+    ${EndIf}
+    ${If} $R6 = 0
+      ${Record} "could not remove ${NAME} yet ($R3); trying again for 30 s"
     ${EndIf}
     IntOp $R6 $R6 + 1
     ${If} $R6 >= 60
@@ -154,30 +225,39 @@ FunctionEnd
 Function Restore
   ; Out of the folder, so that it can go.
   SetOutPath "$EXEDIR"
-  StrCpy $R5 "$INSTDIR"
   ${If} ${FileExists} "$INSTDIR.old\${UNINSTALLER}"
     Call PutBack
     ${If} ${Errors}
-      ${Record} "could not put the earlier version back; starting it from ${NAME}.old"
+      ${Record} "could not put the earlier version back ($R3); trying to start it from ${NAME}.old"
       StrCpy $R5 "$INSTDIR.old"
+    ${Else}
+      StrCpy $R5 "$INSTDIR"
     ${EndIf}
   ${Else}
-    RMDir /r "$INSTDIR"
+    StrCpy $R7 "$INSTDIR"
+    StrCpy $R8 "$INSTDIR.old"
+    Call RemoveCopy
     StrCpy $R5 ""
   ${EndIf}
   Call StartEarlier
 FunctionEnd
 
-; For an update, starts the version in $R5, if any, with the app's arguments.
+; For an update, starts the version in $R5, if any, with the app's arguments, once this installer
+; has withdrawn its word, and records what happened.
 Function StartEarlier
+  Call Withdraw
   ${If} $Record != ""
-  ${AndIf} $R5 != ""
-    ClearErrors
-    Exec '"$R5\${EXE}"$AppArgs'
-    ${If} ${Errors}
-      ${Record} "Windows did not start the version that was there either"
+    ${If} $R5 == ""
+      ${Record} "not installed; no complete version to start, exit code 2"
+    ${Else}
+      ClearErrors
+      Exec '"$R5\${EXE}"$AppArgs'
+      ${If} ${Errors}
+        ${Record} "not installed; Windows did not start the version that was there either, exit code 2"
+      ${Else}
+        ${Record} "not installed; started the version that was there, exit code 2"
+      ${EndIf}
     ${EndIf}
-    ${Record} "not installed; started the version that was there, exit code 2"
   ${EndIf}
 FunctionEnd
 
@@ -191,7 +271,42 @@ Function .onInstFailed
 FunctionEnd
 
 Section
-  ; First, what a run cut off (a shutdown, a killed installer) can have left: a complete version in
+  ; First, no process may run the app from either folder. A person's install tries once; an update
+  ; waits for the app that started it to close, up to 30 seconds, and once the app has claimed its
+  ; word, as long again.
+  StrCpy $R1 0
+  StrCpy $R4 60
+  ${Do}
+    StrCpy $R3 "a process still runs ${EXE}"
+    StrCpy $R9 "$INSTDIR"
+    Call Running
+    ${IfNot} ${Errors}
+      StrCpy $R9 "$INSTDIR.old"
+      Call Running
+      ${IfNot} ${Errors}
+        ${ExitDo}
+      ${EndIf}
+    ${EndIf}
+    ${If} $Record == ""
+      Goto stop
+    ${EndIf}
+    IntOp $R1 $R1 + 1
+    ${If} $R1 >= $R4
+      Call Withdraw
+      ${If} $Accepted = 1
+      ${AndIf} $R4 = 60
+        StrCpy $R4 120
+      ${Else}
+        ${Record} "not installed: gave up after $R1 tries half a second apart, as $R3; exit code 2"
+        Goto stop
+      ${EndIf}
+    ${EndIf}
+    Sleep 500
+  ${Loop}
+  IntOp $R1 $R1 * 500
+  ${Record} "${NAME} had closed after $R1 ms"
+
+  ; What a run cut off (a shutdown, a killed installer) can have left: a complete version in
   ; $INSTDIR.old beside an install it did not finish goes back; one beside a complete install, or
   ; one that is not complete itself, is no longer needed.
   ${If} ${FileExists} "$INSTDIR.old\*.*"
@@ -200,49 +315,50 @@ Section
       ${Record} "found ${NAME}.old beside an unfinished install; putting it back"
       Call PutBack
       ${If} ${Errors}
-        ${Record} "could not put it back; starting it from ${NAME}.old"
+        ${Record} "could not put it back ($R3); trying to start it from ${NAME}.old"
         StrCpy $R5 "$INSTDIR.old"
         Call StartEarlier
         Goto stop
       ${EndIf}
     ${Else}
-      RMDir /r "$INSTDIR.old"
+      StrCpy $R7 "$INSTDIR.old"
+      StrCpy $R8 "$INSTDIR"
+      Call RemoveCopy
+      ${If} ${Errors}
+        ${Record} "could not remove ${NAME}.old ($R3)"
+        Goto giveup
+      ${EndIf}
     ${EndIf}
   ${EndIf}
 
-  ; A complete version moves aside whole, to come back if the new one cannot be written or started,
-  ; once none of the app's processes runs: Windows lets no one open the .exe for writing while a
-  ; process runs it, and lets no one move the folder while a process holds a file in it or works in
-  ; it, but does let a running program's folder move. A person's install tries once; an update waits
-  ; for the app that started it to close, up to 30 seconds. An unfinished one has nothing to keep.
+  ; A complete version moves aside whole, to come back if the new one cannot be written or started:
+  ; Windows lets no one move the folder while a process holds a file in it or works in it, so an
+  ; update tries for up to 30 seconds. An unfinished one has nothing to keep.
   ${If} ${FileExists} "$INSTDIR\${UNINSTALLER}"
     StrCpy $R1 0
     ${Do}
       ClearErrors
-      StrCpy $R3 "a process still runs ${EXE}"
-      FileOpen $R2 "$INSTDIR\${EXE}" a
+      Rename "$INSTDIR" "$INSTDIR.old"
       ${IfNot} ${Errors}
-        FileClose $R2
-        StrCpy $R3 "a process holds a file in ${NAME}, or works in it"
-        Rename "$INSTDIR" "$INSTDIR.old"
-        ${IfNot} ${Errors}
-          ${ExitDo}
-        ${EndIf}
-      ${EndIf}
-      ${If} $Record == ""
-        Goto giveup
+        ${ExitDo}
       ${EndIf}
       IntOp $R1 $R1 + 1
-      ${If} $R1 >= 60
-        ${Record} "gave up after 30 s: $R3"
+      ${If} $Record == ""
+      ${OrIf} $R1 >= 60
+        ${Record} "gave up: a process holds a file in ${NAME}, or works in it"
         Goto giveup
       ${EndIf}
       Sleep 500
     ${Loop}
-    IntOp $R1 $R1 * 500
-    ${Record} "${NAME} had closed; moved the version there aside after $R1 ms"
+    ${Record} "moved the version there aside"
   ${ElseIf} ${FileExists} "$INSTDIR\*.*"
-    RMDir /r "$INSTDIR"
+    StrCpy $R7 "$INSTDIR"
+    StrCpy $R8 "$INSTDIR.old"
+    Call RemoveCopy
+    ${If} ${Errors}
+      ${Record} "could not remove the unfinished copy ($R3)"
+      Goto giveup
+    ${EndIf}
   ${EndIf}
 
   ClearErrors
@@ -283,7 +399,11 @@ restore:
   Call Restore
   Goto stop
 giveup:
+  ; Nothing changed in $INSTDIR, where the app still is or was.
   StrCpy $R5 "$INSTDIR"
+  ${IfNot} ${FileExists} "$INSTDIR\${UNINSTALLER}"
+    StrCpy $R5 ""
+  ${EndIf}
   Call StartEarlier
 stop:
   StrCpy $Handled 1
@@ -299,11 +419,15 @@ Function .onInstSuccess
   Exec '"$INSTDIR\${EXE}"'
 FunctionEnd
 
-; The .exe first, and the shortcuts and the entry go only once every file has.
+; Not while the app runs, and the mark first, as every removal of a copy.
 Section "Uninstall"
   ClearErrors
-  Delete "$INSTDIR\${EXE}"
-  IfErrors locked
+  ${If} ${FileExists} "$INSTDIR\${EXE}"
+    FileOpen $R2 "$INSTDIR\${EXE}" a
+    IfErrors locked
+    FileClose $R2
+  ${EndIf}
+  Delete "$INSTDIR\${UNINSTALLER}"
   RMDir /r "$INSTDIR"
   IfErrors locked
   RMDir /r "$INSTDIR.old"

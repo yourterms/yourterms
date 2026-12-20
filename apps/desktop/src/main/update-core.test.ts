@@ -71,6 +71,8 @@ type Ghost = {
   handed: { clicked: boolean; added: string | null } | null;
   /** An installer that just took over, until the app closes for it or stops it. */
   takeover: { clicked: boolean; added: string | null } | null;
+  /** The version an automatic install that was stopped recorded, until its take-back is written. */
+  takingBack: string | null;
   /** The versions this profile handed over and has not seen running. */
   blocked: string[];
   maxG: number;
@@ -131,6 +133,7 @@ function seed(saved: Saved, supported = true): Node {
     handing: null,
     handed: null,
     takeover: null,
+    takingBack: null,
     done: false,
     blocked: pendingOn(saved),
     maxG: 0,
@@ -457,12 +460,23 @@ const performers: {
       );
     reached.add("an automatic install taken back");
     g.takeover = null;
-    const added = takeover.added;
-    g.blocked = g.blocked.filter((each) => each !== added);
-    next.saved = {
-      ...next.saved,
-      unresolved: next.saved.unresolved.filter((each) => each !== added),
-    };
+    g.takingBack = takeover.added;
+  },
+  // The version stays recorded until its write is done: `completions` gives the write's two ends.
+  takeBack(next, { saved }, broken) {
+    const g = next.ghost;
+    const version = g.takingBack;
+    g.takingBack = null;
+    if (version === null || saved.unresolved.includes(version))
+      broken(
+        "I5 a take-back that does not take back the version just recorded",
+      );
+    if (
+      g.blocked.some(
+        (each) => each !== version && !saved.unresolved.includes(each),
+      )
+    )
+      broken("I5 a take-back dropped another unresolved version");
   },
 };
 
@@ -474,7 +488,7 @@ function perform(next: Node, effect: Effect, broken: Broke): void {
     broken(`I12 ${effect.type} before the profile was read`);
   if (g.handing !== null || g.done)
     broken(`I7 ${effect.type} while the installer was handed over`);
-  if (g.takeover && !["quit", "stop", "save"].includes(effect.type))
+  if (g.takeover && !["quit", "stop", "takeBack"].includes(effect.type))
     broken(`I7 ${effect.type} while an installer took over`);
   (performers[effect.type] as (n: Node, e: Effect, b: Broke) => void)(
     next,
@@ -795,11 +809,41 @@ function completions(node: Node, pending: Pending, out: Move[]): void {
     ...node,
     pending: node.pending.filter((each) => each !== pending),
   };
-  for (const [label, event] of results(pending, node.saved))
+  for (const [label, event] of results(pending, node.saved)) {
     out.push([
       `${label}${suffix}`,
       () => apply(unwritten(from, pending, event), `${label}${suffix}`, event),
     ]);
+    // An installer stopped as the member came back: its take-back is written, and reported, or
+    // the write fails, which leaves the version recorded.
+    const at = { now: node.t, idle: node.away ? AWAY : 0 };
+    const back = step(node.state, event, at).effects.find(
+      (each) => each.type === "takeBack",
+    );
+    if (event.type === "handedOver" && back?.type === "takeBack")
+      out.push([
+        `${label}${suffix}, its take-back written`,
+        () => {
+          const after = apply(from, `${label}${suffix}`, event);
+          const g = after.ghost;
+          const written = {
+            ...after,
+            saved: back.saved,
+            ghost: {
+              ...g,
+              blocked: g.blocked.filter((each) =>
+                back.saved.unresolved.includes(each),
+              ),
+            },
+          };
+          reached.add("an automatic install's take-back written");
+          return apply(written, "take-back written", {
+            type: "takenBack",
+            job: back.job,
+          });
+        },
+      ]);
+  }
 }
 
 /**
@@ -960,6 +1004,7 @@ const REACHED = [
   "a version whose install failed verified again",
   "an automatic install",
   "an automatic install taken back",
+  "an automatic install's take-back written",
   "the check timer fired after an install failed",
   "the check timer fired after the clock was set back",
   "the profile could not be read",

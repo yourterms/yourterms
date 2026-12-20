@@ -293,9 +293,73 @@ function note(file: string, line: string, first = false): void {
   }
 }
 
-/** An argument as the record names it: a switch without its value, or that a value was given. */
+/**
+ * An argument as the record names it: a switch (`--name`, `--name=value`, `-n` or `/S`) by its name
+ * without its value, anything else, such as a path, only as given.
+ */
 const named = (arg: string) =>
-  /^[-/]/.test(arg) ? arg.split("=")[0] : "<argument>";
+  /^--?[A-Za-z][\w-]*(=|$)/.test(arg)
+    ? arg.split("=")[0]
+    : /^\/[A-Za-z]$/.test(arg)
+      ? arg
+      : "<argument>";
+
+/** The file operations `removeReplaced` uses: Electron's original-fs in the app. */
+type ReplacedFs = {
+  existsSync: (file: string) => boolean;
+  openSync: (file: string, flags: string) => number;
+  closeSync: (fd: number) => void;
+  unlinkSync: (file: string) => void;
+  promises: {
+    rm: (
+      file: string,
+      options: { recursive: true; force: true; maxRetries: number },
+    ) => Promise<void>;
+  };
+};
+
+/**
+ * Removes the version the installer replaced (installer.nsi), `<install folder>.old`, which it
+ * keeps until the new version has started, this start being the proof. Only for an app running from
+ * `installFolder` whose own copy is complete (holds its mark, the uninstaller), never while a
+ * process runs the copy it removes, and that copy's mark first, so a removal cut off never leaves a
+ * gutted copy that looks complete. What it did, for the record; null when there was nothing to do.
+ */
+export async function removeReplaced(
+  execPath: string,
+  installFolder: string,
+  fs: ReplacedFs,
+): Promise<string | null> {
+  const own = path.dirname(execPath);
+  const earlier = `${installFolder}.old`;
+  const mark = "Uninstall YourTerms.exe";
+  if (
+    path.resolve(own).toLowerCase() !==
+    path.resolve(installFolder).toLowerCase()
+  )
+    return null;
+  if (!fs.existsSync(earlier) || !fs.existsSync(path.join(own, mark)))
+    return null;
+  const exe = path.join(earlier, "YourTerms.exe");
+  if (fs.existsSync(exe)) {
+    try {
+      fs.closeSync(fs.openSync(exe, "r+"));
+    } catch (error) {
+      return `left the version it replaced, which a process runs (${(error as NodeJS.ErrnoException).code}); the next start tries again`;
+    }
+  }
+  if (fs.existsSync(path.join(earlier, mark)))
+    fs.unlinkSync(path.join(earlier, mark));
+  await fs.promises.rm(earlier, {
+    recursive: true,
+    force: true,
+    maxRetries: 5,
+  });
+  return "removed the version it replaced";
+}
+
+/** The longest arguments the app hands the installer, to start it with again (installer.nsi). */
+const ARGUMENTS_MAX = 900;
 
 /** How long the installer has to say it took over before the app gives up on it and stays open. */
 const TAKEOVER_MS = 60_000;
@@ -328,6 +392,14 @@ export function runInstaller(installer: string): Promise<() => void> {
     `app: attempt ${attempt}: starting ${path.basename(installer)} ${args.map(named).join(" ")}`,
     true,
   );
+  // The installer keeps the arguments in NSIS strings, of 1024 characters with its own: longer
+  // ones would come back cut, and start the app on another profile.
+  const length = process.argv.slice(1).join(" ").length;
+  if (length > ARGUMENTS_MAX) {
+    const why = `the app's arguments are too long to hand over (${length} characters)`;
+    note(record, `app: attempt ${attempt}: ${why}; staying open`);
+    return Promise.reject(new Error(why));
+  }
   const child = spawn(installer, args, {
     cwd: folder,
     detached: true,
@@ -345,21 +417,31 @@ export function runInstaller(installer: string): Promise<() => void> {
       note(record, `app: attempt ${attempt}: ${why}; staying open`);
       reject(new Error(why));
     };
-    child.once("error", (error) =>
-      fail(`could not start the installer: ${error.message}`),
+    // The code only: Node's message holds the installer's path, and with it the account's name.
+    child.once("error", (error: NodeJS.ErrnoException) =>
+      fail(`could not start the installer (${error.code ?? "no code"})`),
     );
     child.once("exit", (code) =>
       fail(`the installer ended, exit code ${code}, before it took over`),
     );
-    const tookOver = () => {
-      if (settled) return;
+    // The app claims the installer's word by renaming its file, which the installer can no longer
+    // withdraw once it is claimed, and only while that installer still runs; a file it withdrew,
+    // as it gave up, cannot be claimed.
+    const claim = () => {
+      try {
+        renameSync(taken, path.join(folder, `${attempt}.accepted`));
+      } catch {
+        return false;
+      }
       try {
         // Exact on Windows, where a process that has ended no longer counts.
         process.kill(child.pid ?? 0, 0);
       } catch {
-        return fail("the installer ended as it took over");
+        fail("the installer ended as it took over");
+        return true;
       }
       settled = true;
+      clearInterval(timer);
       child.removeAllListeners("exit");
       child.unref();
       note(record, `app: attempt ${attempt}: the installer took over`);
@@ -367,14 +449,11 @@ export function runInstaller(installer: string): Promise<() => void> {
         child.kill();
         note(record, `app: attempt ${attempt}: stopped the waiting installer`);
       });
+      return true;
     };
     child.once("spawn", () => {
       timer = setInterval(() => {
-        if (existsSync(taken)) {
-          clearInterval(timer);
-          // An exit that came before the file is handled first: it is read in this turn's poll.
-          setImmediate(tookOver);
-        } else if (performance.now() - since > TAKEOVER_MS)
+        if (!claim() && performance.now() - since > TAKEOVER_MS)
           fail("the installer said nothing within a minute");
       }, 100);
     });
@@ -432,10 +511,10 @@ export function createUpdater(options: {
   /** Closes the app, for the installer that took over. */
   quit: () => void;
   /**
-   * Removes the version the installer replaced (installer.nsi), which it keeps until the new one
-   * runs: this running proves the new version starts. Resolves whether there was one.
+   * Removes the version the installer replaced, as `removeReplaced` does, and says what it did for
+   * the record; null when there was nothing to do.
    */
-  removeEarlier: () => Promise<boolean>;
+  removeEarlier: () => Promise<string | null>;
   onChange: (updates: Updates) => void;
 }) {
   let state: State = initial(options.version, options.supported);
@@ -513,7 +592,9 @@ export function createUpdater(options: {
           dispatch({ type: "saved", choices: effect.saved });
         break;
       case "cleanUp":
-        void cleanUp(effect.keep).then(() => dispatch({ type: "cleanedUp" }));
+        void cleanUp(effect.keep)
+          .catch((error) => console.error("updates: could not clean up", error))
+          .then(() => dispatch({ type: "cleanedUp" }));
         break;
       case "fetchRelease":
         void released(effect.g, effect.channel);
@@ -536,6 +617,10 @@ export function createUpdater(options: {
       case "stop":
         stop(effect.job);
         break;
+      case "takeBack":
+        if (writeSaved(options.settingsFile, effect.saved))
+          dispatch({ type: "takenBack", job: effect.job });
+        break;
     }
   }
 
@@ -553,11 +638,12 @@ export function createUpdater(options: {
   // version is recorded and newer than this one, as it may still be waiting for the app to close
   // when the app is opened again. The record of attempts stays. What cannot be listed is not removed.
   async function cleanUp(keep: string[]): Promise<void> {
-    const removed = await options.removeEarlier().then(
-      (there) => there && "removed the version it replaced",
-      (error: NodeJS.ErrnoException) =>
-        `could not remove the version it replaced (${error.code}); the next start tries again`,
-    );
+    const removed = await options
+      .removeEarlier()
+      .catch(
+        (error: NodeJS.ErrnoException) =>
+          `could not remove the version it replaced (${error.code}); the next start tries again`,
+      );
     if (removed) {
       await mkdir(options.folder, { recursive: true });
       note(

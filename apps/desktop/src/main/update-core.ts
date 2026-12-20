@@ -181,7 +181,9 @@ export type Event =
       type: "handedOver";
       job: number;
       result: "started" | "failed" | "unrecorded";
-    };
+    }
+  /** The version job `job` recorded is no longer in `updates.json` (`takeBack`). */
+  | { type: "takenBack"; job: number };
 
 /** When an event happens, and how long the member has been away from the computer then. */
 export type Sample = { now: number; idle: number };
@@ -203,8 +205,13 @@ export type Effect =
   | { type: "handOver"; job: number; saved: Saved }
   /** Close the app, for the installer that took over. */
   | { type: "quit" }
-  /** End job `job`'s installer, which took over and has changed nothing, and keep its file. */
-  | { type: "stop"; job: number };
+  /** End job `job`'s installer, which took over and waits for the app to close; keep its file. */
+  | { type: "stop"; job: number }
+  /**
+   * Write `Saved`, which no longer holds the version job `job` recorded when it was handed over;
+   * once written, the shell reports `takenBack`.
+   */
+  | { type: "takeBack"; job: number; saved: Saved };
 
 export function initial(version: string, supported: boolean): State {
   return {
@@ -466,6 +473,16 @@ const on: Handlers = {
     load(d);
     autoInstall(d);
   },
+  // Only for the download still waiting from that handover: a later handover recorded it again.
+  takenBack(d, { job }) {
+    const { s } = d;
+    const offer = s.offer;
+    if (offer?.phase.kind !== "ready" || offer.phase.job !== job) return;
+    s.unresolved = s.unresolved.filter((each) => each !== offer.version);
+    offer.held = false;
+    // Update now becomes Restart now: a new action, so a click on the old one does nothing.
+    offer.phase.id = fresh(d);
+  },
   handedOver(d, { job, result }) {
     const { s } = d;
     const offer = s.offer;
@@ -480,12 +497,18 @@ const on: Handlers = {
         d.effects.push({ type: "quit" });
         return;
       }
+      // The version stays recorded, and held, until the write that takes it back succeeds; a write
+      // that fails leaves it recorded, on disk as here.
       d.effects.push({ type: "stop", job });
-      if (phase.added) {
-        s.unresolved = s.unresolved.filter((each) => each !== offer.version);
-        offer.held = false;
-        d.effects.push({ type: "save", saved: record(s) });
-      }
+      if (phase.added)
+        d.effects.push({
+          type: "takeBack",
+          job,
+          saved: {
+            ...record(s),
+            unresolved: s.unresolved.filter((each) => each !== offer.version),
+          },
+        });
       offer.phase = { kind: "ready", id: fresh(d), job };
       return;
     }
@@ -554,8 +577,9 @@ function status(s: State): UpdateStatus {
     case "downloading":
       return { state: "downloading", version };
     case "ready":
-      // Automatic updates turned off since it came leave it to the member's consent.
-      return s.automatic
+      // Automatic updates turned off since it came leave it to the member's consent, as does a
+      // version still recorded because its take-back could not be written.
+      return s.automatic && !s.offer?.held
         ? { state: "waiting", version, action: phase.id }
         : { state: "available", version, action: phase.id };
     case "handingOver":
