@@ -56,6 +56,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: stable
+    # One approved promotion at a time, so each reads Stable as no other run is changing it. GitHub
+    # keeps one pending job per group: a later one replaces it, and the replaced run ends as cancelled.
+    concurrency:
+      group: promote
+      cancel-in-progress: false
     permissions:
       # To read the release and release-key.json, and edit the release.
       contents: write

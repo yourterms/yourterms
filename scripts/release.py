@@ -472,6 +472,15 @@ def plain(text: str) -> str:
     return re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", text or "")
 
 
+def newer_than_stable(repo: str, tag: str) -> str | None:
+    """Refuses unless `tag` is newer than the release GitHub marks as latest, which it returns, so
+    a promotion never takes Stable back to an older release."""
+    stable = stable_release(repo)
+    if stable and numbers(version_of(tag)) <= numbers(version_of(stable)):
+        raise Refused(f"{tag} is not newer than the Stable release, {stable}")
+    return stable
+
+
 def candidate(repo: str, tag: str, folder: Path) -> tuple[dict, str, list[str], str]:
     """The checks every promotion to Stable makes, whichever way it is signed: a published, immutable
     pre-release newer than the Stable one, whose list a latest key signed, whose files on GitHub are
@@ -483,10 +492,7 @@ def candidate(repo: str, tag: str, folder: Path) -> tuple[dict, str, list[str], 
     if [release.get(field) for field in ["draft", "prerelease", "immutable"]] != [False, True, True]:
         raise Refused(f"{tag} is not a published, immutable pre-release: draft, prerelease, immutable = {[release.get(f) for f in ['draft', 'prerelease', 'immutable']]}")
     _, commit, _ = resolve_tag(repo, tag)
-    stable = stable_release(repo)
-    # Read again after approval, so a release that went Stable during the wait is never replaced by an older one.
-    if stable and numbers(version) <= numbers(version_of(stable)):
-        raise Refused(f"{tag} is not newer than the Stable release, {stable}")
+    stable = newer_than_stable(repo, tag)
     blocking = regressions(repo, version, stable)
     if blocking:
         raise Refused(f"open regression issues name {tag} or a release since {stable or 'the first'}: {'; '.join(blocking)}")
@@ -525,8 +531,9 @@ def candidate(repo: str, tag: str, folder: Path) -> tuple[dict, str, list[str], 
 
 
 def sign_with_agent(sums: Path, signers: list[str]) -> Path:
-    """Signs a copy of `sums` with the stable key that the founder's SSH agent holds, the one
-    SSH_AUTH_SOCK names or else 1Password's; the private key stays in the agent."""
+    """Signs a copy of `sums` with the stable key that the founder's SSH agent holds: on macOS and
+    Linux the one SSH_AUTH_SOCK names or else 1Password's, on Windows the one at Windows' own
+    OpenSSH's pipe, whatever SSH_AUTH_SOCK says. The private key stays in the agent."""
     env = dict(os.environ)
     if os.name == "nt":
         # Windows' own OpenSSH then asks its agent's pipe, not an agent Git Bash may have started.
@@ -562,6 +569,9 @@ def make_stable(repo: str, tag: str, release: dict, signers: list[str], sums: Pa
     release's notes, clears the pre-release flag and marks the release as GitHub's latest."""
     verify(sums, signature, "stable", signers)
     body = f"{(release.get('body') or '').rstrip()}\n\n### Stable signature\n\n```\n{signature.read_text().strip()}\n```\n"
+    # The last read before the edit, as a release may have gone Stable since the checks, while he
+    # typed the version or another promotion ran.
+    newer_than_stable(repo, tag)
     api("-X", "PATCH", f"repos/{repo}/releases/{release.get('id')}", "-f", f"body={body}", "-F", "prerelease=false", "-f", "make_latest=true")
     if stable_release(repo) != tag:
         raise Refused(f"{tag} was signed and edited, but GitHub does not show it as the latest release: gh release view {tag} -R {repo}")

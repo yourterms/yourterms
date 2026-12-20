@@ -23,7 +23,8 @@ import subprocess
 import tempfile
 import time
 import unittest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+from types import SimpleNamespace
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
@@ -626,6 +627,7 @@ class Promote(Gate):
         verified = REAL_RUN(["ssh-keygen", "-Y", "verify", "-f", str(self.home / "signers"), "-I", "yourterms-stable", "-n", "yourterms-stable", "-s", str(self.home / "stable.sig")], input=sums, capture_output=True)
         self.assertEqual(verified.returncode, 0, verified.stderr)
 
+    @unittest.skipIf(os.name == "nt", "on Windows the command asks the agent at Windows' own OpenSSH's pipe, not one named by a Unix socket")
     def test_signs_with_the_stable_key_in_the_agent_ssh_auth_sock_names_and_makes_the_release_stable(self):
         # 1Password's socket is there too, without the key: the agent the user named comes first.
         self.add_key("other", agent=self.onepassword)
@@ -633,6 +635,7 @@ class Promote(Gate):
         self.assertEqual(self.promote(), (0, ""))
         self.assert_stable()
 
+    @unittest.skipIf(os.name == "nt", "on Windows the command asks the agent at Windows' own OpenSSH's pipe, not one named by a Unix socket")
     def test_signs_with_1passwords_agent_when_ssh_auth_sock_names_none(self):
         self.add_key("stable", agent=self.onepassword)
         self.assertEqual(self.promote(env={"SSH_AUTH_SOCK": ""}), (0, ""))
@@ -742,6 +745,7 @@ class Promote(Gate):
             with self.subTest(name):
                 self.assert_refused(self.promote(github | {"issues": issues}, typed="no"), reason)
 
+    @unittest.skipIf(os.name == "nt", "on Windows the command asks the agent at Windows' own OpenSSH's pipe, not one named by a Unix socket")
     def test_refuses_without_the_stable_key_in_the_agent_or_its_approval(self):
         cases = [
             ("another key in the agent", ("other",), "holds none of release-key.json's stable keys"),
@@ -767,13 +771,59 @@ class Promote(Gate):
                 self.assertTrue(self.state["releases"]["7"]["prerelease"])
 
     def test_says_so_when_github_does_not_show_it_as_latest(self):
-        self.add_key("stable")
+        # The third read of the latest release, after the edit; the first two are the checks'.
         stale = json.dumps({"data": {"repository": {"latestRelease": {"tagName": "v2027.1.2"}}}})
-        github = self.changed(faults=[{"match": "latestRelease", "call": 1, "out": stale}])
-        self.assert_refused(self.promote(github), "does not show it as the latest release")
+        github = self.changed(faults=[{"match": "latestRelease", "call": 2, "out": stale}])
+        self.assert_refused(self.approved(github), "does not show it as the latest release")
+
+    def test_refuses_when_a_newer_release_goes_stable_before_the_edit(self):
+        def advance():
+            self.state["releases"]["5"]["latest"] = False
+            self.state["releases"]["8"] = {"id": 8, "tag_name": "v2027.1.4", "draft": False, "prerelease": False, "latest": True, "immutable": True, "assets": [], "body": ""}
+
+        original = GitHub.route
+
+        def route(github, method, url, *args):
+            # The approved job's read of the test runs comes after its first read of Stable.
+            if "/actions/workflows/" in url:
+                advance()
+            return original(github, method, url, *args)
+
+        self.add_key("stable")
+        ways = [
+            ("promote, while he types the version", lambda: mock.patch("builtins.input", side_effect=lambda _: advance() or VERSION), lambda: self.gate("promote", TAG)),
+            ("promote-approved, during its other reads", lambda: mock.patch.object(GitHub, "route", route), self.approved),
+        ]
+        for name, during, run in ways:
+            with self.subTest(name), during():
+                self.assert_refused(run(), "v2027.1.3 is not newer than the Stable release, v2027.1.4")
+                self.assertEqual([r["tag_name"] for r in self.state["releases"].values() if r.get("latest")], ["v2027.1.4"])
+                self.assertTrue(self.state["releases"]["7"]["prerelease"])
+
+    def test_signs_on_windows_with_the_agent_at_windows_openssh_pipe(self):
+        # An agent here stands in for the one at Windows OpenSSH's pipe, which its tools ask when
+        # SSH_AUTH_SOCK is unset; SSH_AUTH_SOCK names another agent, as Git Bash's may.
+        pipe = self.start_agent(self.home / "pipe.sock")
+        self.add_key("stable", agent=pipe)
+        tools, original = [], GitHub.run
+
+        def run(github, argv, **kwargs):
+            if not argv[0].endswith(".exe"):
+                return original(github, argv, **kwargs)
+            tools.append(argv[0])
+            self.assertNotIn("SSH_AUTH_SOCK", kwargs["env"])
+            return REAL_RUN([PureWindowsPath(argv[0]).stem, *argv[1:]], **{**kwargs, "env": pipe})
+
+        with (
+            mock.patch.object(GitHub, "run", run),
+            mock.patch.object(release, "os", SimpleNamespace(**(vars(os) | {"name": "nt"}))),
+            mock.patch.object(release, "WINDOWS_OPENSSH", PureWindowsPath("C:/Windows/System32/OpenSSH")),
+        ):
+            self.assertEqual(self.promote(), (0, ""))
+        self.assert_stable()
+        self.assertEqual(sorted(set(tools)), [r"C:\Windows\System32\OpenSSH\ssh-add.exe", r"C:\Windows\System32\OpenSSH\ssh-keygen.exe"])
 
     def test_shows_what_a_regression_in_a_later_release_and_the_tests_before_publishing_say(self):
-        self.add_key("stable")
         github = copy.deepcopy(self.github)
         github["issues"].append({"number": 15, "title": "Regression in v2027.1.4", "state": "open", "labels": ["regression"], "body": ""})
         github["runs"] += [
@@ -782,8 +832,8 @@ class Promote(Gate):
             {**github["runs"][0], "id": 52, "path": "windows.yml", "conclusion": "failure"},
         ]
         with mock.patch.object(release, "REQUIRED_TESTS", ["full.yml", "windows.yml"]):
-            self.assertEqual(self.promote(github), (0, ""))
-        shown = self.stdout.getvalue()
+            self.assertEqual(self.gate("check-promotion", TAG, github=github), (0, ""))
+        shown = html.unescape(self.stdout.getvalue())
         self.assertIn(f"full.yml: passed on it, finished 2026-11-30T10:20:00Z before it was published, https://github.com/{REPO}/actions/runs/30", shown)
         self.assertIn("windows.yml: no passed run on it finished before it was published", shown)
 
