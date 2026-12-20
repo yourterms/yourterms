@@ -510,7 +510,7 @@ def run(work: Path) -> None:
     github.offered = SECOND
     result = one_command(work, github, update=updater(work, SECOND))
     (LOGS / f"update-{SECOND}.txt").write_text(result.stdout + result.stderr)
-    expect(f"The agent host {FIRST} is installed here." in result.stdout, "the command to say which host it found and that its updater takes over")
+    expect(f"The agent host {FIRST} is installed here" in result.stdout, "the command to say which host it found and that its updater takes over")
     expect(result.returncode == 0 and f"update: the host runs {SECOND}" in result.stdout, f"the update to end with `update: the host runs {SECOND}` and status 0, not {result.returncode}")
     host.check(SECOND, kept=("machine test message one",))
     expect(output("ls", "/opt/yourterms").split() == sorted(["current", FIRST, SECOND]), f"/opt/yourterms to keep {FIRST} and {SECOND}")

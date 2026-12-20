@@ -144,9 +144,10 @@ EOF
 # Hands over to the installed host's updater, which reads the host's channel as root; only a
 # channel given in YOURTERMS_CHANNEL is written first, and stays the host's channel from then on.
 update_host() {
-	on="the channel this host follows"
-	[ -z "$channel" ] || on="the $channel channel, which this host follows from now on, also if no update follows"
-	say "The agent host $(cat "$installed/current/VERSION") is installed here, so its updater takes over: it installs the newest release on $on if that is newer, without asking, after backing up the host's data, and tries to bring back the release and the data it has now if the new release does not start."
+	on="its"
+	[ -z "$channel" ] || on="the $channel"
+	say "The agent host $(cat "$installed/current/VERSION") is installed here, so its updater takes over: if a newer release is on $on channel, it installs it without asking, after backing up the host's data, and tries to bring back the release and the data it has now if the new release does not start."
+	[ -z "$channel" ] || say "This host follows the $channel channel from now on, also if no update follows."
 	$sudo sh -c 'if [ -n "$2" ]; then printf "%s\n" "$2" >"$1/channel" || exit 1; fi; exec "$3" --yes' update "$config" "$channel" "$updater"
 }
 

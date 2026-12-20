@@ -266,7 +266,7 @@ class Bootstrap(unittest.TestCase):
         result = self.run_script(channel="latest")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("The agent host 2000.1.1 is installed here", result.stdout)
-        self.assertIn("follows from now on", result.stdout)
+        self.assertIn("This host follows the latest channel from now on", result.stdout)
         self.assertEqual(self.as_root(), "switched to root\nthe updater ran with --yes\n")
         self.assertEqual(self.channel_file(), "latest\n")
         self.assertEqual(self.server.asked, [])
