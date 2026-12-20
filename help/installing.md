@@ -23,6 +23,8 @@ The agent host needs Linux on x64 with systemd and Python 3, and two things set 
   sudo systemctl reload docker
   ```
 
+  If Docker is already installed from Docker's own packages (`dpkg -s docker-ce` shows it), keep that Docker: leave `docker.io` out of the first line, because Ubuntu's `docker.io` cannot be installed beside it.
+
   Check by hand, because the installer does not: `sudo docker info --format '{{json .Runtimes.runsc}}'` shows `--allow-suid`. Without it, `sudo` fails inside the agents' computers. Other containers on the machine keep running as before.
 
 - **Tailscale.** Your devices reach the agent host over a Tailscale network that holds only your devices and those of the people who use YourTerms with you: install Tailscale on the machine and sign in, as [Tailscale's quickstart](https://tailscale.com/docs/how-to/quickstart) shows. This release asks for no sign-in of its own and does not encrypt the connection itself (Tailscale encrypts it between your devices), so any device that reaches the agent host can read every chat, give your agents work and change your model keys.
