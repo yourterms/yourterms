@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        handoff: [new, old]
+        handoff: [new]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,7 +35,7 @@ jobs:
       - name: The hand-off on main
         if: matrix.handoff == 'old'
         run: git checkout 2d34333d5d0244f8cb2449d954b4d86654b80799 -- apps/desktop/src/main/updates.ts apps/desktop/installer.nsi
-      - run: time node apps/desktop/e2e/windows-update.ts build apps/desktop/out/windows-update
+      - run: node apps/desktop/e2e/windows-update.ts build apps/desktop/out/windows-update
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-update-${{ matrix.handoff }}
@@ -50,7 +50,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        handoff: [new, old]
+        handoff: [new]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

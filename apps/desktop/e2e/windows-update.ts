@@ -100,10 +100,28 @@ function build(): void {
     for (const version of [A, B]) {
       const since = Date.now();
       run("python3", ["scripts/version.py", "stamp", version]);
-      execFileSync("just", ["desktop-installer"], {
-        cwd: root,
-        stdio: "inherit",
-      });
+      // As `just desktop-installer` builds it, but compressed with zlib in place of solid LZMA,
+      // which takes some two minutes a build; the install it runs is the same.
+      for (const [program, ...args] of [
+        [
+          "pnpm",
+          "--filter",
+          "@yourterms/desktop",
+          "exec",
+          "electron-forge",
+          "package",
+          "--platform=win32",
+          "--arch=x64",
+        ],
+        [
+          "makensis",
+          "-V2",
+          "-XSetCompressor /FINAL zlib",
+          `-DVERSION=${version}`,
+          "apps/desktop/installer.nsi",
+        ],
+      ])
+        execFileSync(program, args, { cwd: root, stdio: "inherit" });
       copyFileSync(
         path.join(root, "apps/desktop/out", installerOf(version)),
         path.join(folder, installerOf(version)),
