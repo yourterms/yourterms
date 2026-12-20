@@ -1,9 +1,9 @@
-// The app's own updater (docs/releasing.md#the-windows-app), Signal's pattern: it reads the
-// release list on GitHub Releases for the member's channel, announces a newer version whose SHA-256
-// list a key of that channel signed, and only with the member's consent, or by itself if they
-// turned on automatic updates, downloads its installer, checks it against that list, and hands it
-// over. Free of Electron, so it runs under test: main.ts passes the
-// fetch, the folders and what installing does.
+// The app's own updater on Windows and macOS (docs/releasing.md#the-apps-updates), Signal's
+// pattern: it reads the release list on GitHub Releases for the member's channel, announces a newer
+// version whose SHA-256 list a key of that channel signed, and only with the member's consent, or
+// by itself if they turned on automatic updates, downloads its platform's file of the release,
+// checks it against that list, and hands it over to be installed. Free of Electron, so it runs
+// under test: main.ts passes the fetch, the folders and what installing does.
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { mkdir, open, rename, rm } from "node:fs/promises";
@@ -35,9 +35,17 @@ const TRY_INSTALL_MS = 30_000;
 /** A release as the updater uses it: its version, its notes and its files' download URLs by name. */
 type Release = { version: string; notes: string; files: Map<string, string> };
 
-/** The installer a release carries for this app (docs/releasing.md#the-windows-app). */
-export const installerName = (version: string) =>
-  `YourTerms-Setup-${version}-x64.exe`;
+/** The platforms whose app updates itself. */
+export type Platform = "win32" | "darwin";
+
+/**
+ * The file a release carries for this app's update: the installer on Windows, the zip of the app
+ * on macOS (docs/releasing.md#the-windows-app, #the-macos-app).
+ */
+const installerName = (version: string, platform: Platform) =>
+  platform === "darwin"
+    ? `YourTerms-${version}-mac-arm64.zip`
+    : `YourTerms-Setup-${version}-x64.exe`;
 
 /** `[year, month, n]` of a release version `YYYY.M.N`; null for anything else, `0.0.0` included. */
 function versionParts(version: string): [number, number, number] | null {
@@ -130,6 +138,7 @@ async function signedInstallerSum(
   fetch: (url: string, init?: RequestInit) => Promise<Response>,
   release: Release,
   channel: UpdateChannel,
+  platform: Platform,
 ): Promise<string | null | "failed"> {
   const get = async (file: string) => {
     const url = release.files.get(file);
@@ -155,7 +164,7 @@ async function signedInstallerSum(
       notes: release.notes,
       signature,
     });
-    return signed.get(installerName(release.version)) ?? null;
+    return signed.get(installerName(release.version, platform)) ?? null;
   } catch (error) {
     console.error(
       `updates: ${release.version} is refused on ${channel}`,
@@ -216,8 +225,18 @@ type Offer = {
 export function createUpdater(options: {
   /** This app's version. */
   version: string;
-  /** False where the app does not update itself; it then never checks or touches `folder`. */
-  supported: boolean;
+  /** Which release file it takes. */
+  platform: Platform;
+  /**
+   * False where the app does not update itself, and "location" where it would but cannot replace
+   * itself from where it runs; it then never checks or touches `folder`.
+   */
+  supported: boolean | "location";
+  /**
+   * The version the last update installed, when the app that started is another (mac-update.ts):
+   * the first check that offers it shows it as an install that failed.
+   */
+  notStarted?: string | null;
   /** Where the member's choices are saved. */
   settingsFile: string;
   /**
@@ -230,10 +249,10 @@ export function createUpdater(options: {
   /** Seconds since the member last used the computer. */
   idleSeconds: () => number;
   /**
-   * Starts the checked installer, which takes over once the app has closed, and closes the app;
-   * rejects, leaving the app open, when it could not start it.
+   * Installs the checked file of release `version` and closes the app, which opens again on the new
+   * version; rejects, leaving the app open as it was, when it could not.
    */
-  install: (installer: string) => Promise<void>;
+  install: (installer: string, version: string) => Promise<void>;
   onChange: (updates: Updates) => void;
 }) {
   let settings = readSettings(options.settingsFile);
@@ -248,6 +267,8 @@ export function createUpdater(options: {
   /** The number of the newest check; only its answer applies. */
   let checks = 0;
   let checking = false;
+  /** The version an update installed that did not start (`options.notStarted`), until a check. */
+  let notStarted = options.notStarted ?? null;
 
   // What the window shows is worked out from the offer and the settings each time.
   function status(): UpdateStatus {
@@ -331,7 +352,7 @@ export function createUpdater(options: {
   // release in its place. Once the installer is handed over, nothing a check finds changes anything.
   async function check(): Promise<void> {
     // A check started while one is on its way does not start: that one's answer stands.
-    if (!options.supported || installing() || checking) return;
+    if (options.supported !== true || installing() || checking) return;
     clearTimeout(nextCheck);
     nextCheck = setTimeout(
       () => void check(),
@@ -359,7 +380,13 @@ export function createUpdater(options: {
   ): Promise<void> {
     if (newer?.version !== offer?.release.version) replaceOffer(null);
     const sum =
-      newer && (await signedInstallerSum(options.fetch, newer, channel));
+      newer &&
+      (await signedInstallerSum(
+        options.fetch,
+        newer,
+        channel,
+        options.platform,
+      ));
     if (mine !== checks) return;
     if (installing()) return settle(false);
     offerChecked(newer, sum);
@@ -378,6 +405,11 @@ export function createUpdater(options: {
   ): void {
     if (!newer || sum === null || sum === "failed") replaceOffer(null);
     else if (offer?.sum !== sum) replaceOffer({ release: newer, sum });
+    // An update of this version that did not start shows as failed, with Try again, as its own
+    // installing would.
+    if (offer && offer.release.version === notStarted && !offer.download)
+      offer.download = { state: "failed", reason: "install" };
+    notStarted = null;
     // Try again's consent, given before this check, holds only for the version it still offers.
     if (offer && offer.release.version === retry) offer.consented = true;
     retry = null;
@@ -423,7 +455,7 @@ export function createUpdater(options: {
     abort,
     folder,
   }: Offer): Promise<string> {
-    const name = installerName(release.version);
+    const name = installerName(release.version, options.platform);
     const url = release.files.get(name);
     if (!url) throw new UpdateFailure("download");
     const response = await options.fetch(url, { signal: abort.signal });
@@ -463,11 +495,13 @@ export function createUpdater(options: {
     if (!target || download?.state !== "ready" || !allowed(target)) return;
     target.download = { state: "installing" };
     changed();
-    options.install(download.installer).catch((error: unknown) => {
-      console.error("updates: could not start the installer", error);
-      target.download = { state: "failed", reason: "install" };
-      changed();
-    });
+    options
+      .install(download.installer, target.release.version)
+      .catch((error: unknown) => {
+        console.error("updates: could not install", error);
+        target.download = { state: "failed", reason: "install" };
+        changed();
+      });
   }
 
   return {
@@ -478,7 +512,7 @@ export function createUpdater(options: {
      * half minute; resolves after the first check.
      */
     start(): Promise<void> {
-      if (!options.supported) return Promise.resolve();
+      if (options.supported !== true) return Promise.resolve();
       setInterval(tryInstall, TRY_INSTALL_MS);
       return remove(options.folder).then(check);
     },

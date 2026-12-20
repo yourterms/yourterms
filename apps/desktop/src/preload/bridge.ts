@@ -163,7 +163,7 @@ export type UpdateStatus =
   | { state: "current" }
   /** A newer release on the member's channel, waiting for their consent. */
   | { state: "available"; version: string }
-  /** Consented to, or automatic: downloading the installer and checking it against the signed list. */
+  /** Consented to, or automatic: downloading the update and checking it against the signed list. */
   | { state: "downloading"; version: string }
   /**
    * Downloaded and checked by Automatic updates, without the member's consent: it installs once
@@ -171,13 +171,14 @@ export type UpdateStatus =
    * again, its download kept, until the member consents.
    */
   | { state: "waiting"; version: string }
-  /** The app is closing for the installer, which opens the new version when it ends. */
+  /** Installing: the app closes, and opens again on the new version. */
   | { state: "installing"; version: string }
   /**
    * The last check or download failed: `check` when the release list or its signed list could not
-   * be read and no newer version is known, `download` when the installer could not be fetched,
-   * `verify` when it does not match the signed list, so it is never installed, `install` when the
-   * installer could not be started. A release whose signed list its channel refuses is not offered.
+   * be read and no newer version is known, `download` when the update could not be fetched,
+   * `verify` when it does not match the signed list, so it is never installed, `install` when it
+   * could not be installed, the app staying as it was, or an update to it did not start. A release
+   * whose signed list its channel refuses is not offered.
    */
   | {
       state: "failed";
@@ -189,8 +190,12 @@ export type UpdateStatus =
 export type Updates = {
   /** This app's version: a release's `YYYY.M.N`, or `0.0.0` from a checkout. */
   version: string;
-  /** Whether this app updates itself: an installed release on Windows does; a checkout does not. */
-  supported: boolean;
+  /**
+   * Whether this app updates itself: an installed release on Windows or macOS does, a checkout does
+   * not, and `location` is a Mac release that cannot replace itself from where it runs, such as
+   * from its disk image or a folder the member cannot change.
+   */
+  supported: boolean | "location";
   channel: UpdateChannel;
   /** Install a new version without asking first. */
   automatic: boolean;

@@ -180,6 +180,11 @@ desktop-dmg:
     echo "desktop-dmg: the app opened no window in 60 tries, a second apart" >&2
     exit 1
 
+# Prove on an Apple silicon Mac that the app updates itself: build it as two versions, let the first update to the second, then refuse a damaged second (apps/desktop/e2e/mac-update.ts, docs/releasing.md#installing-on-macos).
+[macos]
+desktop-mac-update:
+    node apps/desktop/e2e/mac-update.ts
+
 # Start the desktop app on a VNC virtual screen, for a machine without a display (docs/install.md#trying-the-app-over-vnc).
 desktop-vnc:
     #!/usr/bin/env bash

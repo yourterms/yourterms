@@ -1405,7 +1405,8 @@ const channels = [
 // Updates, as Grok Bot's and OpenClaw's Settings › Updates: the version, where its update stands
 // and the one action that moves it on, Update now being the member's consent; Claude's release
 // channel, Stable or Latest; and Automatic updates, off until the member turns it on. A copy that
-// does not update itself, such as a checkout, shows its version and says so.
+// does not update itself, such as a checkout, or a Mac app that cannot from where it runs, shows its
+// version and says so.
 function UpdatesSection() {
   const updates = useUpdates();
   return (
@@ -1417,13 +1418,19 @@ function UpdatesSection() {
             <span className="font-medium">
               {t("update.version", { version: updates.version })}
             </span>
-            {updates.supported ? (
+            {updates.supported === true ? (
               <UpdateState updates={updates} />
             ) : (
-              <p className="text-fg-2">{t("update.unsupported")}</p>
+              <p className="text-fg-2">
+                {t(
+                  updates.supported === "location"
+                    ? "update.location"
+                    : "update.unsupported",
+                )}
+              </p>
             )}
           </div>
-          {updates.supported && (
+          {updates.supported === true && (
             <>
               <SelectMenu
                 label="update.channel"

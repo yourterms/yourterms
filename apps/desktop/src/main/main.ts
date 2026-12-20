@@ -1,8 +1,9 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import buildStamp from "virtual:build-stamp";
 import {
   app,
@@ -35,6 +36,13 @@ import {
   saveHostAddress,
 } from "./host.ts";
 import { isWebLink } from "./links.ts";
+import {
+  bundleOf,
+  canReplace,
+  installBundle,
+  installedOther,
+  removeLeftovers,
+} from "./mac-update.ts";
 import { mcpSignIn } from "./mcp-sign-in.ts";
 import { createRunnerLink } from "./runner-link.ts";
 import { createUpdater, isRelease } from "./updates.ts";
@@ -75,16 +83,25 @@ function isAppPage(url: string | undefined): boolean {
 // Every renderer runs in Chromium's sandbox, whatever a window asks for.
 app.enableSandbox();
 
+/** The app's bundle on macOS, which an update replaces (mac-update.ts). */
+const bundle = bundleOf(process.execPath);
+
 /**
- * Whether this app updates itself (updates.ts): an installed release on Windows, the one platform
- * with an installer; a checkout's version is 0.0.0, which no release carries.
+ * Whether this app updates itself (updates.ts): an installed release on Windows or macOS; a
+ * checkout's version is 0.0.0, which no release carries. A Mac release that cannot replace its
+ * bundle from where it runs, such as its disk image, says "location".
  */
-const updatesSupported =
-  process.platform === "win32" && isRelease(app.getVersion());
+function updatesSupport(): boolean | "location" {
+  if (!isRelease(app.getVersion())) return false;
+  if (process.platform === "win32") return true;
+  if (process.platform !== "darwin") return false;
+  return canReplace(bundle) || "location";
+}
+const updatesSupported = updatesSupport();
 
 // An installed release runs once per profile, as Slack's does: starting it again brings the open
 // window forward. So one process owns the profile, and with it the updater's download folder.
-if (updatesSupported && !app.requestSingleInstanceLock()) app.exit();
+if (updatesSupported === true && !app.requestSingleInstanceLock()) app.exit();
 app.on("second-instance", () => {
   const [window] = BrowserWindow.getAllWindows();
   if (window?.isMinimized()) window.restore();
@@ -566,14 +583,24 @@ function stampBuild(): void {
 // The app's own updater (updates.ts), where `updatesSupported`. The window shows its state and takes
 // the member's choices and consent on the `updates` IPC channels.
 function updateApp(): void {
+  const mac = process.platform === "darwin";
+  const noteFile = path.join(app.getPath("userData"), "update-installed");
+  if (mac && updatesSupported === true) void removeLeftovers(bundle);
   const updater = createUpdater({
     version: app.getVersion(),
+    platform: mac ? "darwin" : "win32",
     supported: updatesSupported,
+    notStarted:
+      mac && updatesSupported === true
+        ? installedOther(noteFile, app.getVersion())
+        : null,
     settingsFile: path.join(app.getPath("userData"), "updates.json"),
     folder: path.join(app.getPath("userData"), "Updates"),
     fetch: (url, init) => net.fetch(url, init),
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
-    install: runInstaller,
+    install: mac
+      ? (zip, version) => replaceBundle(zip, version, noteFile)
+      : runInstaller,
     onChange: (updates) => {
       for (const window of BrowserWindow.getAllWindows())
         window.webContents.send("updates", updates);
@@ -644,6 +671,28 @@ function runInstaller(installer: string): Promise<void> {
       app.quit();
     });
   });
+}
+
+// On macOS the app puts the new bundle in place of its own while it runs, as Tauri's updater does,
+// since a running program keeps the files it opened (docs/releasing.md#installing-on-macos), then
+// relaunches: Electron's relauncher waits for this process to end and starts the program at its
+// path, now the new version's, with the same arguments.
+const run = promisify(execFile);
+async function replaceBundle(
+  zip: string,
+  version: string,
+  noteFile: string,
+): Promise<void> {
+  await installBundle({
+    zip,
+    version,
+    bundle,
+    noteFile,
+    run: async (command, args) => (await run(command, args)).stdout,
+    rename,
+  });
+  app.relaunch();
+  app.quit();
 }
 
 app.on("window-all-closed", () => {

@@ -56,8 +56,9 @@ const sha256 = (bytes: string) =>
 
 /**
  * A release as GitHub's REST API lists it (the fields the updater reads), with its files: the
- * installer, and the list of SHA-256 sums the release skill publishes beside it, which lists
- * `listed`'s sum for the installer, under the installer's name in `listsVersion`. `latest` signs the list in `SHA256SUMS.sig` (`null` for no
+ * Windows installer, the Mac app's zip, and the list of SHA-256 sums the release skill publishes
+ * beside them, which lists `listed`'s sum for the installer, under the installer's name in
+ * `listsVersion`, and the zip's own. `latest` signs the list in `SHA256SUMS.sig` (`null` for no
  * such file), and `stable`, when set, signs it too, in the notes under `### Stable signature`, as
  * promotion adds it (docs/releasing.md#the-signed-list).
  */
@@ -73,9 +74,11 @@ function release(
 ) {
   const installer = `installer of ${version}`;
   const name = `YourTerms-Setup-${version}-x64.exe`;
-  const sums = `${sha256(listed)}  YourTerms-Setup-${listsVersion}-x64.exe\n`;
+  const zip = `zip of ${version}`;
+  const sums = `${sha256(listed)}  YourTerms-Setup-${listsVersion}-x64.exe\n${sha256(zip)}  YourTerms-${version}-mac-arm64.zip\n`;
   const files: Record<string, string> = {
     [name]: installer,
+    [`YourTerms-${version}-mac-arm64.zip`]: zip,
     SHA256SUMS: sums,
     ...(latest && { "SHA256SUMS.sig": sign(latest, sums, "yourterms-latest") }),
   };
@@ -220,13 +223,17 @@ function startUpdater(
     folder = join(home, "Updates"),
     settingsFile = join(home, "updates.json"),
     starts = [] as ("starts" | "fails")[],
+    platform = "win32" as "win32" | "darwin",
+    notStarted = null as string | null,
   } = {},
 ) {
   const installed: string[] = [];
   const told: Updates[] = [];
   const updater = createUpdater({
     version,
+    platform,
     supported: true,
+    notStarted,
     settingsFile,
     folder,
     fetch: github.fetch,
@@ -463,25 +470,30 @@ test.each([
   expect(isRelease(version)).toBe(expected);
 });
 
-test("a copy that does not update itself never reads the release list or touches the download folder", async () => {
-  mkdirSync(join(home, "Updates"));
-  writeFileSync(join(home, "Updates", "kept"), "");
-  const fetch = vi.fn(gitHub([stable], stable).fetch);
-  const updater = createUpdater({
-    version: "0.0.0",
-    supported: false,
-    settingsFile: join(home, "updates.json"),
-    folder: join(home, "Updates"),
-    fetch,
-    idleSeconds: () => 0,
-    install: async () => {},
-    onChange: () => {},
-  });
-  await updater.start();
-  updater.check();
-  expect(fetch).not.toHaveBeenCalled();
-  expect(downloaded()).toEqual(["kept"]);
-});
+// A Mac app that cannot replace itself from where it runs ("location") offers nothing either.
+test.each([false, "location"] as const)(
+  "a copy that does not update itself (%s) never reads the release list or touches the download folder",
+  async (supported) => {
+    mkdirSync(join(home, "Updates"));
+    writeFileSync(join(home, "Updates", "kept"), "");
+    const fetch = vi.fn(gitHub([stable], stable).fetch);
+    const updater = createUpdater({
+      version: "0.0.0",
+      platform: "darwin",
+      supported,
+      settingsFile: join(home, "updates.json"),
+      folder: join(home, "Updates"),
+      fetch,
+      idleSeconds: () => 0,
+      install: async () => {},
+      onChange: () => {},
+    });
+    await updater.start();
+    updater.check();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(downloaded()).toEqual(["kept"]);
+  },
+);
 
 // The agent host is not asked: an app restart stops nothing it runs (shell.e2e.ts shows a reply
 // streaming through one), so the member's consent restarts the app at once.
@@ -1015,4 +1027,39 @@ test("a choice that cannot be saved is not applied, and the window hears the cho
   updater.setAutomatic(true);
   expect(updater.state().automatic).toBe(false);
   expect(told.at(-1)?.automatic).toBe(false);
+});
+
+// The Mac app takes the same steps with its own file of the release (mac-update.ts installs it).
+test("on macOS the update is the app's zip, checked against the signed list like the installer", async () => {
+  const github = gitHub([stable], stable);
+  const { updater, installed, settled } = startUpdater(github, {
+    platform: "darwin",
+  });
+  updater.check();
+  await settled();
+  updater.install("2027.1.2");
+  await expect.poll(() => installed).toEqual(["zip of 2027.1.2"]);
+  expect(github.requests).toEqual([
+    "latest",
+    "SHA256SUMS",
+    "YourTerms-2027.1.2-mac-arm64.zip",
+  ]);
+});
+
+// The app that starts after an update is not always the version installed (mac-update.ts); the
+// member then sees that update as failed, as one that could not install, with Try again.
+test("an update that did not start shows as failed once its version is offered again, and Try again installs it", async () => {
+  const { updater, installed, settled } = startUpdater(
+    gitHub([stable], stable),
+    { platform: "darwin", notStarted: "2027.1.2" },
+  );
+  updater.check();
+  expect(await settled()).toEqual({
+    state: "failed",
+    version: "2027.1.2",
+    reason: "install",
+  });
+
+  updater.install("2027.1.2");
+  await expect.poll(() => installed).toEqual(["zip of 2027.1.2"]);
 });

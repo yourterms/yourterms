@@ -78,10 +78,11 @@ jobs:
           archive: false
 
   # The desktop app's macOS disk image, built on a Mac and started once as docs/releasing.md#the-macos-app
-  # says; kept as the run's artifact so the build can be tried on a Mac.
+  # says, and kept as the run's artifact so the build can be tried on a Mac; then the app updating
+  # itself, with the real ditto, codesign, renames and relaunch (docs/releasing.md#installing-on-macos).
   macos-app:
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -103,6 +104,7 @@ jobs:
           if-no-files-found: error
           # The disk image itself, named as it is, rather than a zip holding it.
           archive: false
+      - run: just desktop-mac-update
 
   # Every check of the release gate has a test that fails without it (docs/releasing.md#the-gate).
   release-gate:
