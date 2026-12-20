@@ -88,17 +88,18 @@ const bundle = bundleOf(process.execPath);
 /**
  * Whether this app updates itself (updates.ts): an installed release on Windows or macOS; a
  * checkout's version is 0.0.0, which no release carries. A Mac release that cannot replace its
- * bundle from where it runs, such as its disk image, says "location".
+ * bundle says why: "location" outside an Applications folder, such as on its disk image, and
+ * "permission" in one this account cannot change.
  */
-function updatesSupport(): boolean | "location" {
+function updatesSupport(): boolean | "location" | "permission" {
   if (!isRelease(app.getVersion())) return false;
   if (process.platform === "win32") return true;
   if (process.platform !== "darwin") return false;
-  return canReplace(bundle) || "location";
+  return canReplace(bundle, app.getPath("home"));
 }
 const updatesSupported = updatesSupport();
 
-// An installed release runs once per profile, as Slack's does: starting it again brings the open
+// A release that updates itself runs once per profile, as Slack's does: starting it again brings the open
 // window forward. So one process owns the profile, and with it the updater's download folder.
 if (updatesSupported === true && !app.requestSingleInstanceLock()) app.exit();
 app.on("second-instance", () => {
@@ -585,7 +586,7 @@ function updateApp(): void {
   const mac = process.platform === "darwin";
   const noteFile = path.join(app.getPath("userData"), "update-installed");
   if (mac && updatesSupported === true)
-    void removeLeftovers(bundle, runCommand);
+    void removeLeftovers(bundle, runCommand, rename);
   const updater = createUpdater({
     version: app.getVersion(),
     platform: mac ? "darwin" : "win32",
@@ -602,7 +603,8 @@ function updateApp(): void {
     fetch: (url, init) => session.fromPartition("updates").fetch(url, init),
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
     install: mac
-      ? (zip, version) => replaceBundle(zip, version, noteFile)
+      ? (zip, version, stillAllowed) =>
+          replaceBundle(zip, version, noteFile, stillAllowed)
       : runInstaller,
     onChange: (updates) => {
       for (const window of BrowserWindow.getAllWindows())
@@ -638,7 +640,7 @@ function updateApp(): void {
 // does not, it opens the installer in view, so the member sees why and can finish it. The app
 // quits only once PowerShell has started, and stays open, saying so, when it cannot start. The
 // paths reach PowerShell as environment variables, so no path is quoted into the script.
-function runInstaller(installer: string): Promise<void> {
+function runInstaller(installer: string): Promise<undefined> {
   const script = [
     "Wait-Process -Id $env:YOURTERMS_PID -ErrorAction SilentlyContinue",
     "for ($i = 0; $i -lt 30; $i++) { $run = Start-Process -FilePath $env:YOURTERMS_INSTALLER -ArgumentList '/S' -Wait -PassThru; if ($run.ExitCode -ne 2) { break }; Start-Sleep -Seconds 1 }",
@@ -670,7 +672,7 @@ function runInstaller(installer: string): Promise<void> {
     powershell.once("error", reject);
     powershell.once("spawn", () => {
       powershell.unref();
-      resolve();
+      resolve(undefined);
       app.quit();
     });
   });
@@ -687,15 +689,18 @@ async function replaceBundle(
   zip: string,
   version: string,
   noteFile: string,
-): Promise<void> {
-  await installBundle({
+  stillAllowed: () => boolean,
+): Promise<"held" | undefined> {
+  const result = await installBundle({
     zip,
     version,
     bundle,
     noteFile,
     run: runCommand,
     rename,
+    stillAllowed,
   });
+  if (result === "held") return result;
   app.relaunch();
   app.quit();
 }

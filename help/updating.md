@@ -102,35 +102,40 @@ Your chats from after the update stay only in the `yourterms.after-update-…` f
 
 When a newer version is out, **Update available** shows at the top right of the window. It opens **Settings › Updates**, where **Update now** downloads that version, checks that the file matches the release, and installs it. To install, YourTerms closes and opens again on the new version by itself, usually within seconds. Your agents keep working on the agent host meanwhile, and a reply in progress goes on when YourTerms is back. Your app data and your saved draft text stay.
 
-**Update now**, **Restart now** while an update waits, and **Try again** after a failed download each restart YourTerms once the update is ready, and remove the files attached to messages you haven't sent, earlier drafts included: send them first, or attach them again afterwards.
+**Update now**, **Restart now** while an update waits, and **Try again** after a download or an install that failed each restart YourTerms once the update is ready, and remove the files attached to messages you haven't sent, earlier drafts included: send them first, or attach them again afterwards. **Try again** after a check that failed only checks again.
 
 Settings › Updates also has:
 
 - **Release channel:** **Stable**, the default, gets selected releases, usually after they have run on Latest for a few days, so it is more reliable. **Latest** checks for the newest release, pre-releases included.
 - **Automatic updates:** off until you turn it on. When it is on, new versions install without asking, but only after you have been away from the computer for 10 minutes, and not while a message you haven't sent, an earlier draft included, has files attached.
 
-If an update fails, Settings › Updates says why, with **Try again**. YourTerms stays on the version you had.
+If an update fails while YourTerms is open, Settings › Updates says why, with **Try again**, and you are still on the version you had. Automatic updates don't retry an install that failed: choose **Try again** when you're ready.
 
 ### The app on Windows
 
-Installing can take longer than usual while YourTerms' files are still in use. If, after an update, the installer opens instead of YourTerms, it could not finish: close anything that might use YourTerms' files and run it again.
+Installing can take longer than usual while YourTerms' files are still in use. If, after an update, the installer opens instead of YourTerms, it could not finish, and the version you had may already be gone: close anything that might use YourTerms' files and run the installer again.
 
 **By hand:** close YourTerms and run the newer release's installer, as [installing the app](installing.md#the-app-on-windows) shows. It replaces the app and keeps your app data. If YourTerms is still open, the installer stops and asks you to close it and run the installer again.
 
 ### The app on a Mac
 
-YourTerms updates itself only from a folder it can change, such as the Applications folder you dragged it to. If it runs from somewhere else, such as straight from the disk image, Settings › Updates says it can't update itself from there: quit YourTerms, drag it to the Applications folder, and open it from there.
+YourTerms updates itself only where your Mac account can change both the app and the folder it is in. If it can't, Settings › Updates says so:
+
+- **Not in the Applications folder,** such as when it runs straight from the disk image: quit YourTerms, drag it to the Applications folder, and open it from there.
+- **In an Applications folder your account can't change,** such as on a Mac account that isn't an administrator: update it by hand, below, or ask whoever manages the Mac.
 
 A version YourTerms installs itself opens straight away, without the Privacy & Security steps a downloaded version needs. Because this release is not yet signed with an Apple developer certificate, macOS cannot tell that the new version comes from the same developer, so it may ask again for what the earlier version had:
 
-- **Permissions,** such as for notifications or folders: if something YourTerms did before stops working, turn YourTerms on again in System Settings, under Notifications or Privacy & Security.
-- **Its keychain item:** macOS may ask for your login password so that YourTerms can use the item it keeps in your keychain. **Allow** lets it do so this once, and **Always Allow** lets this version do so without asking again ([Apple's explanation](https://support.apple.com/guide/mac-help/allow-apps-to-access-your-keychain-kychn002/mac)). The choice is yours.
+- **Its keychain item,** usually first, as the new version opens: macOS may ask for your login password so that YourTerms can use the item it keeps in your keychain. This can come again after each update. **Allow** lets it do so this once, and **Always Allow** lets this version do so without asking again ([Apple's explanation](https://support.apple.com/guide/mac-help/allow-apps-to-access-your-keychain-kychn002/mac)). The choice is yours.
+- **Permissions,** such as for notifications or folders, when YourTerms next needs them: if something YourTerms did before stops working, turn YourTerms on again in System Settings, under Notifications or Privacy & Security.
 
-**By hand,** if YourTerms can't update itself:
+If YourTerms is missing from the Applications folder after an update, install it again from the disk image, as below. Your app data stays.
+
+**By hand,** if YourTerms can't update itself or is missing:
 
 1. Quit YourTerms.
 2. Download the newer `YourTerms-<version>-arm64.dmg` from the release and open it.
-3. Drag YourTerms onto the Applications folder and choose **Replace**. Then eject YourTerms in the Finder's sidebar.
+3. Drag YourTerms onto the Applications folder, and choose **Replace** if asked. Then eject YourTerms in the Finder's sidebar.
 4. Open YourTerms from the Applications folder and allow it in Privacy & Security, as steps 4 and 5 of [installing the app on a Mac](installing.md#the-app-on-a-mac) show. macOS asks again for each version you download.
 
 Your app data and the agent host's address stay, so the app connects as before.

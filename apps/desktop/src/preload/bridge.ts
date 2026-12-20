@@ -192,10 +192,10 @@ export type Updates = {
   version: string;
   /**
    * Whether this app updates itself: an installed release on Windows or macOS does, a checkout does
-   * not, and `location` is a Mac release that cannot replace itself from where it runs, such as
-   * from its disk image or a folder the member cannot change.
+   * not. A Mac release that cannot replace itself says why: `location` outside an Applications
+   * folder, such as on its disk image; `permission` in one this Mac account cannot change.
    */
-  supported: boolean | "location";
+  supported: boolean | "location" | "permission";
   channel: UpdateChannel;
   /** Install a new version without asking first. */
   automatic: boolean;

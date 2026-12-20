@@ -228,10 +228,10 @@ export function createUpdater(options: {
   /** Which release file it takes. */
   platform: Platform;
   /**
-   * False where the app does not update itself, and "location" where it would but cannot replace
-   * itself from where it runs; it then never checks or touches `folder`.
+   * False where the app does not update itself, and "location" or "permission" where it would but
+   * cannot replace itself (mac-update.ts); it then never checks or touches `folder`.
    */
-  supported: boolean | "location";
+  supported: boolean | "location" | "permission";
   /**
    * The version the last update installed, when the app that started is another (mac-update.ts):
    * the first check that offers it shows it as an install that failed.
@@ -250,9 +250,16 @@ export function createUpdater(options: {
   idleSeconds: () => number;
   /**
    * Installs the checked file of release `version` and closes the app, which opens again on the new
-   * version; rejects, leaving the app open as it was, when it could not.
+   * version; rejects, leaving the app open as it was, when it could not. A platform whose install
+   * step works for a while before it hands over (macOS unpacks and checks the app) asks
+   * `stillAllowed` once more right before, and resolves "held", changing nothing, when the member
+   * may no longer be restarted.
    */
-  install: (installer: string, version: string) => Promise<void>;
+  install: (
+    installer: string,
+    version: string,
+    stillAllowed: () => boolean,
+  ) => Promise<"held" | undefined>;
   onChange: (updates: Updates) => void;
 }) {
   let settings = readSettings(options.settingsFile);
@@ -398,6 +405,15 @@ export function createUpdater(options: {
     changed();
   }
 
+  // An update of the version on offer that did not start shows as failed, with Try again, as its
+  // own installing would. It waits for a check that read the release's signed list, the only one
+  // that can tell.
+  function markNotStarted(sum: string | null | "failed"): void {
+    if (offer && offer.release.version === notStarted && !offer.download)
+      offer.download = { state: "failed", reason: "install" };
+    if (sum !== "failed") notStarted = null;
+  }
+
   /** Puts on offer what the check verified, or nothing, and goes on as the member chose. */
   function offerChecked(
     newer: Release | null,
@@ -405,18 +421,24 @@ export function createUpdater(options: {
   ): void {
     if (!newer || sum === null || sum === "failed") replaceOffer(null);
     else if (offer?.sum !== sum) replaceOffer({ release: newer, sum });
-    // An update of this version that did not start shows as failed, with Try again, as its own
-    // installing would.
-    if (offer && offer.release.version === notStarted && !offer.download)
-      offer.download = { state: "failed", reason: "install" };
-    notStarted = null;
+    markNotStarted(sum);
     // Try again's consent, given before this check, holds only for the version it still offers.
     if (offer && offer.release.version === retry) offer.consented = true;
     retry = null;
     settle(sum === "failed");
-    if (offer && (offer.consented || settings.automatic))
+    if (offer && (offer.consented || automaticMay(offer)))
       void fetchOffer(offer);
   }
+
+  // Automatic updates download what is on offer, but never retry an install that failed, so a
+  // version that cannot install, or did not start, is not downloaded and installed at every
+  // check: only Try again, the member's consent, installs it again.
+  const automaticMay = (target: Offer) =>
+    settings.automatic &&
+    !(
+      target.download?.state === "failed" &&
+      target.download.reason === "install"
+    );
 
   /** Downloads and checks `target`'s release, unless it is downloaded, on its way or replaced. */
   async function fetchOffer(target: Offer): Promise<void> {
@@ -496,7 +518,17 @@ export function createUpdater(options: {
     target.download = { state: "installing" };
     changed();
     options
-      .install(download.installer, target.release.version)
+      .install(
+        download.installer,
+        target.release.version,
+        () => target === offer && allowed(target),
+      )
+      .then((result) => {
+        // Not allowed any more once ready to hand over: it waits again, as before it began.
+        if (result !== "held") return;
+        target.download = download;
+        changed();
+      })
       .catch((error: unknown) => {
         console.error("updates: could not install", error);
         target.download = { state: "failed", reason: "install" };
@@ -535,7 +567,7 @@ export function createUpdater(options: {
     },
     setAutomatic(automatic: boolean): void {
       if (!save({ ...settings, automatic })) return;
-      if (automatic && offer) void fetchOffer(offer);
+      if (offer && automaticMay(offer)) void fetchOffer(offer);
       tryInstall();
     },
     /** Whether a draft or a recovery copy in the window holds attached files. */

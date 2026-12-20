@@ -1423,9 +1423,9 @@ function UpdatesSection() {
             ) : (
               <p className="text-fg-2">
                 {t(
-                  updates.supported === "location"
-                    ? "update.location"
-                    : "update.unsupported",
+                  updates.supported === false
+                    ? "update.unsupported"
+                    : `update.${updates.supported}`,
                 )}
               </p>
             )}

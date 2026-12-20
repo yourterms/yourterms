@@ -214,7 +214,11 @@ const choose = (settings: object) =>
 /** Lets every reaction already queued run. */
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-/** An updater on GitHub `github`; `installed` records each installer handed over, the moment it is. */
+/**
+ * An updater on GitHub `github`; `installed` records each installer handed over, the moment it is.
+ * `unpacking`, when set, runs once as the install step works, as macOS's unpacks and checks the
+ * app, before it asks whether the member may still be restarted.
+ */
 function startUpdater(
   github: ReturnType<typeof gitHub>,
   {
@@ -225,8 +229,10 @@ function startUpdater(
     starts = [] as ("starts" | "fails")[],
     platform = "win32" as "win32" | "darwin",
     notStarted = null as string | null,
+    unpacking = null as (() => void) | null,
   } = {},
 ) {
+  let whileUnpacking = unpacking;
   const installed: string[] = [];
   const told: Updates[] = [];
   const updater = createUpdater({
@@ -238,11 +244,17 @@ function startUpdater(
     folder,
     fetch: github.fetch,
     idleSeconds: () => idle.seconds,
-    install: (file) => {
+    install: async (file, _version, stillAllowed) => {
       if (starts.shift() === "fails")
-        return Promise.reject(new Error("spawn powershell.exe ENOENT"));
+        throw new Error("spawn powershell.exe ENOENT");
+      if (whileUnpacking) {
+        await flush();
+        whileUnpacking();
+        whileUnpacking = null;
+        if (!stillAllowed()) return "held";
+      }
       installed.push(readFileSync(file, "utf8"));
-      return Promise.resolve();
+      return undefined;
     },
     onChange: (updates) => told.push(updates),
   });
@@ -1059,6 +1071,99 @@ test("an update that did not start shows as failed once its version is offered a
     version: "2027.1.2",
     reason: "install",
   });
+
+  updater.install("2027.1.2");
+  await expect.poll(() => installed).toEqual(["zip of 2027.1.2"]);
+});
+
+// The member's absence and the files the window holds are checked once more right before the
+// install step hands over, after the time it took to unpack and check the app.
+test.each([
+  {
+    case: "comes back",
+    meanwhile: (idle: { seconds: number }) => {
+      idle.seconds = 0;
+    },
+  },
+  {
+    case: "attaches files",
+    meanwhile: (
+      _idle: { seconds: number },
+      updater: ReturnType<typeof createUpdater>,
+    ) => updater.setFilesHeld(true),
+  },
+])(
+  "an automatic update whose member $case while it is being unpacked waits, and installs once they are away again",
+  async ({ meanwhile }) => {
+    choose({ channel: "stable", automatic: true });
+    const idle = { seconds: 10 * 60 };
+    const made: { updater?: ReturnType<typeof createUpdater> } = {};
+    const { updater, installed, settled, told } = startUpdater(
+      gitHub([stable], stable),
+      {
+        idle,
+        platform: "darwin",
+        unpacking: () => meanwhile(idle, made.updater as never),
+      },
+    );
+    made.updater = updater;
+    updater.check();
+    await expect
+      .poll(() => told.map(({ status }) => status.state).join())
+      .toMatch(/installing.*waiting/);
+    expect(await settled()).toEqual({ state: "waiting", version: "2027.1.2" });
+    expect(installed).toEqual([]);
+
+    idle.seconds = 10 * 60;
+    updater.setFilesHeld(false);
+    await expect.poll(() => installed).toEqual(["zip of 2027.1.2"]);
+  },
+);
+
+// The comparison needs a check that read the signed list; one that could not keeps it for the next.
+test("an update that did not start still shows as failed when the first check could not read the signed list", async () => {
+  const github = gitHub([stable], stable);
+  github.broken.set("SHA256SUMS", "503");
+  const { updater, settled } = startUpdater(github, {
+    platform: "darwin",
+    notStarted: "2027.1.2",
+  });
+  updater.check();
+  expect(await settled()).toEqual({
+    state: "failed",
+    version: null,
+    reason: "check",
+  });
+
+  github.broken.delete("SHA256SUMS");
+  updater.check();
+  expect(await settled()).toEqual({
+    state: "failed",
+    version: "2027.1.2",
+    reason: "install",
+  });
+});
+
+// Automatic updates never retry a failed install, so a version that did not start is not
+// downloaded and installed again at every check.
+test("with automatic updates on, an update that did not start waits for Try again", async () => {
+  choose({ channel: "stable", automatic: true });
+  const github = gitHub([stable], stable);
+  const { updater, installed, settled } = startUpdater(github, {
+    platform: "darwin",
+    notStarted: "2027.1.2",
+    idle: { seconds: 10 * 60 },
+  });
+  updater.check();
+  expect(await settled()).toEqual({
+    state: "failed",
+    version: "2027.1.2",
+    reason: "install",
+  });
+  updater.check();
+  await settled();
+  expect(github.downloads).not.toContain("YourTerms-2027.1.2-mac-arm64.zip");
+  expect(installed).toEqual([]);
 
   updater.install("2027.1.2");
   await expect.poll(() => installed).toEqual(["zip of 2027.1.2"]);

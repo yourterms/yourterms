@@ -257,11 +257,11 @@ How the app checks for, downloads and installs a new version on Windows and macO
 - downloading and checking it against the signed list;
 - ready and waiting, with Automatic updates, for the member to be away and for no unsent message to hold attached files, in a draft or a recovery copy (the window tells the updater when that changes, from the count of held files `attachments.ts` keeps, adjusted wherever a file enters or leaves it), and Restart now, which restarts at once;
 - restarting;
-- why a check, a download, the download's match with the signed list or installing it failed, with Try again; an update the app installed but that did not start, on macOS, shows as one that could not install.
+- why a check, a download, the download's match with the signed list or installing it failed, with Try again, which after a check only checks and otherwise also consents to that version (when it appears for an update that did not start is in [installing on macOS](../../docs/releasing.md#installing-on-macos)).
 
-While the window holds files attached to unsent messages, a line beside Update now, Restart now and a download's Try again says that restarting removes them.
+While the window holds files attached to unsent messages, a line beside Update now, Restart now and every Try again that restarts says that restarting removes them.
 
-Under it, Release channel, Claude's Stable (the default) or Latest, in the menu Assistant language uses, saying what the chosen one gets; and Automatic updates, a switch, off until the member turns it on. A choice the app cannot save stays as it was. A copy that does not update itself, such as a checkout, shows its version and says so; a Mac app that cannot replace itself from where it runs, such as its disk image, says to move it to the Applications folder ([where it runs](../../docs/releasing.md#installing-on-macos)).
+Under it, Release channel, Claude's Stable (the default) or Latest, in the menu Assistant language uses, saying what the chosen one gets; and Automatic updates, a switch, off until the member turns it on. A choice the app cannot save stays as it was. A copy that does not update itself, such as a checkout, shows its version and says so; a Mac app that cannot replace itself says to move it to the Applications folder when it runs outside one, such as from its disk image, and to update it by hand or ask whoever manages the Mac when it is in one this account cannot change ([where it runs](../../docs/releasing.md#installing-on-macos)).
 
 ### The agents list
 

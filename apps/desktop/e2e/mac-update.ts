@@ -38,23 +38,27 @@ const log = (line: string) => console.log(`mac-update: ${line}`);
 const seconds = (since: number) =>
   `${((Date.now() - since) / 1000).toFixed(1)} s`;
 
-/** Waits until `ready` returns a value, trying every half second for `limit` seconds. */
+/** Waits until `ready` returns a value, trying every `every` ms for `limit` seconds. */
 async function until<T>(
   what: string,
   limit: number,
   ready: () => Promise<T | undefined> | T | undefined,
+  every = 500,
 ): Promise<T> {
   for (const end = Date.now() + limit * 1000; Date.now() < end; ) {
     const value = await ready();
     if (value !== undefined) return value;
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await new Promise((resolve) => setTimeout(resolve, every));
   }
   throw new Error(`${what} did not happen within ${limit} s`);
 }
 
 // The stand-in for GitHub: Stable's request for the release GitHub marks latest, and its files.
 let release: { json: object; files: Map<string, Buffer> } | null = null;
+/** Every path the stand-in was asked for, in order. */
+const asked: string[] = [];
 const server = createServer((request, response) => {
+  asked.push(request.url ?? "");
   if (request.url === "/releases/latest" && release) {
     response.setHeader("Content-Type", "application/json");
     response.end(JSON.stringify(release.json));
@@ -206,7 +210,10 @@ function installA(name: string) {
   return { applications, profile: path.join(work, name, "profile") };
 }
 
-/** Lets A in `applications` update itself to the offered B, by the member's consent. */
+/**
+ * Lets A in `applications` update itself to the offered B, by the member's consent; returns A's
+ * process and the time of Update now.
+ */
 async function updateA(applications: string, profile: string) {
   const app = launch(applications, profile);
   const window = await windowOf(profile, A);
@@ -214,8 +221,9 @@ async function updateA(applications: string, profile: string) {
     state: "available",
     version: B,
   });
+  const consented = Date.now();
   await evaluate(window, `window.updates.install(${JSON.stringify(B)})`);
-  return app;
+  return { app, consented };
 }
 
 function expect(actual: unknown, wanted: unknown): void {
@@ -271,13 +279,25 @@ try {
   offer(zip);
   const first = installA("good");
   const bundle = path.join(first.applications, "YourTerms.app");
-  const since = Date.now();
-  const appA = await updateA(first.applications, first.profile);
+  const note = path.join(first.profile, "update-installed");
+  const { app: appA, consented } = await updateA(
+    first.applications,
+    first.profile,
+  );
   started.push(appA);
+  // A notes the version it installed for B, which reads and removes it as it starts: seen while
+  // B starts, gone once it has.
+  const noted = until(
+    "A noting the version it installed",
+    60,
+    () => (existsSync(note) ? readFileSync(note, "utf8") : undefined),
+    10,
+  );
   const windowB = await windowOf(first.profile, B);
   log(
-    `A gave its place to B, which opened its window, ${seconds(since)} after Update now`,
+    `A gave its place to B, which opened its window, ${seconds(consented)} after Update now (the zip served from this Mac)`,
   );
+  expect(await noted, B);
   expect(appA.exitCode !== null || appA.signalCode !== null, true);
   expect(info(bundle, "CFBundleShortVersionString"), B);
   run("codesign", ["--verify", "--deep", "--strict", bundle]);
@@ -288,7 +308,16 @@ try {
       ? true
       : undefined,
   );
-  // B confirms it is the version A installed: nothing failed, nothing newer on offer.
+  // B read the note, and confirmed it is the version A installed: nothing failed after a check
+  // of its own, which found nothing newer.
+  expect(existsSync(note), false);
+  await until("B checking for updates", 60, () =>
+    asked
+      .slice(asked.lastIndexOf(`/files/${zipName}`))
+      .includes("/releases/latest")
+      ? true
+      : undefined,
+  );
   expect(await settledStatus(windowB, ["current", "failed"]), {
     state: "current",
   });
@@ -312,7 +341,7 @@ try {
   ]);
   offer(readFileSync(`${damaged}.zip`));
   const second = installA("damaged");
-  const kept = await updateA(second.applications, second.profile);
+  const { app: kept } = await updateA(second.applications, second.profile);
   started.push(kept);
   const windowA = await windowOf(second.profile, A);
   expect(await settledStatus(windowA, ["failed"]), {
