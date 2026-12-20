@@ -1372,14 +1372,19 @@ test("a release whose signed list names its installer but which lacks the file i
   expect(await settled()).toEqual({ state: "current" });
 });
 
-test("a clock set back a month after a check checks again within the interval", async () => {
+// A check under way while the computer's clock is set back ends with its next check further away
+// than an interval on the new clock: the updater checks again an interval later all the same.
+test("a clock set back during a check checks again within the interval", async () => {
   fakeTime();
   const github = gitHub([stable], stable);
+  const letGo = github.hold("latest");
   const { settled } = startUpdater(github);
   const checks = () =>
     github.requests.filter((name) => name === "latest").length;
+  await expect.poll(checks).toBe(1);
+  vi.setSystemTime(Date.now() - 24 * 60 * 60 * 1000);
+  letGo();
   await settled();
-  vi.setSystemTime(Date.now() - 30 * 24 * 60 * 60 * 1000);
   vi.advanceTimersByTime(4 * 60 * 60 * 1000);
   await settled();
   expect(checks()).toBe(2);
