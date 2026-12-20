@@ -1480,7 +1480,7 @@ const failedWords = {
 } as const;
 
 function updateLine(
-  { checking, automatic, status }: Updates,
+  { checking, status }: Updates,
   restart: () => void,
 ): UpdateLine {
   const { check } = window.updates;
@@ -1488,7 +1488,7 @@ function updateLine(
   if (status.state === "ready")
     return {
       icon: null,
-      words: t(automatic ? "update.readyAway" : "update.ready", {
+      words: t(status.installsWhenAway ? "update.readyAway" : "update.ready", {
         version: status.version,
       }),
       action: { label: "update.restart", run: restart },

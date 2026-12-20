@@ -26,6 +26,7 @@ import {
   send as sendFirst,
   sendInThread,
   tasksOf,
+  toolSteps,
   turnIds,
   useHost,
 } from "./fixtures/host.ts";
@@ -1287,20 +1288,24 @@ test("a chat left past its log total by a lost runner is brought within it as th
     },
     { command: "echo betaquokka", run_in_background: true, description: "New" },
   );
+  // Both ended before the turn takes one more step, their notices go in that step and no wake
+  // follows the turn; whether one did, and how many, depended on when each command ended.
+  const ended = await first.client.until(() => {
+    const tasks = commandsOf(first.client, threadId);
+    return tasks.length === 2 &&
+      tasks.every(({ status }) => status !== "running")
+      ? tasks
+      : undefined;
+  });
+  expect(ended.map(({ status, exitCode }) => ({ status, exitCode }))).toEqual([
+    { status: "completed", exitCode: 0 },
+    { status: "completed", exitCode: 0 },
+  ]);
+  await toolSteps(nextCall, 1);
   await reply(nextCall, "Two run.");
   await first.client.turnCompleted(turnId);
-  await first.client.until(() =>
-    commandsOf(first.client, threadId).filter(
-      ({ status }) => status === "completed",
-    ).length === 2
-      ? true
-      : undefined,
-  );
   const [old, recent] = commandsOf(first.client, threadId);
   if (old === undefined || recent === undefined) throw new Error("no tasks");
-  const wake = await first.client.otherTurn(threadId, [turnId]);
-  await reply(nextCall, "Both ended.");
-  await first.client.turnCompleted(wake);
   await first.client.close();
   await first.runner.close();
   // As a lost runner leaves it: the sizes it counted, one byte past the 1 GiB total, and nothing

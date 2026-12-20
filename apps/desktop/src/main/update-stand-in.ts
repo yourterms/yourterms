@@ -17,14 +17,21 @@ export type StandIn = {
   /** The keys the releases' signed lists carry, by channel, `ssh-ed25519 …` lines. */
   keys: Record<Channel, string[]>;
   /** Starts the installer, as `runInstaller` in updates.ts does on Windows. */
-  install: (installer: string, quit: () => void) => Promise<void>;
+  install: (installer: string) => Promise<() => void>;
 };
 
 /**
- * The stand-in in `folder`: its `version` file and its `stand-in.json`, which holds `releases`,
- * `keys` and `reopen`, the command line that opens the app again once the installer has run.
+ * The stand-in that `env`'s YOURTERMS_UPDATE_STAND_IN names, or null when it names none or the app
+ * is `packaged`, which never takes one. The folder holds a `version` file and `stand-in.json`, with
+ * `releases`, `keys` and `reopen`, the command line that opens the app again once the installer
+ * has run.
  */
-export function readStandIn(folder: string): StandIn {
+export function updateStandIn(
+  packaged: boolean,
+  env: NodeJS.ProcessEnv = process.env,
+): StandIn | null {
+  const folder = env.YOURTERMS_UPDATE_STAND_IN;
+  if (packaged || !folder) return null;
   const { releases, keys, reopen } = JSON.parse(
     readFileSync(path.join(folder, "stand-in.json"), "utf8"),
   ) as { releases: string; keys: StandIn["keys"]; reopen: string[] };
@@ -33,19 +40,15 @@ export function readStandIn(folder: string): StandIn {
     version,
     releases,
     keys,
-    install: (installer, quit) => runStandIn(installer, reopen, quit),
+    install: (installer) => runStandIn(installer, reopen),
   };
 }
 
-// As PowerShell does on Windows: a detached shell waits for this process to end, runs the
-// installer, a shell script here, and opens the app again with `reopen`, whether the script
-// succeeded or not. `quit` runs only once the shell has started; when it cannot start, this
-// rejects and the app stays open.
-function runStandIn(
-  installer: string,
-  reopen: string[],
-  quit: () => void,
-): Promise<void> {
+// As the installer does on Windows: a detached shell takes over, waits for this process to end,
+// runs the installer, a shell script here, and opens the app again with `reopen`, the new version
+// or, when the script failed, the one that was there. It resolves with what stops it once it has
+// started, and rejects when it cannot start, so the app stays open.
+function runStandIn(installer: string, reopen: string[]): Promise<() => void> {
   const script =
     'while kill -0 "$YOURTERMS_PID" 2>/dev/null; do sleep 0.1; done; sh "$YOURTERMS_INSTALLER"; exec "$@"';
   const shell = spawn("sh", ["-c", script, "sh", ...reopen], {
@@ -61,8 +64,7 @@ function runStandIn(
     shell.once("error", reject);
     shell.once("spawn", () => {
       shell.unref();
-      resolve();
-      quit();
+      resolve(() => shell.kill());
     });
   });
 }

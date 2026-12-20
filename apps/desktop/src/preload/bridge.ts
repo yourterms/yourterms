@@ -171,10 +171,16 @@ export type UpdateStatus =
    */
   | { state: "downloading"; version: string; percent: number | null }
   /**
-   * Downloaded and checked: it installs on the member's Restart to update, or, with Automatic
-   * updates on, once they have been away for 10 minutes.
+   * Downloaded and checked: it installs on the member's Restart to update, or, when
+   * `installsWhenAway` (Automatic updates on, and a version whose install was not tried before),
+   * once they have been away for 10 minutes.
    */
-  | { state: "ready"; version: string; action: number }
+  | {
+      state: "ready";
+      version: string;
+      action: number;
+      installsWhenAway: boolean;
+    }
   /** The app is closing for the installer, which opens the new version when it ends. */
   | { state: "installing"; version: string }
   /**

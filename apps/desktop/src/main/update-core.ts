@@ -77,8 +77,17 @@ type Phase =
   /** `percent`: the whole percentage of the installer received, once its size is known. */
   | { kind: "downloading"; id: number; percent: number | null }
   | { kind: "ready"; id: number; job: number }
-  /** `added`: this handover added the version to `unresolved`, which taking it back undoes. */
-  | { kind: "handingOver"; id: number; job: number; added: boolean }
+  /**
+   * `added`: this handover added the version to `unresolved`, which taking it back undoes.
+   * `clicked`: the member's click started it, so the app closes once the installer takes over.
+   */
+  | {
+      kind: "handingOver";
+      id: number;
+      job: number;
+      added: boolean;
+      clicked: boolean;
+    }
   | { kind: "failed"; id: number; reason: Failure };
 
 /**
@@ -174,14 +183,17 @@ export type Event =
   /** The half-minute look whether a ready download may install by itself. */
   | { type: "poll" }
   /**
-   * How handing over job `job`'s installer went: `started`, `failed` to start once its version was
-   * written, or `unrecorded` when the version could not be written, so nothing was started.
+   * How handing over job `job`'s installer went: `started`, which took over and waits for the app
+   * to close, `failed` to take over once its version was written, or `unrecorded` when the version
+   * could not be written, so nothing was started.
    */
   | {
       type: "handedOver";
       job: number;
       result: "started" | "failed" | "unrecorded";
-    };
+    }
+  /** The version job `job` recorded is no longer in `updates.json` (`takeBack`). */
+  | { type: "takenBack"; job: number };
 
 /** When an event happens, and how long the member has been away from the computer then. */
 export type Sample = { now: number; idle: number };
@@ -211,7 +223,16 @@ export type Effect =
   /** Stop job `job` and remove its files once it has ended. */
   | { type: "discard"; job: number }
   /** Write `Saved`, then start job `job`'s installer, which is not started if writing fails. */
-  | { type: "handOver"; job: number; saved: Saved };
+  | { type: "handOver"; job: number; saved: Saved }
+  /** Close the app, for the installer that took over. */
+  | { type: "quit" }
+  /** End job `job`'s installer, which took over and waits for the app to close; keep its file. */
+  | { type: "stop"; job: number }
+  /**
+   * Write `Saved`, which no longer holds the version job `job` recorded when it was handed over;
+   * once written, the shell reports `takenBack`.
+   */
+  | { type: "takeBack"; job: number; saved: Saved };
 
 export function initial(version: string, supported: boolean): State {
   return {
@@ -264,13 +285,13 @@ function download(d: Draft, offer: Offer): void {
 
 // The last step before the installer runs: the check on its way is dropped, so nothing it finds
 // can touch the installer, and the version is recorded before anything starts it.
-function handOver(d: Draft, offer: Offer, job: number): void {
+function handOver(d: Draft, offer: Offer, job: number, clicked: boolean): void {
   const { s } = d;
   s.check = null;
   const added = !offer.held;
   if (added) s.unresolved = [...s.unresolved, offer.version];
   offer.held = true;
-  offer.phase = { kind: "handingOver", id: fresh(d), job, added };
+  offer.phase = { kind: "handingOver", id: fresh(d), job, added, clicked };
   d.effects.push({ type: "handOver", job, saved: record(s) });
 }
 
@@ -319,17 +340,20 @@ function offerVerified(
 // A finished download never restarts the app by itself: the member's click does, or Automatic
 // updates once the member has been away for 10 minutes and no unsent message holds attached
 // files. The events that can open this are the ones that look: the half-minute look, the files'
-// release, the download's end and Automatic updates turned on.
+// release, the download's end and Automatic updates turned on. It holds again when the installer
+// has taken over, the moment the app would close (`handedOver`).
+const mayRestartAlone = (d: Draft) =>
+  d.s.automatic && !d.s.filesHeld && d.at.idle >= AWAY_S;
+
 function autoInstall(d: Draft): void {
   const { s } = d;
   const offer = s.offer;
   if (
     offer?.phase.kind === "ready" &&
     automaticMay(s, offer) &&
-    !s.filesHeld &&
-    d.at.idle >= AWAY_S
+    mayRestartAlone(d)
   )
-    handOver(d, offer, offer.phase.job);
+    handOver(d, offer, offer.phase.job, false);
 }
 
 type Handlers = {
@@ -457,7 +481,7 @@ const on: Handlers = {
     const offer = d.s.offer;
     if (!offer || shown?.version !== version || shown.action !== action) return;
     const phase = offer.phase;
-    if (phase.kind === "ready") handOver(d, offer, phase.job);
+    if (phase.kind === "ready") handOver(d, offer, phase.job, true);
     // Try again checks the release again first.
     else if (phase.kind === "failed")
       startCheck(d, { offer: offer.id, failure: phase.id });
@@ -470,14 +494,45 @@ const on: Handlers = {
     load(d);
     autoInstall(d);
   },
+  // Only for the download still waiting from that handover: a later handover recorded it again.
+  takenBack(d, { job }) {
+    const { s } = d;
+    const offer = s.offer;
+    if (offer?.phase.kind !== "ready" || offer.phase.job !== job) return;
+    s.unresolved = s.unresolved.filter((each) => each !== offer.version);
+    offer.held = false;
+  },
   handedOver(d, { job, result }) {
     const { s } = d;
     const offer = s.offer;
     if (offer?.phase.kind !== "handingOver" || offer.phase.job !== job) return;
     const phase = offer.phase;
-    // Started, the installer takes over and this app quits. Not started once recorded, the version
-    // waits for the member's Try again; not recorded, nothing was tried, so nothing is held back.
-    if (result === "started") return;
+    // Taken over, the installer waits for this app to close, which it does on the member's click,
+    // or by itself while the member is still away with no files held. Otherwise the member came
+    // back or attached files while the installer started: it stops, having changed nothing, the
+    // version it recorded is taken back, and the download waits as before.
+    if (result === "started") {
+      if (phase.clicked || mayRestartAlone(d)) {
+        d.effects.push({ type: "quit" });
+        return;
+      }
+      // The version stays recorded, and held, until the write that takes it back succeeds; a write
+      // that fails leaves it recorded, on disk as here.
+      d.effects.push({ type: "stop", job });
+      if (phase.added)
+        d.effects.push({
+          type: "takeBack",
+          job,
+          saved: {
+            ...record(s),
+            unresolved: s.unresolved.filter((each) => each !== offer.version),
+          },
+        });
+      offer.phase = { kind: "ready", id: fresh(d), job };
+      return;
+    }
+    // Not started once recorded, the version waits for the member's Try again; not recorded,
+    // nothing was tried, so nothing is held back.
     if (result === "unrecorded" && phase.added) {
       s.unresolved = s.unresolved.filter((each) => each !== offer.version);
       offer.held = false;
@@ -543,7 +598,14 @@ function status(s: State): UpdateStatus {
     case "downloading":
       return { state: "downloading", version, percent: phase.percent };
     case "ready":
-      return { state: "ready", version, action: phase.id };
+      // A version still recorded, as after Try again or a take-back that could not be written,
+      // waits for the member's click even with Automatic updates on.
+      return {
+        state: "ready",
+        version,
+        action: phase.id,
+        installsWhenAway: automaticMay(s, offer),
+      };
     case "handingOver":
       return { state: "installing", version };
     case "failed":

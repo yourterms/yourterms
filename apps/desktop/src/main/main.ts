@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import originalFs from "node:original-fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import buildStamp from "virtual:build-stamp";
@@ -38,8 +39,13 @@ import { isWebLink } from "./links.ts";
 import { mcpSignIn } from "./mcp-sign-in.ts";
 import { createRunnerLink } from "./runner-link.ts";
 import { isRelease } from "./update-core.ts";
-import { readStandIn } from "./update-stand-in.ts";
-import { createUpdater, RELEASES, runInstaller } from "./updates.ts";
+import { updateStandIn } from "./update-stand-in.ts";
+import {
+  createUpdater,
+  RELEASES,
+  removeReplaced,
+  runInstaller,
+} from "./updates.ts";
 
 // Set by Forge's Vite plugin: the dev server URL under `electron-forge start`, undefined when packaged.
 declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string | undefined;
@@ -611,8 +617,7 @@ function stampBuild(): void {
 // (update-stand-in.ts) in a build that is not packaged. The window shows its state and takes the
 // member's choices and clicks on the `updates` IPC channels.
 function updateApp(): void {
-  const folder = process.env.YOURTERMS_UPDATE_STAND_IN;
-  const standIn = !app.isPackaged && folder ? readStandIn(folder) : null;
+  const standIn = updateStandIn(app.isPackaged);
   const updater = createUpdater({
     version: standIn?.version ?? app.getVersion(),
     supported: standIn !== null || updatesSupported,
@@ -622,8 +627,15 @@ function updateApp(): void {
     keys: standIn?.keys,
     fetch: (url, init) => net.fetch(url, init),
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
-    install: (installer) =>
-      (standIn?.install ?? runInstaller)(installer, () => app.quit()),
+    install: standIn?.install ?? runInstaller,
+    quit: () => app.quit(),
+    // Electron's own fs reads app.asar as a folder, which rm cannot remove; original-fs does not.
+    removeEarlier: () =>
+      removeReplaced(
+        process.execPath,
+        path.join(process.env.LOCALAPPDATA ?? "", "Programs", "YourTerms"),
+        originalFs,
+      ),
     onChange: (updates) => {
       for (const window of BrowserWindow.getAllWindows())
         if (!window.webContents.isDestroyed())
