@@ -66,24 +66,43 @@ const publishing = keyedQueue();
  * staging folder of its own in the home; then, one save of `key` at a time, one command checks every
  * target and moves the staged files into place, so a failure before the first move publishes
  * nothing and nothing is put back. A save whose `signal` aborts before its turn to publish publishes
- * nothing and returns false. A runner lost meanwhile leaves only the staging folder.
+ * nothing and returns false. Undo also checks each expected file in the publication command,
+ * after staging finished. A null entry means the file must be absent. A runner lost meanwhile
+ * leaves only the staging folder.
  */
 export async function writeTogether(
   computer: Computer,
-  files: Map<string, Uint8Array>,
+  files: ReadonlyMap<string, Uint8Array | null>,
   key: string,
   signal?: AbortSignal,
+  expected?: ReadonlyMap<string, Uint8Array | null>,
 ): Promise<boolean> {
   if (files.size === 0) return !signal?.aborted;
   const staging = `${HOME}/.saving/${randomUUID()}`;
   const targets: string[] = [];
   const moves: string[] = [];
+  const matches: string[] = [];
   try {
     for (const [path, data] of files) {
+      const target = fromHome(path);
       const staged = `${staging}/${targets.length}`;
-      await computer.writeFile(staged, data);
-      targets.push(fromHome(path));
-      moves.push(`mv -f -- ${fromHome(staged)} ${fromHome(path)}`);
+      const current = expected?.get(path);
+      if (current !== undefined) {
+        matches.push(`test ! -L ${target}`);
+        if (current === null) matches.push(`test ! -e ${target}`);
+        else {
+          await computer.writeFile(`${staged}.expected`, current);
+          matches.push(
+            `test -f ${target} && cmp -s ${fromHome(`${staged}.expected`)} ${target}`,
+          );
+        }
+      }
+      targets.push(target);
+      if (data === null) moves.push(`rm -f -- ${target}`);
+      else {
+        await computer.writeFile(staged, data);
+        moves.push(`mv -f -- ${fromHome(staged)} ${target}`);
+      }
     }
     // Each target's folder exists and the target is no folder, else nothing moves; a link is
     // replaced, not followed.
@@ -93,8 +112,14 @@ export async function writeTogether(
     );
     const publish = async () => {
       if (signal?.aborted) return false;
-      await inHome(computer, [...checks, ...moves].join(" && "));
-      return true;
+      const guard =
+        matches.length > 0 ? [`(${matches.join(" && ")} || exit 23)`] : [];
+      const ran = await inHome(
+        computer,
+        [...guard, ...checks, ...moves].join(" && "),
+        [23],
+      );
+      return ran.exitCode !== 23;
     };
     return await publishing(key, publish);
   } finally {

@@ -280,6 +280,31 @@ test("a command that ends before its move point leaves no task and no log", asyn
   expect(readdirSync(inComputer(agentId, "workspace/outputs"))).toEqual([]);
 });
 
+test("a task wake can read the restricted skill named when the task started, even after a different request", async () => {
+  const { model, nextCall } = scriptedModel();
+  const { client, agentId } = await startHost(model);
+  await client.request("skill/add", {
+    agentId,
+    data: Buffer.from(
+      "---\nname: reconcile\ndescription: Check balances.\ndisable-model-invocation: true\n---\n\nCheck the opening balance.\n",
+    ).toString("base64"),
+  });
+  const { turnId } = await send(client, agentId, "Export and /reconcile.");
+  await shell(nextCall, { command: waitFor("go"), run_in_background: true });
+  await reply(nextCall, "Waiting on the export.");
+  await client.turnCompleted(turnId);
+  const later = await send(client, agentId, "List my folders.");
+  await reply(nextCall);
+  await client.turnCompleted(later.turnId);
+  writeFileSync(inComputer(agentId, "workspace/go"), "");
+  const wake = await nextCall();
+  wake.toolCall("read_file", { path: "/home/box/skills/reconcile/SKILL.md" });
+  wake.finish("tool-calls");
+  expect(JSON.stringify((await reply(nextCall)).prompt.at(-1))).toContain(
+    "Check the opening balance.",
+  );
+});
+
 test("a task that ends while the agent is idle wakes it with the notice, in a turn without a member message", async () => {
   const { model, nextCall } = scriptedModel();
   const { client, agentId } = await startHost(model);

@@ -1,23 +1,27 @@
 # Routines
 
-Ask an agent in chat to do something on a schedule. For example, “Every Monday at 9:00, check the invoice list and tell me which invoices are overdue.” Check the time zone in the reply. The schedule uses the agent host’s time zone, which may differ from yours.
+Ask an agent in chat to do something on a schedule. For example, “Every Monday at 9:00, check the invoice list and tell me which invoices are overdue.”
 
-You can ask for a report in the chat after every run or only when something needs you.
+Check the time zone in the reply. The routine keeps the agent host’s time zone from when the agent set it up. That may differ from yours.
 
-## Find a run or follow up in the thread
+To manage routines this way, keep **Manage routines in chat** on in the agent’s [advanced settings](agent-settings.md#choose-what-the-agent-can-use).
 
-Each routine has a thread. In the chat, point to the line under a report or the routine’s name and choose **View thread**. There you can see what the agent did, answer questions and follow up.
+You can ask for a report in the chat after every run or only when something is new or needs your attention.
 
-To find a particular run, select the agent’s name above the chat and open **Routines**. Choose the routine, then select the run in **Run history** to open the thread at that point.
+## Find a run and follow up
+
+Each routine runs in its own thread. Point to a report in the chat and choose **View thread**. There you can see what the agent did, answer questions and follow up.
+
+To find a particular run, select the agent’s name above the chat and open **Routines**. Choose the routine, then select the run in **Run history**. If you deleted the thread, the entry stays but no longer opens.
 
 ## Manage a routine
 
-Choose the agent’s name above the chat and open **Routines**. Select a routine to see the instructions, time zone and these controls above **Run history**.
+In **Routines**, select a routine to check its instructions and time zone.
 
-- **Edit** starts a message to the agent. Say what you want to change and send it.
-- **Test** starts a real run. It can change files and use services listed under **Connections**. Check **Instruction** first.
-- **Pause** stops scheduled runs until you choose **Resume**. It keeps the thread and the run history.
-- **Delete routine** permanently deletes the schedule, run history and thread, including your replies. Reports already in the chat stay there.
+- Choose **Edit in chat** to start a message. Say what you want to change and send it. If the button is missing, turn on **Manage routines in chat**.
+- Check **Instruction** before choosing **Test**. A test does real work and can change files or use services listed under **Connections**.
+- Switch the routine **Off** to stop scheduled runs and **On** to resume them. You can also choose **Pause** or **Resume** in the ⋯ menu. Both keep the thread and run history.
+- Choose **Delete routine** from the same menu to permanently delete the schedule, run history and thread, including your replies. Reports already in the chat stay there.
 
 ## Why didn’t I get a report?
 
@@ -37,8 +41,8 @@ An open question or proposed connection in a routine’s thread blocks that rout
 
 ## Waiting for you to sign in
 
-When an agent needs you to sign in, none of its routines can start a scheduled run. In **Activity**, choose **Reconnect** for each request and sign in.
+All the agent’s scheduled runs wait for you to sign in. In **Activity**, choose **Reconnect** for each request and sign in.
 
 If you no longer use a service, you can remove it under **Connections** in the agent’s details.
 
-After you resolve all the sign-in requests, each unpaused routine automatically catches up if it missed its most recent run for that reason. It waits for any work or open requests in its thread to finish. Earlier runs stay missed.
+Once you resolve every request, each unpaused routine catches up automatically if it missed its latest run for that reason. It waits for work and open requests in its thread to finish. Earlier runs stay missed.

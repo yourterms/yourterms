@@ -1,5 +1,6 @@
-// The menus the main process pops up: a message's own menu by right-click and by Shift+F10, the
-// window's Copy on selected text, and its Cut, Copy, Paste and Select all on a text field.
+// The composer's slash menu and the window's menus for messages and selected text.
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { expect, parts, settled, test, toolbarOf } from "./app.ts";
 
@@ -12,6 +13,52 @@ async function closeMenu(window: Page): Promise<void> {
   await window.keyboard.press("Escape");
   await expect(window.getByRole("menu")).toHaveCount(0);
 }
+
+function writeSkills(root: string) {
+  const first = Array.from({ length: 64 }, (_, i) => `early-${i}`);
+  for (const name of [...first, "weekly"]) {
+    const folder = join(root, name);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(
+      join(folder, "SKILL.md"),
+      `---\nname: ${name}\ndescription: Check ${name === "weekly" ? "invoices" : "totals"}.\ndisable-model-invocation: true\n---\n`,
+    );
+  }
+}
+
+test("the slash menu finds a late skill by name and pages to it by keyboard", async ({
+  profile,
+}) => {
+  const host = await profile.startHost();
+  const client = await profile.hostClient();
+  const [agent] = (await client.request("agent/list", {})).agents;
+  await client.close();
+  if (!agent) throw new Error("no first agent");
+  writeSkills(join(profile.computers, agent.id, "home/box/skills"));
+  const window = await profile.launch({ host });
+  const { editor } = parts(window);
+  const more = window.getByRole("option", { name: "Show more" });
+  const weekly = window.getByRole("option", { name: "/weekly" });
+
+  await editor.fill("/");
+  await expect(more).toHaveCount(1);
+  await expect(weekly).toHaveCount(0);
+  await editor.fill("/WEEKLY");
+  await expect(weekly).toHaveAttribute("aria-selected", "true");
+  await editor.press("Tab");
+  await expect(editor).toHaveValue("/weekly ");
+
+  await editor.fill("/");
+  await expect(more).toHaveCount(1);
+  await editor.press("ArrowUp");
+  await expect(more).toHaveAttribute("aria-selected", "true");
+  await expect(more).toBeInViewport();
+  await editor.press("Enter");
+  await expect(weekly).toHaveAttribute("aria-selected", "true");
+  await editor.fill("/INVOICE");
+  await editor.press("Enter");
+  await expect(editor).toHaveValue("/weekly ");
+});
 
 test("a message of the member's opens its More actions on right-click and Shift+F10, a right-click on selected text keeps the window's Copy, and a text field gets Cut, Copy, Paste and Select all", async ({
   profile,

@@ -3,14 +3,14 @@
 import * as z from "zod";
 
 /** Raised on every change that an older client or runner could not safely ignore. */
-export const PROTOCOL_VERSION = 53;
+export const PROTOCOL_VERSION = 54;
 
 /**
  * The oldest protocol version this side still speaks: the app refuses a host older than it, and
- * the host an app (README, Versions). Older clients cannot follow routine items or read the new
- * unread count, and older hosts cannot serve runs in a shared thread.
+ * the host an app (README, Versions). Older clients ignore the cursor in a skill list
+ * and stop showing skills after the first page.
  */
-export const MIN_PROTOCOL_VERSION: number = 53;
+export const MIN_PROTOCOL_VERSION: number = 54;
 
 /** The longest message a user can send, in UTF-16 code units (about 1 MB of text). */
 export const MAX_TEXT_LENGTH = 1_000_000;
@@ -92,6 +92,9 @@ export const MAX_ATTACHMENTS = 10;
 
 /** The longest an agent's `MEMORY.md` can be written, in UTF-16 code units. */
 export const MAX_MEMORY_LENGTH = 4000;
+
+/** The standing job a member can give an agent, in UTF-16 code units. */
+export const MAX_INSTRUCTIONS_LENGTH = 4000;
 
 /**
  * The longest a member's message or a tool's output is kept whole in an item, in UTF-16 code
@@ -258,6 +261,23 @@ export const agentColor = z.enum([
 
 const compactAt = z.int().min(MIN_COMPACT_AT);
 
+const instructions = z.string().max(MAX_INSTRUCTIONS_LENGTH);
+const agentFeatures = z.object({
+  memory: z.boolean(),
+  skills: z.boolean(),
+  learning: z.boolean(),
+  routines: z.boolean(),
+  conversationSearch: z.boolean(),
+});
+export type AgentFeatures = z.infer<typeof agentFeatures>;
+export const DEFAULT_AGENT_FEATURES: AgentFeatures = {
+  memory: true,
+  skills: true,
+  learning: true,
+  routines: true,
+  conversationSearch: true,
+};
+
 export const agent = z.object({
   id,
   name: title,
@@ -276,6 +296,8 @@ export const agent = z.object({
    * model's, so a client applies this one to the meter itself.
    */
   compactAt: compactAt.nullable(),
+  /** Available on hosts that support per-agent controls and standing Instructions. */
+  features: agentFeatures.optional(),
   /**
    * The member's primary agent, which a new message starts on: while the host has agents,
    * one that is not archived is, and it cannot be hidden, archived or deleted.
@@ -316,6 +338,26 @@ export const skill = z.object({
         "Use lowercase letters and digits, with single hyphens between them.",
     }),
   description: z.string().min(1).max(1024),
+});
+
+/** A page can end on a candidate folder whose name or header makes it ineligible. */
+const skillCursor = z.string().regex(/^[a-z0-9-]{1,64}$/);
+
+/** One agent save. Paths are relative to its home. Null means the file did not exist. */
+const learningChange = z.object({
+  id: z.int().positive(),
+  at: timestamp,
+  automatic: z.boolean(),
+  undone: z.boolean(),
+  files: z
+    .array(
+      z.object({
+        path: z.string(),
+        before: z.string().nullable(),
+        after: z.string().nullable(),
+      }),
+    )
+    .min(1),
 });
 
 /** The longest name of an MCP server, and of a tool it lists, as the MCP specification allows a tool's. */
@@ -1861,6 +1903,7 @@ export const clientRequests = {
   "agent/create": {
     params: z.object({
       name: title,
+      instructions: instructions.optional(),
       /** The colour after the newest agent's when absent. */
       color: agentColor.optional(),
       /**
@@ -1878,6 +1921,10 @@ export const clientRequests = {
   "agent/update": {
     params: z.object({
       agentId: id,
+      /** Replace the standing document. An empty string clears it. */
+      instructions: instructions.optional(),
+      /** Only the named controls change. */
+      features: agentFeatures.partial().strict().optional(),
       name: title.optional(),
       color: agentColor.optional(),
       /** Its chat's and threads' model, from each one's next request. */
@@ -2100,6 +2147,11 @@ export const clientRequests = {
     params: z.object({ threadId: id, taskId: id }),
     result: z.object({ output: z.string() }),
   },
+  /** The member's standing Instructions, empty until set. */
+  "instructions/read": {
+    params: z.object({ agentId: id }),
+    result: z.object({ text: instructions }),
+  },
   /** The agent's `MEMORY.md` as it is now; empty when there is none. */
   "memory/read": {
     params: z.object({ agentId: id }),
@@ -2113,9 +2165,27 @@ export const clientRequests = {
     }),
     result: empty,
   },
+  /** Memory and skill changes newest first, with bounded previews. Pass next as before. */
+  "learning/list": {
+    params: z.object({ agentId: id, before: z.int().positive().optional() }),
+    result: z.object({
+      changes: z.array(learningChange),
+      next: z.int().positive().nullable(),
+    }),
+  },
+  /** Undo the whole save only while all the affected files match it. */
+  "learning/undo": {
+    params: z.object({ agentId: id, id: z.int().positive() }),
+    result: empty,
+  },
+  /** One page starting after the last folder examined, or just the named skill. */
   "skill/list": {
-    params: z.object({ agentId: id }),
-    result: z.object({ skills: z.array(skill) }),
+    params: z.object({
+      agentId: id,
+      after: skillCursor.optional(),
+      name: skill.shape.name.optional(),
+    }),
+    result: z.object({ skills: z.array(skill), next: skillCursor.optional() }),
   },
   /** Adds a skill from a `SKILL.md` or a zip, replacing the agent's skill of the same name. */
   "skill/add": {
@@ -2281,6 +2351,7 @@ export const errorCodes = {
   app_outdated: -32013,
   key_refused: -32014,
   key_unchecked: -32015,
+  learning_conflict: -32016,
 } as const;
 
 /**
@@ -2371,6 +2442,7 @@ export type TaskItem = z.infer<typeof taskItem>;
 export type LiveItem = z.infer<typeof liveItem>;
 export type FollowUpItem = z.infer<typeof followUpItem>;
 export type Skill = z.infer<typeof skill>;
+export type LearningChange = z.infer<typeof learningChange>;
 export type McpServer = z.infer<typeof mcpServer>;
 export type McpServerProposal = z.infer<typeof mcpServerProposal>;
 export type MessageMatch = z.infer<typeof messageMatch>;

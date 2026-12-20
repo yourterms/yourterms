@@ -332,7 +332,7 @@ describe("overflow", () => {
 
 /**
  * A small window for the tests, with a 2,000-token output cap: its limit is 26,182 − 13,091 ÷ 6 −
- * 8,000 = 16,000 tokens, of which the host's prompt and tools take about 6,900, and a summary keeps
+ * 8,000 = 16,000 tokens. A summary keeps
  * whole rounds up to a quarter of it, 4,000. Its step allowance, 13,091 characters, is the longest
  * message it takes.
  */
@@ -600,8 +600,7 @@ describe("the summary", () => {
       "agentMessage",
     ]);
     expect(lines(turn)[0]?.status).toBe("completed");
-    // The meter fell with the summary, which it now counts: the prefix and tools, about 6,900
-    // tokens, the checkpoint and the 3,000-token round kept.
+    // After the summary the meter counts the prefix, tools, checkpoint and 3,000-token round kept.
     expect(thread().context?.tokens).toBeLessThan(11_000);
 
     // The next turn starts from the same compaction.
@@ -763,8 +762,7 @@ describe("the summary", () => {
   test("when the summary request leaves exchanges out, the checkpoint itself says which span the summary does not cover and where it reads back from", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const { model, nextCall } = scriptedModel();
-    // A limit of 31,637 − 15,818 ÷ 6 − 8,000 = 21,000 tokens, which the host's prompt and tools,
-    // about 6,900, and four messages stay below.
+    // A limit of 31,637 − 15,818 ÷ 6 − 8,000 = 21,000 tokens, enough for four messages.
     const { send, ended } = await start(model, {
       budget: { contextWindow: 33_637, maxTokens: 2_000 },
     });
@@ -776,13 +774,13 @@ describe("the summary", () => {
     await send(big("3", 3250));
     await reply(nextCall, "Three.");
     await send(big("4", 3250));
-    await reply(nextCall, "Four.");
-    // The fifth message passes the limit; leaving out the first exchange alone would cut the
-    // refused request by less than a third.
+    // The provider's count puts the fifth message past the limit regardless of prefix size.
+    await reply(nextCall, "Four.", { input: 18_000, output: 1 });
     await send(big("5", 3250));
     // Refused as too long: with no tool output to shorten, the oldest exchange is left out, until
     // the request is at most two thirds of the refused one.
     const refused = await nextCall();
+    expect(isSummaryRequest(refused)).toBe(true);
     refused.fail(
       new APICallError({
         message: "Payload too large",
@@ -1101,9 +1099,8 @@ describe("Compact", () => {
 });
 
 /**
- * A chat of three long messages that, with the host's prompt and tools of about 6,900 tokens, is
- * above the 8,000 tokens from which SMALL's chat is summarised after a pause, and below its limit;
- * a summary keeps the last two rounds.
+ * Three long messages exceed SMALL's 8,000-token threshold for a summary after a pause
+ * and fit below its limit. A summary keeps the last two rounds.
  */
 async function longChat(
   send: (text: string) => Promise<string>,
@@ -1184,6 +1181,27 @@ async function chatWithThread({
 }
 
 describe("the summary after a pause", () => {
+  test("a pause cannot send an old memory snapshot after the member disables memory", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, agentId, send, ended, clock } = await start(model);
+    await client.request("memory/write", {
+      agentId,
+      text: "Prefers charcoal.",
+    });
+    await longChat(send, nextCall, ended);
+    await client.request("agent/update", {
+      agentId,
+      features: { memory: false },
+    });
+    clock.advance(IDLE_MS);
+    await send("Back.");
+    const next = await reply(nextCall, "Welcome back.");
+    expect(isSummaryRequest(next)).toBe(false);
+    expect(JSON.stringify(next.prompt)).not.toContain("Prefers charcoal.");
+    expect(next.tools).not.toContain("memory");
+    expect(next.tools).toContain("skill");
+  });
+
   test("an hour after the latest model call the chat is summarised in the background without a line, the next turn sends the stored summary, and nothing repeats while nothing changes", async () => {
     const { model, nextCall } = scriptedModel();
     const { client, send, ended, thread, clock } = await start(model);
@@ -1341,7 +1359,7 @@ describe("the summary after a pause", () => {
   });
 
   // A window whose half, 22,583 of a limit of 58,000 − 29,000 ÷ 6 − 8,000 = 45,166 tokens, holds
-  // the host's prompt and tools, about 6,900 tokens, and two messages too long for the 11,291 kept.
+  // the prompt and tools and two messages too long for the 11,291 kept.
   test("a chat below the threshold is not summarised, though a summary would have something to replace", async () => {
     const { model, nextCall } = scriptedModel();
     const { send, ended, thread, clock } = await start(model, {
@@ -1758,8 +1776,7 @@ describe("behind OpenRouter's size check", () => {
   test("the chat compacts at the character limit when it comes before the token limit, and the meter shows the character share", async () => {
     const { model, nextCall } = scriptedModel();
     // Text of 8 characters a token stays below the limit of 16,000 tokens; the character limit of
-    // 122,727 less a reserve of 4 × (13,091 ÷ 6 + 8,000) compacts from 82,000 characters, of which
-    // the host's prompt and tools take about 27,700.
+    // 122,727 less a reserve of 4 × (13,091 ÷ 6 + 8,000) compacts from 82,000 characters.
     const { send, ended, thread } = await start(model, {
       // Densest text at 24/7 characters a token keeps the reserve at a sixth of S.
       entry: {
@@ -1767,29 +1784,33 @@ describe("behind OpenRouter's size check", () => {
         characterLimit: 122_727,
       },
     });
-    // Messages within the step allowance of 13,091 characters.
+    // Reach about 76,000 characters with messages within the 13,091-character allowance,
+    // accounting for the actual prefix so tool and prompt edits don't change this boundary.
     await send("1".repeat(12_000));
-    await reply(nextCall, "One.");
-    await send("2".repeat(12_000));
+    const first = await reply(nextCall, "One.");
+    const fixed = prefix(first).join("").length + definitionsSize(first);
+    const length = Math.floor((76_000 - 12_000 - fixed) / 4);
+    await send("2".repeat(length));
     await reply(nextCall, "Two.");
-    await send("3".repeat(12_000));
+    await send("3".repeat(length));
     await reply(nextCall, "Three.");
-    const fourth = await send("4".repeat(12_000));
-    expect(isSummaryRequest(await reply(nextCall, "Four."))).toBe(false);
-    await ended(fourth);
-    // About 75,800 of the 82,000 characters: the meter shows that share, not the tokens' share of
-    // the token limit (under 60%), so it reads 100% where the chat compacts.
+    await send("4".repeat(length));
+    await reply(nextCall, "Four.");
+    const fifth = await send("5".repeat(length));
+    expect(isSummaryRequest(await reply(nextCall, "Five."))).toBe(false);
+    await ended(fifth);
+    // The character share is over 90% while the token share is under 60%.
     const context = thread().context;
     const share = (context?.tokens ?? 0) / (context?.limit ?? 1);
     expect(share).toBeGreaterThan(0.85);
     expect(share).toBeLessThan(1);
     expect(context?.limit).toBeLessThan(16_000);
-    await send("5".repeat(12_000));
+    await send("6".repeat(12_000));
     const summary = await nextCall();
     expect(isSummaryRequest(summary)).toBe(true);
-    summary.text(headed("Four long messages."));
+    summary.text(headed("Five long messages."));
     summary.finish();
-    await reply(nextCall, "Five.");
+    await reply(nextCall, "Six.");
   });
 });
 
@@ -2490,6 +2511,20 @@ describe("on a host", () => {
     await reply(nextCall, "A chart.");
   });
 
+  test("only document tools read the lists of files kept for a checkpoint", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { send, ended, agentId } = await start(model, { budget: HOST });
+    workspaceFile(agentId, "report.txt", "Q3 report.");
+    const used = vi.spyOn(Store.prototype, "used");
+    const id = await send("Read the report");
+    await read(nextCall, "report.txt", undefined, "shell");
+    await read(nextCall, "report.txt");
+    await reply(nextCall, "Read.");
+    await ended(id);
+    expect(used).toHaveBeenCalledTimes(1);
+    used.mockRestore();
+  });
+
   // The model gets no note when what the chat used changes, a file call writes
   // no thread update, and a checkpoint lists what was live when it was written.
   test("a file call adds no thread update and no note, and a checkpoint lists the open card, the skills used and the documents", async () => {
@@ -2558,7 +2593,7 @@ describe("on a host", () => {
       `- Open question ${asked?.id}: you are waiting for the user's answer, which comes as a message naming this question. Its subject, as data: "Which year?"\nread_chat_item reads each of these cards whole by its ID.`,
       `- The skill invoices (/home/box/skills/invoices/SKILL.md), which you used in this chat, as its file reads now:\n<outside_content source="skill">\n${skill}\n</outside_content>`,
       // A path holds whatever a file was named, so it comes as outside content.
-      `- The documents you work on, named here and not read again, one path a line as a JSON string:\n${outsideContent("documents", '"/workspace/report.txt"')}`,
+      `- Files read or written in this chat, including references. Contents may have changed. One JSON path per line.\n${outsideContent("documents", '"/workspace/report.txt"')}`,
     ].join("\n");
     expect(chat(after)[0]).toEqual([
       "user",
@@ -2574,6 +2609,52 @@ describe("on a host", () => {
         `Answer to your question ${asked?.id}: the user chose one of your options.\nYour question, as you wrote it:\n<outside_content source="your question">\nWhich year?\n</outside_content>\nThe option they chose, as you wrote it:\n<outside_content source="your option">\n2025\n</outside_content>`,
       ],
     ]);
+    // Disabling skills removes the replayed excerpt, preserving other checkpoint state.
+    await client.request("agent/update", {
+      agentId,
+      features: { skills: false },
+    });
+    await send("Continue.");
+    const changed = await reply(nextCall, "Continuing.");
+    const firstMessage = chat(changed)[0]?.[1];
+    expect(firstMessage).toContain("Reading the Q3 report.");
+    expect(firstMessage).toContain("/workspace/report.txt");
+    expect(firstMessage).not.toContain("Check each total.");
+  });
+
+  test("a checkpoint never restores the contents of a skill that became explicit-only", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, send, ended, agentId, threadId } = await start(model, {
+      budget: HOST,
+    });
+    const save = (extra: string, method: string) =>
+      client.request("skill/add", {
+        agentId: String(agentId),
+        data: Buffer.from(
+          `---\nname: reports\ndescription: Summarise figures.\n${extra}---\n${method}`,
+        ).toString("base64"),
+      });
+    await save("", "Total each column.");
+    await send(big("0", 4000));
+    await read(nextCall, "/home/box/skills/reports/SKILL.md");
+    const used = await reply(nextCall, "Done.");
+    expect(prefix(used).join("\n")).toContain("Summarise figures.");
+    const second = await send(big("1", 4000));
+    await reply(nextCall, "Done.");
+    await ended(second);
+    await save("disable-model-invocation: true\n", "A new restricted method.");
+    const { turnId } = await client.request("thread/compact", {
+      threadId: threadId(),
+    });
+    const summary = await nextCall();
+    summary.text(headed("Two reports."));
+    summary.finish();
+    await ended(turnId);
+    await send("Continue.");
+    const after = await reply(nextCall, "Done.");
+    expect(prefix(after).join("\n")).not.toContain("Summarise figures.");
+    expect(chat(after)[0]?.[1]).toContain("The skill reports");
+    expect(chat(after)[0]?.[1]).not.toContain("A new restricted method.");
   });
 
   test("after a summary fails the turn tries no more, and the next turn does", async () => {

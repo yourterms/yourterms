@@ -45,6 +45,14 @@ test.each([
     "Convert the report",
   ],
   [
+    "folder_rules",
+    { folder: "reports" },
+    "Reading folder rules",
+    "Read folder rules",
+    "Couldn’t read folder rules",
+    "reports",
+  ],
+  [
     "read_file",
     { path: "/workspace/notes.md" },
     "Reading",

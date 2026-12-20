@@ -15,6 +15,55 @@ import {
 
 const notes = "Meeting notes: send the offer on Friday.\n";
 
+test("in short windows Tab reveals the agent's colour, Instructions and connection fields above the actions", async ({
+  profile,
+}) => {
+  const host = await profile.startHost();
+  const window = await profile.launch({ host });
+  await window.setViewportSize({ width: 900, height: 400 });
+  const { sidebar, title } = parts(window);
+  const name = window.getByRole("textbox", { name: "Name" });
+  const instructions = window.getByRole("textbox", { name: "Instructions" });
+
+  await sidebar.getByRole("button", { name: "New agent" }).click();
+  await name.fill("Researcher");
+  await name.press("Tab");
+  await expect(window.getByRole("radio", { checked: true })).toBeInViewport({
+    ratio: 1,
+  });
+  await window.keyboard.press("Tab");
+  await expect(instructions).toBeFocused();
+  await expect(instructions).toBeInViewport({ ratio: 1 });
+  await instructions.fill("Check the sources.");
+  await window.getByRole("button", { name: "Create agent" }).click();
+
+  await expect(title).toHaveText("Researcher");
+  await window.setViewportSize({ width: 900, height: 480 });
+  await title.getByRole("button").click();
+  await expect(instructions).toHaveValue("Check the sources.");
+  await name.press("Tab");
+  await window.keyboard.press("Tab");
+  await expect(instructions).toBeFocused();
+  await expect(instructions).toBeInViewport({ ratio: 1 });
+  await expect(
+    window.getByRole("button", { name: "Save changes" }),
+  ).toBeInViewport({ ratio: 1 });
+
+  await window.setViewportSize({ width: 375, height: 375 });
+  await window.getByRole("tab", { name: "Connections" }).click();
+  await window.getByRole("button", { name: "Add connection…" }).click();
+  await name.press("Tab");
+  await window.keyboard.press("ArrowRight");
+  const command = window.getByRole("radio", { name: /Command on/ });
+  await expect(command).toBeChecked();
+  await expect(command).toBeInViewport({ ratio: 1 });
+  await window.keyboard.press("Tab");
+  await window.keyboard.press("Tab");
+  const args = window.getByRole("textbox", { name: "Arguments" });
+  await expect(args).toBeFocused();
+  await expect(args).toBeInViewport({ ratio: 1 });
+});
+
 // A read, search or command that succeeds, with its output streamed: one ordered call that streams
 // its output while it runs and opens on click, in a run of work whose one line says Worked for once
 // the reply is done, as in Codex's desktop app, and stays where it is; an agent created and deleted

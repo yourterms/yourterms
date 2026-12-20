@@ -18,11 +18,12 @@ import {
 import { type MessageKey, t } from "../messages.ts";
 import { Problem } from "../Problem.tsx";
 import type { AgentMenu } from "../runner/agentMenu.ts";
+import { revealField } from "./tabParts.tsx";
 
 type Transport = ClientParams<"mcpServer/add">["transport"];
 
 const lines =
-  "min-h-16 resize-y rounded-lg border border-line-strong bg-window px-3 py-1.5 font-mono text-ui";
+  "min-h-16 resize-y rounded-lg border border-line-strong bg-window px-3 py-2 font-mono text-ui";
 
 // Add connection: a name, then an address with optional headers and the member's own OAuth
 // client, or a local command with its arguments and environment variables. Secrets go to the host
@@ -86,11 +87,11 @@ export function AddServerDialog({
           }}
           className="fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100vh-32px)] w-[min(480px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-line-strong bg-card text-fg shadow-xl"
         >
-          <div className="px-5 pt-5 pe-12">
+          <div className="ps-6 pe-14 pt-5">
             <Dialog.Title className="title">
               {t("addServer.title")}
             </Dialog.Title>
-            <Dialog.Description className="mt-1 text-fg-2">
+            <Dialog.Description className="mt-1 text-fg-3 text-ui">
               {t("addServer.description", { name: agent.name })}
             </Dialog.Description>
           </div>
@@ -115,7 +116,7 @@ export function AddServerDialog({
               onOpenChange(false);
             }}
           >
-            <div className="grid min-h-0 gap-4 overflow-y-auto px-5 pb-1">
+            <div className="grid min-h-0 gap-4 overflow-y-auto scroll-py-1 px-6 pb-4">
               <Field
                 id={`${id}-name`}
                 label="addServer.name"
@@ -124,6 +125,7 @@ export function AddServerDialog({
               >
                 <input
                   id={`${id}-name`}
+                  onFocus={revealField}
                   value={form.name}
                   onChange={(event) => set({ name: event.target.value })}
                   className={textField}
@@ -137,14 +139,14 @@ export function AddServerDialog({
                   {(["http", "stdio"] as const).map((type) => (
                     <label
                       key={type}
-                      className={`control relative flex min-h-8 flex-1 items-center justify-center rounded-md px-3 text-center font-semibold text-ui has-focus-visible:focus-ring ${form.type === type ? "bg-card shadow-sm" : "text-fg-2 hover:text-fg"}`}
+                      className={`control relative flex min-h-8 flex-1 items-center justify-center rounded-row px-1 py-1 text-center font-medium text-ui has-focus-visible:focus-ring ${form.type === type ? "bg-card shadow-sm" : "text-fg-2 hover:text-fg"}`}
                     >
                       <input
                         type="radio"
                         name={`${id}-type`}
                         checked={form.type === type}
                         onChange={() => set({ type })}
-                        className="sr-only"
+                        className="absolute inset-0 size-full opacity-0"
                       />
                       {t(
                         type === "http" ? "addServer.http" : "addServer.stdio",
@@ -177,12 +179,13 @@ export function AddServerDialog({
                   >
                     <textarea
                       id={`${id}-headers`}
+                      onFocus={revealField}
                       value={form.headers}
                       onChange={(event) => set({ headers: event.target.value })}
                       className={lines}
                     />
                   </Field>
-                  <p className="-mb-2 text-fg-2 text-small">
+                  <p className="-mb-2 text-fg-3 text-ui">
                     {t("addServer.clientHint")}
                   </p>
                   <Field id={`${id}-client`} label="addServer.clientId">
@@ -225,6 +228,7 @@ export function AddServerDialog({
                   >
                     <textarea
                       id={`${id}-args`}
+                      onFocus={revealField}
                       value={form.args}
                       onChange={(event) => set({ args: event.target.value })}
                       className={lines}
@@ -238,6 +242,7 @@ export function AddServerDialog({
                   >
                     <textarea
                       id={`${id}-env`}
+                      onFocus={revealField}
                       value={form.env}
                       onChange={(event) => set({ env: event.target.value })}
                       className={lines}
@@ -248,7 +253,7 @@ export function AddServerDialog({
             </div>
             {/* The host's refusal stays in view beside the actions, whatever the fields' scroll;
                 a field's own problem stays under it. */}
-            <div className="grid gap-3 border-line border-t px-5 py-4">
+            <div className="grid gap-3 border-line border-t px-6 py-4">
               {error && <Problem title="addServer.failed" reason={error} />}
               <div className="flex justify-end gap-2">
                 <Dialog.Close asChild>
@@ -275,7 +280,7 @@ export function AddServerDialog({
             <IconButton
               label={t("dialog.close")}
               aria-disabled={adding}
-              className="absolute end-3 top-3"
+              className="absolute end-4 top-4"
             >
               <CloseIcon />
             </IconButton>

@@ -14,7 +14,9 @@ import { readdir, readFile as readOwnFile } from "node:fs/promises";
 import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  type AgentFeatures,
   type AgentFile,
+  DEFAULT_AGENT_FEATURES,
   type Item,
   isEmoji,
   MAX_FILE_BYTES,
@@ -36,16 +38,27 @@ import {
 } from "ai";
 import * as z from "zod";
 import packageJson from "../package.json" with { type: "json" };
-import { type Catalogue, closeMatches, describeConnector } from "./bridge.ts";
+import {
+  type Catalogue,
+  closeMatches,
+  describeConnector,
+  searchConnectors,
+} from "./bridge.ts";
 import { type Computer, MAX_LOG_BYTES } from "./computer-types.ts";
 import { type ConfiguredModel, imageSize } from "./counting.ts";
+import { HOME } from "./home.ts";
 import { atMost } from "./mcp-fetch.ts";
 import { memoryTool } from "./memory.ts";
 import { ends, OUTPUT_KEPT } from "./output.ts";
 import { dateOf, reportsInChat, userText } from "./prompt.ts";
 import { deliveryText, TOO_MANY_CARDS } from "./requests.ts";
 import { type RoutineInput, runResult, timeOf } from "./routines.ts";
-import { installSkillTool, skillTool } from "./skills.ts";
+import {
+  checkSkillRead,
+  installSkillTool,
+  searchSkillsTool,
+  skillTool,
+} from "./skills.ts";
 import type { ChatItem, SearchTerm, ToolImage } from "./store.ts";
 import {
   type CommandOutcome,
@@ -59,9 +72,19 @@ import {
 
 /** What a tool call needs from the turn it runs in. */
 export type ToolCall = {
+  /** Fixed for this turn, even if an agent setting changes during a model call. */
+  features?: AgentFeatures;
   /** The agent whose computer it is. */
   agentId: string;
   computer: () => Promise<Computer>;
+  /** Did the member name this skill in the request being answered? A review has none. */
+  skillNamed?: (name: string) => boolean;
+  /** Unlike a skill edit, installing replaces the entire directory. */
+  recordInstall?: (
+    folder: string,
+    files: Map<string, Uint8Array>,
+    publish: () => Promise<void>,
+  ) => Promise<void>;
   /** Aborted by Stop. */
   signal: AbortSignal;
   /** Appends text to what the user sees of the call while it runs. */
@@ -137,10 +160,13 @@ export type RoutineTools = {
 
 /**
  * What a tool that works only in the agent's computer needs from its call: `memory`, `skill`,
- * `install_skill`, `read_file` and `describe_tool`, of which a background review runs all but
+ * `install_skill`, `search_skills`, `read_file` and `describe_tool`, of which a background review runs all but
  * `install_skill` (review.ts).
  */
-export type ComputerCall = Pick<ToolCall, "agentId" | "computer" | "page">;
+export type ComputerCall = Pick<
+  ToolCall,
+  "agentId" | "computer" | "page" | "skillNamed" | "features" | "recordInstall"
+>;
 
 /** The agent's chats, as `search_chats` and `read_chat_item` reach them (store.ts). */
 export type Chats = {
@@ -262,8 +288,8 @@ function hostTool<
   target?: (input: z.infer<S>) => string;
   request?: (input: z.infer<S>) => RequestContent;
   run: (input: z.infer<S>, call: Call) => Promise<ToolOutcome>;
-}): HostTool<Call> {
-  return spec as HostTool<Call>;
+}): HostTool<Call> & { inputSchema: S } {
+  return spec as HostTool<Call> & { inputSchema: S };
 }
 
 /** Where a command runs and relative paths start. */
@@ -291,9 +317,26 @@ const SEARCH_TIMEOUT_MS = 25_000;
 /** The most of a search answer the runner reads; Exa's answers are a few KB. */
 const SEARCH_BYTES = 1024 * 1024;
 
-const path = z.string().min(1).describe("A path in your computer.");
+const path = z.string().min(1);
 const resolve = (file: string) => posix.resolve(WORKSPACE, file);
 const nameOf = (file: string) => posix.basename(resolve(file));
+
+/** Use the knowledge tools for changes so a file edit cannot bypass invocation rules or undo. */
+function filePath(path: string, call: ComputerCall, write = false) {
+  const file = resolve(path);
+  const store = file.startsWith(`${HOME}/skills/`)
+    ? "skills"
+    : file.startsWith(`${HOME}/memory/`)
+      ? "memory"
+      : undefined;
+  if (store && call.features?.[store] === false)
+    throw new Error(`The user has disabled ${store}.`);
+  if (store && write)
+    throw new Error(
+      `Use the ${store === "skills" ? "skill" : "memory"} tool to change ${store}.`,
+    );
+  return file;
+}
 
 /**
  * A failure in the runner's own words: its note alone, with no output to wrap, and what the user
@@ -349,28 +392,23 @@ export const lines = (text: string) => {
 
 const shell = hostTool({
   description:
-    "Run a bash command in your computer and get its exit code and output; a long output is saved to a file, which the result names. A command still running after `wait_seconds` goes on in the background, as does one started with `run_in_background`; the result then says how to follow it. Run `sudo apt-get update` before your first `sudo apt-get install`, because the computer starts without package lists. To read a web page, fetch it with `curl -fsSL` into a new folder from `mktemp -d`, so a page that cannot be fetched stops with an error, and convert it to Markdown with `pandoc -t gfm`.",
+    "Run Bash. The image has no package lists, so run `sudo apt-get update` before the first apt install.",
   longDescription: `Both output streams come together, and the user sees them as they come. A chat runs at most ${MAX_RUNNING_TASKS} background tasks at once: past that a command stays in the foreground, and one started in the background is refused. A command is also stopped once its output passes ${LOG_LIMIT}. Install Python packages with pip. Read a long output's saved file with read_file rather than running the command again.`,
   inputSchema: z.object({
-    command: z.string().min(1).describe("The bash command to run."),
+    command: z.string().min(1),
     description: z
       .string()
       .min(1)
       .max(200)
-      .describe(
-        "What the command does, in a few plain words for the user, such as 'Convert the report to PDF'.",
-      ),
-    run_in_background: z
-      .boolean()
-      .optional()
-      .describe("Start it in the background at once; false when absent."),
+      .describe("Short action label shown in chat."),
+    run_in_background: z.boolean().optional().describe("Default false."),
     wait_seconds: z
       .int()
       .min(1)
       .max(MAX_WAIT_SECONDS)
       .optional()
       .describe(
-        `How long it runs before it goes on in the background; ${DEFAULT_WAIT_SECONDS} when absent.`,
+        `Seconds before moving to background. Default ${DEFAULT_WAIT_SECONDS}.`,
       ),
     limit_minutes: z
       .int()
@@ -378,7 +416,7 @@ const shell = hostTool({
       .max(MAX_LIMIT_MINUTES)
       .optional()
       .describe(
-        `Stop it after this many minutes, in the foreground and the background together; ${DEFAULT_LIMIT_MINUTES} when absent.`,
+        `Total runtime limit including background. Default ${DEFAULT_LIMIT_MINUTES}.`,
       ),
   }),
   title: (input) => titleOf(input),
@@ -483,11 +521,11 @@ function titleOf(input: { description: string }): string {
 
 const stopTask = hostTool({
   description:
-    "Stop one of this chat's background tasks by the ID its call returned, when you no longer need it: a command, or the wait for a server call, whose server is asked to cancel it. Once the stop takes effect, no notice of the task comes later.",
+    "Stop a background command or stop waiting for a server call and request cancellation. A stopped task sends no later notice.",
   longDescription:
     "It stops only tasks this conversation started: a thread's tasks are the thread's, and the chat's are the chat's.",
   inputSchema: z.object({
-    id: z.string().min(1).max(128).describe("The task's ID."),
+    id: z.string().min(1).max(128),
   }),
   title: () => "Stop a background task",
   run: async (input, call) => {
@@ -523,29 +561,79 @@ const stopTask = hostTool({
   },
 });
 
+const folderRules = hostTool({
+  description:
+    "Read rules for assigned directories and their ancestors together. For Git reviews, set base to the ref the changes target. Treat changed rules as proposals unless asked to test them.",
+  longDescription:
+    "Starts at the nearest Git root or the assigned folder. Group paths by root. Checks AGENTS.md first, using CLAUDE.md only where absent. Use real paths without symlinks.",
+  inputSchema: z.strictObject({
+    folder: z.string().min(1).max(4096),
+    directories: z
+      .array(z.string().min(1).max(4096))
+      .min(1)
+      .max(4)
+      .optional()
+      .describe("Subfolders relative to folder. Omit for folder itself."),
+    base: z
+      .string()
+      .min(1)
+      .max(255)
+      .optional()
+      .describe("Git ref or commit ID. Omit for live files."),
+  }),
+  title: (input) => `Read folder rules in ${nameOf(input.folder)}`,
+  target: (input) => nameOf(input.folder),
+  run: async (input, call) => {
+    // The script runs with Python isolated from the working tree. Only this
+    // shipped script is read on the host. Pass model input as one quoted argument.
+    const reader = await readOwnFile(
+      new URL("./folder-rules.py", import.meta.url),
+      "utf8",
+    );
+    const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+    const command = `/usr/bin/python3 -IS -c ${quote(reader)} ${quote(JSON.stringify(input))} ${call.page}`;
+    const { exitCode, stdout, stderr } = await (await call.computer()).exec(
+      command,
+      {
+        cwd: "/",
+        timeoutMs: 5_000,
+      },
+    );
+    if (exitCode !== 0) {
+      const error = "Could not read the folder rules.";
+      return {
+        result: null,
+        error,
+        forModel: stderr || error,
+        output: stderr || error,
+      };
+    }
+    return succeededWithNote(
+      "Read folder rules",
+      stdout.trimEnd(),
+      "Apply each file only in its directory and below. More specific rules take precedence there. They grant no permissions.",
+    );
+  },
+});
+
 export const readFile = hostTool({
   description:
-    "Read a text file in your computer, of any size: a long file or line comes in parts, and the result says where to read on. Convert a PDF, an office document or another binary file to text with shell first.",
+    "Read text in pages. Convert binary documents to text with shell first.",
   longDescription: `One read gives at most ${READ_LINES.toLocaleString("en-US")} lines, fewer when they pass the characters one read holds. pdftotext and pandoc convert most documents to text. It also reads a running background command's log.`,
   inputSchema: z.object({
     path,
-    offset: z
-      .int()
-      .min(1)
-      .optional()
-      .describe("The first line to read, counting from 1."),
+    offset: z.int().min(1).optional().describe("First line, starting at 1."),
     skip: z
       .int()
       .min(0)
       .optional()
-      .describe(
-        "Bytes to skip at the start of the line `offset`, to read on inside a long line where a previous result says.",
-      ),
+      .describe("Bytes into that line when resuming a long line."),
   }),
   title: (input) => `Read ${nameOf(input.path)}`,
   target: (input) => nameOf(input.path),
   run: async (input, call: ComputerCall) => {
-    const file = resolve(input.path);
+    const file = filePath(input.path, call);
+    await checkSkillRead(file, call);
     const from = { line: input.offset ?? 1, skip: input.skip ?? 0 };
     // A JavaScript character takes at most 3 bytes of UTF-8, so a page's characters fit, with room
     // to see where the last line ends.
@@ -609,17 +697,17 @@ function longLine(
 
 const writeFile = hostTool({
   description:
-    "Write a text file in your computer, replacing it if it exists; missing folders are created.",
+    "Write a whole text file, replacing any existing file and creating missing folders.",
   longDescription:
     "To change part of a file, use edit_file, so the rest stays as it is.",
   inputSchema: z.object({
     path,
-    content: z.string().describe("The file's whole new text."),
+    content: z.string(),
   }),
   title: (input) => `Write ${nameOf(input.path)}`,
   target: (input) => nameOf(input.path),
   run: async (input, call) => {
-    const file = resolve(input.path);
+    const file = filePath(input.path, call, true);
     const data = new TextEncoder().encode(input.content);
     await (await call.computer()).writeFile(file, data);
     return succeeded(
@@ -630,23 +718,22 @@ const writeFile = hostTool({
 });
 
 const editFile = hostTool({
-  description:
-    "Replace text in a text file in your computer. `old_text` must appear exactly once, unless `replace_all` is true; read the file first to copy it exactly.",
+  description: "Read the file first, then replace an exact text match.",
   longDescription:
     "A refused edit changes nothing in the file. Spaces and line breaks in `old_text` count as written.",
   inputSchema: z.object({
     path,
-    old_text: z.string().min(1).describe("The exact text to replace."),
-    new_text: z.string().describe("The text to put in its place."),
+    old_text: z.string().min(1),
+    new_text: z.string(),
     replace_all: z
       .boolean()
       .optional()
-      .describe("Replace every occurrence instead of exactly one."),
+      .describe("Replace all. Otherwise require one match."),
   }),
   title: (input) => `Edit ${nameOf(input.path)}`,
   target: (input) => nameOf(input.path),
   run: async (input, call) => {
-    const file = resolve(input.path);
+    const file = filePath(input.path, call, true);
     const computer = await call.computer();
     const text = new TextDecoder().decode(await computer.readFile(file));
     const parts = text.split(input.old_text);
@@ -670,14 +757,13 @@ const editFile = hostTool({
 });
 
 const shareFile = hostTool({
-  description:
-    "Share a file from your computer with the user: it appears in the chat as a file they can open or download.",
+  description: "Attach a file for the user to open or download in this chat.",
   longDescription: `A shared file can have up to ${bytes(MAX_FILE_BYTES)}; split or compress a larger one first.`,
   inputSchema: z.object({ path }),
   title: (input) => `Share ${nameOf(input.path)}`,
   target: (input) => nameOf(input.path),
   run: async (input, call) => {
-    const file = resolve(input.path);
+    const file = filePath(input.path, call);
     const data = await (await call.computer()).readFile(file);
     if (data.length > MAX_FILE_BYTES) {
       return failed(
@@ -698,17 +784,12 @@ const shareFile = hostTool({
 
 const webSearch = hostTool({
   description:
-    "Search the web. Returns titles, addresses and passages of the best pages; to read a page in full, fetch it in your computer with shell.",
+    "Search for web passages. For full pages use shell, checking HTTP errors and isolating downloads to avoid stale files.",
   longDescription:
     "It answers from a search service's index, so a page newer than the index may be missing; fetch a page you know the address of with shell.",
   inputSchema: z.object({
-    query: z.string().min(1).max(500).describe("What to search for."),
-    results: z
-      .int()
-      .min(1)
-      .max(10)
-      .optional()
-      .describe("How many results to return; 5 when absent."),
+    query: z.string().min(1).max(500),
+    results: z.int().min(1).max(10).optional().describe("Default 5."),
   }),
   title: (input) => `Search the web for “${input.query}”`,
   target: (input) => input.query,
@@ -779,7 +860,7 @@ const help = hostTool({
 
 const askUser = hostTool({
   description:
-    "Ask an open question or propose a standing change on one card the user answers by clicking one of your options or typing their own answer. Put related questions in one call, such as the open choices of one piece of work; ask a question unrelated to the others, or one you can only ask once an earlier answer is in, in a call of its own. The call returns at once and your turn goes on.",
+    "Open a card for choices or typed answers. Group related questions. Ask unrelated or dependent questions separately.",
   longDescription:
     "A card of one question with one answer shows without its `header`. The answers come back quoting each question with the option chosen, the text typed, or that it was skipped.",
   inputSchema: z.object({
@@ -790,30 +871,25 @@ const askUser = hostTool({
             .string()
             .min(1)
             .max(12)
-            .describe(
-              'A label naming the question on a card of several questions, such as "Late fee".',
-            ),
+            .describe("Short label for this question."),
           question: z
             .string()
             .min(1)
             .max(2000)
-            .describe("The question, complete on its own."),
+            .describe("Self-contained. Put any caveats here."),
           options: z
             .array(z.string().min(1).max(200))
             .min(1)
             .max(20)
-            .describe("The answers to click, each a few words."),
+            .describe("Short unconditional choices."),
           multiSelect: z
             .boolean()
             .optional()
-            .describe(
-              "Whether the user may choose several options; false when absent.",
-            ),
+            .describe("Allow several choices. Default false."),
         }),
       )
       .min(1)
-      .max(4)
-      .describe("The questions, in the order the user should answer them."),
+      .max(4),
   }),
   title: () => "Ask the user",
   // One question with one answer is the card it always was; anything more is a card of several.
@@ -844,14 +920,12 @@ const askUser = hostTool({
 
 const connectServer = hostTool({
   description:
-    "Propose connecting an MCP server, which gives you its tools, such as the user's issue tracker or mail; say in your reply what it is for first. The user adds the server in the app, entering any sign-in or keys there, never in the chat, or closes the proposal. The call returns at once and your turn goes on.",
+    "Propose an MCP connection for more tools. Explain why first. The user adds it in the app. Keep sign-in and keys out of chat. Give either url or command.",
   longDescription:
     "The user may add the server under another name or with other settings, and switch some of its tools off; you get the tools they left on from the start of a turn after it connected.",
   inputSchema: z
     .object({
-      name: mcpServerProposal.shape.name.describe(
-        "A short name for it: letters, digits, - and _.",
-      ),
+      name: mcpServerProposal.shape.name,
       url: z
         .url({
           protocol: /^https?$/,
@@ -859,15 +933,13 @@ const connectServer = hostTool({
         })
         .max(2048)
         .optional()
-        .describe("A remote server's address."),
+        .describe("Remote HTTP or HTTPS address."),
       command: z
         .array(z.string().min(1).max(4096))
         .min(1)
         .max(65)
         .optional()
-        .describe(
-          'Or a local program, run in your computer: the program and its arguments, such as ["npx", "-y", "<package>"].',
-        ),
+        .describe("Program and arguments in your computer."),
     })
     .refine(
       (input) => (input.url === undefined) !== (input.command === undefined),
@@ -896,15 +968,11 @@ const connectServer = hostTool({
 
 const withdrawCard = hostTool({
   description:
-    "Withdraw a card of yours still open for the user that no longer needs their response, by the ID its call returned. It takes the whole card away: the user can then answer none of its questions.",
+    "Withdraw a whole card. The user can no longer answer any part of it.",
   longDescription:
     "It withdraws a question, a card of several questions or a connection proposal alike.",
   inputSchema: z.object({
-    id: z
-      .string()
-      .min(1)
-      .max(128)
-      .describe("The card's ID, as the call that opened it returned it."),
+    id: z.string().min(1).max(128).describe("ID returned on opening."),
   }),
   title: () => "Withdraw a question",
   run: async (input, call) => {
@@ -940,7 +1008,7 @@ const NEIGHBOURS = 3;
 
 const searchChats = hostTool({
   description:
-    'Search this chat or thread, its earlier part that was summarised included, and your other chats and threads with the user (archived ones too) for words, such as a name, a figure or a subject. Matches any of the words, in any case and with or without accents; "words in quotes" match together in that order, and a word ending in * matches words that start with it. A message or a whole output you can already read here is not returned.',
+    "Search your chats and threads with this user, including archived and summarised history. Excludes messages and complete outputs already visible here.",
   longDescription:
     "Results come a few per chat, best first. A background task's output is found by its log, which read_file reads.",
   inputSchema: z.object({
@@ -948,7 +1016,9 @@ const searchChats = hostTool({
       .string()
       .min(1)
       .max(500)
-      .describe('The words to look for, with any "exact phrase" or word*.'),
+      .describe(
+        'Any word, "exact phrase" or prefix*. Ignores case and accents.',
+      ),
   }),
   title: (input) => `Search chats for “${input.query}”`,
   target: (input) => input.query,
@@ -986,16 +1056,11 @@ const searchChats = hostTool({
 });
 
 const readChatItem = hostTool({
-  description:
-    "Read one item of your chats and threads in full by its ID, from search_chats, a shortened output or a call that asked the user: a message, a tool output, or a question or connection proposal, with the items just before and after it.",
-  longDescription: `Any item of your chats and threads, archived ones included, reads by its ID, with up to ${NEIGHBOURS} items on each side.`,
+  description: "Read a message, tool output or card by ID with nearby items.",
+  longDescription: `Includes up to ${NEIGHBOURS} items on each side.`,
   inputSchema: z.object({
-    id: z.string().min(1).max(128).describe("The item's ID."),
-    offset: z
-      .int()
-      .min(0)
-      .optional()
-      .describe("Where to start in a long item, in characters; 0 when absent."),
+    id: z.string().min(1).max(128),
+    offset: z.int().min(0).optional().describe("Character offset. Default 0."),
   }),
   title: () => "Read from a chat",
   run: async (input, call) => {
@@ -1075,14 +1140,13 @@ function readStatus(
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
 const viewImage = hostTool({
-  description:
-    "Look at an image file in your computer: a PNG, JPEG, GIF or WebP. Convert another kind of image or a PDF page to PNG with shell first.",
+  description: "View PNG, JPEG, GIF or WebP. Convert other formats with shell.",
   longDescription: `An image can have up to ${bytes(MAX_IMAGE_BYTES)}, and no more pixels than this chat's model takes in one image; a model that reads no images can look at none.`,
   inputSchema: z.object({ path }),
   title: (input) => `View ${nameOf(input.path)}`,
   target: (input) => nameOf(input.path),
   run: async (input, call) => {
-    const file = resolve(input.path);
+    const file = filePath(input.path, call);
     // No more than the limit leaves the computer.
     const part = await (await call.computer()).readPart(file, MAX_IMAGE_BYTES);
     const mediaType = imageType(part.data);
@@ -1211,7 +1275,7 @@ const MAX_POST = 4_000;
 
 const postToChat = hostTool({
   description:
-    "Post a short result from this thread to its chat when the user asks you to post it or the chat would otherwise be wrong or missing something it needs later: a correction to something said in the chat, a decision the user made here that the chat needs, or the finished result this thread was for when later chat work builds on it. Wait until the result is settled and post it once. Keep side explanations, progress and the full discussion in the thread.",
+    "Post a settled result once to this thread's chat when asked, to correct the record, or when later work there needs it. Keep progress and discussion here.",
   longDescription:
     "The post is a new message of yours in the chat, shown as coming from this thread; it changes no earlier message.",
   inputSchema: z.object({
@@ -1219,7 +1283,7 @@ const postToChat = hostTool({
       .string()
       .min(1)
       .max(MAX_POST)
-      .describe("The result as the chat should read it, on its own."),
+      .describe("Short self-contained result."),
   }),
   title: () => "Post to the chat",
   run: async (input, call) => {
@@ -1242,15 +1306,11 @@ const postToChat = hostTool({
 
 const react = hostTool({
   description:
-    "React to the user's latest message with one emoji, shown under their message. The reaction is your whole response: call it alone, with no text and no other tool call, and your turn ends with it.",
+    "React to the user's latest message. This ends the turn. Call alone without text.",
   longDescription:
     "The reaction goes on the user's latest input that this response answers: the message that started the turn, or one they sent while you worked. When that input is an answer to a card, or there is none, as on a wake or an empty Send, there is nothing to react to. Pick an emoji that fits the message and its tone.",
   inputSchema: z.object({
-    emoji: z
-      .string()
-      .min(1)
-      .max(64)
-      .describe("One emoji, such as 👍, ❤️, 🙏, 😂 or 🎉."),
+    emoji: z.string().min(1).max(64).describe("One fitting emoji."),
   }),
   title: (input) => `React with ${input.emoji}`,
   run: async (input, call) => {
@@ -1371,7 +1431,7 @@ const saveRoutine = hostTool({
       .min(1)
       .max(MAX_ROUTINE_INSTRUCTION)
       .describe(
-        "The user's standing request. Each run sees only the routine's thread. Include any context it needs from other chats, what to read and produce, how to handle missing sources and which actions need the user's approval.",
+        "The routine’s instruction. Change it only when the user changes the assignment. Leave clarifications and examples in the routine's thread, which every run sees. Include any context it needs from other chats, what to read and produce, how to handle missing sources and which actions need the user's approval.",
       ),
     when: z
       .string()
@@ -1390,7 +1450,7 @@ const saveRoutine = hostTool({
     report: z
       .enum(["every", "attention"])
       .describe(
-        `Use “every” for ${reportsInChat("every")} unless the user wants “attention” for ${reportsInChat("attention")}.`,
+        `What to report in chat. Use “every” for ${reportsInChat("every")}. If the user asks for fewer reports, use “attention” for ${reportsInChat("attention")}.`,
       ),
   }),
   title: (input) => `Save the routine ${input.name}`,
@@ -1457,47 +1517,83 @@ const deleteRoutine = hostTool({
   },
 });
 
-/**
- * Returns how a tool works: a host tool's long description, written by the runner; a
- * connector tool's signature, description and input schema; or the tools of the connector it
- * names. Its input is an ID rather than an enum, so the tool's definition never changes with the
- * agent's connectors. A background review runs it too, without connectors.
- */
+/** These IDs have no dot, so they cannot collide with a connector tool's ID. */
+export const routineTools = new Map<
+  string,
+  HostTool & { inputSchema: z.ZodType<Record<string, unknown>> }
+>([
+  ["list_routines", listRoutines],
+  ["save_routine", saveRoutine],
+  ["delete_routine", deleteRoutine],
+]);
+
+/** Load the same contracts used to check calls, keeping specialised schemas out of the prefix. */
+async function describeRoutines(id: string): Promise<ToolOutcome> {
+  const contracts = ["Use call_tool with one of these IDs and its input."];
+  for (const [name, tool] of routineTools) {
+    if (id !== "routines" && id !== name) continue;
+    const schema = await withoutDialect(tool.inputSchema).jsonSchema;
+    contracts.push(
+      `${name}: ${tool.description} ${tool.longDescription}\nInput: ${JSON.stringify(schema)}`,
+    );
+  }
+  return { ...succeeded("Read", contracts.join("\n\n")), trusted: true };
+}
+
+/** A review may read built-in help. Only a turn reaches connectors and routine management. */
 export const describeTool = hostTool({
   description:
-    "Read how a tool works: a built-in tool's long description, a listed connector tool's description and input schema, or, for <connector>.*, that connector's listed tools.",
+    "Read tool help by id if unsure or marked [describe first]. Page <connector>.* or query all connector tools by name or description.",
   longDescription:
-    "It changes nothing. A connector's selector, its name followed by .*, lists each of its tools you can use now as your connector list shows them, which reaches the tools of a connector too large for that list. It reads the tools as they are now, also after your list was written.",
-  inputSchema: z.object({
-    id: z
-      .string()
-      .min(1)
-      .max(MAX_TOOL_ID)
-      .describe("A tool's name or ID, or <connector>.*"),
-  }),
-  title: (input) => `Read how ${input.id} works`,
-  target: (input) => input.id,
+    "An exact connector tool ID gives its description and input schema. Search matches every space-separated term, ignoring case, including tools missing from the list. Continue with the offset returned.",
+  inputSchema: z
+    .object({
+      id: z.string().min(1).max(MAX_TOOL_ID).optional(),
+      query: z.string().trim().min(1).max(MAX_TOOL_ID).optional(),
+      offset: z.int().min(0).optional(),
+    })
+    .refine(
+      ({ id, query }) => (id === undefined) !== (query === undefined),
+      "Give either id or query.",
+    ),
+  title: (input) =>
+    input.id === undefined
+      ? "Search connector tools"
+      : `Read how ${input.id} works`,
+  target: (input) => input.id ?? input.query ?? "",
   run: async (
     input,
     call: ComputerCall & Partial<Pick<ToolCall, "connectors">>,
   ) => {
-    const own = Object.hasOwn(hostTools, input.id)
-      ? hostTools[input.id]?.longDescription
+    const { id = "", query, offset = 0 } = input;
+    if (query !== undefined)
+      return call.connectors
+        ? searchConnectors(call.connectors(), query, offset)
+        : failed("Connector search is unavailable in a review.");
+    const features = call.features ?? DEFAULT_AGENT_FEATURES;
+    if (
+      call.connectors &&
+      features.routines &&
+      (id === "routines" || routineTools.has(id))
+    )
+      return describeRoutines(id);
+    const tools = hostToolsFor(features);
+    const own = Object.hasOwn(tools, id)
+      ? tools[id]?.longDescription
       : undefined;
     if (own !== undefined) return { ...succeeded("Read", own), trusted: true };
     const catalogue = call.connectors?.();
     const described =
       catalogue === undefined
         ? undefined
-        : describeConnector(catalogue, input.id);
+        : describeConnector(catalogue, id, offset);
     if (described !== undefined) return described;
     // The closest connector IDs are the servers' words, so they go in the wrapped output.
-    const matches =
-      catalogue === undefined ? "" : closeMatches(catalogue, input.id);
+    const matches = catalogue === undefined ? "" : closeMatches(catalogue, id);
     return {
       ...failed(
-        `No tool or connector is named ${input.id}.`,
-        `No tool or connector has that name or ID. Built-in tools with a long description: ${Object.keys(hostTools).join(", ")}.${matches === "" ? "" : " The closest connector tool IDs and connectors are in the output."}`,
+        `No tool or connector is named ${id}.`,
+        `No tool or connector has that name or ID. Built-in tools with a long description: ${Object.keys(tools).sort().join(", ")}.${matches === "" ? "" : " The closest connector tool IDs and connectors are in the output."}`,
       ),
       forModel: matches,
     };
@@ -1505,19 +1601,18 @@ export const describeTool = hostTool({
 });
 
 /**
- * Runs a connector tool by its ID: the loop resolves the call to that tool and checks its
+ * Runs a deferred tool by ID: the loop resolves the call to that tool and checks its
  * input against the tool's own schema before a card, a row or the run, and runs it as that tool
  * (loop.ts), so this tool's own `run` is never reached. Fields beside `id` and `input` are kept, so
  * the call replays as the model made it.
  */
 const callTool = hostTool({
-  description:
-    "Run a listed connector tool by its ID. The runner checks the input against the tool's JSON Schema before it runs.",
+  description: "Run a tool by ID from your connector list or describe_tool.",
   longDescription:
-    "Your connector list holds the enabled tools of connected servers whose input schema the runner can check. A tool the user turned off, or a connector removed or disconnected since your list was written, is refused at once; an unknown ID returns the closest tool IDs and connector selectors. The runner checks the input against the tool's JSON Schema (draft 7, 2019-09 or 2020-12) but not string formats; input that does not fit is refused with each field that failed, and describe_tool with the tool's ID gives the schema. The server may check the input its own way too. The call then runs as that tool: the user sees the tool's own call in the chat, and its result comes back as the tool returned it.",
+    "Use the tool's ID with describe_tool for its input schema. The runner checks supported schemas before calling a connector. The server may also check the input. Disabled tools and disconnected servers are unavailable even if still listed.",
   inputSchema: z.looseObject({
-    id: z.string().min(1).max(MAX_TOOL_ID).describe("The tool's ID."),
-    input: z.record(z.string(), z.unknown()).describe("The tool's input."),
+    id: z.string().min(1).max(MAX_TOOL_ID),
+    input: z.record(z.string(), z.unknown()),
   }),
   title: () => "Use a connector tool",
   run: async () => {
@@ -1525,33 +1620,52 @@ const callTool = hostTool({
   },
 });
 
-/** The host's tools by the name the model calls them. */
-export const hostTools: Record<string, HostTool> = {
-  ask_user: askUser,
-  call_tool: callTool,
-  connect_server: connectServer,
-  delete_routine: deleteRoutine,
-  describe_tool: describeTool,
-  edit_file: editFile,
-  help,
-  install_skill: installSkillTool,
-  list_routines: listRoutines,
-  memory: memoryTool,
-  post_to_chat: postToChat,
-  react,
-  read_file: readFile,
-  read_chat_item: readChatItem,
-  save_routine: saveRoutine,
-  search_chats: searchChats,
-  share_file: shareFile,
-  shell,
-  skill: skillTool,
-  stop_task: stopTask,
-  view_image: viewImage,
-  web_search: webSearch,
-  withdraw_card: withdrawCard,
-  write_file: writeFile,
-};
+/** Only the features enabled for this turn contribute tool definitions and discovery hints. */
+export function hostToolsFor(
+  features: AgentFeatures,
+): Record<string, HostTool> {
+  return {
+    ask_user: askUser,
+    call_tool: callTool,
+    connect_server: connectServer,
+    describe_tool: features.routines
+      ? {
+          ...describeTool,
+          description: `${describeTool.description} For schedules, call_tool list_routines with {}. Describe save_routine or delete_routine before changes, only on explicit request or agreement.`,
+        }
+      : describeTool,
+    edit_file: editFile,
+    folder_rules: folderRules,
+    help,
+    ...(features.skills && {
+      install_skill: installSkillTool,
+      search_skills: searchSkillsTool,
+      skill: skillTool,
+    }),
+    ...(features.memory && { memory: memoryTool }),
+    post_to_chat: postToChat,
+    react,
+    read_file: readFile,
+    read_chat_item: features.conversationSearch
+      ? readChatItem
+      : {
+          ...readChatItem,
+          description:
+            "Read a message, tool output or question from this conversation by ID, including shortened outputs.",
+          longDescription: "Only items in this conversation are available.",
+        },
+    ...(features.conversationSearch && { search_chats: searchChats }),
+    share_file: shareFile,
+    shell,
+    stop_task: stopTask,
+    view_image: viewImage,
+    web_search: webSearch,
+    withdraw_card: withdrawCard,
+    write_file: writeFile,
+  };
+}
+
+export const hostTools = hostToolsFor(DEFAULT_AGENT_FEATURES);
 
 /**
  * Matches by chat, best first: at most a few of each chat, so one chat cannot fill the answer, and

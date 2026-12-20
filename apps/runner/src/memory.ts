@@ -36,34 +36,37 @@ const size = (text: string) =>
  * because the user and the agent edit it, of which a file the agent made longer with its other
  * tools shows only the first 4,000 characters.
  */
-export async function memoryBlock(computer: Computer): Promise<string> {
+export async function memoryBlock(
+  computer: Computer,
+  review = false,
+): Promise<string> {
   // A JavaScript character takes at most 3 bytes of UTF-8; streaming drops one cut at the end.
   const data = await readIfAny(computer, MEMORY_FILE, 3 * MAX_MEMORY_LENGTH);
   const text = new TextDecoder()
     .decode(data ?? new Uint8Array(), { stream: true })
     .slice(0, MAX_MEMORY_LENGTH);
-  return `Current memory:\n${outsideContent("memory", text.trim())}`;
+  const label = review
+    ? "Current memory"
+    : "Memory snapshot at last context refresh";
+  return `${label}:\n${outsideContent("memory", text.trim())}`;
 }
 
 const operation = z.discriminatedUnion("op", [
   z.object({
     op: z.literal("add"),
-    line: z.string().min(1).describe("The line to add."),
+    line: z.string().min(1),
   }),
   z.object({
     op: z.literal("replace"),
-    old_text: z
-      .string()
-      .min(1)
-      .describe("Text inside one line of MEMORY.md, exactly as it is there."),
-    new_text: z.string().describe("The text to put in its place."),
+    old_text: z.string().min(1).describe("Unique exact match within one line."),
+    new_text: z.string(),
   }),
   z.object({
     op: z.literal("remove"),
     text: z
       .string()
       .min(1)
-      .describe("Text of the one line to remove, exactly as it is there."),
+      .describe("Exact text identifying the whole line to remove."),
   }),
   z.object({
     op: z.literal("write_file"),
@@ -78,8 +81,8 @@ const operation = z.discriminatedUnion("op", [
         message:
           "MEMORY.md is changed with add, replace and remove, never written whole.",
       })
-      .describe(`A file name in ${MEMORY_FOLDER}, such as clients.md.`),
-    content: z.string().describe("The file's whole new text."),
+      .describe(`File name in ${MEMORY_FOLDER}.`),
+    content: z.string(),
   }),
 ]);
 
@@ -140,8 +143,8 @@ const refused = (error: string, forModel = error): ToolOutcome => ({
 });
 
 export const memoryTool: HostTool<ComputerCall> = {
-  description: `Change your memory, shown at the start of every chat: add, replace or remove lines in ${MEMORY_FILE}, or write a detail file next to it and point to it with a line holding its full path.`,
-  longDescription: `The operations apply together or not at all. \`replace\` needs its \`old_text\` to appear exactly once in all of MEMORY.md; \`remove\` needs its \`text\` to be in exactly one line, which goes whole. MEMORY.md holds at most ${MAX_MEMORY_LENGTH.toLocaleString("en-US")} characters. A detail file is not shown at the start of a chat.`,
+  description: `Change memory shared across chats only through this tool. For user tasks, save, correct or forget only on explicit request. Keep lasting facts and preferences in ${MEMORY_FILE}. Exclude guesses, one-off choices and folder rules. Link detail files by full path.`,
+  longDescription: `Operations apply together or not at all. MEMORY.md holds at most ${MAX_MEMORY_LENGTH.toLocaleString("en-US")} characters. Only MEMORY.md appears in the snapshot. Writing a detail file replaces it.`,
   inputSchema: z.object({ operations: z.array(operation).min(1) }),
   title: () => "Update memory",
   // Read, changed and saved with no other save of the agent's between, so a change the chat and a

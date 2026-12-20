@@ -6,8 +6,7 @@ import { posix } from "node:path";
 import { MAX_FILE_BYTES, type Skill, skill } from "@yourterms/protocol";
 import * as z from "zod";
 import type { Computer } from "./computer-types.ts";
-import type { ConfiguredModel } from "./counting.ts";
-import { fromHome, HOME, inHome, readIfAny } from "./home.ts";
+import { fromHome, HOME, inHome, oneAtATime, readIfAny } from "./home.ts";
 import { outsideContent } from "./prompt.ts";
 import type { ComputerCall, HostTool } from "./tools.ts";
 import { isZip, unzip, type ZipEntry, ZipError } from "./unzip.ts";
@@ -35,7 +34,7 @@ export function skillRead(path: unknown): string | undefined {
 export class InvalidSkill extends Error {}
 
 /** The name and description in a SKILL.md's front matter, or null without valid ones. */
-function frontMatter(text: string): Skill | null {
+function frontMatter(text: string) {
   const block = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text)?.[1];
   if (block === undefined) return null;
   const lines = block.split(/\r?\n/);
@@ -46,10 +45,18 @@ function frontMatter(text: string): Skill | null {
       ? undefined
       : fieldValue(line.slice(key.length + 1).trim(), lines.slice(index + 1));
   };
-  return (
-    skill.safeParse({ name: field("name"), description: field("description") })
-      .data ?? null
+  const parsed = skill.safeParse({
+    name: field("name"),
+    description: field("description"),
+  }).data;
+  if (!parsed) return null;
+  // A non-boolean or duplicate switch must not silently enable automatic invocation.
+  const explicitOnly = lines.some((line) =>
+    /^\s*["']?disable-model-invocation["']?\s*:(?!\s*["']?false["']?\s*(?:#|$))/i.test(
+      line,
+    ),
   );
+  return { skill: parsed, explicitOnly };
 }
 
 /**
@@ -85,102 +92,249 @@ function safeJson(text: string): unknown {
 /** The most of a SKILL.md read for its front matter; a longer front matter is no skill's. */
 const HEADER_BYTES = 16 * 1024;
 /** The skill a SKILL.md names in its first `HEADER_BYTES`, as listing reads it, or null. */
-function headerOf(data: Uint8Array): Skill | null {
+function headerOf(data: Uint8Array) {
   return frontMatter(new TextDecoder().decode(data.subarray(0, HEADER_BYTES)));
 }
 
-/** How many SKILL.md headers are read at once. */
-const HEADER_BATCH = 8;
-/**
- * Folder names listed per command: 10,000 of at most 65 characters each fit in the start of a
- * command's output that `exec` keeps (OUTPUT_KEPT in output.ts), so none is lost in a cut.
- */
-const NAMES_PAGE = 10_000;
+const POLICY = "agents/openai.yaml";
 
-/** The agent's skills, sorted by name: each folder whose SKILL.md names it and describes it. */
-export async function listSkills(computer: Computer): Promise<Skill[]> {
-  const names = await skillFolders(computer);
-  const found: (Skill | null)[] = [];
-  for (let at = 0; at < names.length; at += HEADER_BATCH) {
-    const batch = names.slice(at, at + HEADER_BATCH).map(async (name) => {
-      // A SKILL.md that cannot be read is no skill.
-      const header = await computer
-        .readPart(skillFile(name), HEADER_BYTES)
-        .catch(() => null);
-      const parsed = header && headerOf(header.data);
-      return parsed?.name === name ? parsed : null;
-    });
-    found.push(...(await Promise.all(batch)));
-  }
-  return found
-    .filter((entry) => entry !== null)
-    .sort((a, b) => (a.name < b.name ? -1 : 1));
+/** Codex's switch lives alongside the method. Treat an unreadably long policy as explicit-only. */
+function explicitPolicy(data: Uint8Array | null): boolean {
+  if (!data) return false;
+  if (data.length > HEADER_BYTES) return true;
+  const text = new TextDecoder().decode(data);
+  return /["']?allow_implicit_invocation["']?\s*:(?!\s*["']?true["']?\s*(?:[,}#]|$))/im.test(
+    text,
+  );
 }
 
-/** The most files of all skills `skillFilesBlock` lists. */
-const FILES_LISTED = 2000;
+async function policyOf(computer: Computer, name: string) {
+  return explicitPolicy(
+    await readIfAny(computer, `${folderOf(name)}/${POLICY}`, HEADER_BYTES + 1),
+  );
+}
+
+/** The direct read of a named method can bypass the short list, never the explicit-only rule. */
+export async function checkSkillRead(file: string, call: ComputerCall) {
+  const name = skillRead(file);
+  if (!name) return;
+  const computer = await call.computer();
+  const header = headerOf((await computer.readPart(file, HEADER_BYTES)).data);
+  if (
+    (header?.explicitOnly || (await policyOf(computer, name))) &&
+    !call.skillNamed?.(name)
+  )
+    throw new Error(
+      "This skill needs an explicit request by name from the user.",
+    );
+}
+
+/** A checkpoint restores only methods that remain eligible without a fresh request. */
+export async function checkpointSkill(
+  computer: Computer,
+  name: string,
+  characters: number,
+) {
+  // At most three UTF-8 bytes per UTF-16 code unit. Allow for a BOM and one
+  // extra character so the checkpoint can tell when it cut the text short.
+  const bytes = Math.max(HEADER_BYTES, 3 * (characters + 2));
+  const { data } = await computer.readPart(skillFile(name), bytes);
+  const header = headerOf(data);
+  return header?.skill.name === name &&
+    !header.explicitOnly &&
+    !(await policyOf(computer, name))
+    ? new TextDecoder().decode(data)
+    : null;
+}
+
+/** The directory reads one page. Search advances through the library by folder, even on sparse matches. */
+const DIRECTORY_FOLDERS = 16;
+const SEARCH_FOLDERS = 64;
+const SEARCH_HITS = 10;
+const HEADER_BATCH = 8;
 
 /**
- * The files in each skill's folder besides its SKILL.md, for a background review that may have to
- * remove from them what the member asked to forget, as outside content; empty when there are none.
+ * Sort names once per change to the directory. A 128-byte stamp and 65-byte rows let even a
+ * late page seek straight to its first name. Only names are cached: the files inside a folder
+ * can change without touching the parent. Publish by rename so readers see a whole index.
  */
-export async function skillFilesBlock(computer: Computer): Promise<string> {
+async function skillFolders(
+  computer: Computer,
+  offset: number | string,
+  limit: number,
+) {
+  // The member can add or remove a skill between pages. Seek past the cursor by
+  // name in the current index so that an earlier edit cannot shift the next page.
+  // The protocol checks the cursor against the folder alphabet below.
+  const rows =
+    typeof offset === "number"
+      ? `dd if="$cache" bs=64K iflag=skip_bytes,count_bytes,nofollow skip=${128 + offset * 65} count=${limit * 65} status=none`
+      : `/usr/bin/python3 -IS -c '
+import bisect, os, sys
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW)
+def name(row):
+    return os.pread(fd, 64, 128 + 65 * row).rstrip()
+rows = range((os.fstat(fd).st_size - 128) // 65)
+start = bisect.bisect_right(rows, sys.argv[2].encode(), key=name)
+sys.stdout.buffer.write(os.pread(fd, ${limit * 65}, 128 + 65 * start))
+' "$cache" '${offset}'`;
   const ran = await inHome(
     computer,
-    `test ! -d skills || (cd skills && find . -mindepth 2 -type f ! -path './*/SKILL.md' ! -path './.*' | sed 's|^\\./||' | sort | head -n ${FILES_LISTED})`,
+    `test -d skills || exit 0
+    set -eo pipefail
+    export LC_ALL=C
+    cache=.cache/yourterms/skill-folders
+    stamp=$(stat -Lc '%d %i %z' skills)
+    if [[ ! -f $cache || -L $cache ]] || ! read -r -n 128 old < "$cache" || [[ $old != "$stamp" ]]; then
+      mkdir -p .cache/yourterms
+      tmp=$(mktemp "$cache.XXXXXXXX")
+      trap 'rm -f -- "$tmp"' EXIT
+      printf '%-127s\\n' "$stamp" > "$tmp"
+      ls --zero skills | awk -v RS='\\0' '/^[a-z0-9-]+$/ && length<=64 {printf "%-64s\\n", $0}' >> "$tmp"
+      mv -fT -- "$tmp" "$cache"
+    fi
+    ${rows} |
+    while read -r name; do
+      [[ $name =~ ^[a-z0-9-]{1,64}$ ]] || continue
+      if test -e "skills/$name/${POLICY}"; then printf '%s *\\n' "$name"; else printf '%s\\n' "$name"; fi
+    done`,
   );
-  const files = ran.stdout.split("\n").filter(Boolean);
-  if (files.length === 0) return "";
-  return `Files of your skills besides their SKILL.md, each a path in ${SKILLS_FOLDER}:\n${outsideContent("skill files", files.join("\n"))}`;
+  return ran.stdout
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => ({
+      name: line.split(" ")[0] ?? "",
+      policy: line.endsWith(" *"),
+    }));
 }
 
-/** The names in the skills folder that a skill can have, a page at a time. */
-async function skillFolders(computer: Computer): Promise<string[]> {
-  const names: string[] = [];
-  for (;;) {
-    const ran = await inHome(
-      computer,
-      `test ! -d skills || ls -1 skills | grep -xE '[a-z0-9-]{1,64}' | tail -n +${names.length + 1} | head -n ${NAMES_PAGE}`,
-    );
-    const page = ran.stdout.split("\n").filter(Boolean);
-    names.push(...page);
-    if (page.length < NAMES_PAGE)
-      return names.filter((name) => skill.shape.name.safeParse(name).success);
+/** Invalid or unreadable methods never become candidates. The member sees explicit-only ones too. */
+async function* headers(
+  computer: Computer,
+  folders: Awaited<ReturnType<typeof skillFolders>>,
+  member = false,
+) {
+  for (let at = 0; at < folders.length; at += HEADER_BATCH) {
+    const batch = folders
+      .slice(at, at + HEADER_BATCH)
+      .map(async ({ name, policy }) => {
+        if (!skill.shape.name.safeParse(name).success) return null;
+        const header = await computer
+          .readPart(skillFile(name), HEADER_BYTES)
+          .catch(() => null);
+        const parsed = header && headerOf(header.data);
+        if (parsed?.skill.name !== name) return null;
+        if (
+          !member &&
+          (parsed.explicitOnly || (policy && (await policyOf(computer, name))))
+        )
+          return null;
+        return parsed.skill;
+      });
+    yield* await Promise.all(batch);
   }
 }
 
-/**
- * How many characters a chat's skills list may take: 1% of the model's window, as in Claude Code,
- * at the model's chat ratio, as the runner counts system text.
- */
-export function skillsRoom(model: ConfiguredModel): number {
-  return Math.floor(model.contextWindow * 0.01 * model.ratios.chat);
+/** Members can browse explicit-only skills too, or type /name without paging to it. */
+export async function listSkills(
+  computer: Computer,
+  after?: string,
+  name?: string,
+) {
+  const folders = name
+    ? [{ name, policy: false }]
+    : await skillFolders(computer, after ?? 0, SEARCH_FOLDERS + 1);
+  const page = folders.slice(0, SEARCH_FOLDERS);
+  const skills: Skill[] = [];
+  for await (const entry of headers(computer, page, true))
+    if (entry) skills.push(entry);
+  return {
+    skills,
+    ...(folders.length > page.length && { next: page.at(-1)?.name }),
+  };
 }
 
-/**
- * The skills as a new chat's prefix and a review's instruction list them, as outside content, in
- * order. Within `room` characters, counted on the block as the model receives it (escaped, framed
- * and with its note), the list keeps the most skills that fit and a note after it says how many it
- * leaves out. Each description is at most 1,024 characters, the Agent Skills limit `skill` holds a
- * SKILL.md to, so within Claude Code's 1,536 per entry.
- */
-export function skillsBlock(skills: Skill[], room = Infinity): string {
-  const lines = skills.map(
-    (entry) =>
-      `- ${entry.name}: ${entry.description.replace(/\s+/g, " ")} (${skillFile(entry.name)})`,
-  );
-  const block = (shown: number) => {
-    const list = `Current skills:\n${outsideContent("skills", lines.slice(0, shown).join("\n"))}`;
-    return shown === lines.length
-      ? list
-      : `${list}\nThis list leaves out ${lines.length - shown} of the ${lines.length} skills to stay short; each skill is a folder in ${SKILLS_FOLDER} with its SKILL.md.`;
-  };
-  const whole = block(lines.length);
-  if (whole.length <= room) return whole;
-  let shown = 0;
-  while (shown + 1 < lines.length && block(shown + 1).length <= room) shown++;
-  return block(shown);
+function listing(entry: Skill) {
+  const description = entry.description.replace(/\s+/g, " ");
+  const short =
+    description.length > 200 ? `${description.slice(0, 199)}…` : description;
+  return `- ${entry.name}: ${short}`;
 }
+
+/** Keep the same limit on all models, counting escaping, the wrapper and the search hint. */
+export function skillsBlock(skills: Skill[], room = 4000, more = false) {
+  const lines = skills.map(listing);
+  for (;;) {
+    const block = `Current skills:\n${outsideContent("skills", lines.join("\n"))}${more ? "\nFor more skills, use search_skills." : ""}`;
+    if (block.length <= room || lines.length === 0) return block;
+    lines.pop();
+    more = true;
+  }
+}
+
+/** A review may also need another file to forget a fact. Keep its file list short and eligible. */
+export async function skillDirectory(computer: Computer, review = false) {
+  const folders = await skillFolders(computer, 0, DIRECTORY_FOLDERS + 1);
+  const skills: Skill[] = [];
+  for await (const entry of headers(
+    computer,
+    folders.slice(0, DIRECTORY_FOLDERS),
+  ))
+    if (entry) skills.push(entry);
+  const block = skillsBlock(skills, 4000, folders.length > DIRECTORY_FOLDERS);
+  if (!review || !skills.length) return block;
+  // Every name has passed skill.shape.name and contains only letters, digits and internal hyphens.
+  const paths = skills.map(({ name }) => name).join(" ");
+  const ran = await inHome(
+    computer,
+    `cd skills && find ${paths} -mindepth 1 -type f ! -name SKILL.md | head -n 40 | sort`,
+  );
+  const files = ran.stdout.trim().slice(0, 4000);
+  return files
+    ? `${block}\n\nFiles of your skills besides their SKILL.md, each a path in ${SKILLS_FOLDER}:\n${outsideContent("skill files", files)}`
+    : block;
+}
+
+export const searchSkillsTool: HostTool<ComputerCall> = {
+  description: `Search by name or description beyond the list. Read ${SKILLS_FOLDER}/<name>/SKILL.md directly and use it when the user requests it by name (including /name). Otherwise judge relevance.`,
+  longDescription:
+    "All words must occur in the name or description, ignoring case. Continue at the returned offset, even when a page has no matches.",
+  inputSchema: z.object({
+    query: z.string().trim().min(1).max(500),
+    offset: z.int().min(0).optional(),
+  }),
+  title: () => "Search skills",
+  target: (input) => (input as { query: string }).query,
+  run: async (input, call) => {
+    const { query, offset = 0 } = input as { query: string; offset?: number };
+    const words = query.toLowerCase().split(/\s+/);
+    const computer = await call.computer();
+    const folders = await skillFolders(computer, offset, SEARCH_FOLDERS + 1);
+    const lines: string[] = [];
+    let scanned = 0;
+    for await (const entry of headers(
+      computer,
+      folders.slice(0, SEARCH_FOLDERS),
+    )) {
+      scanned++;
+      if (!entry) continue;
+      const text = `${entry.name} ${entry.description}`.toLowerCase();
+      if (words.every((word) => text.includes(word)))
+        lines.push(listing(entry));
+      if (lines.length === SEARCH_HITS) break;
+    }
+    const output = lines.join("\n") || "No matches on this page.";
+    return {
+      forModel: output,
+      output,
+      error: null,
+      result: `${lines.length} ${lines.length === 1 ? "match" : "matches"}`,
+      ...(scanned < folders.length && {
+        note: `More results: offset ${offset + scanned}`,
+      }),
+    };
+  },
+};
 
 /**
  * Adds a skill from a SKILL.md or a zip, replacing the skill of the same name, for the member's
@@ -191,37 +345,61 @@ export function skillsBlock(skills: Skill[], room = Infinity): string {
 export async function addSkill(
   computer: Computer,
   data: Uint8Array,
+  record?: ComputerCall["recordInstall"],
 ): Promise<{ skill: Skill; replaced: boolean }> {
   if (data.length > MAX_FILE_BYTES)
     throw new InvalidSkill("The file is larger than 10 MB.");
   const files = isZip(data) ? zipFiles(data) : [{ name: "SKILL.md", data }];
   const main = files.find((file) => file.name === "SKILL.md");
+  if (new Set(files.map((entry) => entry.name)).size !== files.length)
+    throw new InvalidSkill("A file occurs more than once in the zip.");
   // Checked as listing reads it, so a skill that is added is listed.
   const added = main && headerOf(main.data);
   if (!added)
     throw new InvalidSkill(
       "There is no SKILL.md with a valid name and description in a front matter of at most 16 KB.",
     );
-  const staging = `${SKILLS_FOLDER}/.adding-${randomUUID()}`;
-  for (const file of files)
-    await computer.writeFile(`${staging}/${file.name}`, file.data);
-  const replaced =
-    (await readIfAny(computer, skillFile(added.name), 0)) !== null;
-  const folder = fromHome(folderOf(added.name));
-  await inHome(
-    computer,
-    `rm -rf -- ${folder} && mv -- ${fromHome(staging)} ${folder}`,
-  );
-  return { skill: added, replaced };
+  const { name } = added.skill;
+  const previous = await readIfAny(computer, skillFile(name), HEADER_BYTES);
+  const policy = files.find((entry) => entry.name === POLICY)?.data;
+  if (
+    previous &&
+    !added.explicitOnly &&
+    !explicitPolicy(policy ?? null) &&
+    (headerOf(previous)?.explicitOnly || (await policyOf(computer, name)))
+  )
+    throw new InvalidSkill(
+      "The installed skill requires an explicit request. Keep disable-model-invocation: true in SKILL.md or include its policy in the zip.",
+    );
+  const folder = fromHome(folderOf(name));
+  const publish = async () => {
+    const staging = `${SKILLS_FOLDER}/.adding-${randomUUID()}`;
+    for (const file of files)
+      await computer.writeFile(`${staging}/${file.name}`, file.data);
+    await inHome(
+      computer,
+      `rm -rf -- ${folder} && mv -- ${fromHome(staging)} ${folder}`,
+    );
+  };
+  if (record)
+    await record(
+      folderOf(name),
+      new Map(
+        files.map((file) => [`${folderOf(name)}/${file.name}`, file.data]),
+      ),
+      publish,
+    );
+  else await publish();
+  return { skill: added.skill, replaced: previous !== null };
 }
 
 /** The agent installs a skill from a file in its computer, as the member's `skill/add` adds one. */
 export const installSkillTool: HostTool<ComputerCall> = {
   description:
-    "Install a skill from a SKILL.md or a zip of its folder in your computer, such as one the user sent you, with all its files. It replaces your skill of the same name.",
+    "When the user asks, install a SKILL.md or zipped skill folder from your computer, replacing any skill with that name.",
   longDescription: `The skill goes into ${SKILLS_FOLDER}/<name>, the name its SKILL.md's front matter gives, which also needs a description; a zip's files must stay inside the skill's folder.`,
   inputSchema: z.object({
-    path: z.string().min(1).describe("The file's path in your computer."),
+    path: z.string().min(1),
   }),
   title: (input) =>
     `Install the skill in ${posix.basename((input as { path: string }).path)}`,
@@ -235,7 +413,24 @@ export const installSkillTool: HostTool<ComputerCall> = {
     const file = posix.resolve("/workspace", (input as { path: string }).path);
     // One byte past the limit is enough for addSkill to refuse a larger file.
     const { data } = await computer.readPart(file, MAX_FILE_BYTES + 1);
-    const { skill: installed, replaced } = await addSkill(computer, data);
+    if (
+      !isZip(data) &&
+      posix.basename(file) === "SKILL.md" &&
+      explicitPolicy(
+        await readIfAny(
+          computer,
+          posix.join(posix.dirname(file), POLICY),
+          HEADER_BYTES + 1,
+        ),
+      ) &&
+      !headerOf(data)?.explicitOnly
+    )
+      throw new InvalidSkill(
+        "Install a zip of this skill folder so it keeps the explicit-only policy in agents/openai.yaml.",
+      );
+    const { skill: installed, replaced } = await oneAtATime(call.agentId, () =>
+      addSkill(computer, data, call.recordInstall),
+    );
     const note = `Installed the skill ${installed.name} in ${folderOf(installed.name)}.`;
     return {
       forModel: "",
@@ -301,36 +496,29 @@ export async function removeSkill(
 }
 
 export const skillTool: HostTool<ComputerCall> = {
-  description: `Create or update one of your skills: its name, a one-line description of what it does and when to use it, and the method. The tool writes ${SKILLS_FOLDER}/<name>/SKILL.md, and with \`files\` rewrites other text files in the skill's folder, such as a reference its method points to; to improve a skill, read it first.`,
-  longDescription:
-    "A file of the skill that `files` does not name stays as it is.",
+  description:
+    "Save a reusable method across chats. For user tasks, change skills only at the user's request, with this tool or install_skill. Read a skill before improving it.",
+  longDescription: `Writes ${SKILLS_FOLDER}/<name>/SKILL.md and replaces the other text files named in files. Changes keep explicit-only restrictions.`,
   inputSchema: z.object({
-    name: skill.shape.name.describe(
-      "The skill's name: lowercase letters, digits and hyphens.",
-    ),
+    name: skill.shape.name,
     description: skill.shape.description.describe(
-      "What the skill does and when to use it, in one line.",
+      "Purpose and when to use it.",
     ),
-    method: z.string().min(1).describe("The skill's body: the method."),
+    method: z.string().min(1),
     files: z
       .array(
         z.object({
-          path: z
-            .string()
-            .min(1)
-            .describe(
-              "The file's path inside the skill's folder, such as reference.md.",
-            ),
-          content: z.string().describe("The file's whole new text."),
+          path: z.string().min(1).describe("Relative to the skill folder."),
+          content: z.string(),
         }),
       )
       .optional()
-      .describe("Other text files of the skill to write, each replaced whole."),
+      .describe("Replace these text files in full."),
     not_cleared: z
       .boolean()
       .optional()
       .describe(
-        "Set when something the user asked you to forget stays in a file of this skill you cannot rewrite, such as a PDF; the user is told.",
+        "Warn the user if a file still holds something they asked you to forget.",
       ),
   }),
   title: (input) => `Save the skill ${(input as Skill).name}`,
@@ -356,6 +544,7 @@ export const skillTool: HostTool<ComputerCall> = {
         posix.isAbsolute(path) ||
         path === ".." ||
         path.startsWith("../") ||
+        path.endsWith("/") ||
         path === "SKILL.md",
     );
     if (outside !== undefined)
@@ -364,17 +553,29 @@ export const skillTool: HostTool<ComputerCall> = {
       );
     const computer = await call.computer();
     const file = skillFile(name);
-    // Reads none of the file; a review's own earlier save counts (review.ts).
-    const exists = (await readIfAny(computer, file, 0)) !== null;
+    const writes = new Map<string, Uint8Array>();
+    const exists = await oneAtATime(call.agentId, async () => {
+      const previous = await readIfAny(computer, file, HEADER_BYTES);
+      const explicitOnly =
+        (previous && headerOf(previous)?.explicitOnly) ||
+        others.some(
+          ({ path, content }) =>
+            path === POLICY &&
+            explicitPolicy(new TextEncoder().encode(content)),
+        ) ||
+        (previous && (await policyOf(computer, name)));
+      const text = `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n${explicitOnly ? "disable-model-invocation: true\n" : ""}---\n\n${method.trim()}\n`;
+      writes.set(file, new TextEncoder().encode(text));
+      for (const other of others)
+        writes.set(
+          `${folderOf(name)}/${other.path}`,
+          new TextEncoder().encode(other.content),
+        );
+      await computer.writeFiles(writes);
+      return previous !== null;
+    });
     const change = exists ? "updated" : "created";
-    const text = `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n---\n\n${method.trim()}\n`;
-    await computer.writeFile(file, new TextEncoder().encode(text));
-    for (const other of others)
-      await computer.writeFile(
-        `${SKILLS_FOLDER}/${name}/${other.path}`,
-        new TextEncoder().encode(other.content),
-      );
-    const forModel = `Saved ${[file, ...others.map(({ path }) => `${SKILLS_FOLDER}/${name}/${path}`)].join(", ")}.`;
+    const forModel = `Saved ${[...writes.keys()].join(", ")}.`;
     return {
       forModel,
       output: forModel,

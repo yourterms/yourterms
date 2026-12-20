@@ -61,6 +61,15 @@ async function start(
   return { ...started, nextCall, chatId: agents[0]?.chatId ?? "" };
 }
 
+/** The model calls a routine tool by its ID from describe_tool. */
+function routineCall(
+  call: ScriptedCall,
+  id: string,
+  input: Record<string, unknown>,
+) {
+  call.toolCall("call_tool", { id, input });
+}
+
 /** The agent saves a routine in its chat with `save_routine`, as the member asked. */
 async function saveRoutine(
   client: Client,
@@ -70,7 +79,7 @@ async function saveRoutine(
 ): Promise<Routine> {
   const { turnId } = await send(client, agentId, "Every Monday, list them.");
   const call = await nextCall();
-  call.toolCall("save_routine", input);
+  routineCall(call, "save_routine", input);
   call.finish("tool-calls");
   await answer(
     nextCall,
@@ -207,6 +216,34 @@ const runsOf = async (client: Client, routineId: string) =>
   (await client.request("routine/runs", { routineId })).runs;
 
 describe("routines", () => {
+  test("hiding routine management removes its hint and refuses discovery and guessed calls", async () => {
+    const { client, agentId, nextCall } = await start();
+    await client.request("agent/update", {
+      agentId,
+      features: { routines: false },
+    });
+    const { turnId } = await send(client, agentId, "Save this schedule.");
+    const call = await nextCall();
+    expect(call.definitions.describe_tool?.description).not.toContain(
+      "routines",
+    );
+    call.toolCall("describe_tool", { id: "routines" });
+    call.toolCall("describe_tool", { id: "save_routine" });
+    routineCall(call, "save_routine", invoices);
+    call.finish("tool-calls");
+    const after = await answer(nextCall, "No schedule saved.");
+    expect(JSON.stringify(after.prompt.at(-1))).not.toContain("save_routine");
+    const turn = await client.endedTurn(turnId);
+    expect(
+      turn.items
+        .filter((item) => item.type === "toolCall")
+        .map((item) => item.status),
+    ).toEqual(["failed", "failed", "failed"]);
+    expect(
+      (await client.request("routine/list", { agentId })).routines,
+    ).toEqual([]);
+  });
+
   // A routine is one thread on its own message in the chat, which starts clean; each run
   // is a turn there, and a run with a result is quoted in the chat.
   test("a saved routine gets its thread on its own message, waits for its time, runs as a turn of that thread and is quoted in the chat", async () => {
@@ -221,8 +258,17 @@ describe("routines", () => {
       lastRun: null,
     });
 
+    // Hiding management in chat leaves the schedule active. The run takes the new setup.
+    await client.request("agent/update", {
+      agentId,
+      features: { routines: false },
+      instructions: "Report overdue invoices first.",
+    });
     clock.advance(MONDAY - clock.clock.now());
     const call = await nextCall();
+    expect(call.tools).not.toContain("save_routine");
+    expect(call.prompt[0]?.content).toContain("Report overdue invoices first.");
+    expect(JSON.stringify(call.prompt)).not.toContain("save_routine");
     // The routine's text leads its thread, with the member's instruction quoted as data, and the
     // run's notice says when it started.
     const notice = userTexts(call.prompt).at(-1);
@@ -304,8 +350,22 @@ describe("routines", () => {
       agentId,
       "Every first Monday, list them.",
     );
+    const first = await nextCall();
+    expect(first.definitions.describe_tool?.description).toContain(
+      "save_routine",
+    );
+    expect(first.tools).not.toContain("save_routine");
+    first.toolCall("describe_tool", { id: "routines" });
+    first.finish("tool-calls");
     const call = await nextCall();
-    call.toolCall("save_routine", {
+    const contracts = JSON.stringify(call.prompt.at(-1));
+    expect(contracts).toContain("save_routine");
+    expect(contracts).toContain("schedule");
+    expect(contracts).toContain("list_routines");
+    expect(contracts).toContain("delete_routine");
+    expect(contracts).not.toContain("<outside_content");
+    expect(call.definitions).toEqual(first.definitions);
+    routineCall(call, "save_routine", {
       ...invoices,
       when: "Every first Monday at 9:00",
       schedule: "0 9 1-7 * 1",
@@ -321,6 +381,24 @@ describe("routines", () => {
     );
   });
 
+  test("a routine call with an invalid input names the failed field and saves nothing", async () => {
+    const { client, agentId, nextCall } = await start();
+    const { turnId } = await send(client, agentId, "Save a weekly reminder.");
+    const call = await nextCall();
+    routineCall(call, "save_routine", { ...invoices, report: "invented" });
+    call.finish("tool-calls");
+    const after = await answer(nextCall, "No reminder saved.");
+    const turn = await client.endedTurn(turnId);
+    expect(JSON.stringify(after.prompt.at(-1))).toContain("report:");
+    expect(turn.items.find((item) => item.type === "toolCall")).toMatchObject({
+      tool: "save_routine",
+      status: "failed",
+    });
+    expect(
+      (await client.request("routine/list", { agentId })).routines,
+    ).toEqual([]);
+  });
+
   // The review of 8 Dec: a paused routine's change shows the times it would run once resumed.
   test("changing a paused routine names the next three times it would run once resumed", async () => {
     const { client, agentId, nextCall } = await start();
@@ -331,7 +409,7 @@ describe("routines", () => {
     });
     const { turnId } = await send(client, agentId, "Make it 10:00.");
     const call = await nextCall();
-    call.toolCall("save_routine", {
+    routineCall(call, "save_routine", {
       ...invoices,
       id: routine.id,
       when: "Every Monday at 10:00",
@@ -1004,7 +1082,7 @@ describe("routines", () => {
     // The agent still lists both: the broken one with why its schedule does not read.
     const { turnId } = await send(client, first.agentId, "Which routines?");
     const call = await nextCall();
-    call.toolCall("list_routines", {});
+    routineCall(call, "list_routines", {});
     call.finish("tool-calls");
     const listed = JSON.stringify(
       (await answer(nextCall, "Two.")).prompt.at(-1),
@@ -1563,7 +1641,7 @@ describe("routines", () => {
     const call = await nextCall();
     const notice = userTexts(call.prompt).at(-1);
     expect(notice).toContain(
-      "Reports in the chat: new findings or results that need the user’s attention, excluding questions sent on their own.",
+      "Reports in the chat: only what is new or needs the user’s attention, excluding questions sent on their own.",
     );
     expect(notice).toContain(prompts.routineRun);
     // A bare NO_REPLY still marks the run as one that needed nobody.
@@ -1769,8 +1847,8 @@ describe("routines", () => {
 
     const { turnId } = await send(client, agentId, "Shorten the report.");
     const call = await nextCall();
-    call.toolCall("list_routines", {});
-    call.toolCall("save_routine", {
+    routineCall(call, "list_routines", {});
+    routineCall(call, "save_routine", {
       ...invoices,
       id: routine.id,
       instruction: "Only give the total amount overdue.",
@@ -1782,8 +1860,8 @@ describe("routines", () => {
       "It was cut off at the model's output limit",
     );
     expect(reply.prompt.at(-1)?.content).toMatchObject([
-      { toolName: "list_routines", output: { value: reason } },
-      { toolName: "save_routine", output: { value: reason } },
+      { toolName: "call_tool", output: { value: reason } },
+      { toolName: "call_tool", output: { value: reason } },
     ]);
   });
 
@@ -2505,7 +2583,7 @@ describe("routines", () => {
     });
     const wake = await client.otherTurn(threadId, [turnId]);
     const saves = await nextCall();
-    saves.toolCall("save_routine", {
+    routineCall(saves, "save_routine", {
       name: "Water the plants",
       instruction: "Remind the user to water the plants.",
       when: "Every Tuesday and Friday at 18:00",
@@ -2541,7 +2619,7 @@ describe("routines", () => {
       threadId,
     });
     const saves = await nextCall();
-    saves.toolCall("save_routine", invoices);
+    routineCall(saves, "save_routine", invoices);
     saves.finish("tool-calls");
     await answer(nextCall, "Every Monday at 9:00 I'll post the open invoices.");
     await client.turnCompleted(resumed);
@@ -2561,9 +2639,9 @@ describe("routines", () => {
     });
     await client.request("routine/run", { routineId: routine.id });
     const call = await nextCall();
-    call.toolCall("list_routines", {});
-    call.toolCall("save_routine", { ...invoices, name: "Overdue clients" });
-    call.toolCall("delete_routine", { id: other.id });
+    routineCall(call, "list_routines", {});
+    routineCall(call, "save_routine", { ...invoices, name: "Overdue clients" });
+    routineCall(call, "delete_routine", { id: other.id });
     call.finish("tool-calls");
     const after = await nextCall();
     expect(JSON.stringify(after.prompt.at(-1))).toContain(invoices.name);
@@ -2643,8 +2721,8 @@ describe("routines", () => {
     ).toEqual([]);
     const { turnId } = await send(client, other.id, "Change and delete it.");
     const call = await nextCall();
-    call.toolCall("save_routine", { ...invoices, id: routine.id });
-    call.toolCall("delete_routine", { id: routine.id });
+    routineCall(call, "save_routine", { ...invoices, id: routine.id });
+    routineCall(call, "delete_routine", { id: routine.id });
     call.finish("tool-calls");
     const after = await nextCall();
     const results = JSON.stringify(after.prompt.at(-1));
@@ -3075,7 +3153,7 @@ describe("a routine's thread and schedule, held and kept", () => {
     clock.advance(MONDAY - clock.clock.now());
     const working = await nextCall();
     working.text("Checking the list.");
-    working.toolCall("list_routines", {});
+    routineCall(working, "list_routines", {});
     working.finish("tool-calls");
     await answer(nextCall, "NO_REPLY");
     const { lastRun } = await ended(client, routine.id);

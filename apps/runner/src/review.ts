@@ -1,13 +1,14 @@
 // The background review: after a reply, once 10 member messages or 10 tool-calling
-// steps have passed since the chat's last review, the chat's request goes to the model again as it
-// is, with the review instruction as a last user message. Every tool the turn offered stays listed,
+// steps have passed since the chat's last review, the chat's request since the last knowledge
+// change goes to the model with the review instruction last. Every tool the turn offered stays listed,
 // MCP tools included, so the request starts as the chat's does and the provider can reuse its
-// cache, but only `memory`, `skill`, `read_file` and `describe_tool` run, for at most 10 steps.
+// cache, but only `memory`, `skill`, `search_skills`, `read_file` and `describe_tool` run, for at most 10 steps.
 // Their writes reach the agent's computer only when the review ends well, together or not at all,
 // and not once a new turn cancelled it (`Computer.writeFiles` decides that once, at its turn to
 // publish), so a failed, cancelled or unsaved review changes nothing; the runner adds a line to the
 // reviewed turn for each change they confirmed (background-work.ts).
 
+import type { AgentFeatures } from "@yourterms/protocol";
 import {
   isStepCount,
   type LanguageModel,
@@ -28,9 +29,15 @@ import { oneAtATime, readIfAny } from "./home.ts";
 import { memoryTool } from "./memory.ts";
 import { failureOf } from "./model-call.ts";
 import { cut } from "./output.ts";
-import { outputForModel, outsideContent, type Request } from "./prompt.ts";
+import {
+  type ChatRequest,
+  outputForModel,
+  outsideContent,
+  type Request,
+} from "./prompt.ts";
 import { errorText } from "./request-error.ts";
-import { skillTool } from "./skills.ts";
+import { searchSkillsTool, skillTool } from "./skills.ts";
+import type { Store } from "./store.ts";
 import {
   type Change,
   type ComputerCall,
@@ -54,6 +61,7 @@ const REVIEW_TOOLS: Record<string, HostTool<ComputerCall>> = {
   memory: memoryTool,
   read_file: readFile,
   skill: skillTool,
+  search_skills: searchSkillsTool,
 };
 
 /** Whether the turns since the last review hold enough member messages or tool-calling steps. */
@@ -62,6 +70,28 @@ export function reviewDue(counts: {
   steps: number;
 }): boolean {
   return counts.messages >= REVIEW_EVERY || counts.steps >= REVIEW_EVERY;
+}
+
+/** An old snapshot, checkpoint or transcript may contain a forgotten preference. Start again
+ * at this chat's first new user message. The review instruction supplies current knowledge. */
+export function reviewEvidence(
+  store: Store,
+  threadId: string,
+  request: ChatRequest,
+  through: number,
+): Request | null {
+  if (through === 0) return request;
+  const start = request.positions.findIndex(
+    (position, index) =>
+      request.messages[index]?.role === "user" &&
+      position?.itemId !== undefined &&
+      store.reviewInput(threadId, position.itemId, through),
+  );
+  if (start === -1) return null;
+  return {
+    instructions: request.instructions.slice(0, 1),
+    messages: request.messages.slice(start),
+  };
 }
 
 /**
@@ -82,16 +112,19 @@ export async function runReview(review: {
   baseline: Baseline | undefined;
   /** The tools the reviewed turn offered, the agent's MCP tools included. */
   tools: Record<string, HostTool>;
+  features: AgentFeatures;
   /** The review instruction with the current memory and skills list. */
   instruction: string;
   /** The agent whose computer it is. */
   agentId: string;
   computer: Computer;
+  /** A change since the initial snapshot invalidates this review, even before its first tool. */
+  current?: () => boolean;
   /** Aborted by a new member message in the chat. */
   signal: AbortSignal;
 }): Promise<Change[] | null> {
   const { signal } = review;
-  const staged = stagedComputer(review.computer);
+  const staged = stagedComputer(review.computer, review.current);
   const changes: Change[] = [];
   const tools = sdkTools(review.tools, (name) => async (input) => {
     const reviewTool = REVIEW_TOOLS[name];
@@ -100,6 +133,7 @@ export async function runReview(review: {
     try {
       const outcome = await reviewTool.run(input, {
         agentId: review.agentId,
+        features: review.features,
         computer: async () => staged.computer,
         page: MAX_PAGE,
       });
@@ -204,7 +238,7 @@ export async function runReview(review: {
  * the computer only at `commit`, and each file's first read is kept (null for none), so `commit`
  * can tell whether it changed since.
  */
-function stagedComputer(computer: Computer) {
+function stagedComputer(computer: Computer, current?: () => boolean) {
   const writes = new Map<string, Uint8Array>();
   const read = new Map<string, Uint8Array | null>();
   return {
@@ -237,7 +271,10 @@ function stagedComputer(computer: Computer) {
         writes.set(path, data);
       },
       writeFiles: async (files) => {
-        for (const [path, data] of files) writes.set(path, data);
+        for (const [path, data] of files) {
+          if (!read.has(path)) read.set(path, await readIfAny(computer, path));
+          writes.set(path, data);
+        }
         return true;
       },
     } satisfies Computer,
@@ -249,6 +286,7 @@ function stagedComputer(computer: Computer) {
      */
     commit: (agentId: string, signal: AbortSignal, changes: Change[]) =>
       oneAtATime(agentId, async () => {
+        if (signal.aborted || current?.() === false) return null;
         for (const [path, then] of read)
           if (
             writes.has(path) &&

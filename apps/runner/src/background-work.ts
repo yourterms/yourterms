@@ -1,7 +1,12 @@
 // Work that runs beside a thread's turns, each kept in `running` until it ends: the background
 // review after a turn, the thread's title calls and the counts of the meters the clients show.
 
-import type { Item, Language, Thread } from "@yourterms/protocol";
+import type {
+  AgentFeatures,
+  Item,
+  Language,
+  Thread,
+} from "@yourterms/protocol";
 import {
   type ChatRequests,
   memoryAndSkills,
@@ -10,12 +15,12 @@ import {
 import type { Broadcasting } from "./clients.ts";
 import { contextOf } from "./compaction.ts";
 import { measure } from "./counting.ts";
+import { withHistory } from "./learning.ts";
 import { changeLines } from "./loop.ts";
 import { failureOf, patient, RETRIES, StaleRequest } from "./model-call.ts";
 import type { ModelRules } from "./model-rules.ts";
-import { reviewDue, runReview } from "./review.ts";
+import { reviewDue, reviewEvidence, runReview } from "./review.ts";
 import type { Core, Lookups } from "./runner.ts";
-import { skillFilesBlock } from "./skills.ts";
 import {
   GREETING,
   GREETINGS,
@@ -23,7 +28,7 @@ import {
   TITLE_TRIES,
   titleModelOf,
 } from "./titles.ts";
-import { hostTools } from "./tools.ts";
+import { hostToolsFor } from "./tools.ts";
 
 /**
  * Work running in the background with the controller that aborts it: a turn, which Stop aborts,
@@ -34,6 +39,8 @@ export type Work = {
   kind: "turn" | "review" | "summary" | "title";
   threadId: string;
   controller: AbortController;
+  /** Its agent's setup changed while this reply was running. */
+  skipReview?: boolean;
   /** Settles once the work has ended and written all it writes. */
   ended: Promise<void>;
 };
@@ -89,7 +96,12 @@ export function backgroundReviews({
    * is due (review.ts). Its lines go into that turn; a failed review shows nothing. It offers the
    * tools every turn offers, so its request matches the chat's.
    */
-  function reviewIfDue(threadId: string, turnId: string): void {
+  function reviewIfDue(
+    threadId: string,
+    turnId: string,
+    features: AgentFeatures,
+  ): void {
+    if (!features.learning || (!features.memory && !features.skills)) return;
     const thread = store.thread(threadId);
     const turn = store.turnHeader(turnId)?.turn;
     const agentId = thread?.agentId;
@@ -119,7 +131,13 @@ export function backgroundReviews({
     stayAwake();
     (async () => {
       const computer = await host.computers.forAgent(agentId);
+      const { revision, through } = store.learningBoundary(agentId);
       const request = requestOf(thread);
+      const evidence = reviewEvidence(store, threadId, request, through);
+      if (evidence === null) return;
+      const current = () =>
+        request.builtAt === store.deletions &&
+        store.learningBoundary(agentId).revision === revision;
       const changes = await runReview({
         model: patient(
           models.languageModel(turn.modelId, cacheKeyOf(threadId)),
@@ -127,24 +145,28 @@ export function backgroundReviews({
             retries: RETRIES,
             clock,
             // A message deleted since the review read the chat ends the review unsent.
-            fresh: () => request.builtAt === store.deletions,
+            fresh: current,
           },
         ),
         entry: model,
         chatId: threadId,
         toolCharacters: store.usage(threadId)?.tools ?? 0,
-        request,
-        baseline: store.usage(threadId)?.baseline ?? undefined,
-        tools: hostTools,
+        request: evidence,
+        baseline:
+          through === 0
+            ? (store.usage(threadId)?.baseline ?? undefined)
+            : undefined,
+        tools: hostToolsFor(features),
+        features,
         instruction: [
           prompts.review,
-          await memoryAndSkills(computer),
-          await skillFilesBlock(computer),
+          await memoryAndSkills(computer, features, true),
         ]
           .filter((part) => part !== "")
           .join("\n\n"),
         agentId,
-        computer,
+        current,
+        computer: withHistory(store, agentId, computer, true),
         signal: review.controller.signal,
       });
       if (changes !== null && changes.length > 0)

@@ -347,7 +347,7 @@ function AgentsView({
     });
   const newAgent = useNewAgent(
     agents,
-    ready,
+    connection,
     async (looks) => {
       const created = await store.createAgent(looks);
       if (typeof created === "string") return created;
@@ -1171,12 +1171,13 @@ function settled(
 // connected: its dialog, which gives focus back to where it was.
 function useNewAgent(
   agents: Agent[],
-  ready: boolean,
+  connection: RunnerState["connection"],
   onSave: (looks: AgentLooks) => Promise<MessageKey | null>,
   editor: RefObject<HTMLTextAreaElement | null>,
 ) {
   // The colour it starts on, worked out as it opens rather than on every render.
   const [creating, setCreating] = useState<AgentLooks["color"] | null>(null);
+  const ready = connection.state === "ready";
   const opener = useRef<HTMLElement | null>(null);
   const open = useStable(() => {
     if (!ready) return;
@@ -1187,6 +1188,10 @@ function useNewAgent(
   const dialog = (
     <AgentDialog
       open={creating !== null}
+      supportsInstructions={
+        ready &&
+        connection.runner.capabilities?.includes("agentSettings") === true
+      }
       onOpenChange={(open) => !open && setCreating(null)}
       color={creating ?? "amber"}
       onSave={onSave}
@@ -1500,8 +1505,11 @@ export function useAgentParts(
     onResume: async () =>
       threadId === null ? null : store.resumeTurn(threadId),
     skills: {
-      list: (agent && menuState.skills[agent.id]) || null,
-      onOpen: () => agent && void agentMenu.loadSkills(agent.id),
+      page: (agent && menuState.skills[agent.id]) || null,
+      load: (after?: string) =>
+        agent && void agentMenu.loadSkills(agent.id, after),
+      find: async (name: string) =>
+        agent ? agentMenu.findSkill(agent.id, name) : undefined,
     },
     background: backgroundWork(store, threadId),
   });

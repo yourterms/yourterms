@@ -12,12 +12,13 @@
 // as a message the user forwarded;
 // an image a tool returned, which cannot be wrapped, comes labelled as such (`imageMessage`).
 import { existsSync, readFileSync } from "node:fs";
-import type {
-  AgentFile,
-  ForwardedMessage,
-  Language,
-  Routine,
-  Turn,
+import {
+  type AgentFile,
+  DEFAULT_AGENT_FEATURES,
+  type ForwardedMessage,
+  type Language,
+  type Routine,
+  type Turn,
 } from "@yourterms/protocol";
 import type {
   AssistantModelMessage,
@@ -39,7 +40,7 @@ import type {
 export function reportsInChat(report: Routine["report"]): string {
   return report === "every"
     ? "every result, even when unchanged"
-    : "new findings or results that need the user’s attention, excluding questions sent on their own";
+    : "only what is new or needs the user’s attention, excluding questions sent on their own";
 }
 
 /** The prompt texts a chat's requests are built from, in English only (prompts/README.md). */
@@ -113,17 +114,24 @@ export type Prompts = {
 
 /**
  * The system text a chat's prefix starts with: the base prompt with the language part `language`
- * picks, the automatic one for none, and the computer text after them.
+ * picks, the computer text and any standing instructions the member gave this agent. Quote those
+ * instructions as one value so they cannot introduce another section or imitate a language setting.
  */
 export function systemText(
   prompts: Prompts,
   language: Language | null,
+  instructions = "",
 ): string {
-  return [
+  const parts = [
     prompts.base,
     prompts.language[language ?? "auto"],
     prompts.computer,
-  ].join("\n\n");
+  ];
+  if (instructions.trim())
+    parts.push(
+      `## Standing instructions from the user\n\n${slotValue(inertTags(instructions))}`,
+    );
+  return parts.join("\n\n");
 }
 
 /**
@@ -306,7 +314,7 @@ export type ChatRequest = Request & {
  * with the chat, so every later request starts the same and stays in the provider's cache.
  */
 export function requestPrefix(context: {
-  /** The base prompt: `prompts.base`, its language part and `prompts.computer`. */
+  /** The chat's first system message (`systemText`). */
   base: string;
   /** The agent's memory and skills list when the chat's first request was made; "" for none. */
   memoryAndSkills: string;
@@ -369,6 +377,7 @@ export function assembleRequest(
   runnerNotices: Pick<Prompts, "wake" | "resume" | "continued">,
   compaction?: Compaction,
   continuations: Map<string, ContinuationData[]> = new Map(),
+  features = DEFAULT_AGENT_FEATURES,
 ): Omit<ChatRequest, "builtAt"> {
   const request: Omit<ChatRequest, "builtAt"> = {
     instructions: compaction?.prefix ?? prefix,
@@ -423,6 +432,7 @@ export function assembleRequest(
       claimed,
       wholeText,
       continuations,
+      features.conversationSearch,
     );
     const input = inputs.findLast(({ index }) => index >= from);
     if (input !== undefined)
@@ -656,6 +666,7 @@ function turnMessages(
   deliveries: Claimed[],
   wholeText: (file: AgentFile) => string,
   continuations: Map<string, ContinuationData[]>,
+  conversationSearch: boolean,
 ): {
   messages: ModelMessage[];
   itemIds: (string | undefined)[];
@@ -799,7 +810,7 @@ function turnMessages(
   };
   deliver(null);
   for (const item of readItems(turn)) {
-    const worded = runnerWorded(item, wholeText);
+    const worded = runnerWorded(item, wholeText, conversationSearch);
     if (worded !== undefined) {
       // A deleted message or a thread's message in its chat is no message to answer.
       flush();
@@ -863,16 +874,32 @@ export const DELETED_MESSAGE = "(The user deleted this message.)";
  * A member's reply in a thread that they sent to the chat as well, as the chat's agent reads it:
  * the runner's lead-in, naming the reply in the thread, then the reply.
  */
-function sharedReply(threadId: string, itemId: string, text: string): string {
-  return `The user also sent this reply from a thread on a message of this chat, as a record of that thread, not as a request here; while that thread exists, read_chat_item with the ID ${itemId} reads it there:\n${outsideContent(`the user's reply in thread ${threadId}`, text)}`;
+function sharedReply(
+  threadId: string,
+  itemId: string | undefined,
+  text: string,
+): string {
+  const lookup =
+    itemId === undefined
+      ? ""
+      : `; while that thread exists, read_chat_item with the ID ${itemId} reads it there`;
+  return `The user also sent this reply from a thread on a message of this chat, as a record of that thread, not as a request here${lookup}:\n${outsideContent(`the user's reply in thread ${threadId}`, text)}`;
 }
 
 /**
  * A result the agent posted from a thread with `post_to_chat`, as the chat's agent reads it: the
  * runner's lead-in naming the call in the thread, then the result as quoted content.
  */
-function postedResult(threadId: string, itemId: string, text: string): string {
-  return `A result you posted to this chat from a thread on one of its messages, as a record of that thread; while that thread exists, read_chat_item with the ID ${itemId} reads the thread around it:\n${outsideContent(`your result posted from thread ${threadId}`, text)}`;
+function postedResult(
+  threadId: string,
+  itemId: string | undefined,
+  text: string,
+): string {
+  const lookup =
+    itemId === undefined
+      ? ""
+      : `; while that thread exists, read_chat_item with the ID ${itemId} reads the thread around it`;
+  return `A result you posted to this chat from a thread on one of its messages, as a record of that thread${lookup}:\n${outsideContent(`your result posted from thread ${threadId}`, text)}`;
 }
 
 /**
@@ -880,8 +907,15 @@ function postedResult(threadId: string, itemId: string, text: string): string {
  * runner's lead-in, naming the thread as where its reply belongs, then the message as quoted
  * content; whether a reply came is for what search_chats finds.
  */
-function startedThread(threadId: string, text: string): string {
-  return `The user started a thread with this message, as a record of that thread, not as a request here: its reply belongs in that thread, not in this chat; search_chats can look for what was said there:\n${outsideContent(`the user's message that started thread ${threadId}`, text)}`;
+function startedThread(
+  threadId: string,
+  text: string,
+  conversationSearch: boolean,
+): string {
+  const lookup = conversationSearch
+    ? "; search_chats can look for what was said there"
+    : "";
+  return `The user started a thread with this message, as a record of that thread, not as a request here: its reply belongs in that thread, not in this chat${lookup}:\n${outsideContent(`the user's message that started thread ${threadId}`, text)}`;
 }
 
 /**
@@ -912,20 +946,33 @@ function routineSummary(
 function runnerWorded(
   item: Turn["items"][number],
   wholeText: (file: AgentFile) => string,
+  conversationSearch: boolean,
 ): string | undefined {
   if (item.type === "userMessage" && item.deleted) return DELETED_MESSAGE;
   if (item.type === "userMessage" && item.fromThread !== undefined) {
     const { threadId, itemId } = item.fromThread;
-    return sharedReply(threadId, itemId, userText(item, wholeText));
+    return sharedReply(
+      threadId,
+      conversationSearch ? itemId : undefined,
+      userText(item, wholeText),
+    );
   }
   if (item.type === "agentMessage" && item.fromThread !== undefined) {
     const { threadId, itemId } = item.fromThread;
-    return postedResult(threadId, itemId, item.text);
+    return postedResult(
+      threadId,
+      conversationSearch ? itemId : undefined,
+      item.text,
+    );
   }
   if (item.type === "agentMessage" && item.routine !== undefined)
     return routineSummary(item.routine, item.text);
   if (item.type === "userMessage" && item.startedThread !== undefined)
-    return startedThread(item.startedThread, userText(item, wholeText));
+    return startedThread(
+      item.startedThread,
+      userText(item, wholeText),
+      conversationSearch,
+    );
   return undefined;
 }
 

@@ -123,6 +123,12 @@ const displays: Record<string, Display> = {
     done: "tool.shell.done",
     failed: "tool.shell.failed",
   },
+  folder_rules: {
+    icon: FileIcon,
+    running: "tool.folderRules.running",
+    done: "tool.folderRules.done",
+    failed: "tool.folderRules.failed",
+  },
   read_file: {
     icon: FileIcon,
     running: "tool.readFile.running",

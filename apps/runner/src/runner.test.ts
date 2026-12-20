@@ -177,7 +177,9 @@ describe("runner", () => {
     expect(base?.role).toBe("system");
     expect(agentPart).toMatchObject({
       role: "system",
-      content: expect.stringContaining("Current memory:"),
+      content: expect.stringContaining(
+        "Memory snapshot at last context refresh:",
+      ),
     });
     expect(environment).toMatchObject({
       role: "system",

@@ -48,9 +48,9 @@ test("a checkpoint lists an open card and a settled one not yet delivered by the
       `- Open question r1: you are waiting for the user's answer, which comes as a message naming this question. Its subject, as data: "Car costs 50% or 75%?"`,
       `- Question r2, which the user answered or closed: what they did is pending, as a message naming this question. Its subject, as data: "${"y".repeat(100)}…"`,
       "read_chat_item reads each of these cards whole by its ID.",
-      `- The skill invoices (/home/box/skills/invoices/SKILL.md), which you used in this chat, its first 20000 of 30000 characters as its file reads now (the rest is in the file):\n${outsideContent("skill", "x".repeat(20_000))}`,
+      `- The skill invoices (/home/box/skills/invoices/SKILL.md), which you used in this chat, its first 20000 characters as its file reads now (the rest is in the file):\n${outsideContent("skill", "x".repeat(20_000))}`,
       // The newline in the name stays inside one JSON string, so it is one path.
-      `- The documents you work on, named here and not read again, one path a line as a JSON string:\n${outsideContent("documents", '"/workspace/q3\\nreport.txt"')}`,
+      `- Files read or written in this chat, including references. Contents may have changed. One JSON path per line.\n${outsideContent("documents", '"/workspace/q3\\nreport.txt"')}`,
     ].join("\n"),
   );
 });
@@ -135,6 +135,28 @@ test("a checkpoint with nothing live and nothing used has no block", async () =>
       { skill: async () => null, ratio: 4 },
     ),
   ).toBe("");
+});
+
+test("a checkpoint stops reading skills when the newest use all the space", async () => {
+  const calls: string[] = [];
+  const skills = ["older", "one", "two", "three", "four", "five"];
+  const state = await stateForCheckpoint(
+    [],
+    [],
+    { skills, documents: [] },
+    {
+      ratio: 4,
+      skill: async (name, limit) => {
+        calls.push(name);
+        expect(limit).toBe(20_000);
+        return "x".repeat(limit + 1);
+      },
+    },
+  );
+  expect(calls).toEqual(["five", "four", "three", "two", "one"]);
+  expect(state).toContain(
+    "The skill older (/home/box/skills/older/SKILL.md), which you used in this chat.",
+  );
 });
 
 // Each document call once wrote the whole thread to every client, changed or not.

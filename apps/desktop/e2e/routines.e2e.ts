@@ -14,14 +14,17 @@ test("a run waiting on its card holds its routine and its Test until the card is
     {
       toolCalls: [
         {
-          name: "save_routine",
+          name: "call_tool",
           arguments: {
-            name: "Reminders",
-            instruction:
-              "Ask me before sending a reminder for each overdue invoice.",
-            when: "Every Monday at 9:00",
-            schedule: "0 9 * * 1",
-            report: "every",
+            id: "save_routine",
+            input: {
+              name: "Reminders",
+              instruction:
+                "Ask me before sending a reminder for each overdue invoice.",
+              when: "Every Monday at 9:00",
+              schedule: "0 9 * * 1",
+              report: "every",
+            },
           },
         },
       ],
@@ -119,8 +122,9 @@ test("a run waiting on its card holds its routine and its Test until the card is
 
   // Both the line and the quote stay after deletion. Neither can start a replacement thread.
   await details
-    .getByRole("button", { name: "Delete routine Reminders" })
+    .getByRole("button", { name: "More actions for Reminders" })
     .click();
+  await window.getByRole("menuitem", { name: "Delete routine" }).click();
   await window
     .getByRole("button", { name: "Delete routine", exact: true })
     .click();

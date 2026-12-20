@@ -3,20 +3,27 @@ import { useEffect, useId, useRef, useState } from "react";
 import { IconButton } from "../IconButton.tsx";
 import {
   CheckIcon,
-  ChevronDownIcon,
   ErrorIcon,
+  MoreIcon,
   PencilIcon,
   RoutineIcon,
   Spinner,
   TrashIcon,
 } from "../icons.tsx";
 import { quietLine, secondaryButton, workLine } from "../look.ts";
+import { DropdownOn, MenuItem } from "../MenuParts.tsx";
 import { type MessageKey, t } from "../messages.ts";
 import { Problem } from "../Problem.tsx";
 import { runLine, runState } from "../routineRuns.ts";
 import type { AgentMenuState, AgentMenu as Menu } from "../runner/agentMenu.ts";
 import { ConfirmDialog } from "../sidebar/ConfirmDialog.tsx";
-import { type Failure, LoadState, Switch, useLoad } from "./tabParts.tsx";
+import {
+  type Failure,
+  LoadState,
+  Switch,
+  useCurrentRow,
+  useLoad,
+} from "./tabParts.tsx";
 
 /** What the Routines tab asks of the window: Edit's message and a run's thread. */
 export type RoutineActions = {
@@ -30,29 +37,32 @@ export type RoutineActions = {
  * A routine's time, as its row and history say it, in the routine's own time zone: "Mon 30 Nov,
  * 9:00".
  */
-function whenOf(at: number, timeZone: string): string {
-  return new Date(at).toLocaleString(undefined, {
+function whenOf(at: number, timeZone: string, short = false): string {
+  const date = new Date(at);
+  const day = date.toLocaleDateString("en-GB", {
     timeZone,
     weekday: "short",
-    day: "numeric",
-    month: "short",
-    hour: "numeric",
-    minute: "2-digit",
+    ...(!short && { day: "numeric", month: "short" }),
   });
+  const time = date
+    .toLocaleTimeString("en-GB", {
+      timeZone,
+      hour: "2-digit",
+      minute: "2-digit",
+    })
+    .replace(/^0/, "");
+  return `${day}${short ? " " : ", "}${time}`;
 }
 
-// Routines, as Grok Bot's Details tab: a line on what they are, then each routine,
-// oldest first, with its name, when it runs or Paused, its next and last run, and the switch that
-// pauses or resumes it. A routine opens in place to its instruction, when it runs, Pause or
-// Resume, Test, Edit and Delete routine, and its run history (`RoutineDetails`). The agent makes
-// routines in chat, so there is no Add here: the empty tab says to ask in chat, as Grok Bot's.
+// Open the routine named by Activity or the oldest one. Only the selected
+// routine loads its runs, and the list stays in place while they scroll.
 export function RoutinesTab({
   agent,
   opened,
   ready,
   menu,
   routines,
-  error,
+  error = null,
   runs,
   moreRuns,
   actions,
@@ -63,155 +73,91 @@ export function RoutinesTab({
   ready: boolean;
   menu: Menu;
   routines: Routine[] | undefined;
-  error: MessageKey | null;
+  error: MessageKey | null | undefined;
   runs: AgentMenuState["runs"];
   moreRuns: AgentMenuState["moreRuns"];
   actions: RoutineActions;
 }) {
   useEffect(() => menu.watchRoutines(agent.id), [menu, agent.id]);
   const [open, setOpen] = useState<string | null>(opened ?? null);
-  const [problem, setProblem] = useState<MessageKey | null>(null);
-  const list = useRef<HTMLParagraphElement>(null);
-
-  async function pause(routine: Routine, paused: boolean) {
-    setProblem(null);
-    const failed = await menu.pauseRoutine(routine.id, paused);
-    if (failed) setProblem(failed);
-  }
-
-  return (
-    <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
-      <p ref={list} tabIndex={-1} className="text-fg-2 outline-none">
-        {t("routines.description", { name: agent.name })}
-      </p>
-      {problem && <Problem title="routines.changeFailed" reason={problem} />}
-      {routines === undefined ? (
-        <LoadState
-          load={{ error, retry: () => void menu.loadRoutines(agent.id) }}
-          label="routines.loading"
-        />
-      ) : routines.length === 0 ? (
-        <div className="grid grid-cols-[minmax(0,1fr)] justify-items-center gap-1 rounded-xl border border-line-strong border-dashed px-4 py-8 text-center">
-          <span className="text-fg-3 [&>svg]:size-5">
-            <RoutineIcon />
-          </span>
-          <p className="title">{t("routines.empty")}</p>
-          <p className="text-fg-3 text-ui">
-            {t("routines.emptyHint", { name: agent.name })}
-          </p>
-        </div>
-      ) : (
-        <ul className="grid grid-cols-[minmax(0,1fr)] divide-y divide-line rounded-xl border border-line-strong">
-          {routines.map((routine) => (
-            <RoutineRow
-              key={routine.id}
-              agent={agent}
-              routine={routine}
-              open={open === routine.id}
-              onToggle={() => setOpen(open === routine.id ? null : routine.id)}
-              ready={ready}
-              menu={menu}
-              runs={runs[routine.id]}
-              more={moreRuns[routine.id] ?? false}
-              actions={actions}
-              onPause={(paused) => void pause(routine, paused)}
-              afterDelete={list}
-            />
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
-
-// One routine: its name, a line with when it runs or Paused and its next run, a line with how its
-// last run ended, and the switch; the name opens its details under it.
-function RoutineRow({
-  agent,
-  routine,
-  open,
-  onToggle,
-  ready,
-  menu,
-  runs,
-  more,
-  actions,
-  onPause,
-  afterDelete,
-}: {
-  agent: Agent;
-  routine: Routine;
-  open: boolean;
-  onToggle: () => void;
-  ready: boolean;
-  menu: Menu;
-  runs: RoutineRun[] | undefined;
-  more: boolean;
-  actions: RoutineActions;
-  onPause: (paused: boolean) => void;
-  afterDelete: React.RefObject<HTMLElement | null>;
-}) {
-  const id = useId();
-  const last = routine.lastRun;
-  return (
-    <li className="grid grid-cols-[minmax(0,1fr)]">
-      <div className="flex items-start gap-3 px-3 py-2.5">
-        <span className="mt-0.5 text-fg-2">
-          <RoutineIcon />
-        </span>
-        <button
-          type="button"
-          aria-expanded={open}
-          aria-controls={id}
-          onClick={onToggle}
-          className="control -my-1 -ms-1 grid min-w-0 flex-1 gap-0.5 rounded-md px-1 py-1 text-start hover:bg-hover"
-        >
-          <span className="flex items-center gap-1.5 font-medium">
-            <span className="truncate">{routine.name}</span>
-            <span
-              className={`flex-none text-fg-3 transition-transform ${open ? "rotate-180" : ""}`}
-            >
-              <ChevronDownIcon />
-            </span>
-          </span>
-          <span className="truncate text-fg-2 text-ui">
-            {routineState(agent, routine)}
-          </span>
-          {last && (
-            <span className="truncate text-fg-2 text-small">
-              {t("routines.lastRun", {
-                outcome: runState(last),
-                at: whenOf(last.at, routine.timeZone),
-              })}
-              {runLine(last) && ` · ${runLine(last)}`}
-            </span>
-          )}
-        </button>
-        <span className="mt-1">
-          <Switch
-            label={t("routines.active", { name: routine.name })}
-            on={!routine.paused}
-            disabled={!ready}
-            onChange={(on) => onPause(!on)}
+  const list = useRef<HTMLDivElement>(null);
+  const active = routines?.find(({ id }) => id === open) ?? routines?.[0];
+  const details = useId();
+  const current = useCurrentRow(active?.id);
+  if (!routines || !active)
+    return (
+      <div
+        ref={list}
+        tabIndex={-1}
+        className="grid gap-1 border-line border-t px-6 py-4 outline-none max-[760px]:px-4"
+      >
+        {!routines ? (
+          <LoadState
+            load={{ error, retry: () => void menu.loadRoutines(agent.id) }}
+            label="routines.loading"
           />
-        </span>
+        ) : (
+          <>
+            <p className="font-semibold">{t("routines.empty")}</p>
+            {agent.features?.routines !== false && (
+              <p className="text-fg-3 text-ui">
+                {t("routines.emptyHint", { name: agent.name })}
+              </p>
+            )}
+          </>
+        )}
       </div>
-      {open && (
-        <div id={id} className="border-line border-t px-3 pt-3 pb-3 ps-10">
-          <RoutineDetails
-            agent={agent}
-            routine={routine}
-            ready={ready}
-            menu={menu}
-            runs={runs}
-            more={more}
-            actions={actions}
-            onPause={onPause}
-            afterDelete={afterDelete}
-          />
-        </div>
-      )}
-    </li>
+    );
+
+  return (
+    <div className="grid h-full grid-cols-[248px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] border-line border-t max-[960px]:grid-cols-[minmax(0,1fr)] max-[960px]:grid-rows-[auto_minmax(0,1fr)]">
+      <div
+        ref={list}
+        tabIndex={-1}
+        className="flex flex-col overflow-y-auto border-line border-e p-3 outline-none max-[960px]:flex-row max-[960px]:overflow-x-auto max-[960px]:border-e-0 max-[960px]:border-b max-[960px]:px-1 max-[960px]:py-2 max-[960px]:[scrollbar-width:none]"
+      >
+        {routines.map((routine) => (
+          <button
+            key={routine.id}
+            ref={routine.id === active.id ? current : undefined}
+            type="button"
+            aria-current={routine.id === active.id}
+            aria-controls={details}
+            onClick={() => setOpen(routine.id)}
+            className="control flex min-h-8 flex-none scroll-mx-2 items-center gap-2 rounded-row px-3 py-1 text-start hover:bg-hover focus-visible:-outline-offset-2 aria-[current=true]:bg-selected aria-[current=true]:font-medium max-[960px]:max-w-60 max-[960px]:px-2"
+          >
+            <span className="min-w-0 flex-1 truncate">{routine.name}</span>
+            <span className="sr-only">{routineState(agent, routine)}</span>
+            <span
+              aria-hidden="true"
+              className="flex-none font-normal text-fg-3 text-small tabular-nums"
+            >
+              {routine.paused || agent.archived
+                ? t("routines.off")
+                : routine.nextRunAt === null
+                  ? t("routines.on")
+                  : whenOf(routine.nextRunAt, routine.timeZone, true)}
+            </span>
+          </button>
+        ))}
+      </div>
+      <div
+        id={details}
+        key={active.id}
+        className="overflow-y-auto px-6 pt-5 pb-6 max-[760px]:p-4"
+      >
+        <RoutineDetails
+          agent={agent}
+          routine={active}
+          ready={ready}
+          menu={menu}
+          runs={runs[active.id]}
+          more={moreRuns[active.id] ?? false}
+          actions={actions}
+          afterDelete={list}
+        />
+      </div>
+    </div>
   );
 }
 
@@ -244,8 +190,8 @@ export function routineLineWords(
 /**
  * When the routine runs, in its row's words: paused while its agent is archived, worded
  * from the agent's state, paused by the member, waiting on a card, held while a connection
- * of the agent needs a sign-in, failing, out of scheduled runs once its one time has passed,
- * or its next time, in the routine's own zone.
+ * of the agent needs a sign-in, failing, finished
+ * once its one time ran, or its next time, in the routine's own zone.
  */
 function routineState(agent: Agent, routine: Routine): string {
   const when = routine.when;
@@ -287,7 +233,6 @@ function RoutineDetails({
   runs,
   more,
   actions,
-  onPause,
   afterDelete,
 }: {
   agent: Agent;
@@ -297,7 +242,6 @@ function RoutineDetails({
   runs: RoutineRun[] | undefined;
   more: boolean;
   actions: RoutineActions;
-  onPause: (paused: boolean) => void;
   afterDelete: React.RefObject<HTMLElement | null>;
 }) {
   const load = useLoad(
@@ -307,6 +251,14 @@ function RoutineDetails({
   const [testing, setTesting] = useState<string | null>(null);
   const [problem, setProblem] = useState<Failure | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [changing, setChanging] = useState(false);
+  async function pause(paused: boolean) {
+    setProblem(null);
+    setChanging(true);
+    const failed = await menu.pauseRoutine(routine.id, paused);
+    setChanging(false);
+    if (failed) setProblem({ title: "routines.changeFailed", reason: failed });
+  }
   const deleteButton = useRef<HTMLButtonElement>(null);
   const history = useRef<HTMLElement>(null);
   const running =
@@ -314,6 +266,7 @@ function RoutineDetails({
     routine.lastRun?.status === "running";
   const held = heldBy(routine);
   const startable = ready && !running && held === null;
+  const canChange = ready && !changing;
   const showMore =
     more && ready ? () => menu.loadMoreRuns(routine.id) : undefined;
   const heldId = useId();
@@ -338,89 +291,93 @@ function RoutineDetails({
   }
 
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
-      <dl className="grid grid-cols-[minmax(0,1fr)] gap-2 text-ui">
-        <div className="grid grid-cols-[minmax(0,1fr)] gap-0.5">
-          <dt className="font-medium text-fg-2 text-small">
-            {t("routines.instruction")}
-          </dt>
-          <dd className="whitespace-pre-wrap">{routine.instruction}</dd>
-        </div>
-        <div className="grid grid-cols-[minmax(0,1fr)] gap-0.5">
-          <dt className="font-medium text-fg-2 text-small">
-            {t("routines.whenToRun")}
-          </dt>
-          <dd>
-            {t("routines.whenZone", {
-              when: routine.when,
-              zone: routine.timeZone,
-            })}
-          </dd>
-        </div>
-        <div className="grid grid-cols-[minmax(0,1fr)] gap-0.5">
-          <dt className="font-medium text-fg-2 text-small">
-            {t("routines.reports")}
-          </dt>
-          <dd>
-            {t(
-              routine.report === "every"
-                ? "routines.reportsEvery"
-                : "routines.reportsAttention",
-            )}
-          </dd>
-        </div>
-      </dl>
+    <div className="grid min-w-0 gap-2 wrap-anywhere">
       <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          aria-disabled={!ready}
-          onClick={() => ready && onPause(!routine.paused)}
-          className={secondaryButton}
-        >
-          {t(routine.paused ? "routines.resume" : "routines.pause")}
-        </button>
-        <button
-          type="button"
-          aria-disabled={!startable}
-          aria-describedby={held === null ? undefined : heldId}
-          onClick={() => startable && void runNow()}
-          className={secondaryButton}
-        >
-          {tested && <Spinner />}
-          {t(tested ? "routines.testing" : "routines.test")}
-        </button>
-        <button
-          type="button"
-          aria-disabled={!ready}
-          onClick={() => ready && actions.onEdit(agent, routine)}
-          className={secondaryButton}
-        >
-          <PencilIcon />
-          {t("routines.edit")}
-        </button>
-        <span className="flex-1" />
-        <IconButton
-          ref={deleteButton}
-          label={t("routines.delete", { name: routine.name })}
-          aria-disabled={!ready}
-          onClick={() => ready && setDeleting(true)}
-        >
-          <TrashIcon />
-        </IconButton>
+        <div className="grid min-w-0 flex-1 basis-44 gap-1">
+          <h3 className="title">{routine.name}</h3>
+          <p className="text-fg-3 text-ui tabular-nums">
+            {routineState(agent, routine)}
+          </p>
+        </div>
+        <div className="flex items-center gap-2 text-fg-2 text-small">
+          <Switch
+            label={t("routines.active", { name: routine.name })}
+            on={!routine.paused}
+            disabled={!canChange}
+            onChange={(on) => void pause(!on)}
+          />
+          {t(routine.paused ? "routines.off" : "routines.on")}
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            aria-disabled={!startable}
+            aria-describedby={held === null ? undefined : heldId}
+            onClick={() => startable && void runNow()}
+            className={secondaryButton}
+          >
+            {tested && <Spinner />}
+            {t(tested ? "routines.testing" : "routines.test")}
+          </button>
+          {agent.features?.routines !== false && (
+            <button
+              type="button"
+              aria-disabled={!ready}
+              onClick={() => ready && actions.onEdit(agent, routine)}
+              className={secondaryButton}
+            >
+              <PencilIcon />
+              {t("routines.edit")}
+            </button>
+          )}
+          <DropdownOn
+            trigger={
+              <IconButton
+                ref={deleteButton}
+                label={t("routines.actions", { name: routine.name })}
+                className="rounded-lg border border-line-strong [&>svg]:rotate-90"
+              >
+                <MoreIcon />
+              </IconButton>
+            }
+            items={
+              <>
+                <MenuItem
+                  waits={!canChange}
+                  onSelect={() => void pause(!routine.paused)}
+                >
+                  <RoutineIcon />
+                  {t(routine.paused ? "routines.resume" : "routines.pause")}
+                </MenuItem>
+                <MenuItem
+                  danger
+                  waits={!ready}
+                  onSelect={() => setDeleting(true)}
+                >
+                  <TrashIcon />
+                  {t("routines.deleteAction")}
+                </MenuItem>
+              </>
+            }
+          />
+        </div>
       </div>
-      <p className="text-fg-2 text-small">{t("routines.testNote")}</p>
+      <p className="text-end text-fg-3 text-ui max-[760px]:text-start">
+        {t("routines.testNote")}
+      </p>
       {held !== null && (
         <p id={heldId} className="text-fg-2 text-small">
           {t(held)}
         </p>
       )}
       {problem && <Problem title={problem.title} reason={problem.reason} />}
+      <RoutineSchedule routine={routine} />
       <section
         ref={history}
-        className="grid grid-cols-[minmax(0,1fr)] gap-1.5"
+        className="mt-3 grid grid-cols-[minmax(0,1fr)] gap-2"
         aria-label={t("routines.history")}
       >
-        <h3 className="font-medium text-fg-2 text-small">
+        <h3 className="border-line border-b pb-2 font-semibold">
           {t("routines.history")}
         </h3>
         {runs === undefined ? (
@@ -450,6 +407,38 @@ function RoutineDetails({
         afterConfirm={afterDelete}
       />
     </div>
+  );
+}
+
+function RoutineSchedule({ routine }: { routine: Routine }) {
+  return (
+    <dl className="my-1 divide-y divide-line border-line border-y">
+      <div className="grid gap-1 py-3">
+        <dt className="font-medium">{t("routines.instruction")}</dt>
+        <dd className="select-text whitespace-pre-wrap text-prose">
+          {routine.instruction}
+        </dd>
+      </div>
+      <div className="flex justify-between gap-2 py-3 max-[760px]:flex-col max-[760px]:gap-1">
+        <dt className="flex-none font-medium">{t("routines.whenToRun")}</dt>
+        <dd className="text-end tabular-nums max-[760px]:text-start">
+          {t("routines.whenZone", {
+            when: routine.when,
+            zone: routine.timeZone,
+          })}
+        </dd>
+      </div>
+      <div className="flex justify-between gap-2 py-3 max-[760px]:flex-col max-[760px]:gap-1">
+        <dt className="flex-none font-medium">{t("routines.reports")}</dt>
+        <dd className="text-end max-[760px]:text-start">
+          {t(
+            routine.report === "every"
+              ? "routines.reportsEvery"
+              : "routines.reportsAttention",
+          )}
+        </dd>
+      </div>
+    </dl>
   );
 }
 
@@ -490,7 +479,7 @@ function RunHistory({
   }
   return (
     <>
-      <ul className="grid grid-cols-[minmax(0,1fr)] gap-0.5">
+      <ul className="grid grid-cols-[minmax(0,1fr)] gap-1">
         {runs.map((run) => (
           <RunLine
             key={run.id}
@@ -547,8 +536,8 @@ function RunLine({
     .filter(Boolean)
     .join(", ");
   const lines = (
-    <span className="grid min-w-0 flex-1 gap-0.5">
-      <span className={`${quietLine} flex-wrap gap-x-1.5`}>
+    <span className="grid min-w-0 flex-1 gap-1">
+      <span className={`${quietLine} flex-wrap gap-x-2 tabular-nums`}>
         {mark}
         <span className="text-fg">{runState(run)}</span>
         <span>
@@ -580,14 +569,14 @@ function RunLine({
       data-run={run.id}
       tabIndex={-1}
       aria-label={label}
-      className="flex min-w-0 items-start gap-2 rounded-md py-1 outline-none focus-visible:focus-ring"
+      className="flex min-w-0 items-start gap-2 rounded-row py-1 outline-none focus-visible:focus-ring"
     >
       {run.threadId ? (
         <button
           type="button"
           onClick={onOpen}
           aria-label={t("routines.openRunLine", { line: label })}
-          className="control -mx-1 -my-0.5 grid min-w-0 flex-1 rounded-md px-1 py-0.5 text-start hover:bg-hover"
+          className="control -mx-1 -my-0.5 grid min-w-0 flex-1 rounded-row px-1 py-0.5 text-start hover:bg-hover"
         >
           {lines}
         </button>

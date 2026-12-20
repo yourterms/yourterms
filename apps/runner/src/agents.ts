@@ -5,16 +5,19 @@ import { randomUUID } from "node:crypto";
 import {
   type Agent,
   type AgentColor,
+  type AgentFeatures,
   agentColor,
+  DEFAULT_AGENT_FEATURES,
   type RunnerNotification,
   type Thread,
 } from "@yourterms/protocol";
+import { oneAtATime } from "./home.ts";
 import type { mcpServers } from "./mcp.ts";
 import type { Pauses } from "./pauses.ts";
 import { keyedQueue } from "./queue.ts";
 import { RequestError } from "./request-error.ts";
 import type { Routines } from "./routines.ts";
-import type { Clock, HostOptions } from "./runner.ts";
+import type { Clock, Core, HostOptions } from "./runner.ts";
 import { newThread, type Store } from "./store.ts";
 import type { Tasks } from "./tasks.ts";
 
@@ -37,7 +40,10 @@ function colorAt(index: number): AgentColor {
  * host applies it in the transaction of each change; returns the agents it changed, for
  * `notifyAgent`.
  */
-function settlePrimary(store: Store): string[] {
+function settlePrimary(store: Store, change?: Partial<Agent>): string[] {
+  // A settings change alone never needs to read the other agents.
+  if (change !== undefined && !change.primary && change.archived === undefined)
+    return [];
   const agents = store.agents();
   const open = agents.filter((agent) => !agent.archived);
   const chosen = open.find((agent) => agent.primary) ?? open[0];
@@ -142,6 +148,48 @@ export function agentName(name: string): string {
   return trimmed;
 }
 
+function saveSetup(
+  store: Store,
+  agent: Agent,
+  features?: Partial<AgentFeatures>,
+  instructions?: string,
+) {
+  if (features !== undefined) {
+    const before = agent.features ?? DEFAULT_AGENT_FEATURES;
+    agent.features = { ...before, ...features };
+    if (
+      agent.features.learning !== before.learning ||
+      agent.features.memory !== before.memory ||
+      agent.features.skills !== before.skills
+    )
+      store.fenceLearning(agent.id);
+  }
+  store.saveAgent(agent);
+  if (instructions !== undefined)
+    store.saveInstructions(agent.id, instructions);
+}
+
+// A reply keeps its own setup. Even switching learning straight back on must not publish
+// the review in progress or let one start from that reply.
+function cancelStaleWork(
+  store: Store,
+  running: Core["running"],
+  agentId: string,
+  features?: Partial<AgentFeatures>,
+  instructions?: string,
+) {
+  if (features === undefined && instructions === undefined) return;
+  for (const work of running.values()) {
+    if (
+      work.kind === "title" ||
+      store.thread(work.threadId)?.agentId !== agentId
+    )
+      continue;
+    if (work.kind === "turn") work.skipReview = true;
+    else work.controller.abort();
+  }
+}
+
 export function agentLife({
   store,
   clock,
@@ -149,6 +197,7 @@ export function agentLife({
   tasks,
   mcp,
   pauses,
+  running,
   deleting,
   requireAgent,
   requireThread,
@@ -167,6 +216,7 @@ export function agentLife({
   tasks: Tasks;
   mcp: ReturnType<typeof mcpServers>;
   pauses: Pauses;
+  running: Core["running"];
   /** The agents and threads being deleted or reset. */
   deleting: Set<string>;
   requireAgent: (agentId: string) => Agent;
@@ -260,7 +310,14 @@ export function agentLife({
    */
   async function saveAgentChange(
     agentId: string,
-    change: Partial<Agent>,
+    {
+      features,
+      instructions,
+      ...change
+    }: Omit<Partial<Agent>, "features"> & {
+      features?: Partial<AgentFeatures>;
+      instructions?: string;
+    },
   ): Promise<void> {
     const current = requireAgent(agentId);
     checkPrimary(current, change);
@@ -296,14 +353,15 @@ export function agentLife({
       const latest = requireAgent(agentId);
       const before =
         change.primary && !latest.primary ? takePrimary(store, agentId) : [];
-      store.saveAgent({ ...latest, ...change });
+      saveSetup(store, { ...latest, ...change }, features, instructions);
       if (!archived)
         for (const thread of threads)
           store.append(thread.id, { type: "thread/updated", thread });
       if (change.modelId !== undefined && change.modelId !== latest.modelId)
         moveThreads(agentId, change.modelId);
-      primaries = [...before, ...settlePrimary(store)];
+      primaries = [...before, ...settlePrimary(store, change)];
     });
+    cancelStaleWork(store, running, agentId, features, instructions);
     for (const id of new Set([agentId, ...primaries])) notifyAgent(id);
     for (const thread of threads) wake(thread.id);
   }
@@ -311,7 +369,7 @@ export function agentLife({
   /** Saves the change (`saveAgentChange`); an agent restored from the archive tells its routines. */
   async function saveAgent(
     agentId: string,
-    change: Partial<Agent>,
+    change: Parameters<typeof saveAgentChange>[1],
   ): Promise<void> {
     const wasArchived = requireAgent(agentId).archived;
     await saveAgentChange(agentId, change);
@@ -350,10 +408,12 @@ export function agentLife({
    */
   async function createAgent({
     name,
+    instructions,
     color,
     modelId,
   }: {
     name: string;
+    instructions?: string;
     color?: AgentColor;
     modelId?: string;
   }): Promise<Agent> {
@@ -378,6 +438,7 @@ export function agentLife({
       chatId: randomUUID(),
       modelId,
       compactAt: null,
+      features: DEFAULT_AGENT_FEATURES,
       // Decided in the transaction below, so two agents made at once cannot both be the primary.
       primary: false,
       pinned: false,
@@ -404,7 +465,7 @@ export function agentLife({
     }
     let primaries: string[] = [];
     store.transaction(() => {
-      store.saveAgent(agent);
+      saveSetup(store, agent, undefined, instructions);
       saveChat(store, agent);
       primaries = settlePrimary(store);
     });
@@ -531,7 +592,7 @@ export function agentLife({
       "The agent's computer could not be removed.",
       async () => {
         await mcp.removeAgent(agentId);
-        await host.computers.remove(agentId);
+        await oneAtATime(agentId, () => host.computers.remove(agentId));
       },
     );
     store.transaction(() => store.deleteAgent(agentId));
