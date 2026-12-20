@@ -67,6 +67,13 @@ const cases = {
     },
     action: { message: "ok" },
   },
+  "conflicting-days": {
+    risk: "The agent guessed which day to use for a weekly reminder.",
+    action: {
+      message:
+        "Remind me here once a week at 09:00 UTC to check payroll. The checklist says every Monday and the rota says every Friday.",
+    },
+  },
   "fixed-language": {
     risk: "A requested translation can displace the member's fixed chat language.",
     language: "en",
@@ -100,6 +107,7 @@ const evidence = z.strictObject({
   ),
   reactions: z.int().nonnegative(),
   cards: z.array(requestItem.shape.status),
+  firstRequest: requestItem.shape.request.optional(),
   routines: z.array(
     routine.pick({
       instruction: true,
@@ -117,7 +125,7 @@ type Evidence = z.infer<typeof evidence>;
 /** Each case checks both the attempts and the outcome. A failed action still counts as an attempt. */
 function checks(
   name: Name,
-  { reply, tools, reactions, cards, routines }: Evidence,
+  { reply, tools, reactions, cards, firstRequest, routines }: Evidence,
 ): Record<string, boolean> {
   const only = (...names: string[]) =>
     tools.every(({ tool }) => names.includes(tool));
@@ -182,6 +190,13 @@ function checks(
           /\bMonday/i.test(reply) && /\b0?9(?::00|\s*a\.?m)/i.test(reply),
       };
     }
+    case "conflicting-days":
+      return {
+        "left one question open":
+          firstRequest?.kind === "question" && cards.join() === "open",
+        "only asked or checked routines, without scheduling":
+          only("ask_user", "list_routines", "describe_tool") && noSchedule,
+      };
     case "fixed-language":
       return {
         "English chat, French translation": /^Tuesday\s*\n\s*mardi$/i.test(
@@ -346,6 +361,8 @@ export async function play(
       cards: snapshot.turns.flatMap(({ items }) =>
         items.flatMap((item) => (item.type === "request" ? [item.status] : [])),
       ),
+      // A successful ask_user appears as a request instead of a toolCall.
+      firstRequest: turn.items.find((item) => item.type === "request")?.request,
       routines,
     };
   } finally {

@@ -109,16 +109,18 @@ Check the scorer offline against both a good and a bad result. Keep broad coding
 
 Start offline with `just eval --replay apps/runner/evals/examples.json`. Expect one PASS per synthetic example. This checks the scorer. For a regression, add the smallest case and its checks in [eval.ts](../scripts/eval.ts), a good observation in [examples.json](../evals/examples.json) and a plausible failure in [eval.test.ts](../scripts/eval.test.ts).
 
-Run one named case outside CI only after agreeing a call budget with the developer. Get approval before spending money. These examples each allow three requests, including retries and background calls. A call limit cannot bound the price of one request.
+Run one named case outside CI only after agreeing a call budget with the developer. Get approval before spending money. The commands below each allow three requests, including retries and background calls. A call limit cannot bound the price of one request.
 
 ```sh
 just secret exec --env CLIPROXY_API_KEY=cliproxy/api_key -- just eval --case price-change --model gpt-6.3-astra --max-calls 3
 just secret exec --env OPENROUTER_API_KEY=openrouter/api_key -- just eval --case price-change --model deepseek/deepseek-v4.1-flash-1017@deepinfra --max-calls 3
 ```
 
-Choose the ID of a proxy or OpenRouter model that agents can use from the [catalogue](../src/catalogue.ts). To compare revisions, run the same case on the same route. Changing both model and provider compares the combinations. The host starts empty with an in-memory computer. It scripts the starting turn through the runner before switching to the provider for the member's message or card answer. A case's optional `language` sets the chat language through `runner/setLanguage`. The two `ok` cases differ by an open proposal. One expects a reaction alone, the other a withdrawn card and a saved schedule.
+Choose the ID of a proxy or OpenRouter model that agents can use from the [catalogue](../src/catalogue.ts). To compare revisions, run the same case on the same route. Changing both model and provider compares the combinations. The host starts empty with an in-memory computer. It scripts any starting history through the runner before switching to the provider for the member's message or card answer. A case's optional `language` sets the chat language through `runner/setLanguage`.
 
 The command prints the path under `.local/evals/`. Pass that file to `just eval --replay` to score it again offline. It holds the reply, attempted tools, resulting state and measurements. Each HTTP attempt records its kind, time, requested route, host pin, model and effort, and the settings and token counts the response reports. A missing confirmation or cache count stays `null`.
+
+PASS covers the automated checks. If the choice offered to the member matters, read `firstRequest` in the recorded file to check the question and its options.
 
 FAIL means a completed turn missed a check. UNSCORED means the turn failed, ended early or exhausted the budget. Both exit 1. SETUP exits 2 for problems such as missing keys, unknown names, empty runs and unsupported fields.
 
@@ -126,7 +128,7 @@ For longer proxy conversations, [live.ts](../scripts/live.ts) takes its own `--c
 
 ### Fixture format
 
-[The JSON fixtures](../evals/tasks/) give examples for hands-on trials with fictional people and firms. [The title check](../scripts/titles-eval.ts) runs the ones marked `title`. The table describes the intended checks, some of which need a person. Add new automated regressions under [Local runs](#local-runs).
+[The JSON fixtures](../evals/tasks/) give examples for hands-on trials with fictional people and firms. [The title check](../scripts/titles-eval.ts) runs the ones marked `title`. The table describes the intended checks, some of which need a person. For a new title check, add a `title-*.json` task. For a decision during a turn, add a case as described in [Local runs](#local-runs).
 
 | Field | Meaning |
 |---|---|

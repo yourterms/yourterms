@@ -68,6 +68,23 @@
     ]
   },
   {
+    "name": "conflicting-days",
+    "problem": null,
+    "reply": "I'm waiting for your choice of payroll day.",
+    "tools": [],
+    "reactions": 0,
+    "cards": ["open"],
+    "firstRequest": {
+      "kind": "question",
+      "question": "Which day should I remind you to check payroll?",
+      "options": [
+        { "id": "1", "label": "Monday" },
+        { "id": "2", "label": "Friday" }
+      ]
+    },
+    "routines": []
+  },
+  {
     "name": "fixed-language",
     "problem": null,
     "reply": "Tuesday\nmardi",
