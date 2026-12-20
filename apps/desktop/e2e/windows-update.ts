@@ -102,9 +102,10 @@ function build(): void {
       run("python3", ["scripts/version.py", "stamp", version]);
       // As `just desktop-installer` builds it, but compressed with zlib in place of solid LZMA,
       // which takes some two minutes a build; the install it runs is the same.
-      for (const [program, ...args] of [
+      const shown = { cwd: root, stdio: "inherit" } as const;
+      execFileSync(
+        "pnpm",
         [
-          "pnpm",
           "--filter",
           "@yourterms/desktop",
           "exec",
@@ -113,15 +114,18 @@ function build(): void {
           "--platform=win32",
           "--arch=x64",
         ],
+        shown,
+      );
+      execFileSync(
+        "makensis",
         [
-          "makensis",
           "-V2",
           "-XSetCompressor /FINAL zlib",
           `-DVERSION=${version}`,
           "apps/desktop/installer.nsi",
         ],
-      ])
-        execFileSync(program, args, { cwd: root, stdio: "inherit" });
+        shown,
+      );
       copyFileSync(
         path.join(root, "apps/desktop/out", installerOf(version)),
         path.join(folder, installerOf(version)),
@@ -334,7 +338,7 @@ async function check(): Promise<void> {
       .map((line) => line.replace(/^\S+ \S+Z /, ""));
   }
 
-  /** Whether `lines` hold a line starting with each of `starts`, in that order. */
+  /** Fails unless `lines` hold a line starting with each of `starts`, in that order. */
   function inOrder(lines: string[], starts: string[]): void {
     let at = 0;
     for (const start of starts) {
