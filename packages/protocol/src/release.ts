@@ -15,7 +15,8 @@ const NAMESPACE: Record<Channel, string> = {
 };
 
 // Each channel's public keys, `ssh-ed25519 …` lines: Latest's for the release automation, Stable's
-// the maintainer's and his backup's.
+// the approval key's, which a workflow uses once the maintainer approves on GitHub, and his own and
+// his backup's.
 const KEYS: Record<Channel, readonly string[]> = releaseKeys;
 
 /**

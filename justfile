@@ -192,7 +192,7 @@ up: pinned-node
 host-release: pinned-node
     {{ python }} apps/runner/release/build.py
 
-# The maintainer's promotion of a Latest release to Stable: shows it, signs it with his stable key from 1Password's SSH agent and marks it latest (docs/releasing.md#promotion-to-stable).
+# The maintainer's promotion of a Latest release to Stable with his own key: shows it, signs it with his stable key from his SSH agent and marks it latest (docs/releasing.md#promotion-to-stable).
 release-promote tag:
     {{ python }} scripts/release.py promote {{ quote(tag) }}
 
