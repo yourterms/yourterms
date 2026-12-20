@@ -105,11 +105,28 @@ Use the smallest synthetic example of a specific runner risk. Record what went w
 
 Check the scorer offline against both a good and a bad result. Keep broad coding, office work and continuity across a model change for hands-on trials. Compare like work, change one variable at a time and record where access, context, model integration, latency or checking the result forced a switch to another tool.
 
-**Local runs today.** [The live script](../scripts/live.ts) runs the real runner with simulated effects. Its header gives the invocation. Choose a `--case` from its `CASES`, set `--max-calls` within the approved budget and check that the named case actually ran. A JSON fixture name can select zero cases and still return success. Get approval before spending money.
+### Local runs
 
-**Requirements for the case runner.** Run a named case on demand outside CI with an agreed call limit including retries. Reject unknown names, empty runs and unsupported checks. Separate setup errors from model failures. Record requested and confirmed settings for provider, model and effort separately, along with calls, tokens, cache use, time and background work. Keep synthetic evidence local so checks can run again without inference.
+Start offline with `just eval --replay apps/runner/evals/examples.json`. Expect one PASS per synthetic example. This checks the scorer. For a regression, add the smallest case and its checks in [eval.ts](../scripts/eval.ts), a good observation in [examples.json](../evals/examples.json) and a plausible failure in [eval.test.ts](../scripts/eval.test.ts).
 
-**Existing fixtures.** [The tasks](../evals/tasks/) are JSON files that Node and Python can read without dependencies. They use fictional people and firms. The following fields describe their intended checks. A field in a fixture alone does not mean a script checks it.
+Run one named case outside CI only after agreeing a call budget with the developer. Get approval before spending money. These examples each allow three requests, including retries and background calls. A call limit cannot bound the price of one request.
+
+```sh
+just secret exec --env CLIPROXY_API_KEY=cliproxy/api_key -- just eval --case price-change --model gpt-6.3-astra --max-calls 3
+just secret exec --env OPENROUTER_API_KEY=openrouter/api_key -- just eval --case price-change --model deepseek/deepseek-v4.1-flash-1017@deepinfra --max-calls 3
+```
+
+Choose the ID of a proxy or OpenRouter model that agents can use from the [catalogue](../src/catalogue.ts). To compare revisions, run the same case on the same route. Changing both model and provider compares the combinations. The host starts empty with an in-memory computer. It scripts the starting turn through the runner before switching to the provider for the member's message or card answer. A case's optional `language` sets the chat language through `runner/setLanguage`. The two `ok` cases differ by an open proposal. One expects a reaction alone, the other a withdrawn card and a saved schedule.
+
+The command prints the path under `.local/evals/`. Pass that file to `just eval --replay` to score it again offline. It holds the reply, attempted tools, resulting state and measurements. Each HTTP attempt records its kind, time, requested route, host pin, model and effort, and the settings and token counts the response reports. A missing confirmation or cache count stays `null`.
+
+FAIL means a completed turn missed a check. UNSCORED means the turn failed, ended early or exhausted the budget. Both exit 1. SETUP exits 2 for problems such as missing keys, unknown names, empty runs and unsupported fields.
+
+For longer proxy conversations, [live.ts](../scripts/live.ts) takes its own `--case` names from `CASES`. Its header gives the invocation. Set `--max-calls` within the approved budget. Inconclusive checks also exit nonzero there.
+
+### Fixture format
+
+[The JSON fixtures](../evals/tasks/) give examples for hands-on trials with fictional people and firms. [The title check](../scripts/titles-eval.ts) runs the ones marked `title`. The table describes the intended checks, some of which need a person. Add new automated regressions under [Local runs](#local-runs).
 
 | Field | Meaning |
 |---|---|
