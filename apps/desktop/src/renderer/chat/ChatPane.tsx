@@ -6,6 +6,7 @@ import {
   type Model,
   type RequestAnswer,
   type RequestItem,
+  type Routine,
   type Skill,
   type Thread,
   type ThreadParentItem,
@@ -19,6 +20,7 @@ import {
   type ReactElement,
   type ReactNode,
   type RefObject,
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -28,10 +30,10 @@ import {
 } from "react";
 import { Virtualizer, type VirtualizerHandle } from "virtua";
 import type { AgentMenuTab } from "../agent/AgentMenu.tsx";
+import { routineLineWords } from "../agent/RoutinesTab.tsx";
 import type { Attachment } from "../attachments.ts";
 import type { Connection } from "../connection.ts";
-import { ArrowDownIcon, RestoreIcon, RoutineIcon, Spinner } from "../icons.tsx";
-import { quietLine } from "../look.ts";
+import { ArrowDownIcon, RestoreIcon, Spinner } from "../icons.tsx";
 import {
   actionKeys,
   Message,
@@ -56,7 +58,6 @@ import { FindBar, type FindBarState } from "./Find.tsx";
 import { FollowUps } from "./FollowUps.tsx";
 import type { ForwardFrom } from "./Forward.tsx";
 import {
-  dayLabel,
   firstShownAt,
   layoutOf,
   placeReviews,
@@ -95,7 +96,6 @@ import {
   outcomeLabel,
   PendingReply,
   RecoverPrompt,
-  RunSummary,
   TurnGroup,
   turnAction,
   type UseAgain,
@@ -127,6 +127,8 @@ import { type WakeMark, wakeMarks } from "./wakes.ts";
 export type AgentChat = {
   /** The chat's agent. */
   agent: Agent;
+  /** The agent's routines as the host last listed them, which word their lines; null until then. */
+  routines: Routine[] | null;
   /** The files added to the draft. */
   attachments: Attachment[];
   /** The draft's message is on its way while its files upload. */
@@ -231,7 +233,7 @@ export type ChatPaneProps = {
   threads?: ChatThreads;
   /** In a chat: its busy threads and what waits on the member, which the Threads tab marks and lists. */
   threadList?: ThreadList;
-  /** In a chat: whether Messages is the tab shown, so its transcript counts as seen (Activity). */
+  /** In a chat: whether Messages shows the chat's live end, so what arrives counts as seen. */
   onMessagesShown?: (shown: boolean) => void;
   /** In the pane beside the chat: the thread's own parts. */
   pane?: ThreadPane;
@@ -371,11 +373,6 @@ export function ChatPane(props: ChatPaneProps) {
     setChosen("messages");
   const scroller = useRef<HTMLElement>(null);
   const tab = props.newMessage ? "messages" : chosen;
-  const { onMessagesShown } = props;
-  useEffect(
-    () => onMessagesShown?.(tab === "messages"),
-    [onMessagesShown, tab],
-  );
   return (
     <Root
       aria-label={rootLabel}
@@ -534,6 +531,7 @@ function MessagesPanel(
     content,
     (at) => placeAt.current(at),
   );
+  useMessagesShown(props, view === null);
   // The prompt Retry prompt put back, so the composer asks to review it until it changes.
   const [retried, setRetried] = useState<string | null>(null);
   const context = useContextPanel(props);
@@ -619,8 +617,7 @@ function MessagesPanel(
     props.threads,
     pending,
     view !== null,
-    // A run thread's head stands for the first day divider, as a thread's message does.
-    Boolean(props.pane?.parent) || Boolean(props.pane && props.thread?.run),
+    Boolean(props.pane?.parent),
   );
   const hasDraft = draft.trim() !== "";
 
@@ -866,7 +863,7 @@ function MessagesPanel(
               tools={<ContextRing {...props} contextPanel={context} />}
               slash={slashMenu(props, context)}
               placeholder={placeholderOf(props)}
-              aside={<AlsoToChat pane={props.pane} />}
+              aside={<AlsoToChat pane={props.pane} thread={props.thread} />}
               startThread={threadStarter(props, leaving)}
               onResume={threadId === null ? undefined : resume}
               recall={recallOf(props)}
@@ -1150,10 +1147,33 @@ function ContextRing(
   );
 }
 
+/**
+ * Tells the App whether Messages shows the chat's live end, so what arrives counts as seen: only
+ * there, as an earlier page a search opened shows not what arrives meanwhile, so nothing new is read.
+ */
+function useMessagesShown(
+  {
+    onMessagesShown,
+    shown,
+  }: { onMessagesShown?: (shown: boolean) => void; shown: boolean },
+  atLiveEnd: boolean,
+): void {
+  useEffect(
+    () => onMessagesShown?.(shown && atLiveEnd),
+    [onMessagesShown, shown, atLiveEnd],
+  );
+}
+
 // In a thread, under the message box at the status row's end, as Slack's: Also send to the chat
-// for the next message.
-function AlsoToChat({ pane }: { pane: ThreadPane | undefined }) {
-  if (!pane) return null;
+// for the next message; not in a routine's thread, whose member's turns never post.
+function AlsoToChat({
+  pane,
+  thread,
+}: {
+  pane: ThreadPane | undefined;
+  thread: Thread | null;
+}) {
+  if (!pane || thread?.routineId !== undefined) return null;
   return (
     <label className="ms-auto inline-flex flex-none items-center gap-1.5 text-fg-2 text-small">
       <input
@@ -1200,9 +1220,18 @@ function useAgentTurns(
   const onLoadServers = useStable(() => agent.requests.onLoadServers());
   const { answers, ready, servers } = agent.requests;
   const { name, color } = agent.agent;
+  // A new function as the routines change, so the memoized turns word their lines again.
+  const routineWords = useCallback(
+    (routineId: string) =>
+      routineLineWords(agent.agent, agent.routines, routineId),
+    [agent.agent, agent.routines],
+  );
+  const onShowAt = useStable((target: JumpTarget) => agent.find.onShow(target));
   return useMemo(
     () => ({
       sender: { name, color, kind: "agent" as const },
+      routineWords,
+      onShowAt,
       ...(threads && { threads }),
       answers,
       ready,
@@ -1235,6 +1264,8 @@ function useAgentTurns(
       onDeleteMessage,
       onForward,
       onForwardAgain,
+      routineWords,
+      onShowAt,
     ],
   );
 }
@@ -1743,13 +1774,6 @@ function ParentMessage({
         <div data-message={item.id}>
           {mine ? (
             <ParentText item={item} onReadFile={onReadFile} />
-          ) : item.routine ? (
-            <RunSummary
-              id={item.id}
-              name={item.routine.name}
-              text={item.text}
-              manual={item.routine.manual}
-            />
           ) : (
             <Markdown text={item.text} />
           )}
@@ -1758,51 +1782,6 @@ function ParentMessage({
       {menu.dialog}
       {divider}
     </>
-  );
-}
-
-/**
- * A routine's run thread's head, on every run thread: the routine's name and the run's
- * time, and how it started when the schedule did not start it; a quiet run's thread, on no message,
- * has nothing else on top.
- */
-function RunHeader({
-  thread,
-  run,
-  onItsOwn,
-}: {
-  thread: Thread;
-  run: NonNullable<Thread["run"]>;
-  /** A quiet run's thread, on no message: its head takes the day's divider over it. */
-  onItsOwn: boolean;
-}) {
-  const how = t(
-    run.manual === "test"
-      ? "routines.startedTest"
-      : run.manual === "runNow"
-        ? "routines.startedRunNow"
-        : "routines.startedSchedule",
-  );
-  return (
-    <div className={onItsOwn ? "pt-3" : `${column} pt-3`}>
-      {onItsOwn && <Divider label={dayLabel(run.at, Date.now())} />}
-      <div className={onItsOwn ? column : undefined}>
-        <p className={quietLine}>
-          <RoutineIcon />
-          <span className="font-medium text-fg">{thread.title}</span>
-          <span>
-            · {how},{" "}
-            {new Date(run.at).toLocaleString(undefined, {
-              weekday: "short",
-              day: "numeric",
-              month: "short",
-              hour: "numeric",
-              minute: "2-digit",
-            })}
-          </span>
-        </p>
-      </div>
-    </div>
   );
 }
 
@@ -1879,16 +1858,6 @@ function headRows(
               onChoose={onChoose}
             />
           </div>,
-        ]
-      : []),
-    ...(props.pane && props.thread?.run
-      ? [
-          <RunHeader
-            key="run"
-            thread={props.thread}
-            run={props.thread.run}
-            onItsOwn={!props.pane.parent}
-          />,
         ]
       : []),
     ...(props.pane?.parent
@@ -2186,33 +2155,9 @@ function StatusAnnouncement({
     }
   }, [status, name, threadId, ended, underway, last?.submissionId]);
 
-  // A routine's run that the window saw working is announced as it takes its result.
-  const working = useRef(new Set<string>());
-  useEffect(() => {
-    for (const { item, name: routine } of runSummaries(turns))
-      if (item.text === "") working.current.add(item.id);
-      else if (working.current.delete(item.id))
-        setAnnouncement(
-          t("routines.announce", { name: routine, result: item.text }),
-        );
-  }, [turns]);
-
   return (
     <span role="status" className="sr-only">
       {announcement}
     </span>
   );
-}
-
-/** The routines' run summaries the chat shows among its newest turns. */
-function runSummaries(turns: Turn[] | null) {
-  return (turns ?? [])
-    .slice(-20)
-    .flatMap(({ items }) =>
-      items.flatMap((item) =>
-        item.type === "agentMessage" && item.routine
-          ? [{ item, name: item.routine.name }]
-          : [],
-      ),
-    );
 }

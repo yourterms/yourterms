@@ -91,13 +91,15 @@ export type HostBridge = RunnerBridge & {
  * `noListener`, the app could not listen on its loopback port (for a member's own OAuth client, port
  * 47155, which may be taken); `badRedirect`, the host's address would not come back to the app, so
  * it was not opened; `notSent`, the host link was not ready or lost the answer; `refused:<code>`,
- * the host refused with that protocol error code, such as `sign_in_failed`'s.
+ * the host refused with that protocol error code, such as `sign_in_failed`'s; `notConnected`, the
+ * host took the sign-in but the connection did not connect with it.
  */
 export type McpSignInFailure =
   | "notFinished"
   | "noListener"
   | "badRedirect"
   | "notSent"
+  | "notConnected"
   | `refused:${number}`;
 
 /**

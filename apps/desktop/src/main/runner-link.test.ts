@@ -165,6 +165,11 @@ test.each([
     connection: { state: "ready", runner: { capabilities: ["later"] } },
   },
   {
+    host: "of protocol 52, with a separate thread for each run",
+    status: { result: { ...status, protocolVersion: 52 } },
+    connection: { state: "unavailable", reason: "hostOutdated", retryAt: null },
+  },
+  {
     // The reply of the host before the window, word for word: it had no `capabilities`.
     host: "of protocol 50, before the window",
     status: {

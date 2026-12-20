@@ -90,7 +90,10 @@ export function mcpSignIn({
       state,
       iss: back?.get("iss") || null,
     });
-    return finished.outcome === "result" ? "signedIn" : failure(finished);
+    if (finished.outcome !== "result") return failure(finished);
+    return finished.result.server.state === "connected"
+      ? "signedIn"
+      : "notConnected";
   }
 }
 

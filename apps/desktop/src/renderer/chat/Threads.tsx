@@ -650,15 +650,6 @@ export const ThreadsPage = memo(function ThreadsPage({
             ];
           })}
         </ul>
-        {only && failedPages.next !== null && (
-          <button
-            type="button"
-            onClick={() => void failedPages.more()}
-            className="control mt-2 h-8 justify-self-start rounded-md px-2 font-medium hover:bg-hover"
-          >
-            {t("threads.moreWaiting")}
-          </button>
-        )}
         {!only && next !== null && (
           <button
             type="button"

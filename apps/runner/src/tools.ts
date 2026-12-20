@@ -1296,7 +1296,6 @@ const react = hostTool({
  * (`RoutineTools.upcoming`), or why its schedule does not read.
  */
 function routineText(routine: Routine, upcoming: number[] | string): string {
-  const last = routine.lastRun;
   const check =
     "when they differ from what the user asked for, fix the schedule or tell the user";
   const times =
@@ -1310,19 +1309,36 @@ function routineText(routine: Routine, upcoming: number[] | string): string {
     ...(routine.paused ? ["Paused by the user"] : []),
     ...(routine.waiting
       ? [
-          "Waiting: a run of it waits for the user's answer to a card, so no run starts until the user answers or closes it",
+          "Waiting: a card in its thread waits for the user's answer, so no run starts until the user answers or closes it",
         ]
       : []),
     typeof upcoming === "string"
       ? `Next run: none; its schedule does not read (${upcoming}), so save it again with one that does`
-      : routine.paused
-        ? `Once resumed it would run (${check}): ${times}`
-        : `Next runs (${check}): ${times}`,
-    last === null
-      ? "Last run: none yet"
-      : `Last run: ${timeOf(last.at, routine.timeZone)}, ${last.status === "missed" ? `did not run: ${last.missed === "busy" ? "the run before was still going" : "the host was off"}` : last.status}${last.result === null ? "" : ` (${JSON.stringify(last.result)})`}`,
+      : routine.finished
+        ? "No further scheduled runs: its one time has passed"
+        : routine.paused
+          ? `Once resumed it would run (${check}): ${times}`
+          : `Next runs (${check}): ${times}`,
+    lastRunLine(routine),
     `Instruction:\n${routine.instruction}`,
   ].join("\n");
+}
+
+/** A routine's last run, as `routineText` names it. */
+function lastRunLine(routine: Routine): string {
+  const last = routine.lastRun;
+  if (last === null) return "Last run: none yet";
+  const why = {
+    off: "the host was off",
+    busy: "a run or a turn was still going in its thread",
+    waiting: "a card in its thread waited for the user's answer",
+    archived: "you were archived",
+    signIn: "a connection of yours needed the user to sign in",
+  }[last.missed ?? "off"];
+  const how = last.status === "missed" ? `did not run: ${why}` : last.status;
+  const result =
+    last.result === null ? "" : ` (${JSON.stringify(last.result)})`;
+  return `Last run: ${timeOf(last.at, routine.timeZone)}, ${how}${result}`;
 }
 
 const routineName = z
@@ -1337,7 +1353,7 @@ const saveRoutine = hostTool({
   description:
     "Save a routine: work you do on your own on a schedule, such as checking the open invoices every Monday at 9:00. Use it only when the user explicitly asks you to set up or change work on a schedule, or agrees to your proposal of it, once you know what each run should do and when; work they ask you to do now is no such request, even work they do regularly. Saving starts no run. To change one of your routines, give its ID and every field as it should be after the change.",
   longDescription:
-    "Runs must be at least 5 minutes apart. Cron runs a schedule that gives both a day of the month and a weekday on either, so “0 9 1-7 * 1” is every day from the 1st to the 7th and every Monday, not the first Monday. Each run works in a thread of its own.",
+    "Runs must be at least 5 minutes apart. Cron runs a schedule that gives both a day of the month and a weekday on either, so “0 9 1-7 * 1” is every day from the 1st to the 7th and every Monday, not the first Monday.",
   inputSchema: z.object({
     id: z
       .string()
@@ -1353,7 +1369,7 @@ const saveRoutine = hostTool({
       .min(1)
       .max(MAX_ROUTINE_INSTRUCTION)
       .describe(
-        "What to do on each run, written as the user's standing request and complete on its own: what to read, what to produce, what to do when a source is missing, and which actions wait for the user's approval.",
+        "The user's standing request. Each run sees only the routine's thread. Include any context it needs from other chats, what to read and produce, how to handle missing sources and which actions need the user's approval.",
       ),
     when: z
       .string()
@@ -1367,12 +1383,12 @@ const saveRoutine = hostTool({
       .min(1)
       .max(200)
       .describe(
-        "The same as a cron expression of five fields, minute hour day-of-month month day-of-week, such as “0 9 * * 1” for every Monday at 9:00, in the host's time zone, which the result names.",
+        "The same in the host's time zone, which the result names: a five-field cron expression, such as “0 9 * * 1” for Mondays at 9:00; “once 2027-01-15 09:00”; or “every 2 weeks from 2027-01-04 08:00”.",
       ),
     report: z
       .enum(["every", "attention"])
       .describe(
-        "“every”: each run's message shows in the chat. “attention”: only a run that has something the user needs to know, see or decide shows; the others stay in the routine's history. Use “every” unless the user wants to hear only when something needs them.",
+        "Use “every” for all results, even unchanged ones, unless the user wants “attention” for new findings or results that need them. Questions reach them separately.",
       ),
   }),
   title: (input) => `Save the routine ${input.name}`,
@@ -1390,7 +1406,7 @@ const saveRoutine = hostTool({
     return succeededWithNote(
       input.id === undefined ? "Routine saved" : "Routine changed",
       `${input.id === undefined ? "Saved" : "Changed"}; it runs in the time zone ${saved.timeZone}, ${waits}, and ${reports}.\n${routineText(saved, call.routines.upcoming(saved))}`,
-      "Tell the user in one sentence what you saved, when it runs, in which time zone and where its runs report, as this result states them, such as “Every Monday at 9:00 (that time zone) I'll post the open invoices here.” The user can also run it at once with Test in your details.",
+      `Tell the user in one sentence what you saved, when it runs, in which time zone and where its runs report, as this result states them, such as “Every Monday at 9:00 (that time zone) I'll post the open invoices here.” The user can also run it at once with Test in your details.`,
     );
   },
 });

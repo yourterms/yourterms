@@ -83,7 +83,7 @@ import {
   type SettingsProps,
   type SettingsSection,
 } from "./settings/Settings.tsx";
-import { openedNow } from "./sidebar/Activity.tsx";
+import { openedNow, type RowAction } from "./sidebar/Activity.tsx";
 import { AgentDialog, type AgentLooks } from "./sidebar/AgentDialog.tsx";
 import { AgentsSidebar } from "./sidebar/AgentsSidebar.tsx";
 import { TopBar, useMenuCommands } from "./TopBar.tsx";
@@ -317,6 +317,15 @@ function AgentsView({
     panes,
   });
 
+  // A row, a forwarded message or a run opens at its source, without a search term.
+  function showSource(
+    agentId: string,
+    threadId: string,
+    turnId: string,
+    itemId = turnId,
+  ) {
+    jumpTo({ threadId, turnId, itemId, words: [], wash: true }, agentId);
+  }
   // The sidebar is memoized, so a streaming reply, which re-renders this view every frame,
   // leaves it alone: its callbacks keep their identity (`useStable`) and reach the shell's
   // current `nav` through this ref, which the sidebar's render sets.
@@ -390,18 +399,13 @@ function AgentsView({
     onOpenActivity: useStable((row: Activity) => {
       show(row.agentId);
       setOpenedRow(row.id);
+      if (row.turnId === null || row.itemId === null) {
+        openRowDetails(store, agentParts.openMenu, row);
+        return;
+      }
       const inChat =
         agents.find(({ id }) => id === row.agentId)?.chatId === row.threadId;
-      jumpTo(
-        {
-          threadId: row.threadId,
-          turnId: row.turnId,
-          itemId: row.itemId,
-          words: [],
-          wash: true,
-        },
-        row.agentId,
-      );
+      showSource(row.agentId, row.threadId, row.turnId, row.itemId);
       // A thread the pane has yet to load is read once its header is in (`visible`), so its New
       // line comes first.
       if (inChat || syncedHeader(state.open[row.threadId]))
@@ -410,6 +414,7 @@ function AgentsView({
         (inChat ? heading : paneHeading).current?.focus(),
       );
     }),
+    onActivityAction: actOnRow,
     onReadAllActivity: useStable(() => store.readActivity(null)),
     onMoreActivity: store.loadMoreActivity,
   };
@@ -424,16 +429,7 @@ function AgentsView({
     onFocusSent: () => editor.current?.focus(),
     onView: (card) => {
       show(card.agent.id);
-      jumpTo(
-        {
-          threadId: card.threadId,
-          turnId: card.turnId,
-          itemId: card.itemId,
-          words: [],
-          wash: true,
-        },
-        card.agent.id,
-      );
+      showSource(card.agent.id, card.threadId, card.turnId, card.itemId);
     },
   });
   const agentParts = useAgentParts(
@@ -454,10 +450,12 @@ function AgentsView({
         show(to.id);
         return editor;
       },
-      // A run's thread opens beside its chat, with focus on the thread's heading.
+      // A run's line opens the routine's thread beside its chat at the run's turn, with focus on
+      // the thread's heading.
       onOpenRun: (to, run) => {
         show(to.id);
-        if (run.threadId !== null) panes.openThread(run.threadId, to.chatId);
+        if (run.threadId !== null && run.turnId !== null)
+          showSource(to.id, run.threadId, run.turnId);
         return paneHeading;
       },
     },
@@ -607,18 +605,17 @@ function useReads(
     chatCovered: boolean;
   },
 ) {
-  // The host counts an agent read when the member shows it, which also acknowledges a failed turn,
-  // and when a turn the window showed running ends (`readNow`), in the chat or the thread beside
-  // it; a mark the window did not see come stays.
-  const seen = useRef<Seen>({ agentId: null, running: [], ended: false });
+  // The host counts an agent read when the member shows it, and when a turn of its chat ends live
+  // while the chat shows (`readNow`); a mark that came otherwise stays.
+  const seen = useRef<Seen>({ agentId: null, shown: [], ended: false });
   // The chat's transcript shows only on its Messages tab, so a card or reply that arrives while
   // Threads or Background work is chosen stays unread until Messages shows (design review).
   const [messagesShown, setMessagesShown] = useState(true);
   const chatShown = !chatCovered && messagesShown;
+  // Only the chat: a thread's turn ending beside it reads nothing of the chat.
   const conversations = shownOf(
     state.endedLive,
     chatShown ? thread : undefined,
-    paneThreadId === null ? undefined : state.open[paneThreadId]?.thread,
   );
   const shownKey = conversations
     .map(
@@ -628,11 +625,9 @@ function useReads(
   // biome-ignore lint/correctness/useExhaustiveDependencies: the same list while its key holds
   const shownTurns = useMemo(() => conversations, [shownKey]);
   // A turn that ended silently marks nothing unread, so it reads nothing either.
-  const silent = endedSilently(
-    [threadId, paneThreadId].map((id) =>
-      id === null ? undefined : state.open[id]?.turns.at(-1),
-    ),
-  );
+  const silent = endedSilently([
+    threadId === null ? undefined : state.open[threadId]?.turns.at(-1),
+  ]);
   useEffect(() => {
     if (!ready) return;
     const next = readNow(seen.current, agent, shownTurns, silent);
@@ -672,6 +667,39 @@ function useReads(
     opened.current = next.opened;
   }, [store, ready, activityLoaded, shown, visible]);
   return setMessagesShown;
+}
+
+/**
+ * A sign-in's or a run failure's Activity row names no message: it opens the agent's details where
+ * its cause is settled, Connections or the routine on Routines, and is read as it opens.
+ */
+function openRowDetails(
+  store: RunnerStore,
+  openMenu: ReturnType<typeof useAgentParts>["openMenu"],
+  row: Activity,
+): void {
+  if (!row.read) store.readActivityRow(row.id);
+  openMenu(
+    row.agentId,
+    row.kind === "signIn" ? "connections" : "routines",
+    null,
+    row.routine?.id,
+  );
+}
+
+/**
+ * An Activity row's action: Reconnect signs in to the server again, which settles the row; Pause
+ * pauses the routine that keeps failing. Resolves why it did not happen, or null.
+ */
+function actOnRow(
+  row: Activity,
+  action: RowAction,
+): Promise<MessageKey | null> {
+  if (action === "reconnect" && row.serverId !== undefined)
+    return agentMenu.signIn(row.agentId, row.serverId, "activity");
+  if (action === "pause" && row.routine !== undefined)
+    return agentMenu.pauseRoutine(row.routine.id, true);
+  return Promise.resolve(null);
 }
 
 /**
@@ -1383,6 +1411,8 @@ export function useAgentParts(
   const [menu, setMenu] = useState<{
     agentId: string;
     tab: AgentMenuTab;
+    /** On the Routines tab, the routine to show opened, as a failure's Activity row names it. */
+    routineId?: string;
   } | null>(null);
   const [connecting, setConnecting] = useState<{
     threadId: string;
@@ -1409,10 +1439,15 @@ export function useAgentParts(
     [],
   );
   const openMenu = useCallback(
-    (agentId: string, tab: AgentMenuTab, from?: HTMLElement | null) => {
+    (
+      agentId: string,
+      tab: AgentMenuTab,
+      from?: HTMLElement | null,
+      routineId?: string,
+    ) => {
       menuOpener.current = from ?? null;
       focusAfter.current = null;
-      setMenu({ agentId, tab });
+      setMenu({ agentId, tab, ...(routineId !== undefined && { routineId }) });
     },
     [],
   );
@@ -1481,6 +1516,7 @@ export function useAgentParts(
       <AgentMenu
         agent={state.agents?.find((a) => a.id === menu?.agentId) ?? null}
         tab={menu?.tab ?? "memory"}
+        routineId={menu?.routineId}
         onTab={(tab) => setMenu(menu && { ...menu, tab })}
         onClose={() => setMenu(null)}
         returnFocus={returnFocus}

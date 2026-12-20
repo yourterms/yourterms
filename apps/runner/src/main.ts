@@ -7,6 +7,7 @@
 // stopped it; the same signal again ends it at once. SIGQUIT, which the installed host's service
 // stops it with, first drains: running work gets up to `DRAIN_MS` to finish, and what still runs
 // then stops the same way. nginx too stops gracefully on SIGQUIT and at once on SIGTERM.
+// SIGUSR2 runs each active agent's scheduled routines now, for trying routines.
 import { writeFileSync } from "node:fs";
 import { dockerComputers } from "./computer.ts";
 import { config, configuredModels } from "./config.ts";
@@ -41,6 +42,7 @@ try {
     host,
     vaultKey: vaultKeyFile(process.env),
   });
+  process.on("SIGUSR2", () => runner.routinesDueNow());
   let stoppedBy = "idle";
   for (const signal of ["SIGTERM", "SIGINT", "SIGQUIT"] as const)
     process.once(signal, () => {

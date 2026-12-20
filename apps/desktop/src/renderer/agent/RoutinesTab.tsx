@@ -8,12 +8,12 @@ import {
   PencilIcon,
   RoutineIcon,
   Spinner,
-  ThreadIcon,
   TrashIcon,
 } from "../icons.tsx";
-import { quietLine, secondaryButton } from "../look.ts";
+import { quietLine, secondaryButton, workLine } from "../look.ts";
 import { type MessageKey, t } from "../messages.ts";
 import { Problem } from "../Problem.tsx";
+import { runLine, runState } from "../routineRuns.ts";
 import type { AgentMenuState, AgentMenu as Menu } from "../runner/agentMenu.ts";
 import { ConfirmDialog } from "../sidebar/ConfirmDialog.tsx";
 import { type Failure, LoadState, Switch, useLoad } from "./tabParts.tsx";
@@ -22,7 +22,7 @@ import { type Failure, LoadState, Switch, useLoad } from "./tabParts.tsx";
 export type RoutineActions = {
   /** Starts a message to the agent in its chat that begins "Edit your routine:". */
   onEdit: (agent: Agent, routine: Routine) => void;
-  /** Opens the run's thread beside the agent's chat. */
+  /** Opens the routine's thread at the run beside the agent's chat. */
   onOpenRun: (agent: Agent, run: RoutineRun) => void;
 };
 
@@ -48,17 +48,22 @@ function whenOf(at: number, timeZone: string): string {
 // routines in chat, so there is no Add here: the empty tab says to ask in chat, as Grok Bot's.
 export function RoutinesTab({
   agent,
+  opened,
   ready,
   menu,
   routines,
   runs,
+  moreRuns,
   actions,
 }: {
   agent: Agent;
+  /** The routine shown opened at first, as a failure's Activity row names it. */
+  opened?: string | undefined;
   ready: boolean;
   menu: Menu;
   routines: Routine[] | undefined;
   runs: AgentMenuState["runs"];
+  moreRuns: AgentMenuState["moreRuns"];
   actions: RoutineActions;
 }) {
   // Read again each time the host is back, which may have run or changed them meanwhile.
@@ -66,7 +71,7 @@ export function RoutinesTab({
     () => menu.loadRoutines(agent.id),
     `${agent.id} ${ready}`,
   );
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(opened ?? null);
   const [problem, setProblem] = useState<MessageKey | null>(null);
   const list = useRef<HTMLParagraphElement>(null);
 
@@ -108,6 +113,7 @@ export function RoutinesTab({
               ready={ready}
               menu={menu}
               runs={runs[routine.id]}
+              more={moreRuns[routine.id] ?? false}
               actions={actions}
               onPause={(paused) => void pause(routine, paused)}
               afterDelete={list}
@@ -129,6 +135,7 @@ function RoutineRow({
   ready,
   menu,
   runs,
+  more,
   actions,
   onPause,
   afterDelete,
@@ -140,6 +147,7 @@ function RoutineRow({
   ready: boolean;
   menu: Menu;
   runs: RoutineRun[] | undefined;
+  more: boolean;
   actions: RoutineActions;
   onPause: (paused: boolean) => void;
   afterDelete: React.RefObject<HTMLElement | null>;
@@ -168,24 +176,15 @@ function RoutineRow({
             </span>
           </span>
           <span className="truncate text-fg-2 text-ui">
-            {routine.paused
-              ? t("routines.whenPaused", { when: routine.when })
-              : routine.waiting
-                ? t("routines.whenWaiting", { when: routine.when })
-                : routine.nextRunAt === null
-                  ? routine.when
-                  : t("routines.whenNext", {
-                      when: routine.when,
-                      next: whenOf(routine.nextRunAt, routine.timeZone),
-                    })}
+            {routineState(agent, routine)}
           </span>
           {last && (
             <span className="truncate text-fg-2 text-small">
               {t("routines.lastRun", {
-                outcome: runWords(last),
+                outcome: runState(last),
                 at: whenOf(last.at, routine.timeZone),
               })}
-              {last.result && ` · ${last.result}`}
+              {runLine(last) && ` · ${runLine(last)}`}
             </span>
           )}
         </button>
@@ -206,6 +205,7 @@ function RoutineRow({
             ready={ready}
             menu={menu}
             runs={runs}
+            more={more}
             actions={actions}
             onPause={onPause}
             afterDelete={afterDelete}
@@ -216,16 +216,55 @@ function RoutineRow({
   );
 }
 
-/** How a run ended, in the history's words (Grok Bot's Running, Succeeded, Failed). */
-function runWords(run: RoutineRun): string {
-  return t(
-    {
-      running: "routines.running",
-      completed: "routines.completed",
-      failed: "routines.failed",
-      missed: "routines.missed",
-    }[run.status] as MessageKey,
-  );
+/** Why a time did not run, in the history's words. */
+const MISSED: Record<NonNullable<RoutineRun["missed"]>, MessageKey> = {
+  off: "routines.missedReason",
+  busy: "routines.missedBusy",
+  waiting: "routines.missedWaiting",
+  archived: "routines.missedArchived",
+  signIn: "routines.missedSignIn",
+};
+
+/**
+ * A routine's own line in its agent's chat, worded from the routine as it is now: its
+ * name and its row's state ("Open invoices · Every Monday at 9:00 · Failing (2 in a row)"), that it
+ * was deleted, or its name alone while the host has not listed the routines.
+ */
+export function routineLineWords(
+  agent: Agent,
+  routines: Routine[] | null,
+  routineId: string,
+): string {
+  if (routines === null) return t("routines.line");
+  const routine = routines.find(({ id }) => id === routineId);
+  return routine === undefined
+    ? t("routines.lineDeleted")
+    : `${routine.name} · ${routineState(agent, routine)}`;
+}
+
+/**
+ * When the routine runs, in its row's words: paused while its agent is archived, worded
+ * from the agent's state, paused by the member, waiting on a card, held while a connection
+ * of the agent needs a sign-in, failing, out of scheduled runs once its one time has passed,
+ * or its next time, in the routine's own zone.
+ */
+function routineState(agent: Agent, routine: Routine): string {
+  const when = routine.when;
+  if (agent.archived)
+    return t("routines.whenArchived", { when, name: agent.name });
+  if (routine.paused) return t("routines.whenPaused", { when });
+  if (routine.waiting) return t("routines.whenWaiting", { when });
+  if (agent.signIns > 0) return t("routines.whenSignIn", { when });
+  if (routine.failing === 1) return t("routines.whenFailed", { when });
+  if (routine.failing)
+    return t("routines.whenFailing", { when, count: String(routine.failing) });
+  if (routine.finished) return t("routines.whenFinished", { when });
+  return routine.nextRunAt === null
+    ? when
+    : t("routines.whenNext", {
+        when,
+        next: whenOf(routine.nextRunAt, routine.timeZone),
+      });
 }
 
 /**
@@ -247,6 +286,7 @@ function RoutineDetails({
   ready,
   menu,
   runs,
+  more,
   actions,
   onPause,
   afterDelete,
@@ -256,6 +296,7 @@ function RoutineDetails({
   ready: boolean;
   menu: Menu;
   runs: RoutineRun[] | undefined;
+  more: boolean;
   actions: RoutineActions;
   onPause: (paused: boolean) => void;
   afterDelete: React.RefObject<HTMLElement | null>;
@@ -274,6 +315,8 @@ function RoutineDetails({
     routine.lastRun?.status === "running";
   const held = heldBy(routine);
   const startable = ready && !running && held === null;
+  const showMore =
+    more && ready ? () => menu.loadMoreRuns(routine.id) : undefined;
   const heldId = useId();
   // Test says Running… until the run it started ends, as Grok Bot's.
   const tested =
@@ -390,6 +433,7 @@ function RoutineDetails({
             ready={startable}
             onOpen={(run) => actions.onOpenRun(agent, run)}
             onRunNow={(run) => void runNow(run.id)}
+            more={showMore}
           />
         )}
       </section>
@@ -410,20 +454,26 @@ function RoutineDetails({
   );
 }
 
-// The runs read, newest first, or when there are none yet, when the first is.
+// The runs read, newest first, a page of 20 at a time with Show more under them while older ones
+// follow (as Claude's scheduled tasks), or when there are none yet, when the first is.
 function RunHistory({
   routine,
   runs,
   ready,
   onOpen,
   onRunNow,
+  more,
 }: {
   routine: Routine;
   runs: RoutineRun[];
   ready: boolean;
   onOpen: (run: RoutineRun) => void;
   onRunNow: (run: RoutineRun) => void;
+  /** Show more, while older runs follow: resolves why not, or null. */
+  more: (() => Promise<MessageKey | null>) | undefined;
 }) {
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState<MessageKey | null>(null);
   if (runs.length === 0)
     return (
       <p className="text-fg-2 text-ui">
@@ -434,25 +484,45 @@ function RunHistory({
             })}
       </p>
     );
+  async function showMore(load: () => Promise<MessageKey | null>) {
+    setLoading(true);
+    setFailed(await load());
+    setLoading(false);
+  }
   return (
-    <ul className="grid grid-cols-[minmax(0,1fr)] gap-0.5">
-      {runs.map((run) => (
-        <RunLine
-          key={run.id}
-          run={run}
-          timeZone={routine.timeZone}
-          ready={ready}
-          onOpen={() => onOpen(run)}
-          onRunNow={() => onRunNow(run)}
-        />
-      ))}
-    </ul>
+    <>
+      <ul className="grid grid-cols-[minmax(0,1fr)] gap-0.5">
+        {runs.map((run) => (
+          <RunLine
+            key={run.id}
+            run={run}
+            timeZone={routine.timeZone}
+            ready={ready}
+            onOpen={() => onOpen(run)}
+            onRunNow={() => onRunNow(run)}
+          />
+        ))}
+      </ul>
+      {failed && <Problem title="routines.moreFailed" reason={failed} />}
+      {more && (
+        <button
+          type="button"
+          aria-disabled={loading}
+          onClick={() => !loading && void showMore(more)}
+          className={`${workLine} justify-self-start`}
+        >
+          {loading && <Spinner />}
+          {t("routines.showMore")}
+        </button>
+      )}
+    </>
   );
 }
 
-// One run in the history, on two lines that fit the dialog: its mark, how it ended, when and how the
-// member started it; then its result or why it did not run. Open the run's thread for one that
-// ran, and Run now on a time that did not run until it has been run.
+// One run in the history, on two lines that fit the dialog: its mark, how it stands, when and how
+// the member started it; then the first line of its result, or how it ended or why it did not run
+// (`runLine`). A run that ran opens its thread from its line, and a time that did not run
+// has Run now until it has been run.
 function RunLine({
   run,
   timeZone,
@@ -473,52 +543,59 @@ function RunLine({
     missed: <RoutineIcon />,
   }[run.status];
   const detail =
-    run.status === "missed"
-      ? t(
-          run.missed === "busy"
-            ? "routines.missedBusy"
-            : run.missed === "waiting"
-              ? "routines.missedWaiting"
-              : "routines.missedReason",
-        )
-      : run.result;
+    run.status === "missed" ? t(MISSED[run.missed ?? "off"]) : runLine(run);
+  const label = [runState(run), whenOf(run.at, timeZone), detail]
+    .filter(Boolean)
+    .join(", ");
+  const lines = (
+    <span className="grid min-w-0 flex-1 gap-0.5">
+      <span className={`${quietLine} flex-wrap gap-x-1.5`}>
+        {mark}
+        <span className="text-fg">{runState(run)}</span>
+        <span>
+          {run.until === undefined
+            ? whenOf(run.at, timeZone)
+            : t("routines.span", {
+                from: whenOf(run.at, timeZone),
+                to: whenOf(run.until, timeZone),
+              })}
+        </span>
+        {run.manual && (
+          <span>
+            ·{" "}
+            {t(
+              run.manual === "runNow"
+                ? "routines.manualRunNow"
+                : "routines.manual",
+            )}
+          </span>
+        )}
+      </span>
+      {detail && (
+        <span className="truncate ps-5 text-fg-2 text-small">{detail}</span>
+      )}
+    </span>
+  );
   return (
     <li
       data-run={run.id}
       tabIndex={-1}
-      aria-label={[runWords(run), whenOf(run.at, timeZone), detail]
-        .filter(Boolean)
-        .join(", ")}
+      aria-label={label}
       className="flex min-w-0 items-start gap-2 rounded-md py-1 outline-none focus-visible:focus-ring"
     >
-      <span className="grid min-w-0 flex-1 gap-0.5">
-        <span className={`${quietLine} flex-wrap gap-x-1.5`}>
-          {mark}
-          <span className="text-fg">{runWords(run)}</span>
-          <span>
-            {run.until === undefined
-              ? whenOf(run.at, timeZone)
-              : t("routines.span", {
-                  from: whenOf(run.at, timeZone),
-                  to: whenOf(run.until, timeZone),
-                })}
-          </span>
-          {run.manual && (
-            <span>
-              ·{" "}
-              {t(
-                run.manual === "runNow"
-                  ? "routines.manualRunNow"
-                  : "routines.manual",
-              )}
-            </span>
-          )}
-        </span>
-        {detail && (
-          <span className="truncate ps-5 text-fg-2 text-small">{detail}</span>
-        )}
-      </span>
-      {run.status === "missed" && run.rerun === undefined ? (
+      {run.threadId ? (
+        <button
+          type="button"
+          onClick={onOpen}
+          aria-label={t("routines.openRunLine", { line: label })}
+          className="control -mx-1 -my-0.5 grid min-w-0 flex-1 rounded-md px-1 py-0.5 text-start hover:bg-hover"
+        >
+          {lines}
+        </button>
+      ) : (
+        lines
+      )}
+      {run.status === "missed" && run.rerun === undefined && (
         <button
           type="button"
           aria-disabled={!ready}
@@ -527,12 +604,6 @@ function RunLine({
         >
           {t("routines.runNow")}
         </button>
-      ) : (
-        run.threadId && (
-          <IconButton label={t("routines.openRun")} onClick={onOpen}>
-            <ThreadIcon />
-          </IconButton>
-        )
       )}
     </li>
   );

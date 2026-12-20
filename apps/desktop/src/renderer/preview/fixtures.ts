@@ -83,8 +83,9 @@ export function agentsOf(chats: Thread[]): Agent[] {
     pinned: chat.pinned,
     hidden: false,
     archived: chat.archived,
-    unread: chat.id === "t-interrupted",
+    unread: chat.id === "t-interrupted" || chat.id === "t-failed" ? 1 : 0,
     failed: chat.id === "t-failed",
+    signIns: 0,
     createdAt: chat.createdAt,
   }));
 }

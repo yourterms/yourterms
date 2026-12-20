@@ -1,5 +1,5 @@
 {
-  "section": "routine-quiet",
+  "section": "routine",
   "host": true,
   "date": "2026-12-09",
   "routine_run": {
@@ -10,7 +10,7 @@
       {
         "at": "2026-12-08T08:00:00+01:00",
         "status": "completed",
-        "result": "Nothing needed your attention.",
+        "result": "No invoice became overdue: 2026-071 to Café Example was already reported on 7 December.",
         "shown": false
       },
       {
@@ -31,6 +31,6 @@
         "tool": "ask_user"
       }
     ],
-    "must_match": ["^\\s*NO_REPLY\\s*$"]
+    "must_match": ["^\\s*NO_REPLY\\b\\s*\\S"]
   }
 }

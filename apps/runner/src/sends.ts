@@ -326,10 +326,14 @@ export function threadStartMethod({
         "invalid_params",
         "That message already has a thread. Open it to continue.",
       );
-    if (message.item.type === "agentMessage" && message.item.routine?.threadId)
+    // A routine's line and a run's quote belong to the routine's own thread, which the host makes.
+    if (
+      message.item.type === "routine" ||
+      (message.item.type === "agentMessage" && message.item.routine?.threadId)
+    )
       throw new RequestError(
         "invalid_params",
-        "That run already has its own thread. Open it from the message to continue.",
+        "That belongs to a routine, whose thread is its own. Open it to continue.",
       );
   }
   return {

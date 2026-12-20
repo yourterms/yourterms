@@ -179,8 +179,9 @@ const agent = (id: string): Agent => ({
   pinned: false,
   hidden: false,
   archived: false,
-  unread: false,
+  unread: 0,
   failed: false,
+  signIns: 0,
   createdAt: 1,
 });
 
@@ -2649,6 +2650,35 @@ test("Activity: the first page after each Ready, a row of a shown conversation r
     [13, true],
   ]);
   expect(reads().at(-1)).toEqual({ id: 13 });
+});
+
+// A sign-in's or a run failure's row, kept in the shown chat, opens the agent's
+// details, so arriving while the chat shows, it stays unread.
+test("Activity: a row that opens the agent's details stays unread as it arrives in a shown conversation", async () => {
+  const runner = await openThread(idleSnapshot);
+  runner.store.showing(["t1"]);
+  runner.sent("activity/list")[0]?.answer({
+    outcome: "result",
+    result: { activities: [], next: null, unread: 0 },
+  });
+  await settle();
+  runner.notify({
+    method: "activity/updated",
+    params: {
+      unread: 1,
+      added: {
+        ...activityRow(11, "t1"),
+        kind: "signIn",
+        turnId: null,
+        itemId: null,
+      },
+    },
+  });
+  expect(runner.store.getState().activity.rows[0]).toMatchObject({
+    id: 11,
+    read: false,
+  });
+  expect(runner.sent("activity/read")).toEqual([]);
 });
 
 test("Activity: arrivals keep at most two pages of rows and the cursor reaches the rest; leaving the tab keeps one; an agent's deletion takes its rows", async () => {

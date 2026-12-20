@@ -242,7 +242,13 @@ function mark(
   let mine: Range[] = [];
   let element: HTMLElement | null = null;
   for (const shown of root.querySelectorAll<HTMLElement>("[data-item]")) {
-    const own = shown.dataset.item === target.itemId;
+    // A target named by its turn alone, as a routine's run is, is that turn's first item.
+    const own =
+      shown.dataset.item === target.itemId ||
+      (element === null &&
+        target.itemId === target.turnId &&
+        shown.closest<HTMLElement>("[data-turn]")?.dataset.turn ===
+          target.turnId);
     const other =
       shown.dataset.unsearched === undefined &&
       matchesAll(shown.textContent ?? "", target.words);
@@ -254,6 +260,9 @@ function mark(
       element = shown;
     }
   }
+  // A run that ended before any item of its own is found by its turn (a failure's footer).
+  if (element === null && target.itemId === target.turnId)
+    element = root.querySelector<HTMLElement>(`[data-turn="${target.turnId}"]`);
   CSS.highlights.set(name, new Highlight(...others));
   CSS.highlights.set(`${name}-current`, new Highlight(...mine));
   return {

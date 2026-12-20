@@ -187,6 +187,8 @@ export type Runner = {
    * text streamed so far, before the database closes.
    */
   close: (drainMs?: number) => Promise<void>;
+  /** For trying routines: every routine not paused runs now, as its schedule would start it. */
+  routinesDueNow: () => void;
 };
 
 /**
@@ -280,7 +282,9 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
   };
   const look = lookups({ ...core, notifyAll });
   const rules = modelRules(core);
-  const mcp = mcpServers({ store, computers: host.computers, clock });
+  const mcp = agentConnections(core, look.notifyAgent, (agentId) =>
+    routines.signedIn(agentId),
+  );
   const tasks = backgroundTasks({
     store,
     clock,
@@ -317,6 +321,7 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
   });
   const removal = threadRemoval({
     ...core,
+    ...look,
     tasks,
     pauses,
     connections,
@@ -333,6 +338,7 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
     notifyAll,
     wake: (threadId) => wakes.wake(threadId),
     withModel: meters.withModel,
+    restored: (agentId) => routines.restored(agentId),
   });
   const routines = routineLife({
     store,
@@ -340,10 +346,12 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
     caps: host.routineCaps,
     timeZone: host.timeZone,
     notifyAll,
-    startRun: (routine, run, commit) =>
-      runs.startRoutineRun(routine, run, commit),
-    postSummary: (routine, agentId, text) =>
-      runs.postSummary(routine, agentId, text),
+    startRun: (routine, run, commit, missed) =>
+      runs.startRoutineRun(routine, run, commit, missed),
+    postRun: (routine, agentId, turnId) =>
+      runs.postRun(routine, agentId, turnId),
+    routineThread: (routine, renamed) => runs.routineThread(routine, renamed),
+    dropThreads: (threadIds) => void removal.dropThreads(threadIds),
     stopTurn: (turnId) =>
       running.get(workKey("turn", turnId))?.controller.abort(RUN_TIME_LIMIT),
   });
@@ -528,20 +536,7 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
     return closing;
   }
 
-  // A turn left running by a process that ended is settled once this process holds its
-  // listeners, so a runner that cannot listen changes nothing.
-  const lost = store.turnsInProgress();
-  for (const { threadId, turnId } of lost) {
-    finishTurn(
-      store,
-      threadId,
-      turnId,
-      { status: "interrupted", reason: "process_lost" },
-      clock.now(),
-    );
-    agents.turnEnded(threadId, turnId);
-    routines.turnEnded(threadId, turnId);
-  }
+  settleLostTurns(store, clock, parts);
   // Commands a runner before this one left running are picked up again, or stopped and reported
   // lost, before the agents wake for what waits.
   await tasks.settleLost();
@@ -563,7 +558,13 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
       .map((agentId) => removeLeftovers(store, host.computers, agentId)),
   );
 
-  return { socketPath, port, closed: closed.promise, close };
+  return {
+    socketPath,
+    port,
+    closed: closed.promise,
+    close,
+    routinesDueNow: () => routines.dueNow(),
+  };
 }
 
 /**
@@ -639,6 +640,56 @@ function lookups({
     notifyActivity,
     notifyAgent,
   };
+}
+
+/**
+ * A turn left running by a process that ended is settled once this process holds its listeners, so
+ * a runner that cannot listen changes nothing; the turn's routine and agent hear that it ended.
+ */
+function settleLostTurns(
+  store: Store,
+  clock: Clock,
+  { routines, agents }: Pick<Parts, "routines" | "agents">,
+): void {
+  for (const { threadId, turnId } of store.turnsInProgress()) {
+    finishTurn(
+      store,
+      threadId,
+      turnId,
+      { status: "interrupted", reason: "process_lost" },
+      clock.now(),
+    );
+    routines.turnEnded(threadId, turnId);
+    agents.turnEnded(threadId);
+  }
+}
+
+/**
+ * A sign-in needed is a request: an Activity row and the agent's count; signing in again settles it,
+ * as removing the connection does, and lets the agent's held routines run (`signedIn`).
+ */
+function agentConnections(
+  { store, clock, host }: Core,
+  notifyAgent: (agentId: string) => void,
+  signedIn: (agentId: string) => void,
+) {
+  return mcpServers({
+    store,
+    clock,
+    computers: host.computers,
+    signInChanged(server, change) {
+      store.transaction(() =>
+        change === "needed"
+          ? store.noteSignIn(server)
+          : store.settleSignIn(
+              server,
+              change === "reconnected" ? "answered" : "closed",
+            ),
+      );
+      notifyAgent(server.agentId);
+      if (change !== "needed") signedIn(server.agentId);
+    },
+  });
 }
 
 /**
