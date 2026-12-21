@@ -472,8 +472,8 @@ CREATE INDEX items_shown ON items (thread_id, n)
 CREATE INDEX items_agent_replies ON items (thread_id, n)
   WHERE type = 'agentMessage' AND link IS NULL;
 
--- The search index: each message's text and each tool output's under its chat's agent,
--- with rowid the item's n, and each chat's title as one row, with rowid the thread's rowid.
+-- The agent's search covers messages and tool outputs from turns with search on (rowid is
+-- the item's n) and titles set with search on (rowid is the thread's rowid).
 CREATE VIRTUAL TABLE search USING fts5(
   agent, message, output,
   content = '', contentless_delete = 1, tokenize = 'unicode61 remove_diacritics 2'

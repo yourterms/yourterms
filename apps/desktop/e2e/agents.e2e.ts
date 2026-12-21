@@ -73,17 +73,23 @@ test("returning to Settings keeps a new edit but waits for the previous save", a
   await parts(window).title.getByRole("button").click();
   const instructions = window.getByRole("textbox", { name: "Instructions" });
   const save = window.getByRole("button", { name: "Save changes" });
-  await instructions.fill("Check the sources.");
+  await instructions.fill("Check the sources");
   const replies = await profile.holdReplies([
     "agent/update",
     "instructions/read",
   ]);
-  await save.click();
+  // A last keystroke before the form redraws must keep the save pending.
+  await instructions.evaluate((field: HTMLTextAreaElement) => {
+    field.form?.requestSubmit();
+    field.setRangeText(".");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
   await expect.poll(replies.held).toBe(1);
 
   await window.getByRole("tab", { name: "Memory" }).click();
   await window.getByRole("tab", { name: "Settings" }).click();
   await expect.poll(replies.held).toBe(2);
+  await expect(instructions).toHaveValue("Check the sources.");
   await instructions.fill("");
   await window.getByText("Advanced", { exact: true }).click();
   await window.getByRole("switch", { name: "Skills" }).click();

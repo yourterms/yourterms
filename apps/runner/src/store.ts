@@ -1083,11 +1083,12 @@ export class Store {
   /**
    * Appends the thread's next event and applies it to the views. An item event that opens or
    * settles a card, or starts or ends a background task, is followed by the thread with its
-   * `openCards` and `runningTasks` counted again. Call inside `transaction`.
+   * `openCards` and `runningTasks` counted again. For a turn copied into the main chat,
+   * `copiedFrom` names the original turn. Call inside `transaction`.
    */
-  append(threadId: string, event: ThreadEvent): void {
+  append(threadId: string, event: ThreadEvent, copiedFrom?: string): void {
     const recount = "item" in event && this.#changesCount(event.item);
-    this.#record(threadId, event);
+    this.#record(threadId, event, { copiedFrom });
     this.#noteActivity(threadId, event, recount);
     if (event.type === "item/updated")
       this.#settleActivity(threadId, event.item);
@@ -1307,7 +1308,11 @@ export class Store {
    * thread's unread replies start as the Activity rows say now (`unreadFrom`), whatever header its
    * caller read, so the turn's end that follows its reply's row carries that row.
    */
-  #record(threadId: string, appended: ThreadEvent, counted = false): void {
+  #record(
+    threadId: string,
+    appended: ThreadEvent,
+    { counted, copiedFrom }: { counted?: boolean; copiedFrom?: string } = {},
+  ): void {
     if (!this.#db.isTransaction)
       throw new Error("append outside a transaction");
     const before =
@@ -1353,7 +1358,7 @@ export class Store {
         "INSERT INTO events (thread_id, seq, type, event) VALUES (?, ?, ?, ?)",
       )
       .run(threadId, seq, event.type, JSON.stringify(event));
-    this.#apply(threadId, seq, event);
+    this.#apply(threadId, seq, event, copiedFrom);
     this.#db
       .prepare("UPDATE threads SET last_seq = ? WHERE id = ?")
       .run(seq, threadId);
@@ -1426,7 +1431,7 @@ export class Store {
           failedThreads: Math.max(chat.failedThreads + step, 0),
         },
       },
-      true,
+      { counted: true },
     );
   }
 
@@ -1741,7 +1746,12 @@ export class Store {
       span("preview", texts.preview === undefined ? [] : [texts.preview]);
   }
 
-  #apply(threadId: string, seq: number, event: ThreadEvent): void {
+  #apply(
+    threadId: string,
+    seq: number,
+    event: ThreadEvent,
+    copiedFrom?: string,
+  ): void {
     switch (event.type) {
       case "thread/updated": {
         const before = this.#db
@@ -1780,15 +1790,18 @@ export class Store {
       }
       case "turn/started": {
         const { items, ...turn } = event.turn;
-        // A setting change takes effect next turn, even for a task whose log arrives later.
+        // A task log, a shared message and a routine's quote keep the original turn's
+        // setting even when they arrive in the chat after the member changes it.
         this.#db
           .prepare(
             `INSERT INTO turns (id, thread_id, turn, conversation_search)
-             VALUES (?1, ?2, ?3, (SELECT agent ->> '$.features.conversationSearch'
-               FROM threads JOIN agents ON agents.id = thread ->> '$.agentId'
-               WHERE threads.id = ?2) IS NOT 0)`,
+             VALUES (?1, ?2, ?3, CASE WHEN ?4 IS NULL THEN
+               (SELECT agent ->> '$.features.conversationSearch'
+                FROM threads JOIN agents ON agents.id = thread ->> '$.agentId'
+                WHERE threads.id = ?2) IS NOT 0
+               ELSE (SELECT conversation_search FROM turns WHERE id = ?4) END)`,
           )
-          .run(turn.id, threadId, JSON.stringify(turn));
+          .run(turn.id, threadId, JSON.stringify(turn), copiedFrom ?? null);
         // The index reads a turn's item from `$.turn.items[0]` alone.
         if (items.length > 1)
           throw new Error(`turn ${turn.id} starts with more than one item`);
@@ -2228,17 +2241,23 @@ export class Store {
     return row === undefined ? undefined : this.#page(threadId, row.rowid + 1);
   }
 
+  /** The item's turn without reading the message or its tool output. */
+  turnIdOf(threadId: string, itemId: string): string | undefined {
+    const row = this.#db
+      .prepare("SELECT turn_id FROM items WHERE id = ? AND thread_id = ?")
+      .get(itemId, threadId) as { turn_id: string } | undefined;
+    return row?.turn_id;
+  }
+
   /**
    * The page that ends with the turn that holds the item `itemId`, or undefined
    * when the thread holds no such item.
    */
   turnsHolding(threadId: string, itemId: string): TurnPage | undefined {
-    const row = this.#db
-      .prepare("SELECT turn_id FROM items WHERE id = ? AND thread_id = ?")
-      .get(itemId, threadId) as { turn_id: string } | undefined;
-    return row === undefined
+    const turnId = this.turnIdOf(threadId, itemId);
+    return turnId === undefined
       ? undefined
-      : this.turnsThrough(threadId, row.turn_id);
+      : this.turnsThrough(threadId, turnId);
   }
 
   /** Turns started before the one at `belowRowid`, newest first until the page is full. */
@@ -2692,11 +2711,14 @@ export class Store {
     const agent = `agent : ${quoted(agentId)}`;
     // Ranked and limited first; only the items kept are read (`#chatItem`). A thread started with
     // its own message is that message, which gave the title, also before a reply, unless it
-    // was deleted; then, as any thread, its first message that stays.
+    // was deleted; then, as any thread, its first message that stays. A title cannot bring
+    // that message into the answer if its turn had search off. Filter those rows after the
+    // limit so a long run of such titles cannot make us look up more opening messages.
     const titles = this.#db
       .prepare(
         `SELECT items.id, items.thread_id, items.turn_id, items.seq,
-           threads.thread ->> '$.title' AS title,
+           threads.id AS matched, threads.thread ->> '$.title' AS title,
+           turns.conversation_search AS searchable,
            threads.thread ->> '$.ownerChatId' IS NOT NULL AS on_message, turns.turn ->> '$.startedAt' AS started_at
          FROM titles JOIN threads ON threads.rowid = titles.rowid
            JOIN items ON items.n = coalesce(
@@ -2715,7 +2737,7 @@ export class Store {
         `${agent} AND title : (${any})`,
         shown.threadId,
         limit,
-      ) as ChatItemRow[];
+      ) as (ChatItemRow & { matched: string; searchable: number })[];
     // The `ifnull` keeps an item when the request holds no item from the store, so a missing bound
     // leaves nothing out.
     const items = this.#db
@@ -2745,12 +2767,30 @@ export class Store {
         latest: shown.latest ?? null,
         limit,
       }) as ChatItemRow[];
+    // A hit can belong to a thread started by the message itself. Check the title of the
+    // conversation we show, which can differ from the one holding the message.
+    const indexedTitle = this.#db.prepare(
+      "SELECT 1 FROM threads JOIN titles ON titles.rowid = threads.rowid WHERE threads.id = ?",
+    );
+    const labels = new Map<string, string>();
     return [
-      ...titles.map((row) => ({
-        ...this.#chatItem(row, true),
-        titleMatch: true as const,
-      })),
-      ...items.map((row) => this.#chatItem(row, true)),
+      ...titles
+        .filter((row) => row.searchable)
+        .map((row) => ({
+          ...this.#chatItem(row),
+          threadId: row.matched,
+          titleMatch: true as const,
+        })),
+      ...items.map((row) => {
+        const hit = this.#chatItem(row, true);
+        let title = labels.get(hit.threadId);
+        if (title === undefined) {
+          title = indexedTitle.get(hit.threadId) ? hit.title : "";
+          labels.set(hit.threadId, title);
+        }
+        hit.title = title;
+        return hit;
+      }),
     ];
   }
 

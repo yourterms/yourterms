@@ -18,6 +18,7 @@ import {
 } from "./fixtures/host.ts";
 import { localComputers } from "./fixtures/local-computers.ts";
 import {
+  messages,
   type ScriptedCall,
   scriptedModel,
   testModel,
@@ -344,6 +345,42 @@ describe("routines", () => {
       `A run of your routine \\"${invoices.name}\\", as a record`,
     );
     expect(later).not.toContain('"query":"invoices"');
+  });
+
+  test("a routine's reply and tool output quoted in the chat keep the run's conversation search setting", async () => {
+    const { client, agentId, chatId, nextCall } = await start();
+    const routine = await saveRoutine(client, agentId, nextCall);
+    const setSearch = (conversationSearch: boolean) =>
+      client.request("agent/update", {
+        agentId,
+        features: { conversationSearch },
+      });
+    await setSearch(false);
+    await client.request("routine/run", { routineId: routine.id });
+    await callTool(nextCall, "shell", {
+      command: "echo Acme",
+      description: "List invoices",
+    });
+    const report = await nextCall();
+    expect(messages(report).at(-1)?.[1]).toContain("Acme");
+    await setSearch(true);
+    report.text("Acme has an overdue invoice.");
+    report.finish();
+    await ended(client, routine.id);
+
+    const { matches } = await client.request("message/search", {
+      query: "Acme",
+      limit: 5,
+    });
+    expect(matches.map(({ threadId }) => threadId)).toContain(chatId);
+    await client.request("thread/start", {
+      submissionId: crypto.randomUUID(),
+      agentId,
+      text: "Who owes us money?",
+    });
+    await callTool(nextCall, "search_chats", { query: "Acme" });
+    const found = await answer(nextCall);
+    expect(messages(found).at(-1)?.[1]).toContain("Nothing matched");
   });
 
   test("a missing model prevents Test, Run now and the scheduler from recreating a deleted routine thread", async () => {

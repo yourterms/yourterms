@@ -2009,7 +2009,60 @@ describe("host tools", () => {
     ]);
     expect(found).toContain("Daisies");
     expect(found).toContain("Roses");
+    expect(found).not.toContain("Tulips");
     expect(skipped).toContain("Nothing matched");
+  });
+
+  test("a searchable thread title cannot stand for a message that skipped the index, or the reverse", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, agentId } = await startHost(model);
+    const setSearch = (conversationSearch: boolean) =>
+      client.request("agent/update", {
+        agentId,
+        features: { conversationSearch },
+      });
+    const start = async (text: string, chat: string) => {
+      const { threadId, turnId } = await client.request("thread/start", {
+        submissionId: crypto.randomUUID(),
+        agentId,
+        chat,
+        text,
+      });
+      await client.request("thread/subscribe", { threadId, afterSeq: null });
+      await reply(nextCall);
+      await client.endedTurn(turnId);
+      return threadId;
+    };
+
+    // The opening message lives in the main chat. Its label comes from the thread.
+    const { agent } = await setSearch(true);
+    const shown = await start("Overtime", agent.chatId);
+    await setSearch(false);
+    await client.request("thread/update", {
+      threadId: shown,
+      title: "Payroll",
+    });
+    const hidden = await start("Raises", agent.chatId);
+    await setSearch(true);
+    await client.request("thread/update", { threadId: hidden, title: "Costs" });
+
+    const { threadId, turnId } = await client.request("thread/start", {
+      submissionId: crypto.randomUUID(),
+      agentId,
+      text: "Look back",
+    });
+    await client.request("thread/subscribe", { threadId, afterSeq: null });
+    const call = await nextCall();
+    for (const query of ["overtime", "costs", "assistant"])
+      call.toolCall("search_chats", { query });
+    call.finish("tool-calls");
+    await reply(nextCall);
+    const [message, title, main] = toolItems(await client.endedTurn(turnId));
+    expect(title?.output).toContain("Nothing matched");
+    expect(message?.output).toContain("Overtime");
+    expect(message?.output).not.toContain("Payroll");
+    expect(main?.output).toContain("Chat “Assistant” (its title matches)");
+    expect(main?.output).not.toContain("Payroll");
   });
 
   test("search_chats leaves out what this chat's request shows whole, the question that asked included, and finds an output sent as a pointer", async () => {

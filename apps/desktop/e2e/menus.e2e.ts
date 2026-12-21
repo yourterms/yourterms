@@ -236,9 +236,11 @@ test("memory and skills open in the viewer and start unsent requests without tak
   await expect(
     window.getByRole("button", { name: "Remove weekly" }),
   ).toBeVisible();
-  // A file can disappear after the skills tab loaded. Retrying a missing file cannot help.
-  unlinkSync(join(home, "skills/weekly/SKILL.md"));
+  // The list can still be refreshing. Remove the file between the click and the host's read.
+  const releaseRead = await profile.holdSends("skill/read");
   await openSkill.click();
+  unlinkSync(join(home, "skills/weekly/SKILL.md"));
+  await releaseRead();
   const missing = window.getByRole("dialog", { name: "SKILL.md" });
   await expect(missing).toContainText("This skill is no longer available.");
   await expect(missing.getByRole("button", { name: "Try again" })).toHaveCount(

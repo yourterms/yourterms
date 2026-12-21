@@ -1039,13 +1039,7 @@ const searchChats = hostTool({
     const parts: string[] = [];
     let count = 0;
     for (const [threadId, found] of chats) {
-      const title = found[0]?.title ?? "";
-      const kind = found[0]?.onMessage ? "thread" : "chat";
-      parts.push(
-        threadId === call.chats.threadId
-          ? `This ${kind}, “${title}”:`
-          : `${kind === "thread" ? "Thread" : "Chat"} “${title}”${found[0]?.titleMatch ? " (its title matches)" : ""}:`,
-      );
+      parts.push(matchHeading(found[0], threadId === call.chats.threadId));
       parts.push(...found.map((hit) => matchLine(hit, terms)));
       count += found.length;
       parts.push("");
@@ -1671,6 +1665,18 @@ export function hostToolsFor(
 }
 
 export const hostTools = hostToolsFor(DEFAULT_AGENT_FEATURES);
+
+/** A match can have no searchable title if the member renamed the conversation with search off. */
+function matchHeading(first: ChatItem | undefined, here: boolean): string {
+  const title = first?.title;
+  if (here) {
+    const kind = first?.onMessage ? "thread" : "chat";
+    return title ? `This ${kind}, “${title}”:` : `This ${kind}:`;
+  }
+  const kind = first?.onMessage ? "Thread" : "Chat";
+  if (!title) return `${kind}:`;
+  return `${kind} “${title}”${first?.titleMatch ? " (its title matches)" : ""}:`;
+}
 
 /**
  * Matches by chat, best first: at most a few of each chat, so one chat cannot fill the answer, and
