@@ -50,6 +50,8 @@ test("chat links review and undo the exact requested or automatic save", async (
     name: "Undo change",
     exact: true,
   });
+  const confirmation = window.getByRole("dialog").filter({ has: confirm });
+  const keep = confirmation.getByRole("button", { name: "Keep change" });
   await expect(changes).toHaveCount(2);
   await editor.fill("Check the last ten invoices by month.");
   await send.click();
@@ -64,16 +66,33 @@ test("chat links review and undo the exact requested or automatic save", async (
   await window.keyboard.press("Escape");
   await expect(changes.first()).toBeFocused();
   await undo.first().click();
+  // Several saves can show the same time. Identify this one before committing.
+  await expect(confirmation).toContainText("Undo removes");
+  await expect(confirmation).toContainText("memory/MEMORY.md");
+  await expect(confirmation).toContainText("Use euros.");
+  await expect(confirmation).not.toContainText("Use monthly reports.");
+  await expect(keep).toBeFocused();
   await confirm.click();
   await expect(window.getByRole("alert")).toContainText("a later edit");
-  await window.getByRole("button", { name: "Keep change" }).click();
+  await keep.click();
+  await expect(undo.first()).toBeFocused();
 
+  await window.setViewportSize({ width: 480, height: 480 });
   await changes.last().click();
   const review = window.getByRole("dialog", { name: "Memory and skills" });
   await expect(review).toContainText("Automatic learning");
   await expect(review).toContainText("Use monthly reports.");
   await expect(review).toContainText("Check totals by month.");
   await review.getByRole("button", { name: "Undo change…" }).click();
+  await expect(confirmation).toContainText("Undo restores");
+  await expect(confirmation).not.toContainText("removes");
+  await expect(confirmation).toContainText("Use monthly reports.");
+  await expect(confirmation).toContainText("skills/invoices/SKILL.md");
+  await expect(confirmation).toContainText("Check totals.");
+  await expect(confirmation).toContainText("Check totals by month.");
+  await expect(keep).toBeInViewport({ ratio: 1 });
+  await window.keyboard.press("Shift+Tab");
+  await expect(confirmation.getByRole("region")).toBeFocused();
   await confirm.click();
   await expect(review).toContainText("Undone");
   await window.keyboard.press("Escape");

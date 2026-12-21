@@ -284,17 +284,7 @@ function Comparison({
   const [confirming, setConfirming] = useState(false);
   return (
     <div className="@container grid min-w-0 gap-4">
-      {props.change.files.map(({ path, before, after }) => (
-        <div key={path} className="grid min-w-0 gap-2">
-          <p className="select-text font-medium [overflow-wrap:anywhere]">
-            {path}
-          </p>
-          <dl className="grid min-w-0 gap-2 @2xl:grid-cols-2">
-            <Preview label={t("learning.before")} value={before} />
-            <Preview label={t("learning.after")} value={after} />
-          </dl>
-        </div>
-      ))}
+      <FileChanges change={props.change} />
       {!undone && (
         <button
           type="button"
@@ -330,12 +320,19 @@ function UndoDialog({
   returnFocus: RefObject<HTMLElement | null>;
   onClose: () => void;
 }) {
+  const added = change.files.filter(({ before }) => before === null).length;
+  const action =
+    added === 0
+      ? "learning.restore"
+      : added === change.files.length
+        ? "learning.remove"
+        : "learning.mixed";
   return (
     <ConfirmDialog
       open
       onOpenChange={onClose}
       title={t("learning.title", { when: whenOf(change) })}
-      description={t("learning.effect")}
+      description={t("learning.effect", { action: t(action) })}
       cancel="learning.keep"
       confirm="learning.confirm"
       working="learning.working"
@@ -348,8 +345,29 @@ function UndoDialog({
       }}
       returnFocus={returnFocus}
       afterConfirm={() => afterConfirm.current}
-    />
+    >
+      <section
+        aria-label={titleOf(change)}
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: the preview scrolls by keyboard
+        tabIndex={0}
+        className="grid min-h-20 gap-4 overflow-y-auto rounded-lg focus-visible:focus-ring [&_dd]:max-h-none"
+      >
+        <FileChanges change={change} />
+      </section>
+    </ConfirmDialog>
   );
+}
+
+function FileChanges({ change }: { change: LearningChange }) {
+  return change.files.map(({ path, before, after }) => (
+    <div key={path} className="grid min-w-0 gap-2">
+      <p className="select-text font-medium [overflow-wrap:anywhere]">{path}</p>
+      <dl className="grid min-w-0 gap-2 @2xl:grid-cols-2">
+        <Preview label={t("learning.before")} value={before} />
+        <Preview label={t("learning.after")} value={after} />
+      </dl>
+    </div>
+  ));
 }
 
 function Preview({ label, value }: { label: string; value: string | null }) {
