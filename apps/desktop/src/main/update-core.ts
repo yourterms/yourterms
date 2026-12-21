@@ -8,6 +8,7 @@
 // timers run are worked out from the state. update-core.test.ts walks every order of events up to a
 // fixed length and checks the rules on each.
 import type {
+  Unsupported,
   UpdateChannel,
   UpdateStatus,
   Updates,
@@ -142,7 +143,8 @@ type Check = {
 export type State = {
   /** The running version. */
   version: string;
-  supported: boolean;
+  /** Why this copy does not update itself, or null when it does. */
+  unsupported: Unsupported | null;
   /**
    * Where startup stands: reading `updates.json`; `unread` when that failed, so nothing it could
    * forbid happens and nothing is written until it is read; cleaning the download folder; then
@@ -259,10 +261,13 @@ export type Effect =
   /** Have the built-in updater close the app and open the version it got ready. */
   | { type: "restart"; job: number };
 
-export function initial(version: string, supported: boolean): State {
+export function initial(
+  version: string,
+  unsupported: Unsupported | null,
+): State {
   return {
     version,
-    supported,
+    unsupported,
     run: "loading",
     channel: "stable",
     automatic: false,
@@ -417,7 +422,7 @@ function load(d: Draft): void {
 
 const on: Handlers = {
   started(d) {
-    if (d.s.supported) d.effects.push({ type: "load" });
+    if (!d.s.unsupported) d.effects.push({ type: "load" });
   },
   loaded(d, { saved }) {
     const { s } = d;
@@ -685,12 +690,12 @@ function status(s: State): UpdateStatus {
 export function view(s: State): Updates {
   return {
     version: s.version,
-    supported: s.supported,
+    unsupported: s.unsupported,
     channel: s.channel,
     automatic: s.automatic,
     checking:
       s.check !== null ||
-      (s.supported && (s.run === "loading" || s.run === "cleaning")),
+      (!s.unsupported && (s.run === "loading" || s.run === "cleaning")),
     filesHeld: s.filesHeld,
     status: status(s),
   };

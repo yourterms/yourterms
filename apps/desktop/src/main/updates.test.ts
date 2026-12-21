@@ -354,7 +354,7 @@ function startUpdater(
   };
   const updater = createUpdater({
     version,
-    supported: true,
+    unsupported: null,
     settingsFile,
     folder,
     releases: "https://api.github.com/repos/yourterms/yourterms/releases",
@@ -634,7 +634,7 @@ test("a copy that does not update itself never reads the release list or touches
   const fetch = vi.fn(gitHub([stable], stable).fetch);
   const updater = createUpdater({
     version: "0.0.0",
-    supported: false,
+    unsupported: "copy",
     settingsFile: join(home, "updates.json"),
     folder: join(home, "Updates"),
     releases: "https://api.github.com/repos/yourterms/yourterms/releases",
@@ -1288,6 +1288,40 @@ test("a hand-over after one the app stopped waiting for waits for that one to en
   expect(native.checks).toBe(2);
 });
 
+// A timeout ends the app's wait, not the built-in updater's work: when that work installs the
+// version after all, the app keeps the fact, and Try again has only the restart left.
+test("a hand-over the app stopped waiting for whose update the built-in updater then installs leaves only the restart to Try again", async () => {
+  fakeTime();
+  const github = gitHub([stable], stable);
+  const { consent, settled, status, installed, restarts, takeOver, native } =
+    startUpdater(github, { starts: ["hangs"] });
+  await settled();
+  consent("2027.1.2");
+  await expect.poll(() => installed).toHaveLength(1);
+  vi.advanceTimersByTime(5 * 60 * 1000);
+  await expect
+    .poll(status)
+    .toMatchObject({ state: "failed", reason: "install" });
+  takeOver();
+  // The operation's end: its feed goes, then the app hears what it installed.
+  await expect
+    .poll(() =>
+      readdirSync(join(home, "Updates")).some((name) =>
+        name.startsWith("feed-"),
+      ),
+    )
+    .toBe(false);
+  await flush();
+  consent("2027.1.2");
+  await expect.poll(status).toEqual({ state: "ready", version: "2027.1.2" });
+  consent("2027.1.2");
+  await expect.poll(() => restarts).toEqual(["restart"]);
+  expect([native.checks, installed.length]).toEqual([1, 1]);
+  expect(
+    github.downloads.filter((each) => each === packageOf("2027.1.2")),
+  ).toHaveLength(1);
+});
+
 // What the built-in updater installed stays installed, so the question's Restart has only the
 // restart left: no second write of the record, which holds the version already.
 test("the question's Restart for an update the built-in updater installed restarts, even when the record can no longer be written", async () => {
@@ -1523,7 +1557,7 @@ test("the built-in updater gets copies of the checked files alone, the list unde
   const feed: Record<string, string> = {};
   const updater = createUpdater({
     version: "2027.1.1",
-    supported: true,
+    unsupported: null,
     settingsFile: join(home, "updates.json"),
     folder: join(home, "Updates"),
     releases: "https://api.github.com/repos/yourterms/yourterms/releases",

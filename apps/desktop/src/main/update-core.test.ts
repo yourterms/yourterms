@@ -154,7 +154,7 @@ const pendingOn = (saved: Saved) =>
   saved.unresolved.filter((each) => isNewer(each, RUNNING));
 
 function seed(saved: Saved, supported = true): Node {
-  const state = initial(RUNNING, supported);
+  const state = initial(RUNNING, supported ? null : "copy");
   const ghost: Ghost = {
     supported,
     loaded: false,
@@ -1704,7 +1704,7 @@ test("an event that does not change the record does not read it", () => {
     },
   });
   const running: State = {
-    ...initial(RUNNING, true),
+    ...initial(RUNNING, null),
     run: "running",
     unresolved,
   };
@@ -1778,7 +1778,7 @@ test("a waiting download's looks and file changes do not read the record", () =>
     },
   });
   const waiting: State = {
-    ...initial(RUNNING, true),
+    ...initial(RUNNING, null),
     run: "running",
     automatic: true,
     unresolved,

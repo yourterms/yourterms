@@ -14,7 +14,6 @@ import {
   Menu,
   type MenuItemConstructorOptions,
   nativeTheme,
-  net,
   powerMonitor,
   type Rectangle,
   screen,
@@ -658,12 +657,15 @@ function updateApp(): void {
   const standIn = updateStandIn(app.isPackaged, () => app.quit());
   const updater = createUpdater({
     version: standIn?.version ?? app.getVersion(),
-    supported: standIn !== null || updatesSupported,
+    unsupported: standIn !== null || updatesSupported ? null : "copy",
     settingsFile: path.join(app.getPath("userData"), "updates.json"),
     folder: path.join(app.getPath("userData"), "Updates"),
     releases: standIn?.releases ?? RELEASES,
     keys: standIn?.keys,
-    fetch: (url, init) => net.fetch(url, init),
+    // An in-memory session of its own, which keeps no cookies on disk: on a Mac a new version's
+    // default cookie store can wait on a Keychain prompt at its first signed start. It takes the
+    // system's proxy settings as the default session does, which sets none of its own.
+    fetch: (url, init) => session.fromPartition("updates").fetch(url, init),
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
     platform: windows,
     builtIn: standIn?.builtIn ?? builtIn(autoUpdater),

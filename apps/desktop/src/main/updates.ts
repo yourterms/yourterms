@@ -19,7 +19,7 @@ import { copyFile, mkdir, open, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { type Channel, readSignedSums } from "@yourterms/protocol/release";
-import type { UpdateChannel, Updates } from "../preload/bridge.ts";
+import type { Unsupported, UpdateChannel, Updates } from "../preload/bridge.ts";
 import {
   CHECK_EVERY_MS,
   checkDue,
@@ -515,8 +515,8 @@ type Job = {
 export function createUpdater(options: {
   /** This app's version. */
   version: string;
-  /** False where the app does not update itself; it then never checks or touches `folder`. */
-  supported: boolean;
+  /** Why this copy does not update itself, or null when it does: it then never checks or touches `folder`. */
+  unsupported: Unsupported | null;
   /** Where the member's choices and unresolved installs are saved. */
   settingsFile: string;
   /** The release list's address: GitHub's (`RELEASES`), or a stand-in's. */
@@ -538,7 +538,7 @@ export function createUpdater(options: {
   builtIn: BuiltIn;
   onChange: (updates: Updates) => void;
 }) {
-  let state: State = initial(options.version, options.supported);
+  let state: State = initial(options.version, options.unsupported);
   const queue: Event[] = [];
   let busy = false;
   let published = "";
