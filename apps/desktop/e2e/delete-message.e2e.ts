@@ -8,7 +8,7 @@ test("after a message is deleted, focus stays in the transcript it was in", asyn
   const host = await profile.startHost();
   profile.model.replies.push(
     { text: "Noted." },
-    { text: "Next steps. ".repeat(30) },
+    { text: "Next steps. ".repeat(60) },
   );
   const window = await profile.launch({ host });
   const { editor, transcript } = parts(window);
@@ -27,11 +27,15 @@ test("after a message is deleted, focus stays in the transcript it was in", asyn
     .click();
   await window.getByRole("menuitem", { name: "Delete message…" }).click();
   const dialog = window.getByRole("dialog", { name: "Delete this message?" });
-  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+  const cancel = dialog.getByRole("button", { name: "Cancel" });
+  await expect(cancel).toBeFocused();
+  await cancel.blur();
   await window.setViewportSize({ width: 320, height: 450 });
   await expect(window.getByText("Noted.")).not.toBeInViewport();
   await dialog.getByRole("button", { name: "Delete message" }).click();
   await expect(transcript).toBeFocused();
+  // With the dialog closed, the list can let the offscreen row go.
+  await expect(window.getByText("Noted.")).toHaveCount(0);
   await window.setViewportSize({ width: 1280, height: 820 });
   await expect(transcript).toContainText("Noted.");
   await expect(transcript).not.toContainText("9921");

@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { useRowState } from "../chat/virtualRows.tsx";
+import { useRowDialog, useRowState } from "../chat/virtualRows.tsx";
 import { IconButton } from "../IconButton.tsx";
 import { ChevronDownIcon, CloseIcon } from "../icons.tsx";
 import { dialogOverlay, secondaryButton } from "../look.ts";
@@ -154,6 +154,7 @@ function Change({
 // and drop them when the comparison or confirmation closes.
 export function LearningActions({ id }: { id: number }) {
   const history = useContext(LearningContext);
+  const keepRow = useRowDialog();
   const show = useRef<HTMLButtonElement>(null);
   const undo = useRef<HTMLButtonElement>(null);
   const close = useRef<HTMLButtonElement>(null);
@@ -217,9 +218,11 @@ export function LearningActions({ id }: { id: number }) {
           <Dialog.Portal>
             <Dialog.Overlay className={`${dialogOverlay} z-40`} />
             <Dialog.Content
+              onOpenAutoFocus={() => keepRow(true)}
               onCloseAutoFocus={(event) => {
                 event.preventDefault();
                 show.current?.focus();
+                keepRow(false);
               }}
               className="dialog-panel z-40 flex h-fit max-w-[928px] flex-col gap-4 bg-window p-5 max-[320px]:p-2"
             >

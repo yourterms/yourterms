@@ -70,6 +70,8 @@ test("chat links review and undo the exact requested or automatic save", async (
     await confirm.click();
     await expect.poll(reply.held).toBe(1);
     await shrink();
+    // Clicking beside a busy confirmation takes focus without dismissing it.
+    await window.mouse.click(3, 3);
     await reply.release();
   };
 
@@ -77,6 +79,10 @@ test("chat links review and undo the exact requested or automatic save", async (
   const memory = window.getByRole("dialog", { name: "Memory", exact: true });
   await expect(memory).toContainText("Use euros.");
   await expect(memory).not.toContainText("Use monthly reports.");
+  // The dialog stays open even when its control loses focus, as on a window switch.
+  const close = memory.getByRole("button", { name: "Close" });
+  await expect(close).toBeFocused();
+  await close.blur();
   await shrink();
   await expect(memory).toBeVisible();
   await window.keyboard.press("Escape");

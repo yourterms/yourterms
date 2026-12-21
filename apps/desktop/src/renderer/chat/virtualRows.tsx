@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useRef,
   useState,
 } from "react";
@@ -12,12 +13,15 @@ import type { CustomItemComponentProps, VirtualizerHandle } from "virtua";
 
 // The transcript mounts only the rows near its view (virtua's `Virtualizer` in ChatPane.tsx). These
 // keep mounted, wherever they are, the rows the member is using: a selection's rows and all between
-// them, so a drag that scrolls keeps what it selected and copies it whole; the row holding keyboard
-// focus, so focus is not lost to the page; `target`, the row of a search match, whose words are marked once it is there; and
-// the newest row, whose real size places the view's end (`useTail`).
+// them, so a drag that scrolls keeps what it selected and copies it whole; a row holding keyboard
+// focus or an open dialog; `target`, the row of a search match, whose words are marked once it is
+// there; and the newest row, whose real size places the view's end (`useTail`).
 // The keyboard moves across the edge of the mounted rows (`useRowKeys`).
 
-/** React focus events reach the row even from its menus and dialogs in portals outside the transcript. */
+/**
+ * React focus events reach the row even from menus outside the transcript. Dialogs keep their
+ * own row because deleting a message can remove its dialog's focused button without a blur.
+ */
 export function RowItem({
   style,
   index,
@@ -30,10 +34,15 @@ export function RowItem({
       ref={ref}
       style={style}
       data-index={index}
-      onFocusCapture={() => memory?.onFocusChange(index)}
-      onBlurCapture={() => memory?.onFocusChange(null)}
+      onFocusCapture={({ target }) =>
+        memory?.onFocusChange(target.closest('[role="dialog"]') ? null : index)
+      }
+      onBlurCapture={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget))
+          memory?.onFocusChange(null);
+      }}
     >
-      {children}
+      <RowIndex.Provider value={index}>{children}</RowIndex.Provider>
     </div>
   );
 }
@@ -88,21 +97,24 @@ export function useKeptRows(
 ) {
   const [selected, setSelected] = useState<[string, string] | null>(null);
   const [focused, setFocused] = useState<string | null>(null);
+  const [dialogs, setDialogs] = useState(() => new Map<string, string>());
   const rows = useRef(keys);
   rows.current = keys;
-  const [memory] = useState(() => {
-    let blur = 0;
-    return {
-      choices: new Map<string, unknown>(),
-      // Releasing on blur can unmount an offscreen row between two buttons in its dialog.
-      // Give the next focus event in this list a chance to cancel the release.
-      onFocusChange(row: number | null) {
-        cancelAnimationFrame(blur);
-        if (row === null) blur = requestAnimationFrame(() => setFocused(null));
-        else setFocused(rows.current[row] ?? null);
-      },
-    };
-  });
+  const [memory] = useState(() => ({
+    choices: new Map<string, unknown>(),
+    onFocusChange(row: number | null) {
+      setFocused(row === null ? null : (rows.current[row] ?? null));
+    },
+    onDialogChange(id: string, row: number | null) {
+      const key = row === null ? null : rows.current[row];
+      setDialogs((open) => {
+        const next = new Map(open);
+        if (key) next.set(id, key);
+        else next.delete(id);
+        return next;
+      });
+    },
+  }));
 
   useEffect(() => {
     const element = scroller.current;
@@ -160,7 +172,8 @@ export function useKeptRows(
     const to = Math.max(at(selected[0]), at(selected[1]));
     if (from !== -1) for (let row = from; row <= to; row++) kept.push(row);
   }
-  for (const key of [focused, target]) if (at(key) !== -1) kept.push(at(key));
+  for (const key of [focused, target, ...dialogs.values()])
+    if (at(key) !== -1) kept.push(at(key));
   kept.push(keys.length - 1);
   return { kept, memory };
 }
@@ -298,14 +311,27 @@ function entryOf(
 }
 
 /**
- * The open conversation tracks focus and keeps the member's choices in rows that scroll away
+ * The open conversation tracks focus, open dialogs and the member's choices in rows that scroll away
  * (a turn's opened work lines, a long message's whole text). At most `ROW_MEMORY` choices, oldest out first.
  */
 export const RowMemory = createContext<{
   choices: Map<string, unknown>;
   onFocusChange: (row: number | null) => void;
+  onDialogChange: (id: string, row: number | null) => void;
 } | null>(null);
 const ROW_MEMORY = 100;
+const RowIndex = createContext<number | null>(null);
+
+/**
+ * Keep the row from Radix's open autofocus through its close autofocus, even when the window
+ * loses focus. Undo inside Show changes closes first, so each dialog holds the row for itself.
+ */
+export function useRowDialog() {
+  const memory = useContext(RowMemory);
+  const row = useContext(RowIndex);
+  const id = useId();
+  return (open: boolean) => memory?.onDialogChange(id, open ? row : null);
+}
 
 /** `useState` whose value outlives its row's unmount, under `key` in the conversation's memory. */
 export function useRowState<T>(
