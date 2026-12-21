@@ -154,6 +154,9 @@ export type AgentChat = {
   onUpdateAgent: (change: AgentChange) => Promise<Agent | MessageKey>;
   onResetChat: () => Promise<MessageKey | null>;
   onDeleteAgent: () => Promise<MessageKey | null>;
+  /** Where focus goes once the chat is reset, and once the agent is deleted. */
+  afterReset?: () => HTMLElement | null;
+  afterDelete?: () => HTMLElement | null;
   /** What the member put into each open card and has not sent, kept by the store. */
   cardDrafts: {
     drafts: Record<string, CardDraft>;
@@ -208,6 +211,8 @@ export type ThreadPane = {
   onClose: () => void;
   /** Delete thread; null before the thread's first reply. Resolves why not, or null. */
   onDelete: (() => Promise<MessageKey | null>) | null;
+  /** Where focus goes once the thread is deleted: back in the chat. */
+  afterDelete: () => HTMLElement | null;
   /** Rename thread…; null before the thread exists. Resolves why not, or null. */
   onRename: ((title: string) => Promise<MessageKey | null>) | null;
   /** Delete on the member's message the thread hangs on, in its chat; resolves why not, or null. */
