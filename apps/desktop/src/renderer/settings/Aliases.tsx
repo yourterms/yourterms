@@ -483,7 +483,7 @@ function AliasEditor({
             danger
             onConfirm={confirmClose}
             returnFocus={returnFocus}
-            afterConfirm={opener}
+            afterConfirm={() => opener.current}
           />
         </Dialog.Content>
       </Dialog.Portal>
