@@ -286,7 +286,7 @@ export function Conversation({
   store: RunnerStore;
   state: RunnerState;
   agent: Agent;
-  /** The thread shown; null for a thread not yet started. */
+  /** The thread shown, or null for a local thread draft or New message without a recipient. */
   threadId: string | null;
   /** The conversation ID, or the local draft ID until the host accepts its first send. */
   draftId: string;

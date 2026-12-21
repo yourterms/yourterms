@@ -148,6 +148,7 @@ export function AddFiles({ onAdd }: { onAdd: (files: File[]) => void }) {
     <>
       <IconButton
         label={t("attach.add")}
+        className="me-auto"
         onClick={() => picker.current?.click()}
       >
         <PaperclipIcon />

@@ -51,10 +51,11 @@ export function Header(props: ChatPaneProps & { onFind: () => void }) {
     );
   const { agent } = props.agent;
   return (
-    <header className="relative flex h-12 flex-none items-center gap-1 ps-3 pe-2">
+    <header className="relative flex h-12 flex-none items-center gap-1 ps-3 pe-2 @max-[280px]:gap-0 @max-[280px]:px-1 [@media(max-height:420px)]:h-8">
       {/* The name's button spans the label and the chevron too, so the heading holds
-          the name alone, and its hover and press fills cover them all. */}
-      <div className="relative flex h-8 min-w-0 items-center gap-2 rounded-lg px-1 has-[button:focus-visible]:focus-ring has-[button:hover:not(:active)]:bg-hover has-[button:active]:bg-press">
+          the name alone, and its hover and press fills cover them all. In the narrowest
+          pane, the two spans give way to the name. */}
+      <div className="relative flex h-8 min-w-0 items-center gap-2 rounded-lg px-1 has-[button:focus-visible]:focus-ring has-[button:hover:not(:active)]:bg-hover has-[button:active]:bg-press @max-[280px]:[&>span]:hidden">
         <h1 ref={props.headingRef} tabIndex={-1} className="min-w-0">
           <button
             type="button"

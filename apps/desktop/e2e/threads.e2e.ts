@@ -383,9 +383,14 @@ test("clearing a cancelled first send discards the draft, even after a reload", 
   const release = await profile.holdSends("thread/start");
   await editor.fill("/thread Review the contract");
   await editor.press("Enter");
+  const stop = await profile.holdReplies(["turn/interrupt"]);
   await pane.getByRole("button", { name: "Stop reply" }).click();
+  await expect.poll(stop.held).toBe(1);
+  await editor.fill("Plan the meeting");
+  await stop.release();
   await expect(pane).toContainText("Send cancelled");
   await expect(paneEditor).toHaveValue("Review the contract");
+  await expect(editor).toBeFocused();
   await release();
   await paneEditor.clear();
   await pane.getByRole("button", { name: "Close thread" }).click();
@@ -394,21 +399,36 @@ test("clearing a cancelled first send discards the draft, even after a reload", 
   await expect(chat.getByRole("region", { name: "Drafts" })).toHaveCount(0);
 });
 
-test("a refused first send can be removed without losing a newer draft", async ({
+test("a refused first send leaves focus in chat and can be removed without losing a newer draft", async ({
   profile,
 }) => {
   const host = await profile.startHost();
   const client = await profile.hostClient();
   const { agent } = await client.request("agent/create", { name: "Bea" });
   const window = await profile.launch({ host });
-  const { chat, editor, paneEditor, paneTranscript } = parts(window);
+  const { chat, editor, pane, paneEditor, paneTranscript } = parts(window);
   await agentRow(window, "Bea").click();
   // The host archives the agent before the window hears, so it refuses the send.
   const release = await profile.holdEvents();
+  const first = await profile.holdReplies(["thread/start"]);
   await client.request("agent/update", { agentId: agent.id, archived: true });
   await editor.fill("/thread Review the contract");
+  await deliver(editor, "drop", [
+    { name: "contract.txt", mimeType: "text/plain", bytes: [49] },
+  ]);
   await editor.press("Enter");
+  await expect.poll(first.held).toBe(1);
+  await editor.fill("Plan the meeting");
+  await first.release();
   await expect(paneTranscript).toContainText("Message not sent");
+  await expect(paneEditor).toHaveValue("Review the contract");
+  await expect(editor).toBeFocused();
+  await pane.getByRole("button", { name: "Remove contract.txt" }).click();
+  await paneEditor.clear();
+  await paneTranscript
+    .getByRole("button", { name: "Put back in message box" })
+    .click();
+  await expect(paneEditor).toBeFocused();
   await paneEditor.fill("Newer draft");
   await paneTranscript.getByRole("button", { name: "Remove" }).click();
   await client.request("agent/update", { agentId: agent.id, archived: false });

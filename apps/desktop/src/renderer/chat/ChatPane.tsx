@@ -110,7 +110,6 @@ import {
   type JumpRequest,
   type JumpTarget,
   type LoadTurns,
-  type TurnWindow,
   useJump,
 } from "./useJump.ts";
 import { onLanding, useTail } from "./useTail.ts";
@@ -388,7 +387,7 @@ export function ChatPane(props: ChatPaneProps) {
   return (
     <Root
       aria-label={rootLabel}
-      className="@container flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl bg-window ring-1 ring-fg/5"
+      className="@container flex min-h-0 min-w-0 flex-col overflow-auto rounded-xl bg-window ring-1 ring-fg/5"
     >
       <Header {...props} onFind={props.agent.find.onOpen} />
       {!props.newMessage && (
@@ -412,7 +411,7 @@ export function ChatPane(props: ChatPaneProps) {
       {/* The column's padding is set here, inside the width container, so its narrow value
           applies. */}
       <div
-        className={`relative flex min-h-0 flex-1 flex-col [--column-pad:24px] @max-[641px]:[--column-pad:16px] ${columnPad}`}
+        className={`relative flex min-h-0 flex-1 flex-col [--column-pad:24px] @max-[641px]:[--column-pad:16px] @max-[280px]:[--column-pad:4px] ${columnPad}`}
       >
         <MessagesPanel
           {...props}
@@ -554,16 +553,8 @@ function MessagesPanel(
   const { status, action, followUp, blockedReason } = composerState(props);
   const source = sourceNotice(props.pane, action === "send", blockedReason);
   const recovery = recoveryNotice(props);
-  // A chat with nothing in it yet offers starter choices; a thread starts on its message.
-  // New message with its chip removed shows no agent's chat.
   const unaddressed = props.newMessage?.selected === null;
-  const empty =
-    !props.pane &&
-    !unaddressed &&
-    turns?.length === 0 &&
-    !props.earlier &&
-    pending === null;
-  const archived = props.agent.agent.archived;
+  const archived = !unaddressed && props.agent.agent.archived;
   const { transcriptLabel } = regionOf(props);
   const cards = openCards(props.live);
   useRequestedCard(props, cards);
@@ -626,20 +617,20 @@ function MessagesPanel(
     props.shown,
     archived ? null : props.onShowCard,
   );
-  const { laidOut, marks, layout, pendingLayout, firstAt } = useTranscript(
-    shownTurns,
-    props.threads,
-    pending,
-    view !== null,
-    Boolean(props.pane?.parent),
-  );
+  const { turnRows, sending, marks, layout, pendingLayout, firstAt } =
+    useTranscript(
+      shownTurns,
+      props.threads,
+      pending,
+      view !== null,
+      Boolean(props.pane?.parent),
+    );
   const hasDraft = draft.trim() !== "";
 
   // The transcript's rows, each named by its key (a turn's by its ID): what comes before the
   // turns, the turns, and a message on its way. Only those near the view are mounted (`Virtualizer`
   // below), with the ones the member is using (`useKeptRows`).
   const head = headRows(props, {
-    empty,
     sender: agentTurns.sender,
     day: repliesDay(props.pane?.parent?.at, firstAt, Date.now()),
     ready: blockedReason === null,
@@ -647,7 +638,6 @@ function MessagesPanel(
     onChoose: (text) => send(text, false),
     onUseAgain,
   });
-  const { turnRows, sending } = shownRows(unaddressed, laidOut, view, pending);
   const rows = useRows(
     head.map(({ key }) => key as string),
     turnRows,
@@ -727,17 +717,13 @@ function MessagesPanel(
   const onRowKey = useRowKeys(scroller, list, rows.keys.length);
   const prepended = usePrepended(turnRows);
 
-  useReturned(pending, props.withdrawn, draft, (text, files) =>
-    restoreSend(text, false, files),
-  );
-
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: Escape from the transcript or an empty editor inside it asks to stop the reply
     <div
       {...tabPanel(props.panel)}
       inert={!props.shown}
       onKeyDown={onKeyDown}
-      className="flex min-h-0 flex-1 flex-col overflow-y-auto [container-type:size] inert:invisible"
+      className="relative flex min-h-0 flex-1 flex-col [container-type:size] inert:invisible inert:overflow-hidden"
     >
       <JumpNotice status={jump.status} />
 
@@ -748,8 +734,9 @@ function MessagesPanel(
         />
       )}
 
-      {/* Leave room to read and follow the original message even with a question open. */}
-      <div className="relative min-h-[min(4rem,15%)] flex-1">
+      {/* Keep a line above Jump to newest even at high zoom. If the composer and transcript
+          no longer fit together, the whole pane scrolls, even over its header. */}
+      <div className="relative min-h-16 flex-1">
         <section
           ref={scroller}
           aria-label={transcriptLabel}
@@ -809,9 +796,9 @@ function MessagesPanel(
 
       <div className="flex min-h-0 flex-col pe-2.5">
         <div className="reading-column flex min-h-0 flex-col pt-2 pb-1 [@media(max-height:500px)]:pt-1">
-          {/* Leave room for the proposal above its pinned actions. If the editor, files and
-              request together can't fit, the whole panel can scroll too. */}
-          <div className="mb-2 flex min-h-0 flex-col overflow-y-auto empty:hidden has-[[aria-expanded=true]]:min-h-32">
+          {/* Keep at least a row for notices or a folded question. An open proposal
+              needs room for its name above its actions. */}
+          <div className="mb-2 flex min-h-10 flex-col overflow-y-auto empty:hidden has-[[aria-expanded=true]]:min-h-32 [@media(max-height:420px)]:mb-1">
             <RecoveryNotice notice={recovery} {...props} />
             <FollowUps
               key={threadId}
@@ -875,7 +862,7 @@ function MessagesPanel(
               hint={draftHint(props, retried)}
               attach={attachOf(props)}
               tools={<ContextRing {...props} contextPanel={context} />}
-              slash={slashMenu(props, context)}
+              slash={unaddressed ? undefined : slashMenu(props, context)}
               placeholder={placeholderOf(props)}
               aside={
                 props.thread && (
@@ -902,10 +889,11 @@ function MessagesPanel(
  * says why one did not go back, until the draft or its files change, for good.
  */
 function usePutBack(
-  { agent, draftBox, onUseAgainText }: ChatPaneProps,
+  props: ChatPaneProps,
   restore: (text: string, replace: boolean) => boolean,
   editor: RefObject<HTMLTextAreaElement | null>,
 ) {
+  const { agent, draftBox, onUseAgainText } = props;
   const files = agent.attachments.length;
   const [failed, setFailed] = useState<{
     reason: MessageKey;
@@ -917,10 +905,20 @@ function usePutBack(
     (failed.revision !== draftBox.revision || failed.files !== files)
   )
     setFailed(null);
-  function restoreSend(text: string, replace: boolean, sent: SentFile[]) {
+  function withFiles(sent: SentFile[], withText: () => boolean) {
     // All or nothing: its files go in only once its text did.
-    const why = agent.onRestoreFiles(sent, () => restore(text, replace));
+    const why = agent.onRestoreFiles(sent, withText);
     setFailed(why && { reason: why, revision: draftBox.now(), files });
+  }
+  // A late reply can arrive while the member types elsewhere. Only Put back takes focus.
+  useReturned(props.pending, props.withdrawn, props.draft, (text, sent) =>
+    withFiles(sent, () => {
+      props.onDraftChange(text);
+      return true;
+    }),
+  );
+  function restoreSend(text: string, replace: boolean, sent: SentFile[]) {
+    withFiles(sent, () => restore(text, replace));
   }
   // The caret goes to the text's end with nothing selected, also when the words were there already,
   // and only while the box holds the draft Use again wrote (`revision`): a later placement, as the
@@ -1023,10 +1021,14 @@ function JumpToNewest({
             event.preventDefault();
             onBack();
           }}
-          className={`${secondaryButton} pointer-events-auto bg-card hover:bg-sunk`}
+          className={`${secondaryButton} pointer-events-auto max-w-full bg-card hover:bg-sunk`}
         >
           <ArrowDownIcon />
-          {working ? t("turn.agentWorking", { name }) : t("chat.jumpToLatest")}
+          <span className="truncate">
+            {working
+              ? t("turn.agentWorking", { name })
+              : t("chat.jumpToLatest")}
+          </span>
         </button>
       </div>
     </>
@@ -1070,7 +1072,8 @@ function useTranscript(
     };
   }, [turns, sending, threads, marks, underParent]);
   return {
-    laidOut: turns,
+    turnRows: turns ?? [],
+    sending,
     marks,
     layout: layouts,
     pendingLayout: (sending && layouts.at(-1)) || noLayout,
@@ -1150,7 +1153,7 @@ function ContextRing(
     };
   },
 ) {
-  if (!props.thread || props.newMessage?.selected === null) return null;
+  if (!props.thread) return null;
   const model = props.models?.find(({ id }) => id === props.thread?.modelId);
   return (
     <ContextPanel
@@ -1397,7 +1400,7 @@ function waitingFollowUps(live: OpenThread["live"]): FollowUpItem[] {
 }
 
 // A message that was not sent, or that Stop withdrew, goes back into an empty editor, once, with
-// its files (`restoreSend`); into a draft with words it is only offered.
+// its files; into a draft with words it is only offered.
 function useReturned(
   pending: PendingSend | null,
   withdrawn: ChatPaneProps["withdrawn"],
@@ -1675,7 +1678,8 @@ function PendingGroup({
 }
 
 // The chat is the window's main part; the thread beside it is a part of its own, named so. The
-// transcript and composer share their gutters. Only the main pane steps down to 12 px.
+// transcript and composer share their gutters. Only the main pane takes the 12 px step
+// before both panes give the space to their controls at high zoom.
 function regionOf({ pane }: ChatPaneProps) {
   return pane
     ? {
@@ -1888,7 +1892,6 @@ function SendError({ error }: { error: MessageKey | null }) {
 function headRows(
   props: ChatPaneProps,
   {
-    empty,
     sender,
     day,
     ready,
@@ -1896,8 +1899,6 @@ function headRows(
     onChoose,
     onUseAgain,
   }: {
-    /** The chat has nothing in it yet. */
-    empty: boolean;
     sender: Sender;
     /** The first reply's day under a thread's message, when another than the message's. */
     day: string | null;
@@ -1910,6 +1911,13 @@ function headRows(
 ): ReactElement[] {
   const loading =
     props.thread !== null && props.turns === null && props.pending === null;
+  // Only an empty chat offers starters. A thread or a draft without a recipient has none.
+  const empty =
+    !props.pane &&
+    props.newMessage?.selected !== null &&
+    props.turns?.length === 0 &&
+    !props.earlier &&
+    props.pending === null;
   return [
     ...(empty && !props.agent.agent.archived
       ? [
@@ -1947,22 +1955,6 @@ function headRows(
       : []),
     <LoadEarlier key="earlier" {...earlier} />,
   ];
-}
-
-/**
- * The turns the transcript shows, none in New message without a recipient, and the message on its
- * way, none while a match's page stands in for the latest turns.
- */
-function shownRows(
-  unaddressed: boolean,
-  laidOut: Turn[] | null,
-  view: TurnWindow | null,
-  pending: PendingSend | null,
-) {
-  return {
-    turnRows: (unaddressed ? null : laidOut) ?? [],
-    sending: view === null ? pending : null,
-  };
 }
 
 /**

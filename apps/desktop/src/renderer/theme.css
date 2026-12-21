@@ -26,6 +26,10 @@
    the root while the pointer was the last input (`data-pointer`, main.tsx). */
 @custom-variant focus-visible (&:focus-visible:not([data-pointer] *));
 
+/* At high zoom a fixed dialog header and footer can leave no room for
+   the fields. Let the whole dialog scroll together in short windows. */
+@custom-variant short (@media (max-height: 360px));
+
 @theme {
   /* Only these colours exist; Tailwind's default palette is switched off. */
   --color-*: initial;
@@ -215,6 +219,12 @@
     (forced-colors: active) {
     background-color: var(--color-sidebar);
   }
+}
+
+/* Centre in the space below the draggable bar. A tall form must scroll
+   inside that space so both ends stay reachable at high zoom. */
+@utility dialog-panel {
+  @apply fixed inset-x-4 top-12 bottom-4 z-50 m-auto max-h-[calc(100vh-64px)] overflow-auto rounded-xl border border-line-strong bg-card text-fg shadow-xl;
 }
 
 /* The pane sets its gutters according to the space left by its neighbours. */

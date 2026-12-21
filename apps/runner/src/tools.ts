@@ -1413,7 +1413,7 @@ const routineName = z
 
 const saveRoutine = hostTool({
   description:
-    "Save a routine: work you do on your own on a schedule, such as checking the open invoices every Monday at 9:00. Use it only when the user explicitly asks you to set up or change work on a schedule, or agrees to your proposal of it, once you know what each run should do and when; work they ask you to do now is no such request, even work they do regularly. Saving starts no run. To change one of your routines, give its ID and every field as it should be after the change.",
+    "Save scheduled work once you know what to do and when. A request to do something now gives no permission to repeat it, even for a regular task. Saving starts no run. To change a routine, give its ID and every field as it should be after the change.",
   longDescription:
     "Runs must be at least 5 minutes apart. Cron runs a schedule that gives both a day of the month and a weekday on either, so “0 9 1-7 * 1” is every day from the 1st to the 7th and every Monday, not the first Monday.",
   inputSchema: z.object({
@@ -1492,7 +1492,7 @@ const listRoutines = hostTool({
 
 const deleteRoutine = hostTool({
   description:
-    "Delete one of your routines by its ID, only when the user asks for it or agrees to your proposal of it; its future runs stop, and the runs already in the chat stay.",
+    "Delete one of your routines by ID. Future runs stop. Past runs stay in the chat.",
   longDescription:
     "list_routines gives the IDs. The user can also delete a routine in the app.",
   inputSchema: z.object({
@@ -1631,7 +1631,7 @@ export function hostToolsFor(
     describe_tool: features.routines
       ? {
           ...describeTool,
-          description: `${describeTool.description} For schedules, call_tool list_routines with {}. Describe save_routine or delete_routine before changes, only on explicit request or agreement.`,
+          description: `${describeTool.description} For schedules, call_tool list_routines with {}. Describe save_routine or delete_routine before changes. Schedules persist, so change them only on explicit request or after the user accepts your ask_user proposal.`,
         }
       : describeTool,
     edit_file: editFile,

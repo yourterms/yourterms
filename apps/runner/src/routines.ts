@@ -863,7 +863,7 @@ function runOutcomes({
    * never a failure, which is an Activity row and the routine's failing on the Routines tab, a quiet
    * run, which stays in the routine's thread, or a run with no reply, whose card waits in the
    * thread. What reaches the chat is the agent's call, with the routine's report setting in its
-   * text (`leadOf` in chat-request.ts).
+   * text (`routineLead` in chat-request.ts).
    */
   function postsNow(state: RunState): boolean {
     return (

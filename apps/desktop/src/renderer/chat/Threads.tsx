@@ -1040,7 +1040,7 @@ export function RenameDialog({
             event.preventDefault();
             returnFocus.current?.focus();
           }}
-          className="fixed top-1/2 left-1/2 z-50 w-[min(420px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 rounded-xl border border-line-strong bg-card p-5 text-fg shadow-xl"
+          className="dialog-panel h-fit max-w-[420px] p-5"
         >
           <form
             className="grid gap-4"
@@ -1061,7 +1061,7 @@ export function RenameDialog({
                 value={text}
                 maxLength={MAX_TITLE_LENGTH}
                 onChange={(event) => setText(event.target.value)}
-                className="h-8 rounded-lg border border-line-strong bg-window px-3 focus:border-cue focus:outline focus:outline-cue"
+                className="h-8 min-w-0 rounded-lg border border-line-strong bg-window px-3 focus:border-cue focus:outline focus:outline-cue"
               />
             </label>
             {error && (
@@ -1070,7 +1070,7 @@ export function RenameDialog({
                 {t(error)}
               </p>
             )}
-            <div className="flex justify-end gap-2">
+            <div className="flex flex-wrap justify-end gap-2">
               <Dialog.Close asChild>
                 <button
                   type="button"

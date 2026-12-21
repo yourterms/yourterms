@@ -286,7 +286,7 @@ function ForwardContent({
           event.preventDefault();
           close();
         }}
-        className="fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100vh-48px)] w-[min(560px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_minmax(0,1fr)_auto] gap-4 rounded-xl border border-line-strong bg-card p-5 text-fg shadow-xl"
+        className="dialog-panel grid h-fit max-w-[560px] grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_minmax(0,1fr)_auto] gap-4 p-5 short:grid-rows-none"
       >
         <div className="flex items-center gap-2">
           <Dialog.Title className="title min-w-0 flex-1 truncate">
