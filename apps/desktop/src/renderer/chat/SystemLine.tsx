@@ -11,8 +11,8 @@ import { Disclosure } from "./ToolCall.tsx";
 // shows the line of its `thread` under it. A background review's changes, a wake and a Compact
 // each take one; events of one kind that come together are one line ("3 background tasks
 // finished"). `onOpen` makes the words a button, which opens what they stand for: in place
-// (`expanded`, with `details` under the line) or elsewhere, as the agent's Memory; `after` follows
-// that button as words alone, such as a review's warning.
+// (`expanded`, with `details` under the line) or elsewhere, as the agent's Memory. A review's
+// actions and warning wrap below the button as the pane narrows.
 export function SystemLine({
   icon,
   at,
@@ -29,7 +29,7 @@ export function SystemLine({
   at?: number;
   children: ReactNode;
   onOpen?: () => void;
-  /** Words after the button, outside it. */
+  /** Actions and warnings outside the button. */
   after?: ReactNode;
   expanded?: boolean;
   details?: ReactNode;
@@ -47,7 +47,9 @@ export function SystemLine({
       <span className="flex h-6 items-center justify-center text-fg-3">
         {icon}
       </span>
-      <div className={`min-w-0 ${quietLine}`}>
+      <div
+        className={`min-w-0 ${quietLine} ${after ? "flex-wrap gap-y-1" : ""}`}
+      >
         {onOpen ? (
           <button
             type="button"
@@ -61,12 +63,12 @@ export function SystemLine({
         ) : (
           children
         )}
-        {after}
         {time && (
           <time title={time.full} className="flex-none text-fg-3 tabular-nums">
             {time.time}
           </time>
         )}
+        {after}
       </div>
       {details && <div className="col-start-2 mt-1">{details}</div>}
       {thread && <div className="col-start-2">{thread}</div>}

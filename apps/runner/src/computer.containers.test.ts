@@ -17,6 +17,7 @@ import {
 } from "./computer-types.ts";
 import { config } from "./config.ts";
 import { Client, manualClock } from "./fixtures/client.ts";
+import { reply, send } from "./fixtures/host.ts";
 import { startModelServer } from "./fixtures/model-server.ts";
 import {
   type ScriptedCall,
@@ -598,23 +599,36 @@ test("the runner's tools run in the agent's real computer", async () => {
     mediaType: "",
     data: Buffer.from("hello\n").toString("base64"),
   });
-  await client.request("memory/write", { agentId, text: "Likes capitals.\n" });
   const skill = { name: "shout", description: "Shouts a file." };
-  await client.request("skill/add", {
+  const { file: archive } = await client.request("file/upload", {
     agentId,
+    name: "shout.zip",
+    mediaType: "application/zip",
     data: zip({
       "shout/SKILL.md": `---\nname: shout\ndescription: ${skill.description}\n---\n`,
       "shout/run.sh": "tr a-z A-Z\n",
     }).toString("base64"),
   });
-  const [agent] = (await client.request("agent/list", {})).agents;
-  const { threadId, turnId } = await client.request("turn/start", {
-    submissionId: crypto.randomUUID(),
-    threadId: agent?.chatId ?? "",
-    text: "Shout it",
+  const setup = await send(
+    client,
+    agentId,
+    "Remember I like capitals and install this skill.",
+    {
+      attachments: [archive.id],
+    },
+  );
+  const save = await nextCall();
+  save.toolCall("memory", {
+    operations: [{ op: "add", line: "Likes capitals." }],
+  });
+  save.toolCall("install_skill", { path: archive.path });
+  save.finish("tool-calls");
+  await reply(nextCall);
+  await client.endedTurn(setup.turnId);
+  await client.request("agent/resetChat", { agentId });
+  const { turnId } = await send(client, agentId, "Shout it", {
     attachments: [file.id],
   });
-  await client.request("thread/subscribe", { threadId, afterSeq: null });
 
   const first = await nextCall();
   expect(first.prompt[1]).toEqual({
@@ -656,6 +670,7 @@ test("the runner's tools run in the agent's real computer", async () => {
   });
   expect(await client.request("memory/read", { agentId })).toEqual({
     text: "Likes capitals.\n",
+    truncated: false,
   });
 
   await client.close();

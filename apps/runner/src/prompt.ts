@@ -54,7 +54,7 @@ export type Prompts = {
   language: Record<"auto" | Language, string>;
   /** Follows the base prompt: the agent's own computer and how it works in it. */
   computer: string;
-  /** The background review's instruction (review.ts), followed by the current memory and skills. */
+  /** The background review's instruction, before the knowledge from memoryAndSkills. */
   review: string;
   /** Ends a summary request: how to write the summary (compaction.ts). */
   compact: string;

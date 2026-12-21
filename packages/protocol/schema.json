@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "YourTerms desktop-runner protocol",
   "description": "JSON-RPC 2.0 messages, one per line. x-clientRequests and x-runnerNotifications map each method to the $defs entries of its params and result. Generated from packages/protocol/src/protocol.ts by `pnpm --filter @yourterms/protocol schema`.",
-  "x-protocolVersion": 56,
+  "x-protocolVersion": 57,
   "x-clientRequests": {
     "thread/calls": {
       "params": {
@@ -484,14 +484,6 @@
         "$ref": "#/$defs/MemoryReadResult"
       }
     },
-    "memory/write": {
-      "params": {
-        "$ref": "#/$defs/MemoryWriteParams"
-      },
-      "result": {
-        "$ref": "#/$defs/Empty"
-      }
-    },
     "learning/list": {
       "params": {
         "$ref": "#/$defs/LearningListParams"
@@ -516,12 +508,12 @@
         "$ref": "#/$defs/SkillListResult"
       }
     },
-    "skill/add": {
+    "skill/read": {
       "params": {
-        "$ref": "#/$defs/SkillAddParams"
+        "$ref": "#/$defs/SkillReadParams"
       },
       "result": {
-        "$ref": "#/$defs/SkillAddResult"
+        "$ref": "#/$defs/MemoryReadResult"
       }
     },
     "skill/remove": {
@@ -2483,6 +2475,11 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 128
+            },
+            "learningId": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
             }
           },
           "required": [
@@ -2556,6 +2553,11 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 128
+            },
+            "learningId": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
             },
             "name": {
               "type": "string",
@@ -10153,29 +10155,14 @@
         "text": {
           "type": "string",
           "maxLength": 1000000
-        }
-      },
-      "required": [
-        "text"
-      ],
-      "additionalProperties": false
-    },
-    "MemoryWriteParams": {
-      "type": "object",
-      "properties": {
-        "agentId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
         },
-        "text": {
-          "type": "string",
-          "maxLength": 4000
+        "truncated": {
+          "type": "boolean"
         }
       },
       "required": [
-        "agentId",
-        "text"
+        "text",
+        "truncated"
       ],
       "additionalProperties": false
     },
@@ -10344,7 +10331,7 @@
       ],
       "additionalProperties": false
     },
-    "SkillAddParams": {
+    "SkillReadParams": {
       "type": "object",
       "properties": {
         "agentId": {
@@ -10352,29 +10339,15 @@
           "minLength": 1,
           "maxLength": 128
         },
-        "data": {
+        "name": {
           "type": "string",
-          "maxLength": 13981016,
-          "format": "base64",
-          "contentEncoding": "base64",
-          "pattern": "^$|^(?:[0-9a-zA-Z+/]{4})*(?:(?:[0-9a-zA-Z+/]{2}==)|(?:[0-9a-zA-Z+/]{3}=))?$"
+          "maxLength": 64,
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
         }
       },
       "required": [
         "agentId",
-        "data"
-      ],
-      "additionalProperties": false
-    },
-    "SkillAddResult": {
-      "type": "object",
-      "properties": {
-        "skill": {
-          "$ref": "#/$defs/Skill"
-        }
-      },
-      "required": [
-        "skill"
+        "name"
       ],
       "additionalProperties": false
     },

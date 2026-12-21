@@ -22,6 +22,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { LearningActions } from "../agent/LearningHistory.tsx";
 import { IconButton } from "../IconButton.tsx";
 import {
   AgainIcon,
@@ -97,6 +98,7 @@ import {
 import {
   type Change,
   isChange,
+  learningSaves,
   placeChanges,
   type RunItem,
   runTime,
@@ -417,6 +419,7 @@ function ReviewLine({
     agent.sender.name,
   );
   const [first] = changes;
+  const [save] = learningSaves(changes).keys();
   const text = "min-w-0 py-0.5 [overflow-wrap:anywhere]";
   // Only what was saved opens Memory or Skills; the warning is words alone.
   return (
@@ -429,7 +432,12 @@ function ReviewLine({
           : () => agent.onOpenMenu(memory ? "memory" : "skills")
       }
       after={
-        did !== "" && warning !== "" && <span className={text}>{warning}</span>
+        <>
+          {save !== undefined && <LearningActions key={save} id={save} />}
+          {did !== "" && warning !== "" && (
+            <span className={text}>{warning}</span>
+          )}
+        </>
       }
       {...systemTools(
         agent,

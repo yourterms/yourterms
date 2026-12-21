@@ -14,6 +14,7 @@ import {
   callTool,
   home,
   replyOf,
+  seedFile,
   tasksOf,
   useHost,
 } from "./fixtures/host.ts";
@@ -391,10 +392,7 @@ describe("a thread's fork of the chat", () => {
       await answer(nextCall, summary(text));
       await ended(turnId);
     };
-    await client.request("memory/write", {
-      agentId: agent.id,
-      text: "Original prefix.",
-    });
+    seedFile(agent.id, "memory/MEMORY.md", "Original prefix.");
     await turn(chatId, "a".repeat(16_000));
     await turn(chatId, "b".repeat(16_000));
     await compact(chatId, "Original summary.");
@@ -405,10 +403,7 @@ describe("a thread's fork of the chat", () => {
     });
     await answer(nextCall, "Read.");
     await ended(middle.turnId);
-    await client.request("memory/write", {
-      agentId: agent.id,
-      text: "Later prefix.",
-    });
+    seedFile(agent.id, "memory/MEMORY.md", "Later prefix.");
     await turn(chatId, "e".repeat(16_000));
     await compact(chatId, "Later summary.");
     await turn(middle.threadId, "d".repeat(16_000));
@@ -1798,10 +1793,7 @@ describe("deleting", () => {
   test("resetting the chat empties it and removes its threads, and the agent keeps its memory", async () => {
     const { model, nextCall } = scriptedModel();
     const { client, agent, chatId, send, reply, ended } = await start(model);
-    await client.request("memory/write", {
-      agentId: agent.id,
-      text: "Prefers mornings.",
-    });
+    seedFile(agent.id, "memory/MEMORY.md", "Prefers mornings.");
     const first = await send(chatId, "Hello.");
     await answer(nextCall, "Hi.");
     const parent = replyOf(await ended(first));

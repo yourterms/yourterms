@@ -23,6 +23,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -153,6 +154,8 @@ export type AgentChat = {
   requests: RequestHandlers;
   /** Close all's cards on the Threads tab, in the agent's chat; none in a thread pane. */
   cards?: OpenCards;
+  /** A draft started from the agent's details brings the main chat's Messages tab back. */
+  showMessages?: RefObject<(() => void) | null>;
   /** The header's More menu: a change to the agent, Reset chat and Delete agent. */
   onUpdateAgent: (change: AgentChange) => Promise<Agent | MessageKey>;
   onResetChat: () => Promise<MessageKey | null>;
@@ -367,6 +370,11 @@ export type ChatPaneProps = {
 export function ChatPane(props: ChatPaneProps) {
   const { Root, rootLabel, columnPad, tabs } = regionOf(props);
   const [chosen, setChosen] = useState<ChatTab>("messages");
+  useImperativeHandle(
+    props.agent.showMessages,
+    () => () => setChosen("messages"),
+    [],
+  );
   const id = useId();
   // The request box's card and fold, which the transcript's Answer, Show original message and an Activity
   // row set too.

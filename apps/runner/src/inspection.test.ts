@@ -6,6 +6,7 @@ import {
   callTool,
   home,
   reply,
+  seedFile,
   send,
   sendInThread,
   toolSteps,
@@ -67,7 +68,7 @@ test("an earlier call retains its settings, prefix and tool results, but no copy
       testModel("second", "Second", 400_000),
     ],
   });
-  await client.request("memory/write", { agentId, text: "Remember Tuesday." });
+  seedFile(agentId, "memory/MEMORY.md", "Remember Tuesday.");
   const sent = await send(client, agentId, "Read the meeting agenda.");
   const { threadId } = sent;
   const first = await callTool(nextCall, "read_file", { path: "agenda.txt" });
@@ -78,7 +79,7 @@ test("an earlier call retains its settings, prefix and tool results, but no copy
   const turn = await client.endedTurn(sent.turnId);
   const message = turn.items[0];
   if (!message) throw new Error("Missing message");
-  await client.request("memory/write", { agentId, text: "Remember Thursday." });
+  seedFile(agentId, "memory/MEMORY.md", "Remember Thursday.");
   const newer = await send(client, agentId, "Done.", { modelId: "second" });
   await reply(nextCall);
   await client.endedTurn(newer.turnId);
@@ -126,7 +127,12 @@ test("an earlier call retains its settings, prefix and tool results, but no copy
     text: "Read the meeting agenda.",
     bytes: 24,
   });
-  await client.request("memory/write", { agentId, text: "" });
+  const clear = await send(client, agentId, "Forget the reminder.");
+  await callTool(nextCall, "memory", {
+    operations: [{ op: "remove", text: "Remember Thursday." }],
+  });
+  await reply(nextCall);
+  await client.endedTurn(clear.turnId);
   expect(
     (await detail(last.id)).parts.find((part) => part.kind === "memory")?.text,
   ).toBeNull();

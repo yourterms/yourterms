@@ -1,11 +1,11 @@
 import * as Dialog from "@radix-ui/react-dialog";
-import {
-  type Agent,
-  MAX_FILE_BYTES,
-  MAX_MEMORY_LENGTH,
-  type McpServer,
-  type Model,
-  type ModelAlias,
+import type {
+  Agent,
+  McpServer,
+  Model,
+  ModelAlias,
+  Routine,
+  Skill,
 } from "@yourterms/protocol";
 import {
   type KeyboardEvent,
@@ -16,15 +16,17 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { toBase64 } from "../chat/Files.tsx";
+import { Avatar } from "../Avatar.tsx";
 import { IconButton } from "../IconButton.tsx";
 import {
   ChevronDownIcon,
+  ChevronIcon,
   CloseIcon,
   ConnectionIcon,
   GearIcon,
   MemoryIcon,
   MoreIcon,
+  MsgIcon,
   PlusIcon,
   RestoreIcon,
   RoutineIcon,
@@ -46,9 +48,10 @@ import type { AgentMenuState, AgentMenu as Menu } from "../runner/agentMenu.ts";
 import { narrowWidth } from "../Shell.tsx";
 import type { AgentChange } from "../sidebar/AgentRow.tsx";
 import { ConfirmDialog } from "../sidebar/ConfirmDialog.tsx";
+import { viewer } from "../viewer/store.ts";
 import { AddServerDialog } from "./AddServerDialog.tsx";
 import { LearningHistory } from "./LearningHistory.tsx";
-import { type RoutineActions, RoutinesTab } from "./RoutinesTab.tsx";
+import { type ChatActions, RoutinesTab } from "./RoutinesTab.tsx";
 import {
   afterSave,
   changeOf,
@@ -80,22 +83,39 @@ const sections: { id: AgentMenuTab; label: MessageKey; icon: ReactNode }[] = [
   { id: "connections", label: "connections.tab", icon: <ConnectionIcon /> },
 ];
 
+function routineSummary(routines: Routine[]) {
+  const on = routines.filter((routine) => !routine.paused).length;
+  const off = routines.length - on;
+  if (!off)
+    return t(on === 1 ? "agentMenu.oneOn" : "agentMenu.on", {
+      count: String(on),
+    });
+  if (!on)
+    return t(off === 1 ? "agentMenu.oneOff" : "agentMenu.off", {
+      count: String(off),
+    });
+  return t("agentMenu.onAndOff", { on: String(on), off: String(off) });
+}
+
 // The agent's name and tabs stay in view. Below the drawer breakpoint the tabs
 // run across the top and the active one scrolls into view as it takes focus.
 function AgentNavigation({
   agent,
   model,
+  routines,
   id,
   tab,
   onTab,
 }: {
   agent: Agent;
   model: string;
+  routines: Routine[] | undefined;
   id: string;
   tab: AgentMenuTab;
-  onTab: (tab: AgentMenuTab) => void;
+  onTab: (tab: AgentMenuTab, routineId?: string) => void;
 }) {
   const current = useCurrentRow(tab);
+  const waiting = routines?.filter((routine) => routine.waiting) ?? [];
   const narrow = useSyncExternalStore(
     (onChange) => {
       narrowWidth.addEventListener("change", onChange);
@@ -103,6 +123,23 @@ function AgentNavigation({
     },
     () => narrowWidth.matches,
   );
+  function show(next: AgentMenuTab, routineId?: string) {
+    onTab(next, routineId);
+    document.getElementById(`${id}-${next}`)?.focus();
+  }
+
+  function fact(next: AgentMenuTab, label: string, routineId?: string) {
+    return (
+      <button
+        type="button"
+        className="control link min-h-8 rounded-row px-3 text-start tabular-nums hover:bg-hover focus-visible:-outline-offset-2 max-[760px]:px-2 max-[760px]:text-balance max-[760px]:text-center"
+        onClick={() => show(next, routineId)}
+      >
+        {label}
+      </button>
+    );
+  }
+
   function onTabKey(event: KeyboardEvent<HTMLDivElement>) {
     const index = sections.findIndex((other) => other.id === tab);
     const to = {
@@ -116,21 +153,30 @@ function AgentNavigation({
     if (to === undefined) return;
     event.preventDefault();
     const next = sections[(to + sections.length) % sections.length];
-    if (!next) return;
-    onTab(next.id);
-    event.currentTarget
-      .querySelector<HTMLElement>(`[data-tab="${next.id}"]`)
-      ?.focus();
+    if (next) show(next.id);
   }
 
   return (
-    <div className="flex min-h-0 flex-col overflow-y-auto border-line border-e bg-sidebar px-3 pt-5 pb-3 max-[760px]:flex-row max-[760px]:items-center max-[760px]:gap-2 max-[760px]:border-e-0 max-[760px]:border-b max-[760px]:p-2 max-[320px]:flex-wrap">
-      <div className="mb-3 grid min-w-0 gap-1 border-line border-b px-3 pb-3 max-[760px]:mb-0 max-[760px]:max-w-1/3 max-[760px]:flex-none max-[760px]:border-0 max-[760px]:p-0 max-[760px]:ps-2 max-[320px]:max-w-full">
-        <Dialog.Title className="title truncate">{agent.name}</Dialog.Title>
+    <div className="flex min-h-0 flex-col overflow-y-auto border-line border-e bg-sidebar px-3 pt-5 pb-3 max-[760px]:grid max-[760px]:grid-cols-[auto_minmax(0,1fr)] max-[760px]:items-center max-[760px]:gap-x-2 max-[760px]:border-e-0 max-[760px]:border-b max-[760px]:p-2">
+      <div className="grid min-w-0 flex-none gap-1 px-3 max-[760px]:max-w-[30vw] max-[760px]:p-0 max-[760px]:ps-2 max-[320px]:col-span-2 max-[320px]:max-w-full">
+        <div className="flex min-w-0 items-center gap-2">
+          {!narrow && (
+            <Avatar name={agent.name} color={agent.color} kind="agent" />
+          )}
+          <Dialog.Title
+            className="title line-clamp-2 wrap-anywhere max-[760px]:truncate"
+            title={agent.name}
+          >
+            {agent.name}
+          </Dialog.Title>
+        </div>
         <Dialog.Description className="sr-only">
           {t("agentMenu.open")}
         </Dialog.Description>
-        <span className="truncate text-fg-3 text-small max-[760px]:sr-only">
+        <span
+          className="truncate text-fg-3 text-small max-[760px]:sr-only"
+          title={model}
+        >
           {model}
         </span>
         {agent.primary && (
@@ -139,19 +185,35 @@ function AgentNavigation({
           </span>
         )}
       </div>
+      <div className="mt-2 flex flex-none flex-col empty:hidden max-[760px]:col-span-2 max-[760px]:row-start-2 max-[760px]:mt-0 max-[760px]:flex-row max-[760px]:overflow-x-auto">
+        {agent.signIns > 0 && fact("connections", t("connections.needsSignIn"))}
+        {routines &&
+          routines.length > 0 &&
+          fact("routines", routineSummary(routines))}
+        {waiting.length > 0 &&
+          fact(
+            "routines",
+            t(
+              waiting.length === 1
+                ? "agentMenu.oneWaiting"
+                : "agentMenu.waiting",
+              { count: String(waiting.length) },
+            ),
+            waiting[0]?.id,
+          )}
+      </div>
       <div
         role="tablist"
         aria-label={t("agentMenu.tabs")}
         aria-orientation={narrow ? "horizontal" : "vertical"}
         onKeyDown={onTabKey}
-        className="flex flex-col max-[760px]:min-w-0 max-[760px]:flex-row max-[760px]:overflow-x-auto max-[760px]:[scrollbar-width:none] max-[320px]:w-full"
+        className="mt-3 flex flex-none flex-col border-line border-t pt-3 max-[760px]:mt-0 max-[760px]:min-w-0 max-[760px]:flex-row max-[760px]:overflow-x-auto max-[760px]:border-0 max-[760px]:pt-0 max-[760px]:[scrollbar-width:none] max-[320px]:col-span-2"
       >
         {sections.map((each) => (
           <button
             key={each.id}
             type="button"
             role="tab"
-            data-tab={each.id}
             ref={each.id === tab ? current : undefined}
             id={`${id}-${each.id}`}
             aria-selected={each.id === tab}
@@ -174,8 +236,7 @@ function AgentNavigation({
   );
 }
 
-// Escape, Close and following a routine into chat all ask before dropping
-// unsaved edits, even when they belong to a different tab.
+// Leaving for chat asks before dropping unsaved edits, just as Escape and Close do.
 export function AgentMenu({
   agent,
   tab,
@@ -191,14 +252,14 @@ export function AgentMenu({
   aliases = [],
   modelsVerified,
   onManageModels,
-  routineActions,
+  actions,
 }: {
   /** The agent whose menu is open; null when it is closed. */
   agent: Agent | null;
   tab: AgentMenuTab;
   /** On the Routines tab, the routine to show opened. */
   routineId?: string;
-  onTab: (tab: AgentMenuTab) => void;
+  onTab: (tab: AgentMenuTab, routineId?: string) => void;
   onClose: () => void;
   /** Where focus goes once it closes, when its opener has no other way back, such as More. */
   returnFocus: RefObject<HTMLElement | null>;
@@ -216,17 +277,18 @@ export function AgentMenu({
   ) => Promise<Agent | MessageKey>;
   /** Opens Settings › Models over the details, focus going back to `from` when it closes. */
   onManageModels: (from: HTMLElement | null) => void;
-  /** Edit and a run's thread, which close the details and go to the agent's chat. */
-  routineActions: RoutineActions;
+  actions: ChatActions;
 }) {
   const id = useId();
-  const { editing, setDraft, memoryEdit, setMemoryDraft, unsaved, clear } =
-    useDrafts(agent, state);
+  const { editing, setDraft, unsaved, onSaved } = useSettingsDraft(
+    agent,
+    state,
+  );
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
   const editingFrom = useRef<HTMLElement | null>(null);
   function close(leave = onClose) {
     if (!unsaved) {
-      clear();
+      setDraft(null);
       return leave();
     }
     editingFrom.current =
@@ -235,6 +297,8 @@ export function AgentMenu({
         : null;
     setLeaving(() => leave);
   }
+  const { onDraft } = actions;
+  const ask = onDraft && ((text: string) => close(() => onDraft(text)));
   const model = models.find(({ id: modelId }) => modelId === agent?.modelId);
   const section = sections.find(({ id }) => id === tab);
   return (
@@ -245,6 +309,10 @@ export function AgentMenu({
       <Dialog.Portal>
         <Dialog.Overlay className={`${dialogOverlay} z-40`} />
         <Dialog.Content
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            document.getElementById(`${id}-${tab}`)?.focus();
+          }}
           onCloseAutoFocus={(event) => {
             const opener = returnFocus.current;
             if (!opener?.isConnected) return;
@@ -258,6 +326,7 @@ export function AgentMenu({
               <AgentNavigation
                 agent={agent}
                 model={model?.displayName ?? agent.modelId}
+                routines={state.routines[agent.id]}
                 id={id}
                 tab={tab}
                 onTab={onTab}
@@ -278,7 +347,6 @@ export function AgentMenu({
                         agent.features.routines
                           ? "routines.description"
                           : "routines.disabled",
-                        { name: agent.name },
                       )}
                     </p>
                   )}
@@ -315,13 +383,7 @@ export function AgentMenu({
                       onDraft={(next) =>
                         setDraft({ ...next, agentId: agent.id })
                       }
-                      onSaved={(saved) =>
-                        setDraft((current) => {
-                          if (current?.agentId !== agent.id) return current;
-                          const left = afterSave(current, saved);
-                          return left && { ...left, agentId: agent.id };
-                        })
-                      }
+                      onSaved={onSaved}
                       onSave={(change) => onUpdateAgent(agent.id, change)}
                       models={models}
                       aliases={aliases}
@@ -332,9 +394,10 @@ export function AgentMenu({
                   {tab === "routines" && (
                     <RoutinesTab
                       catalogue={{ models, aliases, modelsVerified }}
-                      key={`${agent.id} ${routineId}`}
+                      key={agent.id}
                       agent={agent}
                       opened={routineId}
+                      onOpen={(id) => onTab("routines", id)}
                       ready={ready}
                       menu={menu}
                       routines={state.routines[agent.id]}
@@ -342,34 +405,18 @@ export function AgentMenu({
                       runs={state.runs}
                       moreRuns={state.moreRuns}
                       actions={{
-                        onEdit: (to, routine) =>
-                          close(() => routineActions.onEdit(to, routine)),
+                        onDraft: ask,
                         onOpenRun: (to, run) =>
-                          close(() => routineActions.onOpenRun(to, run)),
+                          close(() => actions.onOpenRun(to, run)),
                       }}
                     />
                   )}
                   {tab === "memory" && (
                     <MemoryTab
-                      key={agent.id}
                       agent={agent}
                       ready={ready}
-                      saved={state.memory[agent.id]}
-                      draft={memoryEdit}
-                      onDraft={(text) =>
-                        setMemoryDraft(
-                          text === null ? null : { agentId: agent.id, text },
-                        )
-                      }
-                      // Only the text that was saved goes: an edit typed meanwhile stays.
-                      onSaved={(text) =>
-                        setMemoryDraft((current) =>
-                          current?.agentId === agent.id && current.text === text
-                            ? null
-                            : current,
-                        )
-                      }
                       menu={menu}
+                      onDraft={ask}
                     />
                   )}
                   {tab === "skills" && (
@@ -379,6 +426,7 @@ export function AgentMenu({
                       ready={ready}
                       menu={menu}
                       page={state.skills[agent.id]}
+                      onDraft={ask}
                     />
                   )}
                   {tab === "history" && (
@@ -387,10 +435,6 @@ export function AgentMenu({
                       menu={menu}
                       agentId={agent.id}
                       ready={ready}
-                      dirty={
-                        memoryEdit !== null &&
-                        memoryEdit !== state.memory[agent.id]
-                      }
                     />
                   )}
                   {tab === "connections" && (
@@ -413,7 +457,7 @@ export function AgentMenu({
                 confirm="discard.confirm"
                 danger
                 onConfirm={async () => {
-                  clear();
+                  setDraft(null);
                   leaving?.();
                   return null;
                 }}
@@ -427,206 +471,177 @@ export function AgentMenu({
   );
 }
 
-// The Settings and Memory tabs' unsaved edits of the agent shown, kept by the details so they
-// outlive a switch of tabs, and whether either changes anything.
-function useDrafts(agent: Agent | null, state: AgentMenuState) {
+function useSettingsDraft(agent: Agent | null, state: AgentMenuState) {
+  // Keep the settings draft across tab switches.
   const [draft, setDraft] = useState<
     (SettingsDraft & { agentId: string }) | null
   >(null);
-  const [memoryDraft, setMemoryDraft] = useState<{
-    agentId: string;
-    text: string;
-  } | null>(null);
   const editing = draft?.agentId === agent?.id ? draft : null;
-  const memoryEdit =
-    memoryDraft?.agentId === agent?.id ? (memoryDraft?.text ?? null) : null;
   const unsaved =
     agent !== null &&
-    ((editing !== null &&
-      changeOf(agent, editing, state.instructions[agent.id]) !== null) ||
-      (memoryEdit !== null && memoryEdit !== state.memory[agent.id]));
-  return {
-    editing,
-    setDraft,
-    memoryEdit,
-    setMemoryDraft,
-    unsaved,
-    clear: () => {
-      setDraft(null);
-      setMemoryDraft(null);
-    },
-  };
+    editing !== null &&
+    changeOf(agent, editing, state.instructions[agent.id]) !== null;
+  function onSaved(saved: AgentChange) {
+    setDraft((current) => {
+      if (!current || current.agentId !== agent?.id) return current;
+      const left = afterSave(current, saved);
+      return left && { ...left, agentId: agent.id };
+    });
+  }
+  return { editing, setDraft, unsaved, onSaved };
 }
 
-// Memory: the whole MEMORY.md in one field, up to the protocol's 4,000 characters, with Save.
-// Saving replaces the file, so the last write wins, which the tab says.
-function MemoryTab({
-  agent,
-  ready,
-  saved,
-  draft,
-  onDraft,
-  onSaved,
-  menu,
-}: {
+type KnowledgeProps = {
   agent: Agent;
   ready: boolean;
-  /** The memory as last read or saved; undefined until read. */
-  saved: string | undefined;
-  /** The member's edit, which the details keep; null while it is the saved text. */
-  draft: string | null;
-  onDraft: (text: string | null) => void;
-  /** `text` was saved, which clears the edit unless it changed since. */
-  onSaved: (text: string) => void;
   menu: Menu;
-}) {
-  const load = useLoad(() => menu.loadMemory(agent.id), agent.id);
-  const field = useId();
-  const [saving, setSaving] = useState(false);
-  const [result, setResult] = useState<MessageKey | "saved" | null>(null);
-  const text = draft ?? saved ?? "";
-  const changed = draft !== null && draft !== saved;
-  const canSave = ready && changed && !saving;
+  onDraft: ChatActions["onDraft"];
+};
 
-  if (saved === undefined)
-    return <LoadState load={load} label="memory.loading" />;
+function MemoryTab({ agent, ready, menu, onDraft }: KnowledgeProps) {
+  const disabled = !agent.features.memory;
   return (
-    <form
-      className="flex h-full flex-col gap-3"
-      onSubmit={async (event) => {
-        event.preventDefault();
-        if (!canSave) return;
-        setSaving(true);
-        const failed = await menu.saveMemory(agent.id, text);
-        setSaving(false);
-        setResult(failed ?? "saved");
-        if (failed === null) onSaved(text);
-      }}
-    >
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-3 wrap-anywhere">
       <p className="text-fg-3 text-ui">
-        {t(agent.features.memory ? "memory.description" : "memory.disabled", {
+        {t(disabled ? "memory.disabled" : "memory.description", {
           name: agent.name,
         })}
       </p>
-      <label htmlFor={field} className="sr-only">
-        {t("memory.field")}
-      </label>
-      <textarea
-        id={field}
-        value={text}
-        maxLength={MAX_MEMORY_LENGTH}
-        placeholder={t("memory.empty")}
-        onChange={(event) => {
-          const value = event.target.value;
-          onDraft(!saving && value === saved ? null : value);
-          setResult(null);
-        }}
-        className="min-h-24 flex-1 resize-none rounded-lg border border-line-strong bg-window px-3 py-2 font-mono text-ui leading-relaxed placeholder:text-fg-3"
-      />
-      {result !== null && result !== "saved" && (
-        <Problem title="memory.saveFailed" reason={result} />
-      )}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <span className="text-fg-2 text-small">
-          {t("memory.count", { count: text.length.toLocaleString("en") })}
-        </span>
-        <span role="status" className="ms-auto text-fg-2 text-small">
-          {result === "saved" && !changed && t("memory.saved")}
-          {changed && t("memory.overwrite", { name: agent.name })}
-        </span>
-        <button
-          type="submit"
-          aria-disabled={!canSave}
-          className={primaryButton}
-        >
-          {saving && <Spinner />}
-          {t(saving ? "memory.saving" : "memory.save")}
-        </button>
+      <div className="border-line border-y">
+        <KnowledgeRow
+          agent={agent}
+          ready={ready}
+          menu={menu}
+          onDraft={disabled ? null : onDraft}
+        />
       </div>
-    </form>
+    </div>
   );
 }
 
-// Skills: each skill's name and description, sorted by name, with Remove, which asks first; Add
-// skill takes a SKILL.md or a zip from the system's file picker.
+// Opening a row reads just that file. A request names the subject without copying the
+// agent's notes or instructions into the message.
+function KnowledgeRow({
+  agent,
+  ready,
+  menu,
+  skill,
+  onDraft,
+  children,
+}: KnowledgeProps & {
+  skill?: Skill;
+  children?: ReactNode;
+}) {
+  const title = skill?.name ?? t("memory.open", { name: agent.name });
+  return (
+    <div className="flex items-center gap-2 py-2 max-[375px]:flex-wrap">
+      <button
+        type="button"
+        aria-disabled={!ready}
+        aria-label={skill ? t("file.open", { name: skill.name }) : undefined}
+        onClick={(event) =>
+          ready &&
+          viewer.openKnowledge(agent, skill?.name, event.currentTarget, () =>
+            menu.readKnowledge(agent.id, skill?.name),
+          )
+        }
+        className="control flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-row px-2 py-1 text-start max-[375px]:basis-full hover:bg-hover focus-visible:-outline-offset-2 aria-disabled:text-fg-3"
+      >
+        <span className="grid min-w-0 flex-1 gap-1 wrap-anywhere">
+          <span className="font-medium">{title}</span>
+          {skill && (
+            <span className="text-fg-2 text-ui">{skill.description}</span>
+          )}
+        </span>
+        <ChevronIcon />
+      </button>
+      {onDraft && (
+        <button
+          type="button"
+          className="control inline-flex h-8 max-w-[40%] shrink-0 items-center gap-2 rounded-lg max-[375px]:max-w-[calc(100%-40px)] px-2 font-medium text-cue text-ui hover:bg-hover aria-disabled:text-fg-3"
+          aria-disabled={!ready}
+          title={t("agentMenu.ask", { name: agent.name })}
+          aria-label={
+            skill
+              ? t("skills.ask", { name: agent.name, skill: skill.name })
+              : undefined
+          }
+          onClick={() =>
+            ready &&
+            onDraft(
+              skill
+                ? t("skills.editMessage", { name: skill.name })
+                : t("memory.editMessage"),
+            )
+          }
+        >
+          <MsgIcon />
+          <span className="truncate">
+            {t("agentMenu.ask", { name: agent.name })}
+          </span>
+        </button>
+      )}
+      {children}
+    </div>
+  );
+}
+
 function SkillsTab({
   agent,
   ready,
   menu,
   page,
-}: {
-  agent: Agent;
-  ready: boolean;
-  menu: Menu;
+  onDraft: ask,
+}: KnowledgeProps & {
   page: AgentMenuState["skills"][string] | undefined;
 }) {
+  const disabled = !agent.features.skills;
+  const onDraft = disabled ? null : ask;
   const load = useLoad(() => menu.loadSkills(agent.id), agent.id);
   const [loadingMore, setLoadingMore] = useState(false);
   const { skills, next } = page ?? {};
-  const picker = useRef<HTMLInputElement>(null);
-  const [adding, setAdding] = useState(false);
   const [error, setError] = useState<Failure | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const removeButton = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLParagraphElement>(null);
 
-  async function add(file: File) {
-    // Checked before the file is read: the host would refuse it after all its bytes came.
-    if (file.size > MAX_FILE_BYTES) {
-      setError({ title: "skills.addFailed", reason: "skills.tooLarge" });
-      return;
-    }
-    setAdding(true);
-    setError(null);
-    const failed = await menu.addSkill(agent.id, toBase64(file));
-    setAdding(false);
-    if (failed) setError({ title: "skills.addFailed", reason: failed });
-  }
-
   return (
-    <div className="grid gap-3">
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-3 wrap-anywhere">
       <p ref={list} tabIndex={-1} className="text-fg-3 text-ui outline-none">
-        {t(agent.features.skills ? "skills.description" : "skills.disabled", {
+        {t(disabled ? "skills.disabled" : "skills.description", {
           name: agent.name,
         })}
       </p>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <button
-          type="button"
-          aria-disabled={!ready || adding}
-          onClick={() => ready && !adding && picker.current?.click()}
-          className={secondaryButton}
-        >
-          {adding ? <Spinner /> : <PlusIcon />}
-          {t(adding ? "skills.adding" : "skills.add")}
-        </button>
-        <span className="text-fg-2 text-small">{t("skills.addHint")}</span>
-        <input
-          ref={picker}
-          type="file"
-          accept=".md,.zip"
-          hidden
-          onChange={(event) => {
-            const file = event.target.files?.[0];
-            event.target.value = "";
-            if (file) void add(file);
-          }}
-        />
-      </div>
+      {onDraft && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <button
+            type="button"
+            aria-disabled={!ready}
+            onClick={() => ready && onDraft(t("skills.newMessage"))}
+            className={secondaryButton}
+          >
+            <PlusIcon />
+            {t("skills.new")}
+          </button>
+          <span className="text-fg-2 text-small">{t("skills.newHint")}</span>
+        </div>
+      )}
       {error && <Problem title={error.title} reason={error.reason} />}
       {skills === undefined ? (
         <LoadState load={load} label="skills.loading" />
       ) : skills.length === 0 && !next ? (
         <p className="text-fg-2">{t("skills.empty")}</p>
       ) : (
-        <ul className="grid divide-y divide-line border-line border-y">
+        <ul className="grid grid-cols-[minmax(0,1fr)] divide-y divide-line border-line border-y">
           {skills.map((skill) => (
-            <li key={skill.name} className="grid gap-1 py-3 wrap-anywhere">
-              <div className="flex items-start gap-2">
-                <div className="grid min-w-0 flex-1 gap-1">
-                  <span className="font-medium">{skill.name}</span>
-                  <span className="text-fg-2 text-ui">{skill.description}</span>
-                </div>
+            <li key={skill.name}>
+              <KnowledgeRow
+                agent={agent}
+                ready={ready}
+                menu={menu}
+                skill={skill}
+                onDraft={onDraft}
+              >
                 <IconButton
                   label={t("skills.remove", { name: skill.name })}
                   aria-disabled={!ready}
@@ -639,7 +654,7 @@ function SkillsTab({
                 >
                   <TrashIcon />
                 </IconButton>
-              </div>
+              </KnowledgeRow>
             </li>
           ))}
         </ul>

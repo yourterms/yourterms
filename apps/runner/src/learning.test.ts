@@ -7,6 +7,7 @@ import {
   inComputer,
   inspectKnowledge,
   reply,
+  seedFile,
   send,
   toolSteps,
   useHost,
@@ -72,6 +73,7 @@ test("a save survives restart and chat reset, belongs to one agent and expires",
   expect(restarted.sourcesErased).toEqual([agentId]);
   expect(await restarted.request("memory/read", { agentId })).toEqual({
     text: "",
+    truncated: false,
   });
   expect(
     (await restarted.request("learning/list", { agentId })).changes[0]?.undone,
@@ -146,7 +148,7 @@ test("undo during a prefix read hides that snapshot across restart, but a review
 test("undoing a new skill and clearing memory in chat hide only the erased source in earlier calls", async () => {
   const { model, nextCall } = scriptedModel();
   const { client, agentId } = await host.startHost(model);
-  await client.request("memory/write", { agentId, text: "Prefers blue." });
+  seedFile(agentId, "memory/MEMORY.md", "Prefers blue.");
   const save = await send(client, agentId, "Save this method.");
   await callTool(nextCall, "skill", {
     name: "letters",
@@ -181,7 +183,7 @@ test("undoing a new skill and clearing memory in chat hide only the erased sourc
 test("a review clearing memory hides earlier snapshots only once it publishes", async () => {
   const { model, nextCall } = scriptedModel();
   const { client, agentId } = await host.startHost(model);
-  await client.request("memory/write", { agentId, text: "Prefers blue." });
+  seedFile(agentId, "memory/MEMORY.md", "Prefers blue.");
   const sent = await send(client, agentId, "Please forget that colour.");
   await toolSteps(nextCall, 10);
   await reply(nextCall);
@@ -206,7 +208,7 @@ test("a file edited while undo is staging keeps the entire multi-file save", asy
   const { model, nextCall } = scriptedModel();
   const { computers, gate } = gatedComputers();
   const { client, agentId } = await host.startHost(model, { computers });
-  await client.request("memory/write", { agentId, text: "First.\n" });
+  seedFile(agentId, "memory/MEMORY.md", "First.\n");
   const { turnId } = await send(
     client,
     agentId,
@@ -250,16 +252,12 @@ test("undoing a chat installation restores omitted binary assets and removes new
   const { model, nextCall } = scriptedModel();
   const { client, agentId } = await host.startHost(model);
   const logo = Buffer.from([0, 0xff, 0xaa]);
-  await client.request("skill/add", {
+  seedFile(
     agentId,
-    data: Buffer.from(
-      zip({
-        "SKILL.md":
-          "---\nname: letters\ndescription: Print letters.\n---\n\nPrint.\n",
-        "old.png": logo,
-      }),
-    ).toString("base64"),
-  });
+    "skills/letters/SKILL.md",
+    "---\nname: letters\ndescription: Print letters.\n---\n\nPrint.\n",
+  );
+  seedFile(agentId, "skills/letters/old.png", logo);
   writeFileSync(
     inComputer(agentId, "workspace/new.zip"),
     zip({
@@ -271,12 +269,18 @@ test("undoing a chat installation restores omitted binary assets and removes new
   const { turnId } = await send(client, agentId, "Install this version.");
   await callTool(nextCall, "install_skill", { path: "new.zip" });
   await reply(nextCall);
-  await client.endedTurn(turnId);
+  const turn = await client.endedTurn(turnId);
   const old = inComputer(agentId, "/home/box/skills/letters/old.png");
   expect(existsSync(old)).toBe(false);
   const { changes } = await client.request("learning/list", { agentId });
   expect(changes[0]?.files).toHaveLength(3);
   assert.isDefined(changes[0]);
+  expect(turn.items.find((item) => item.type === "skillChanged")).toMatchObject(
+    {
+      name: "letters",
+      learningId: changes[0].id,
+    },
+  );
   await client.request("agent/resetChat", { agentId });
   const oldCall = await send(client, agentId, "Draft a letter.");
   await reply(nextCall);

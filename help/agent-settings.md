@@ -2,7 +2,9 @@
 
 Choose **New agent**, enter a name and choose a colour. Give the agent a job in **Instructions** or leave the field empty. Choose **Create agent**.
 
-To open the agent’s details later, select its name above the chat. In **Settings** you can [change the model](model-keys.md#change-a-model) and choose when the agent summarises earlier messages under **Compact automatically at**. Choose **Save changes** when you’re done.
+Select the agent’s name above the chat to open its details. If the agent has [routines](routines.md), select the count under its name to open **Routines**. The count follows each routine’s **On** or **Off** switch, even after its schedule ends. **1 routine waiting** opens the routine waiting for your answer. If several are waiting, the link opens the first. **Sign-in required** opens **Connections**.
+
+In **Settings** you can [change the model](model-keys.md#change-a-model) and choose when the agent summarises earlier messages under **Compact automatically at**. Choose **Save changes** when you’re done.
 
 ## Give the agent a standing job
 
@@ -24,7 +26,21 @@ Expand **Advanced** in **Settings**. Each switch starts on. Saved changes apply 
 
 Memory and skills are files on [the agent’s computer](agents-computer.md). With **Saved memory** or **Skills** off, the app stops sending the agent those files and blocks its requests to open or update them. Commands the agent runs on its computer can still read or change those files. The agent can also use facts and methods from earlier messages.
 
-To remove a fact or a skill, go to **Memory** or **Skills**. Earlier messages stay in place, and open conversations may keep the old version until the agent summarises them. If a correction matters now, tell the agent in that conversation.
+## Read or change memory and skills
+
+Open **Memory** in the agent’s details. For an agent named Assistant, select **What Assistant remembers** to read its notes in `MEMORY.md`. Under **Skills**, select a skill to read its instructions in `SKILL.md`. You can read both with the switches off. If you see only part of a file, ask the agent to share the full file in chat.
+
+To make a change, choose **Ask Assistant…** beside the notes or skill. This starts a message in chat. Finish it and send it when you’re ready. For example, “Update your memory to say I invoice in euros.”
+
+If the Ask button is missing, turn on [**Saved memory** or **Skills**](#choose-what-the-agent-can-use).
+
+## Create, install or remove a skill
+
+With [**Skills** on](#choose-what-the-agent-can-use), choose **New skill** under **Skills** to start a message. Describe the task, for example, “Create a skill for checking weekly invoices against our purchase orders.”
+
+If you have a skill file, choose **Add files** in chat and attach `SKILL.md` or a zip of the skill folder. Ask the agent to install it. A skill with the same name replaces the previous one and its files. If you have to [ask for a skill by name](#why-didnt-the-agent-choose-my-skill), its replacement must keep that restriction.
+
+To remove a skill, select the bin beside its name and confirm. You can do this even with **Skills** off. Removing a skill permanently deletes its folder and files.
 
 ## Find a skill
 
@@ -44,12 +60,8 @@ When the agent edits a skill you have to ask for by name, it keeps that rule. If
 
 ## Review changes to memory and skills
 
-Open **Change history** in the agent’s details. It shows up to 50 changes the agent made to memory and skills in the past 30 days.
+When the agent saves a change, a line in chat tells you what changed. For example, you might see **Memory updated** after asking the agent to remember something, or **Assistant updated its memory** after automatic learning. Choose **Show changes** beside the line to compare versions. **Change history** in the agent’s details lists up to 50 changes from the past 30 days, including changes the agent made on its own.
 
-1. Select a change to compare versions.
-2. If the change includes memory, save or discard any edits in **Memory** first.
-3. Choose **Undo change…** to restore the previous versions and remove any skills or files the change added.
+Choose **Undo change…** and confirm to restore the previous versions and remove any skills or files the change added. If that would overwrite a later edit, nothing changes. Ask the agent in chat to make the correction.
 
-If undo would overwrite a later edit, nothing changes. You can still edit **Memory** or replace a skill under **Skills**.
-
-Undo leaves earlier messages in place. A chat or thread that’s already open, including a routine’s thread, may still use what you just undid until the agent summarises the conversation. If a correction matters for the next reply or scheduled run, tell the agent in that conversation.
+Undo leaves earlier messages in place. Until the agent summarises a chat or thread, it may still use the change you undid. This includes routine threads. If a correction matters for the next reply or scheduled run, tell the agent in that conversation.

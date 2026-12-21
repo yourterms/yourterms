@@ -232,8 +232,13 @@ export type ToolOutcome = {
 
 /** A change to the agent's memory or skills, as its line in the chat shows it, without its ID. */
 export type Change =
-  | { type: "memoryChanged" }
-  | { type: "skillChanged"; name: string; change: "created" | "updated" }
+  | { type: "memoryChanged"; learningId: number }
+  | {
+      type: "skillChanged";
+      name: string;
+      change: "created" | "updated";
+      learningId: number;
+    }
   | { type: "skillNotCleared"; name: string };
 
 /**

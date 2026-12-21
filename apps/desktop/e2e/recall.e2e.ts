@@ -592,7 +592,7 @@ test("with the storage full, leaving a chat keeps its draft in the window", asyn
 });
 
 // Use again and Restore during an upload moved its file into a copy: the message left without it.
-test("while a message's files upload, Use again and Restore earlier draft are not offered", async ({
+test("while a message's files upload, Use again, Restore earlier draft and New skill are not offered", async ({
   profile,
 }) => {
   const { window, client, transcript, editor } = await chatWith(profile, [
@@ -619,7 +619,13 @@ test("while a message's files upload, Use again and Restore earlier draft are no
     0,
   );
   await window.keyboard.press("Escape");
+  await parts(window).title.getByRole("button").click();
+  await window.getByRole("tab", { name: "Skills" }).click();
+  const create = window.getByRole("button", { name: "New skill" });
+  await expect(create).toHaveCount(0);
   await upload.release();
+  await expect(create).toBeVisible();
+  await window.keyboard.press("Escape");
   await expect(transcript).toContainText("Got the notes.");
   await expect(mine(window, "Read this")).toContainText("notes.txt");
   await restoreDraft(window).click();

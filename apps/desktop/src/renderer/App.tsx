@@ -7,7 +7,6 @@ import {
   type Language,
   type McpServerProposal,
   type RequestAnswer,
-  type Routine,
   type RoutineRun,
   type Thread,
 } from "@yourterms/protocol";
@@ -26,6 +25,7 @@ import {
 import type { AppBuild } from "../preload/bridge.ts";
 import { AddServerDialog } from "./agent/AddServerDialog.tsx";
 import { AgentMenu, type AgentMenuTab } from "./agent/AgentMenu.tsx";
+import { LearningContext } from "./agent/LearningHistory.tsx";
 import {
   agentsMark,
   arrange,
@@ -61,6 +61,7 @@ import {
 import type { UserItem } from "./chat/Turn.tsx";
 import type { JumpRequest, JumpTarget } from "./chat/useJump.ts";
 import { landAtEnd } from "./chat/useTail.ts";
+import { draftKey } from "./drafts.ts";
 import { HostAddress } from "./HostAddress.tsx";
 import { primaryButton } from "./look.ts";
 import { type MessageKey, requestErrorKey, t } from "./messages.ts";
@@ -445,15 +446,11 @@ function AgentsView({
     (from) => settings.open("models", from),
     forwarding.open,
     {
-      // Edit starts the message in the agent's chat, where focus goes as the details close.
-      onEdit: (to, routine) => {
-        if (runnerId !== null)
-          startDraft(
-            runnerId,
-            to.chatId,
-            t("routines.editMessage", { name: routine.name }),
-          );
+      // Start a message in the agent's chat, where focus goes as the details close.
+      onDraft: (to, text) => {
+        if (runnerId !== null) startDraft(runnerId, to.chatId, text);
         show(to.id);
+        sidebarNav.current?.dismiss(() => editor.current?.focus());
         return editor;
       },
       // A run's line opens the routine's thread beside its chat at the run's turn, with focus on
@@ -462,6 +459,7 @@ function AgentsView({
         show(to.id);
         if (run.threadId !== null && run.turnId !== null)
           showSource(to.id, run.threadId, run.turnId);
+        sidebarNav.current?.dismiss(() => paneHeading.current?.focus());
         return paneHeading;
       },
     },
@@ -868,6 +866,12 @@ function ChatArea({
   paneEditor: RefObject<HTMLTextAreaElement | null>;
 }) {
   const { shownPane, paneThreadId } = panes;
+  const agentId = agent?.id;
+  const ready = state.connection.state === "ready";
+  const learning = useMemo(
+    () => (agentId ? { agentId, ready, menu: agentMenu } : null),
+    [agentId, ready],
+  );
   return agent === null ? (
     <NoAgent
       loading={state.agents === null}
@@ -877,7 +881,7 @@ function ChatArea({
       }
     />
   ) : (
-    <>
+    <LearningContext.Provider value={learning}>
       <p role="status" className="sr-only">
         {panes.announcement}
       </p>
@@ -929,7 +933,7 @@ function ChatArea({
           </Split>
         </ViewOriginal.Provider>
       </ShareFile.Provider>
-    </>
+    </LearningContext.Provider>
   );
 }
 
@@ -1408,9 +1412,9 @@ export function useAgentParts(
   onManageModels: (from: HTMLElement | null) => void,
   /** Opens Forward message… (`useForwarding`), focus going back to `opener` as it closes. */
   onForward: (target: Forwarding, opener: HTMLElement | null) => void,
-  /** A routine's Edit and its run's thread, each resolving where focus goes after. */
-  routines: {
-    onEdit: (agent: Agent, routine: Routine) => RefObject<HTMLElement | null>;
+  /** Leave the details for an unsent message or a run's thread, returning where focus goes. */
+  actions: {
+    onDraft: (agent: Agent, text: string) => RefObject<HTMLElement | null>;
     onOpenRun: (agent: Agent, run: RoutineRun) => RefObject<HTMLElement | null>;
   },
 ) {
@@ -1419,7 +1423,7 @@ export function useAgentParts(
   const [menu, setMenu] = useState<{
     agentId: string;
     tab: AgentMenuTab;
-    /** On the Routines tab, the routine to show opened, as a failure's Activity row names it. */
+    /** The routine chosen in the dialog or opened from Activity. */
     routineId?: string;
   } | null>(null);
   const [connecting, setConnecting] = useState<{
@@ -1435,7 +1439,7 @@ export function useAgentParts(
   );
   // Where focus goes back once the menu closes: the header's More, which opened it.
   const menuOpener = useRef<HTMLElement | null>(null);
-  // Where Edit or a run's thread sends focus instead, read as the details close, by when the
+  // Where the message box or a run's thread takes focus instead, read as the details close, by when the
   // thread pane they open has rendered.
   const focusAfter = useRef<RefObject<HTMLElement | null> | null>(null);
   const returnFocus = useMemo(
@@ -1460,6 +1464,7 @@ export function useAgentParts(
     [],
   );
 
+  const showMessages = useRef<(() => void) | null>(null);
   // What a conversation of the agent adds: the chat's, or a thread's (null before it starts).
   const chatOf = (threadId: string | null) => ({
     onOpenMenu: (tab: AgentMenuTab, from?: HTMLElement | null) =>
@@ -1480,6 +1485,7 @@ export function useAgentParts(
     ...(agent !== null &&
       threadId === agent.chatId && {
         cards,
+        showMessages,
       }),
     onStopTasks: async (taskId: string | null) =>
       threadId === null ? null : store.stopTasks(threadId, taskId),
@@ -1522,13 +1528,24 @@ export function useAgentParts(
     background: backgroundWork(store, threadId),
   });
 
+  const menuAgent = state.agents?.find((a) => a.id === menu?.agentId) ?? null;
+  // The earlier draft must keep its files until they have finished uploading.
+  const uploading = useSyncExternalStore(store.attachments.subscribe, () =>
+    Boolean(
+      menuAgent &&
+        state.runnerId &&
+        store.attachments.sending(draftKey(state.runnerId, menuAgent.chatId)),
+    ),
+  );
   const dialogs = (
     <>
       <AgentMenu
-        agent={state.agents?.find((a) => a.id === menu?.agentId) ?? null}
+        agent={menuAgent}
         tab={menu?.tab ?? "memory"}
         routineId={menu?.routineId}
-        onTab={(tab) => setMenu(menu && { ...menu, tab })}
+        onTab={(tab, routineId) =>
+          setMenu(menu && { ...menu, tab, ...(routineId && { routineId }) })
+        }
         onClose={() => setMenu(null)}
         returnFocus={returnFocus}
         ready={ready}
@@ -1539,13 +1556,17 @@ export function useAgentParts(
         aliases={state.aliases}
         modelsVerified={state.modelsVerified}
         onManageModels={onManageModels}
-        routineActions={{
-          onEdit: (to, routine) => {
-            focusAfter.current = routines.onEdit(to, routine);
-            setMenu(null);
-          },
+        actions={{
+          onDraft:
+            menuAgent && !menuAgent.archived && !uploading
+              ? (text) => {
+                  if (menuAgent.id === agent?.id) showMessages.current?.();
+                  focusAfter.current = actions.onDraft(menuAgent, text);
+                  setMenu(null);
+                }
+              : null,
           onOpenRun: (to, run) => {
-            focusAfter.current = routines.onOpenRun(to, run);
+            focusAfter.current = actions.onOpenRun(to, run);
             setMenu(null);
           },
         }}

@@ -1093,7 +1093,7 @@ async function streamIntoItems(
     };
     unwrapped.delete(toolCallId);
     const signal = abortSignal ?? run.signal;
-    const { call, printed } = toolCallOf(run, state, item, signal, {
+    const { call, printed, saved } = toolCallOf(run, state, item, signal, {
       page: results.pageSize(),
       chats: chatsOf(store, host, threadId, base),
       react: (emoji) => reactTo(run, state, answered, target, emoji),
@@ -1105,6 +1105,8 @@ async function streamIntoItems(
       call,
       () => run.signal.aborted,
     );
+    // A save already published when Stop arrived still has its line and Undo.
+    if (saved.length) outcome.changes = [...saved, ...(outcome.changes ?? [])];
     return results.endCall(
       toolCallId,
       called,
@@ -1809,7 +1811,7 @@ function toolCallOf(
   item: ToolItem,
   signal: AbortSignal,
   given: Pick<ToolCall, "page" | "chats" | "react">,
-): { call: ToolCall; printed: () => string } {
+): { call: ToolCall; printed: () => string; saved: Change[] } {
   const { store, threadId, turnId, host } = run;
   // The start of what the tool prints streams into the item; all of it, as far as the runner
   // keeps it, is what the user sees once the call ends.
@@ -1823,19 +1825,27 @@ function toolCallOf(
     const delta = streamed.push(chunk);
     if (delta !== "") store.stream(threadId, turnId, item.id, delta);
   };
+  const saved: Change[] = [];
   const call: ToolCall = {
     agentId: host.agentId,
     features: host.features,
     computer:
       item.tool === "memory" || item.tool === "skill"
         ? async () =>
-            withHistory(store, host.agentId, await host.computer(), false)
+            withHistory(
+              store,
+              host.agentId,
+              await host.computer(),
+              false,
+              saved,
+            )
         : host.computer,
     recordInstall: async (folder, files, publish) =>
       recordInstall(
         store,
         host.agentId,
         await host.computer(),
+        saved,
         folder,
         files,
         publish,
@@ -1870,6 +1880,7 @@ function toolCallOf(
   };
   return {
     call,
+    saved,
     printed: () => {
       running = false;
       return printed.text();

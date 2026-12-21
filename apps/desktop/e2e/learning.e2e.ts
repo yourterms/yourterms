@@ -1,0 +1,93 @@
+import { expect, parts, sendFrom, settled, test } from "./app.ts";
+
+const remember = (line: string) => ({
+  name: "memory",
+  arguments: { operations: [{ op: "add", line }] },
+});
+const invoices = (method: string) => ({
+  name: "skill",
+  arguments: { name: "invoices", description: "Check invoices.", method },
+});
+
+test("chat links review and undo the exact requested or automatic save", async ({
+  profile,
+}) => {
+  const host = await profile.startHost();
+  const client = await profile.hostClient();
+  const [agent] = (await client.request("agent/list", {})).agents;
+  if (!agent) throw new Error("no first agent");
+  const threadId = agent.chatId;
+  const agentId = agent.id;
+  await client.request("thread/subscribe", { threadId, afterSeq: null });
+  profile.model.replies.push(
+    { toolCalls: [remember("Use euros.")] },
+    { toolCalls: [invoices("Check totals.")] },
+    { text: "Saved both." },
+    // Ten tool steps make a background review due.
+    ...Array.from({ length: 10 }, (_, i) => ({
+      toolCalls: [
+        { name: "read_file", arguments: { path: `invoice-${i}.txt` } },
+      ],
+    })),
+    { text: "No invoices found." },
+    { toolCalls: [remember("Use monthly reports.")] },
+    { toolCalls: [invoices("Check totals by month.")] },
+    { text: "Saved." },
+  );
+  await sendFrom(
+    client,
+    threadId,
+    "Remember euros and save the invoices skill.",
+  );
+  const window = await profile.launch({ host });
+  const { transcript, editor, send } = parts(window);
+  const changes = transcript.getByRole("button", { name: "Show changes" });
+  const undo = transcript.getByRole("button", {
+    name: "Undo change…",
+    exact: true,
+  });
+  const confirm = window.getByRole("button", {
+    name: "Undo change",
+    exact: true,
+  });
+  await expect(changes).toHaveCount(2);
+  await editor.fill("Check the last ten invoices by month.");
+  await send.click();
+  await expect(transcript).toContainText("updated the skill ‘invoices’");
+  await expect(changes).toHaveCount(3);
+  await settled(transcript);
+
+  await changes.first().click();
+  const memory = window.getByRole("dialog", { name: "Memory", exact: true });
+  await expect(memory).toContainText("Use euros.");
+  await expect(memory).not.toContainText("Use monthly reports.");
+  await window.keyboard.press("Escape");
+  await expect(changes.first()).toBeFocused();
+  await undo.first().click();
+  await confirm.click();
+  await expect(window.getByRole("alert")).toContainText("a later edit");
+  await window.getByRole("button", { name: "Keep change" }).click();
+
+  await changes.last().click();
+  const review = window.getByRole("dialog", { name: "Memory and skills" });
+  await expect(review).toContainText("Automatic learning");
+  await expect(review).toContainText("Use monthly reports.");
+  await expect(review).toContainText("Check totals by month.");
+  await review.getByRole("button", { name: "Undo change…" }).click();
+  await confirm.click();
+  await expect(review).toContainText("Undone");
+  await window.keyboard.press("Escape");
+  await expect(undo).toHaveCount(2);
+  expect((await client.request("memory/read", { agentId })).text).toBe(
+    "Use euros.\n",
+  );
+  expect(
+    (await client.request("skill/read", { agentId, name: "invoices" })).text,
+  ).toContain("Check totals.");
+
+  await undo.last().click();
+  await confirm.click();
+  await expect(undo).toHaveCount(1);
+  expect((await client.request("skill/list", { agentId })).skills).toEqual([]);
+  await client.close();
+});

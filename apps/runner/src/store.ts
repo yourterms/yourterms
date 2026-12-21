@@ -5853,8 +5853,8 @@ export class Store {
     automatic: boolean,
     files: LearningChange["files"],
     versions: string,
-  ): void {
-    this.#db
+  ): number {
+    const { lastInsertRowid } = this.#db
       .prepare(
         `INSERT INTO learning_changes (agent_id, at, automatic, files, versions)
          VALUES (?, ?, ?, ?, ?)`,
@@ -5872,6 +5872,7 @@ export class Store {
            SELECT id FROM learning_changes WHERE agent_id = ? ORDER BY id DESC LIMIT 1 OFFSET 50)`,
       )
       .run(agentId);
+    return Number(lastInsertRowid);
   }
 
   /** Only previews travel to the desktop. Read one extra row to decide whether to offer more. */

@@ -1,9 +1,9 @@
 // A host runner on a scripted model in a temporary home, for the runner's integration tests over
 // the protocol: the setup the suites share, and a teardown that runs after every test, also one
 // whose assertion failed, so no runner outlives its test.
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Item, TaskItem, Turn } from "@yourterms/protocol";
 import type { MockLanguageModelV4 } from "ai/test";
 import { afterEach, beforeEach } from "vitest";
@@ -26,6 +26,17 @@ export let home = "";
 /** A path in an agent's computer, on the test's disk. */
 export const inComputer = (agentId: string, path: string) =>
   join(home, "computers", agentId, path);
+
+/** Seed the agent's home without adding a chat turn or a save to the history. */
+export function seedFile(
+  agentId: string,
+  path: string,
+  contents: string | Uint8Array,
+) {
+  const file = inComputer(agentId, `/home/box/${path}`);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, contents);
+}
 
 type HostOptions = {
   /** The runner's models, the first its default; one that reads 100,000 characters when absent. */

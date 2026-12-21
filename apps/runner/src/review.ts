@@ -97,8 +97,8 @@ export function reviewEvidence(
 }
 
 /**
- * Runs one review. Returns the changes it made, or null when it failed or was cancelled, which
- * leaves the computer as it was.
+ * Returns any warnings once the review publishes, or null if it fails or is cancelled.
+ * The history writer supplies the change lines from the files that actually changed.
  */
 export async function runReview(review: {
   model: LanguageModel;
@@ -116,7 +116,7 @@ export async function runReview(review: {
   /** The tools the reviewed turn offered, the agent's MCP tools included. */
   tools: Record<string, HostTool>;
   features: AgentFeatures;
-  /** The review instruction with the current memory and skills list. */
+  /** The review instruction with current knowledge or a reference to the matching snapshot. */
   instruction: string;
   /** The agent whose computer it is. */
   agentId: string;
@@ -130,7 +130,7 @@ export async function runReview(review: {
 }): Promise<Change[] | null> {
   const { signal } = review;
   const staged = stagedComputer(review.computer, review.current);
-  const changes: Change[] = [];
+  const warnings: Change[] = [];
   const tools = sdkTools(review.tools, (name) => async (input) => {
     const reviewTool = REVIEW_TOOLS[name];
     if (reviewTool === undefined)
@@ -142,7 +142,7 @@ export async function runReview(review: {
         computer: async () => staged.computer,
         page: MAX_PAGE,
       });
-      changes.push(...(outcome.changes ?? []));
+      warnings.push(...(outcome.changes ?? []));
       // The same result as a turn's: the body wrapped, then the runner's note, so a read in a
       // review says where to read on too.
       const body = cut(outcome.forModel);
@@ -236,7 +236,7 @@ export async function runReview(review: {
       console.error(`background review failed: ${failureOf(error)}`);
     return null;
   }
-  return staged.commit(review.agentId, signal, changes);
+  return staged.commit(review.agentId, signal, warnings);
 }
 
 /**
@@ -285,12 +285,12 @@ function stagedComputer(computer: Computer, current?: () => boolean) {
       },
     } satisfies Computer,
     /**
-     * Saves the writes together: `changes` once saved, or null when cancelled before, or when a
+     * Saves the writes together. Returns `warnings` once saved, or null when cancelled before, or when a
      * file the review read and changed was changed meanwhile, as by the chat's or a thread's
      * memory change, which then stays and the review's goes. No other save of the agent's comes
      * between the check and the save.
      */
-    commit: (agentId: string, signal: AbortSignal, changes: Change[]) =>
+    commit: (agentId: string, signal: AbortSignal, warnings: Change[]) =>
       oneAtATime(agentId, async () => {
         if (signal.aborted || current?.() === false) return null;
         for (const [path, then] of read)
@@ -303,7 +303,7 @@ function stagedComputer(computer: Computer, current?: () => boolean) {
             );
             return null;
           }
-        return (await computer.writeFiles(writes, signal)) ? changes : null;
+        return (await computer.writeFiles(writes, signal)) ? warnings : null;
       }),
   };
 }

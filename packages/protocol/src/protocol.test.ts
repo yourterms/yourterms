@@ -38,6 +38,16 @@ test("each model list must replace the aliases, even when none remain", () => {
   ).toBe(false);
 });
 
+test.each([
+  { id: "m", type: "memoryChanged" },
+  { id: "s", type: "skillChanged", name: "report", change: "created" },
+])("$type accepts old lines and keeps the ID of an undoable save", (line) => {
+  expect(item.parse(line)).toEqual(line);
+  const saved = { ...line, learningId: 7 };
+  expect(item.parse(saved)).toEqual(saved);
+  expect(item.safeParse({ ...line, learningId: 0 }).success).toBe(false);
+});
+
 describe("thread/start params", () => {
   const valid = {
     submissionId: "s1",

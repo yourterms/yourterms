@@ -3,6 +3,7 @@ import { expect, test } from "vitest";
 import {
   type Change,
   iconsToRead,
+  learningSaves,
   outcomeOf,
   placeChanges,
   runEntries,
@@ -454,6 +455,64 @@ test("an opened run joins each change to the call that made it", () => {
     { item: noop, changes: [] },
     { item: review, changes: [] },
   ]);
+});
+
+test("requested saves keep separate actions outside a run and leave their calls available", () => {
+  const memory = call("memory");
+  const skill = call("skill", { name: "invoices" });
+  const first: Change = {
+    type: "memoryChanged",
+    id: "m",
+    learningId: 7,
+    callId: memory.id,
+  };
+  const second: Change = {
+    type: "skillChanged",
+    id: "s",
+    learningId: 9,
+    callId: skill.id,
+    change: "created",
+    name: "invoices",
+  };
+  const run = [memory, first, skill, second];
+  expect([...learningSaves(run)]).toEqual([
+    [7, [first]],
+    [9, [second]],
+  ]);
+  expect(runEntries(run)).toEqual([
+    { item: memory, changes: [] },
+    { item: skill, changes: [] },
+  ]);
+});
+
+test("one automatic save has one Undo, even with multiple files and a warning", () => {
+  const review = { after: "t1" };
+  const memory: Change = {
+    type: "memoryChanged",
+    id: "m",
+    learningId: 8,
+    review,
+  };
+  const skill: Change = {
+    type: "skillChanged",
+    id: "s",
+    learningId: 8,
+    review,
+    change: "updated",
+    name: "invoices",
+  };
+  const warning: Change = {
+    type: "skillNotCleared",
+    id: "w",
+    name: "invoices",
+    review,
+  };
+  expect([...learningSaves([memory, skill, warning])]).toEqual([
+    [8, [memory, skill]],
+  ]);
+  expect(
+    learningSaves([{ type: "memoryChanged", id: "old" }, warning]).size,
+  ).toBe(0);
 });
 
 // A background job is one row, in the words it has everywhere.

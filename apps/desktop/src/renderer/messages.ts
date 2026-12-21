@@ -557,6 +557,8 @@ const en = {
   "viewer.text": "Text",
   "viewer.textCut":
     "Showing the first million characters. Download the file to see all of it.",
+  "viewer.partial":
+    "Showing the first million characters. Ask the agent to share the full file in chat.",
 
   "tool.running": "Running",
   "tool.details": "Details",
@@ -679,6 +681,13 @@ const en = {
   // The agent's menu, requests in the chat, the / picker and the lines.
   "agentMenu.open": "Agent details",
   "agentMenu.tabs": "Agent settings",
+  "agentMenu.oneOn": "1 routine on",
+  "agentMenu.on": "{count} routines on",
+  "agentMenu.oneOff": "1 routine off",
+  "agentMenu.off": "{count} routines off",
+  "agentMenu.onAndOff": "Routines · {on} on, {off} off",
+  "agentMenu.oneWaiting": "1 routine waiting",
+  "agentMenu.waiting": "{count} routines waiting",
   "agentMenu.close": "Close",
   "agentMenu.loadFailed": "Couldn’t load",
   "agentMenu.unavailable":
@@ -1000,25 +1009,18 @@ const en = {
   "discard.description": "Your changes haven’t been saved.",
   "discard.keepEditing": "Keep editing",
   "discard.confirm": "Discard",
+  "agentMenu.ask": "Ask {name}…",
   "memory.tab": "Memory",
   "memory.description":
-    "{name} reads this when a chat or thread starts. Existing conversations may use an older version until {name} summarises them. For an immediate correction, tell {name} in that conversation.",
+    "{name} uses saved facts and preferences across tasks. Ask {name} in chat to remember, change or forget something.",
   "memory.disabled":
-    "You can still edit memory here. To let {name} use it in new conversations, turn on Saved memory under Settings › Advanced.",
-  "memory.field": "Memory",
-  "memory.loading": "Loading memory…",
+    "You can still read what {name} remembers. To let {name} use or update it, turn on Saved memory under Settings › Advanced.",
+  "memory.open": "What {name} remembers",
   "memory.empty": "Nothing remembered yet",
-  "memory.count":
-    "{count} of 4,000 characters; some emoji and symbols count as more than one",
-  "memory.save": "Save memory",
-  "memory.saving": "Saving…",
-  "memory.saved": "Saved",
-  "memory.saveFailed": "Couldn’t save memory",
-  "memory.overwrite":
-    "Saving replaces the whole memory with this text. Any change {name} or anyone else saved since you opened this tab is lost.",
+  "memory.editMessage": "Update your memory to ",
   "routines.tab": "Routines",
   "routines.description":
-    "Work {name} does on its own on a schedule. Ask {name} in chat to set one up or change one.",
+    "Routines run tasks on a schedule. Ask the agent in chat to set up or change a routine.",
   "routines.loading": "Loading routines…",
   "routines.empty": "No routines yet",
   "routines.emptyHint":
@@ -1109,23 +1111,20 @@ const en = {
   "skills.description":
     "A skill tells {name} how to do a task. For some skills, you need to ask by name. {name} can choose the rest. To pick a skill, type / at the start of a message.",
   "skills.disabled":
-    "You can still add and remove skills here. To let {name} use them in chat, turn on Skills under Settings › Advanced.",
+    "You can still read and remove skills here. To let {name} use or update them, turn on Skills under Settings › Advanced.",
   "skills.loading": "Loading skills…",
   "skills.more": "Show more",
   "skills.empty": "No skills yet",
-  "skills.add": "Add skill…",
-  "skills.adding": "Adding…",
-  "skills.addHint":
-    "Choose a SKILL.md file or a zip of the skill folder. If agents/openai.yaml requires you to ask for the skill by name, zip the whole folder to keep that rule. The limit is 10 MB before and after unpacking. A skill with the same name replaces the previous one and all its files.",
-  "skills.addFailed": "Couldn’t add skill",
-  "skills.tooLarge":
-    "This file is over 10 MB, the most a SKILL.md file or a zip can be.",
-  "skills.invalid":
-    "Start SKILL.md with a name and description in the front matter. Use up to 64 lowercase letters, digits and single hyphens for the name and 1,024 characters for the description. To replace a skill that you must ask for by name, keep disable-model-invocation: true in SKILL.md or include its agents/openai.yaml policy. Use an unencrypted zip up to 10 MB before and after unpacking, with SKILL.md at the top or in a single top-level folder.",
+  "skills.gone": "This skill is no longer available.",
+  "skills.new": "New skill",
+  "skills.newHint": "Describe the task or attach a skill file in chat.",
+  "skills.newMessage": "Create a skill for ",
+  "skills.ask": "Ask {name} to update {skill}…",
+  "skills.editMessage": "Update your “{name}” skill to ",
   "skills.remove": "Remove {name}",
   "skills.removeTitle": "Remove {name}?",
   "skills.removeDescription":
-    "Its folder and files are deleted from {agent}’s computer.",
+    "Removing the skill deletes its folder and files from {agent}’s computer. This can’t be undone.",
   "skills.removeAction": "Remove skill",
   "skills.keep": "Keep skill",
 
@@ -1143,9 +1142,8 @@ const en = {
   "learning.after": "After",
   "learning.absent": "No file",
   "learning.emptyFile": "Empty file",
+  "learning.show": "Show changes",
   "learning.undo": "Undo change…",
-  "learning.dirty":
-    "Save or discard your edits in Memory before undoing this change.",
   "learning.title": "Undo the change from {when}?",
   "learning.effect":
     "This restores the previous versions and removes any skills or files this change added. Earlier messages stay in place. Until the agent summarises a chat or thread, it may still use the change you undo.",
@@ -1154,7 +1152,7 @@ const en = {
   "learning.working": "Undoing…",
   "learning.undone": "Undone",
   "learning.conflict":
-    "Undo would overwrite a later edit, so nothing was undone. You can edit Memory or replace a skill under Skills.",
+    "Undo would overwrite a later edit, so nothing was undone. Ask the agent in chat to make the correction.",
   "learning.gone":
     "This change is no longer available. History keeps the last 50 changes for up to 30 days.",
 
@@ -1339,8 +1337,8 @@ const en = {
     "Make room for the AI model now, from older tool output and earlier messages",
   "slash.context": "See how much room this chat has left with the AI model",
   "slash.thread": "Start a thread with this message",
-  "slash.memory": "Edit what {name} remembers",
-  "slash.skillsTab": "Add or remove {name}’s skills",
+  "slash.memory": "View what {name} remembers",
+  "slash.skillsTab": "Browse {name}’s skills",
   "slash.connections": "Manage {name}’s connections and their tools",
   "system.reviewed": "{name} {did}.",
   "system.reviewMemory": "updated its memory",

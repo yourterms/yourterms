@@ -3,14 +3,14 @@
 import * as z from "zod";
 
 /** Raised on every change that an older client or runner could not safely ignore. */
-export const PROTOCOL_VERSION = 56;
+export const PROTOCOL_VERSION = 57;
 
 /**
  * The oldest protocol version this side still speaks: the app refuses a host older than it, and
- * the host an app (README, Versions). Older hosts can accept a model change and
- * silently ignore the selection. Older clients expect threads to follow the agent’s model.
+ * the host an app (README, Versions). Older hosts cannot open a saved skill for reading.
+ * Older clients still expect direct memory edits and skill uploads.
  */
-export const MIN_PROTOCOL_VERSION: number = 56;
+export const MIN_PROTOCOL_VERSION: number = 57;
 
 /** The longest message a user can send, in UTF-16 code units (about 1 MB of text). */
 export const MAX_TEXT_LENGTH = 1_000_000;
@@ -418,6 +418,12 @@ export const skill = z.object({
 
 /** A page can end on a candidate folder whose name or header makes it ineligible. */
 const skillCursor = z.string().regex(/^[a-z0-9-]{1,64}$/);
+
+/** Only a complete file can be opened or downloaded outside the viewer. */
+const knowledgePreview = z.object({
+  text: z.string().max(MAX_TEXT_LENGTH),
+  truncated: z.boolean(),
+});
 
 /** One agent save. Paths are relative to its home. Null means the file did not exist. */
 const learningChange = z.object({
@@ -1145,6 +1151,8 @@ export const item = z.discriminatedUnion("type", [
     ...itemAt,
     ...byReview,
     callId: id.optional(),
+    /** The save behind this line. Absent on older lines. */
+    learningId: learningChange.shape.id.optional(),
   }),
   /**
    * A routine's own line in its agent's chat: a system line its thread hangs on, added
@@ -1165,6 +1173,8 @@ export const item = z.discriminatedUnion("type", [
     ...itemAt,
     ...byReview,
     callId: id.optional(),
+    /** The save behind this line. Absent on older lines. */
+    learningId: learningChange.shape.id.optional(),
     name: skill.shape.name,
     change: z.enum(["created", "updated"]),
   }),
@@ -2347,15 +2357,7 @@ export const clientRequests = {
   /** The agent's `MEMORY.md` as it is now; empty when there is none. */
   "memory/read": {
     params: z.object({ agentId: id }),
-    result: z.object({ text: z.string().max(MAX_TEXT_LENGTH) }),
-  },
-  /** Replaces the agent's `MEMORY.md`; new chats read it from then on. */
-  "memory/write": {
-    params: z.object({
-      agentId: id,
-      text: z.string().max(MAX_MEMORY_LENGTH),
-    }),
-    result: empty,
+    result: knowledgePreview,
   },
   /** Memory and skill changes newest first, with bounded previews. Pass next as before. */
   "learning/list": {
@@ -2379,10 +2381,10 @@ export const clientRequests = {
     }),
     result: z.object({ skills: z.array(skill), next: skillCursor.optional() }),
   },
-  /** Adds a skill from a `SKILL.md` or a zip, replacing the agent's skill of the same name. */
-  "skill/add": {
-    params: z.object({ agentId: id, data: fileData }),
-    result: z.object({ skill }),
+  /** The named skill's SKILL.md, including the front matter. */
+  "skill/read": {
+    params: z.object({ agentId: id, name: skill.shape.name }),
+    result: knowledgePreview,
   },
   "skill/remove": {
     params: z.object({ agentId: id, name: skill.shape.name }),

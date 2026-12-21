@@ -18,7 +18,7 @@ import type { Broadcasting, Handlers } from "./clients.ts";
 import { appKeyEndpoints, config } from "./config.ts";
 import { oneAtATime } from "./home.ts";
 import { undoLearning } from "./learning.ts";
-import { readMemory, writeMemory } from "./memory.ts";
+import { readMemory } from "./memory.ts";
 import {
   inheritedSelection,
   type ModelRules,
@@ -28,7 +28,7 @@ import { keyedQueue } from "./queue.ts";
 import { RequestError } from "./request-error.ts";
 import type { Core, Lookups, Parts } from "./runner.ts";
 import { attachmentFile } from "./sends.ts";
-import { addSkill, InvalidSkill, listSkills, removeSkill } from "./skills.ts";
+import { listSkills, readSkill, removeSkill } from "./skills.ts";
 import { mediaTypeOf } from "./tools.ts";
 import type { TurnWakes } from "./turns.ts";
 import { Secret } from "./vault.ts";
@@ -144,26 +144,19 @@ function knowledgeMethods({
   requireAgent,
   computerOf,
 }: Pick<Core, "store"> & Pick<Lookups, "requireAgent" | "computerOf">) {
+  // Three UTF-8 bytes per UTF-16 code unit, plus a BOM and one unit past the viewer limit.
+  const bytes = 3 * (MAX_TEXT_LENGTH + 2);
+  const preview = (text: string) => ({
+    text: text.slice(0, MAX_TEXT_LENGTH),
+    truncated: text.length > MAX_TEXT_LENGTH,
+  });
   return {
     "instructions/read": ({ agentId }) => ({
       text: store.instructions(requireAgent(agentId).id),
     }),
 
-    "memory/read": async ({ agentId }) => ({
-      text: (await readMemory(await computerOf(agentId))).slice(
-        0,
-        MAX_TEXT_LENGTH,
-      ),
-    }),
-
-    "memory/write": async ({ agentId, text }) => {
-      await oneAtATime(agentId, async () => {
-        requireAgent(agentId);
-        await writeMemory(await computerOf(agentId), text);
-        store.knowledgeChanged(agentId, { memory: !text.trim() });
-      });
-      return {};
-    },
+    "memory/read": async ({ agentId }) =>
+      preview(await readMemory(await computerOf(agentId), bytes)),
 
     "learning/list": ({ agentId, before }) => {
       requireAgent(agentId);
@@ -181,21 +174,11 @@ function knowledgeMethods({
     "skill/list": async ({ agentId, after, name }) =>
       listSkills(await computerOf(agentId), after, name),
 
-    "skill/add": async ({ agentId, data }) => {
-      try {
-        const added = await oneAtATime(agentId, async () => {
-          requireAgent(agentId);
-          const computer = await computerOf(agentId);
-          const result = await addSkill(computer, Buffer.from(data, "base64"));
-          store.knowledgeChanged(agentId);
-          return result;
-        });
-        return { skill: added.skill };
-      } catch (error) {
-        if (error instanceof InvalidSkill)
-          throw new RequestError("invalid_params", error.message);
-        throw error;
-      }
+    "skill/read": async ({ agentId, name }) => {
+      const text = await readSkill(await computerOf(agentId), name, bytes);
+      if (text === null)
+        throw new RequestError("not_found", "No skill with that name.");
+      return preview(text);
     },
 
     "skill/remove": async ({ agentId, name }) => {

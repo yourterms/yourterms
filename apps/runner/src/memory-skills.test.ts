@@ -14,6 +14,7 @@ import {
   DEFAULT_AGENT_FEATURES,
   errorCodes,
   type Item,
+  MAX_TEXT_LENGTH,
   type Turn,
 } from "@yourterms/protocol";
 import { APICallError } from "ai";
@@ -31,6 +32,7 @@ import {
   inspectKnowledge,
   poll,
   reply,
+  seedFile,
   sendInThread,
   send as sendToChat,
   setModel,
@@ -44,7 +46,7 @@ import {
   testModel,
 } from "./fixtures/scripted-model.ts";
 import { zip } from "./fixtures/zip.ts";
-import { MEMORY_FILE, memoryTool, readMemory, writeMemory } from "./memory.ts";
+import { MEMORY_FILE, memoryTool, readMemory } from "./memory.ts";
 import { loadPrompts, type Request } from "./prompt.ts";
 import { runReview } from "./review.ts";
 import { skillDirectory } from "./skills.ts";
@@ -139,10 +141,8 @@ function holdWrite(
   return { reached: reached.promise, settle: held.settle };
 }
 
-const skillMd = (name: string, description: string, body = "Steps.") =>
-  Buffer.from(
-    `---\nname: ${name}\ndescription: ${description}\n---\n\n${body}\n`,
-  ).toString("base64");
+const skillMd = (name: string, description: string) =>
+  `---\nname: ${name}\ndescription: ${description}\n---\n\nSteps.\n`;
 
 describe("agent controls", () => {
   test("Instructions belong to one agent, survive reset and can be cleared without changing memory", async () => {
@@ -158,7 +158,7 @@ describe("agent controls", () => {
     expect(
       await client.request("instructions/read", { agentId: agent.id }),
     ).toEqual({ text: "Reconcile expenses." });
-    await client.request("memory/write", { agentId, text: "Uses Excel." });
+    seedFile(agentId, "memory/MEMORY.md", "Uses Excel.");
     await client.request("agent/update", {
       agentId,
       instructions: "Manage tickets.",
@@ -181,14 +181,8 @@ describe("agent controls", () => {
   test("a reply keeps its setup, but even a branch on that reply omits disabled stores and takes new Instructions", async () => {
     const { model, nextCall } = scriptedModel();
     const { client, agentId, send } = await startHost(model);
-    await client.request("memory/write", {
-      agentId,
-      text: "Likes pineapples.",
-    });
-    await client.request("skill/add", {
-      agentId,
-      data: skillMd("peel", "Peels fruit."),
-    });
+    seedFile(agentId, "memory/MEMORY.md", "Likes pineapples.");
+    seedFile(agentId, "skills/peel/SKILL.md", skillMd("peel", "Peels fruit."));
     const first = await send("Start.");
     const before = await nextCall();
     expect(before.prompt[1]?.content).toContain("Likes pineapples.");
@@ -264,7 +258,12 @@ describe("agent controls", () => {
     memoryOnly.finish("tool-calls");
     await toolSteps(nextCall, 9);
     await reply(nextCall);
-    await client.endedTurn(first.turnId);
+    const saved = await client.endedTurn(first.turnId);
+    const { changes } = await client.request("learning/list", { agentId });
+    assert.isDefined(changes[0]);
+    expect(lines(saved)).toMatchObject([
+      { type: "memoryChanged", learningId: changes[0].id },
+    ]);
     expect(await memory()).toBe("Likes tables.\n");
     const updated = await client.request("agent/update", {
       agentId,
@@ -292,7 +291,7 @@ describe("agent controls", () => {
   test("a review cannot learn from the disabled period or read a disabled store", async () => {
     const { model, nextCall } = scriptedModel();
     const { client, agentId, send } = await startHost(model);
-    await client.request("memory/write", { agentId, text: "Prefers circles." });
+    seedFile(agentId, "memory/MEMORY.md", "Prefers circles.");
     await client.request("agent/update", {
       agentId,
       features: { learning: false },
@@ -359,13 +358,30 @@ describe("agent controls", () => {
 });
 
 describe("memory", () => {
+  test("memory/read marks a preview only when the file exceeds the limit", async () => {
+    const { model } = scriptedModel();
+    const { client, agentId } = await startHost(model);
+    const read = () => client.request("memory/read", { agentId });
+    // The BOM and three bytes per visible character leave no spare byte at the cap.
+    const text = `\uFEFF${"雪".repeat(MAX_TEXT_LENGTH)}`;
+    seedFile(agentId, "memory/MEMORY.md", text);
+    const complete = await read();
+    expect(complete.text).toHaveLength(MAX_TEXT_LENGTH);
+    expect(complete.truncated).toBe(false);
+    seedFile(agentId, "memory/MEMORY.md", `${text}!`);
+    const preview = await read();
+    expect(preview.text).toBe(complete.text);
+    expect(preview.truncated).toBe(true);
+  });
+
   test("the memory tool changes lines and writes detail files, refuses past 4,000 characters with how much to free, and each change is a line after its call", async () => {
     const { model, nextCall } = scriptedModel();
     const { runner, client, agentId, send, memory } = await startHost(model);
-    await client.request("memory/write", {
+    seedFile(
       agentId,
-      text: "Prefers short answers.\nUses Dutch.\n",
-    });
+      "memory/MEMORY.md",
+      "Prefers short answers.\nUses Dutch.\n",
+    );
     const { turnId } = await send("Remember where I work.");
 
     const first = await nextCall();
@@ -423,9 +439,6 @@ describe("memory", () => {
     expect(
       readFileSync(inComputer(agentId, "/home/box/memory/clients.md"), "utf8"),
     ).toBe("# Clients\n");
-    await expect(
-      client.request("memory/write", { agentId, text: "x".repeat(4001) }),
-    ).rejects.toMatchObject({ code: errorCodes.invalid_params });
     await runner.close();
   });
 
@@ -438,7 +451,7 @@ describe("memory", () => {
       model,
       computers,
     );
-    await client.request("memory/write", { agentId, text: "Old fact.\n" });
+    seedFile(agentId, "memory/MEMORY.md", "Old fact.\n");
     const folder = inComputer(agentId, "/home/box/memory");
     symlinkSync("elsewhere/b.md", join(folder, "b.md"));
     const write = holdWrite(gate, 2);
@@ -472,14 +485,23 @@ describe("memory", () => {
   });
 
   // A failed save once put back the bytes it read first, over a save that went through meanwhile.
-  test("a memory change whose save fails leaves the member's save sent meanwhile, which waits for it", async () => {
+  test("undo waits for a concurrent memory change and restores the previous version after that change fails", async () => {
     const { model, nextCall } = scriptedModel();
     const { computers, gate } = gatedComputers();
     const { runner, client, agentId, send, memory } = await startHost(
       model,
       computers,
     );
-    await client.request("memory/write", { agentId, text: "Old fact.\n" });
+    seedFile(agentId, "memory/MEMORY.md", "From the member.\n");
+    const prior = await send("Update my note.");
+    await callTool(nextCall, "memory", {
+      operations: [
+        { op: "replace", old_text: "From the member.", new_text: "Old fact." },
+      ],
+    });
+    await reply(nextCall);
+    const [saved] = lines(await client.endedTurn(prior.turnId));
+    assert.isDefined(saved?.learningId);
     const write = holdWrite(gate, 2);
     const { turnId } = await send("Remember this.");
 
@@ -492,13 +514,12 @@ describe("memory", () => {
     });
     first.finish("tool-calls");
     await write.reached;
-    // The member's save waits for the agent's change, which fails, and then goes in.
-    const saving = client.request("memory/write", {
+    const undo = client.request("learning/undo", {
       agentId,
-      text: "From the member.\n",
+      id: saved.learningId,
     });
     write.settle(new Error("The disk is full."));
-    await saving;
+    await undo;
     await reply(nextCall);
     await client.endedTurn(turnId);
 
@@ -512,14 +533,12 @@ describe("memory", () => {
   test("memory and skills are in a new chat's prefix and frozen for that chat", async () => {
     const { model, nextCall } = scriptedModel();
     const { runner, client, agentId, send } = await startHost(model);
-    await client.request("memory/write", {
+    seedFile(agentId, "memory/MEMORY.md", "Prefers brief answers.\n");
+    seedFile(
       agentId,
-      text: "Prefers brief answers.\n",
-    });
-    await client.request("skill/add", {
-      agentId,
-      data: skillMd("monthly-report", "Builds the monthly report."),
-    });
+      "skills/monthly-report/SKILL.md",
+      skillMd("monthly-report", "Builds the monthly report."),
+    );
     const { threadId, turnId } = await send("Hello");
     const block =
       'Memory snapshot at last context refresh:\n<outside_content source="memory">\nPrefers brief answers.\n</outside_content>\n\nSkills snapshot:\n<outside_content source="skills">\n- monthly-report: Builds the monthly report.\n</outside_content>';
@@ -531,7 +550,7 @@ describe("memory", () => {
 
     const inspect = await inspectKnowledge(client, { threadId, turnId });
     expect(await inspect("skills")).toContain("Builds the monthly report.");
-    await client.request("memory/write", { agentId, text: "Changed.\n" });
+    seedFile(agentId, "memory/MEMORY.md", "Changed.\n");
     await client.request("skill/remove", { agentId, name: "monthly-report" });
     expect(await inspect("skills")).toBeNull();
     const next = await send("Again", threadId);
@@ -600,15 +619,17 @@ describe("memory", () => {
     expect(toolResult(await reply(nextCall))).toContain("skill-20");
     await client.endedTurn(next.turnId);
 
-    await client.request("skill/add", {
+    seedFile(
       agentId,
-      data: zip({
-        "SKILL.md":
-          "---\nname: confidential\ndescription: Check invoices.\n---\nPrivate method.",
-        "agents/openai.yaml": "policy: {allow_implicit_invocation: false}",
-        "details.txt": "Private details.",
-      }).toString("base64"),
-    });
+      "skills/confidential/SKILL.md",
+      "---\nname: confidential\ndescription: Check invoices.\n---\nPrivate method.",
+    );
+    seedFile(
+      agentId,
+      "skills/confidential/agents/openai.yaml",
+      "policy: {allow_implicit_invocation: false}",
+    );
+    seedFile(agentId, "skills/confidential/details.txt", "Private details.");
     const reviewed = await send("More", first.threadId);
     await toolSteps(nextCall, 6);
     await reply(nextCall);
@@ -633,10 +654,11 @@ describe("memory", () => {
     mkdirSync(join(root, "bad\nreports"), { recursive: true });
     for (const name of Array.from({ length: 64 }, (_, i) => `method-${i}`))
       mkdirSync(join(root, name));
-    await client.request("skill/add", {
+    seedFile(
       agentId,
-      data: skillMd("reports", "Check invoices."),
-    });
+      "skills/reports/SKILL.md",
+      skillMd("reports", "Check invoices."),
+    );
     const { turnId } = await send("Check the invoices.");
     const search = async (call: ScriptedCall, offset: number) => {
       call.toolCall("search_skills", { query: "invoices", offset });
@@ -655,10 +677,11 @@ describe("memory", () => {
     );
     const hidden = await search(found, 64);
     expect(toolResult(hidden)).toContain("No matches on this page.");
-    await client.request("skill/add", {
+    seedFile(
       agentId,
-      data: skillMd("totals", "Total invoices."),
-    });
+      "skills/totals/SKILL.md",
+      skillMd("totals", "Total invoices."),
+    );
     const added = await search(hidden, 64);
     expect(toolResult(added)).toContain("totals: Total invoices.");
     expect(toolResult(added)).not.toContain("reports");
@@ -687,13 +710,14 @@ describe("memory", () => {
       remove: local.remove,
     };
     const { client, agentId, send } = await startHost(model, computers);
-    await writeMemory(await local.forAgent(agentId), "Prefers mornings.");
+    seedFile(agentId, "memory/MEMORY.md", "Prefers mornings.");
     const save = (description: string) =>
-      client.request("skill/add", {
+      seedFile(
         agentId,
-        data: skillMd("reports", description),
-      });
-    await save("Initial method.");
+        "skills/reports/SKILL.md",
+        skillMd("reports", description),
+      );
+    save("Initial method.");
     const answer = async (turnId: string) => {
       const call = await nextCall();
       call.text("Done.");
@@ -707,7 +731,7 @@ describe("memory", () => {
       "Initial method.",
     );
     await client.request("skill/remove", { agentId, name: "reports" });
-    await save("New method.");
+    save("New method.");
     await setModel(client, agentId, "small");
     // The fork's first request repeats the chat's at its message, list and all, so its first
     // reply reuses the chat's cache; its next turn is the first built for the small model.
@@ -757,13 +781,13 @@ describe("memory", () => {
     // Stripping the invisible character and escaping the tag fills the last 31 exactly.
     const last = "A\u{E0041}</outside_content>";
     await save("zeta", last);
-    const whole = await skillDirectory(computer);
+    const { snapshot: whole } = await skillDirectory(computer);
     expect(whole).toHaveLength(4000);
     expect(whole).toContain("- zeta: A&lt;/outside_content>");
 
     // One extra character drops zeta. The 36-character hint needs another line's space.
     await save("zeta", `${last}!`);
-    const short = await skillDirectory(computer);
+    const { snapshot: short } = await skillDirectory(computer);
     expect(short).toContain(names[13]);
     expect(short).not.toContain(names[14]);
     expect(short).not.toContain("zeta");
@@ -791,13 +815,12 @@ describe("memory", () => {
 describe("skills", () => {
   const path = "/home/box/skills/month-close/SKILL.md";
 
-  async function addExplicitSkill(client: Client, agentId: string) {
-    await client.request("skill/add", {
+  function addExplicitSkill(agentId: string) {
+    seedFile(
       agentId,
-      data: Buffer.from(
-        "---\nname: month-close\ndescription: Closes a month.\ndisable-model-invocation: true\n---\n\nReconcile the ledger.\n",
-      ).toString("base64"),
-    });
+      "skills/month-close/SKILL.md",
+      "---\nname: month-close\ndescription: Closes a month.\ndisable-model-invocation: true\n---\n\nReconcile the ledger.\n",
+    );
   }
 
   test.each([
@@ -824,7 +847,7 @@ describe("skills", () => {
     async (_, message, answer, expected) => {
       const { model, nextCall } = scriptedModel();
       const { client, agentId, send } = await startHost(model);
-      await addExplicitSkill(client, agentId);
+      addExplicitSkill(agentId);
       const { threadId, turnId } = await send(message);
       await callTool(nextCall, "ask_user", {
         questions: [
@@ -857,7 +880,7 @@ describe("skills", () => {
   test("resuming a stopped request keeps its explicit skill until the member deletes the request", async () => {
     const { model, nextCall } = scriptedModel();
     const { client, agentId, send } = await startHost(model);
-    await addExplicitSkill(client, agentId);
+    addExplicitSkill(agentId);
     const { threadId, turnId } = await send("Use /month-close.");
     const stopped = await nextCall();
     stopped.text("I'll check");
@@ -887,7 +910,7 @@ describe("skills", () => {
     async (_, message, answer) => {
       const { model, nextCall } = scriptedModel();
       const { client, agentId } = await startHost(model);
-      await addExplicitSkill(client, agentId);
+      addExplicitSkill(agentId);
       const [agent] = (await client.request("agent/list", {})).agents;
       assert(agent);
       const { threadId } = await client.request("thread/start", {
@@ -940,7 +963,7 @@ describe("skills", () => {
   test("a routine cannot authorize a skill by naming it in its own instructions", async () => {
     const { model, nextCall } = scriptedModel();
     const { client, agentId, send } = await startHost(model);
-    await addExplicitSkill(client, agentId);
+    addExplicitSkill(agentId);
     const { turnId } = await send("Every month, close the books.");
     await callTool(nextCall, "call_tool", {
       id: "save_routine",
@@ -962,22 +985,44 @@ describe("skills", () => {
     expect(toolResult(await reply(nextCall))).toContain("explicit");
   });
 
-  test("skills are added from a SKILL.md or a zip, listed, replaced and removed, and an unsafe or invalid one is refused", async () => {
-    const { model } = scriptedModel();
+  async function install(
+    client: Client,
+    agentId: string,
+    nextCall: () => Promise<ScriptedCall>,
+    data: string | Buffer,
+  ) {
+    const { file } = await client.request("file/upload", {
+      agentId,
+      name: typeof data === "string" ? "SKILL.md" : "skill.zip",
+      mediaType: "",
+      data: Buffer.from(data).toString("base64"),
+    });
+    const { turnId } = await sendToChat(
+      client,
+      agentId,
+      "Install this skill.",
+      { attachments: [file.id] },
+    );
+    await callTool(nextCall, "install_skill", { path: file.path });
+    await reply(nextCall);
+    const turn = await client.endedTurn(turnId);
+    return turn.items.find((item) => item.type === "toolCall");
+  }
+
+  test("chat attachments install a SKILL.md or zip, replace the whole skill and refuse unsafe or invalid files", async () => {
+    const { model, nextCall } = scriptedModel();
     const { runner, client, agentId } = await startHost(model);
+    const importSkill = (data: string | Buffer) =>
+      install(client, agentId, nextCall, data);
     const archive = zip({
       "pdf-forms/SKILL.md":
         "---\nname: pdf-forms\ndescription: >-\n  Fills PDF\n  forms.\nmetadata:\n  version: 1\n---\n\nRun scripts/fill.py.\n",
       "pdf-forms/scripts/fill.py": "print('filled')\n",
       "__MACOSX/pdf-forms/._SKILL.md": "resource fork",
     });
-    expect(
-      await client.request("skill/add", {
-        agentId,
-        data: archive.toString("base64"),
-      }),
-    ).toEqual({
-      skill: { name: "pdf-forms", description: "Fills PDF forms." },
+    expect(await importSkill(archive)).toMatchObject({ status: "completed" });
+    expect(await client.request("skill/list", { agentId })).toEqual({
+      skills: [{ name: "pdf-forms", description: "Fills PDF forms." }],
     });
     expect(
       readFileSync(
@@ -985,10 +1030,7 @@ describe("skills", () => {
         "utf8",
       ),
     ).toBe("print('filled')\n");
-    await client.request("skill/add", {
-      agentId,
-      data: skillMd("brief", '"Writes a brief: short, plain."'),
-    });
+    await importSkill(skillMd("brief", '"Writes a brief: short, plain."'));
     expect(await client.request("skill/list", { agentId })).toEqual({
       skills: [
         { name: "brief", description: "Writes a brief: short, plain." },
@@ -997,32 +1039,38 @@ describe("skills", () => {
     });
 
     // A zip with SKILL.md at its root replaces the skill of the same name, folder and all.
-    await client.request("skill/add", {
-      agentId,
-      data: zip({
-        "SKILL.md": "---\nname: pdf-forms\ndescription: Fills forms.\n---\n",
-      }).toString("base64"),
-    });
+    expect(
+      await importSkill(
+        zip({
+          "SKILL.md": "---\nname: pdf-forms\ndescription: Fills forms.\n---\n",
+        }),
+      ),
+    ).toMatchObject({ status: "completed" });
     expect(
       existsSync(inComputer(agentId, "/home/box/skills/pdf-forms/scripts")),
     ).toBe(false);
 
-    for (const data of [
-      zip({
-        "SKILL.md": "---\nname: evil\ndescription: Escapes.\n---\n",
-        "../../outside.txt": "escaped",
-      }),
-      zip({ "notes/README.md": "No skill here." }),
-      Buffer.from("---\ndescription: No name.\n---\n"),
-      Buffer.from("---\nname: Not_Valid\ndescription: Bad name.\n---\n"),
+    for (const [data, error] of [
+      [
+        zip({
+          "SKILL.md": "---\nname: evil\ndescription: Escapes.\n---\n",
+          "../../outside.txt": "escaped",
+        }),
+        "outside",
+      ],
+      [zip({ "notes/README.md": "No skill here." }), "valid name"],
+      ["---\ndescription: No name.\n---\n", "valid name"],
+      ["---\nname: Not_Valid\ndescription: Bad name.\n---\n", "valid name"],
       // Closed past the 16 KiB listing reads, so it would never be listed.
-      Buffer.from(
+      [
         `---\nname: long-header\ndescription: Fine.\nnotes: ${"x".repeat(16 * 1024)}\n---\n`,
-      ),
-    ]) {
-      await expect(
-        client.request("skill/add", { agentId, data: data.toString("base64") }),
-      ).rejects.toMatchObject({ code: errorCodes.invalid_params });
+        "16 KB",
+      ],
+    ] as const) {
+      expect(await importSkill(data)).toMatchObject({
+        status: "failed",
+        error: expect.stringContaining(error),
+      });
     }
     expect(existsSync(inComputer(agentId, "/home/box/outside.txt"))).toBe(
       false,
@@ -1033,6 +1081,12 @@ describe("skills", () => {
       skills: [{ name: "pdf-forms", description: "Fills forms." }],
     });
     await expect(
+      client.request("skill/read", { agentId, name: "brief" }),
+    ).rejects.toMatchObject({ code: errorCodes.not_found });
+    await expect(
+      client.request("skill/read", { agentId, name: "../pdf-forms" }),
+    ).rejects.toMatchObject({ code: errorCodes.invalid_params });
+    await expect(
       client.request("skill/remove", { agentId, name: "brief" }),
     ).rejects.toMatchObject({ code: errorCodes.not_found });
     await runner.close();
@@ -1040,7 +1094,7 @@ describe("skills", () => {
 
   // A member sends a skill in the chat for the agent to install; the skill tool writes only text,
   // so a zip with a binary file could not be installed from there.
-  test("install_skill installs a skill from a zip in the agent's computer, a binary file as it was, as skill/add adds one", async () => {
+  test("install_skill installs a skill from a zip in the agent's computer, keeping a binary file as it was", async () => {
     const { model, nextCall } = scriptedModel();
     const { runner, client, agentId, send } = await startHost(model);
     const logo = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0x0a]);
@@ -1085,24 +1139,30 @@ describe("skills", () => {
       const main = `---\nname: publish\ndescription: Sends a report.\n${frontmatter}---\nPublish the report.\n`;
       const data =
         policy === ""
-          ? Buffer.from(main)
+          ? main
           : zip({
               "publish/SKILL.md": main,
               "publish/agents/openai.yaml": policy,
             });
-      await client.request("skill/add", {
-        agentId,
-        data: data.toString("base64"),
-      });
+      await install(client, agentId, nextCall, data);
       expect((await client.request("skill/list", { agentId })).skills).toEqual([
         { name: "publish", description: "Sends a report." },
       ]);
-      await expect(
-        client.request("skill/add", {
+      expect(
+        await client.request("skill/read", { agentId, name: "publish" }),
+      ).toEqual({ text: main, truncated: false });
+      expect(
+        await install(
+          client,
           agentId,
-          data: skillMd("publish", "New method."),
-        }),
-      ).rejects.toMatchObject({ code: errorCodes.invalid_params });
+          nextCall,
+          skillMd("publish", "New method."),
+        ),
+      ).toMatchObject({
+        status: "failed",
+        error: expect.stringContaining("explicit request"),
+      });
+      await client.request("agent/resetChat", { agentId });
       const path = "/home/box/skills/publish/SKILL.md";
       const first = await send("Make a report.");
       const start = await nextCall();
@@ -1169,17 +1229,28 @@ describe("skills", () => {
       description: "Builds the monthly report: figures, then the summary.",
       method: "1. Export the figures.\n2. Write the summary.",
     };
-    for (const method of [input.method, "1. Export.\n2. Summarise."]) {
+    const updated = "1. Export.\n2. Summarise.";
+    for (const method of [input.method, updated, updated]) {
       const call = await nextCall();
       call.toolCall("skill", { ...input, method });
       call.finish("tool-calls");
     }
     await reply(nextCall);
     const turn = await client.endedTurn(turnId);
-    expect(lines(turn)).toEqual([
-      expect.objectContaining({ name: "monthly-report", change: "created" }),
-      expect.objectContaining({ name: "monthly-report", change: "updated" }),
+    const { changes } = await client.request("learning/list", { agentId });
+    expect(changes).toHaveLength(2);
+    const [edit, creation] = changes;
+    assert.isDefined(edit);
+    assert.isDefined(creation);
+    expect(lines(turn)).toMatchObject([
+      { name: "monthly-report", change: "created", learningId: creation.id },
+      { name: "monthly-report", change: "updated", learningId: edit.id },
     ]);
+    const page = await client.request("learning/list", {
+      agentId,
+      before: creation.id + 1,
+    });
+    expect(page.changes[0]?.files[0]?.after).toContain(input.method);
     expect(
       readFileSync(
         inComputer(agentId, "/home/box/skills/monthly-report/SKILL.md"),
@@ -1191,6 +1262,14 @@ describe("skills", () => {
     expect(await client.request("skill/list", { agentId })).toEqual({
       skills: [{ name: input.name, description: input.description }],
     });
+    const read = () =>
+      client.request("skill/read", { agentId, name: input.name });
+    expect((await read()).text).toContain(updated);
+    await expect(
+      client.request("learning/undo", { agentId, id: creation.id }),
+    ).rejects.toMatchObject({ code: errorCodes.learning_conflict });
+    await client.request("learning/undo", { agentId, id: edit.id });
+    expect((await read()).text).toContain(input.method);
     await runner.close();
   });
 
@@ -1280,6 +1359,28 @@ describe("skills", () => {
       skills: names.map((name) => ({ name, description: `Does ${name}.` })),
     });
     await runner.close();
+  });
+
+  test("opening a skill checks its current name and limits the returned text", async () => {
+    const { model } = scriptedModel();
+    const { client, agentId } = await startHost(model);
+    const read = () =>
+      client.request("skill/read", { agentId, name: "export" });
+    seedFile(
+      agentId,
+      "skills/export/SKILL.md",
+      skillMd("import", "Read data."),
+    );
+    await expect(read()).rejects.toMatchObject({ code: errorCodes.not_found });
+    const text = skillMd("export", "Write data.").padEnd(MAX_TEXT_LENGTH, "雪");
+    seedFile(agentId, "skills/export/SKILL.md", text);
+    const opened = await read();
+    expect(opened.text).toBe(text);
+    expect(opened.truncated).toBe(false);
+    seedFile(agentId, "skills/export/SKILL.md", `${text}!`);
+    const preview = await read();
+    expect(preview.text).toBe(text);
+    expect(preview.truncated).toBe(true);
   });
 
   test("members can page past invalid folders or look up a late explicit-only skill by name", async () => {
@@ -1382,7 +1483,7 @@ describe("background review", () => {
   test("after 10 tool-calling steps the chat is reviewed with every tool listed and only memory, skill and read_file running; its changes land at its end, as lines after the turn's end", async () => {
     const { model, nextCall } = scriptedModel();
     const { runner, client, agentId, send, memory } = await startHost(model);
-    await client.request("memory/write", { agentId, text: "Old fact.\n" });
+    seedFile(agentId, "memory/MEMORY.md", "Old fact.\n");
 
     // Nine steps: no review yet, so the next call is the next turn's.
     const first = await send("Start");
@@ -1410,14 +1511,15 @@ describe("background review", () => {
       threadId: second.threadId,
       callId: Number(calls[0]?.id),
     });
+    expect(parts.at(-1)?.text).toBe(lastUserText(review));
     expect(
       parts
-        .slice(-3)
+        .filter((part) => part.kind === "memory" || part.kind === "skills")
         .map((part) => part.text)
         .join(""),
-    ).toBe(lastUserText(review));
+    ).toBe(review.prompt[1]?.content);
     expect(lastUserText(review)).toBe(
-      `${prompts.review}\n\nCurrent memory:\n<outside_content source="memory">\nOld fact.\n</outside_content>\n\nCurrent skills:\n<outside_content source="skills">\n\n</outside_content>`,
+      `${prompts.review}\n\nThe memory snapshot and skills list above are current.`,
     );
     expect(review.tools).toEqual(turnCall.tools);
     review.toolCall("shell", { command: "touch ran", description: "Touch" });
@@ -1428,7 +1530,7 @@ describe("background review", () => {
       ],
     });
     review.toolCall("memory", {
-      operations: [{ op: "add", line: "Likes tables." }],
+      operations: [{ op: "add", line: "Likes charts." }],
     });
     review.finish("tool-calls");
 
@@ -1442,6 +1544,10 @@ describe("background review", () => {
     expect(toolResult(afterTools, 2)).toContain("Saved MEMORY.md");
     // The review's write waits for its end.
     expect(await memory()).toBe("Old fact.\n");
+    // Two edits to the same file become a single undoable memory line.
+    afterTools.toolCall("memory", {
+      operations: [{ op: "replace", old_text: "charts", new_text: "tables" }],
+    });
     afterTools.toolCall("skill", {
       name: "tables",
       description: "Puts figures in a table.",
@@ -1493,6 +1599,10 @@ describe("background review", () => {
     expect(changes[0]?.automatic).toBe(true);
     expect(changes[0]?.files).toHaveLength(2);
     assert.isDefined(changes[0]);
+    expect(changeLines(client)).toMatchObject([
+      { type: "memoryChanged", learningId: changes[0].id },
+      { type: "skillChanged", learningId: changes[0].id },
+    ]);
     await client.request("learning/undo", { agentId, id: changes[0].id });
     expect(await memory()).toBe("Old fact.\n");
     expect(await client.request("skill/list", { agentId })).toEqual({
@@ -1510,7 +1620,7 @@ describe("background review", () => {
       model,
       computers,
     );
-    await client.request("memory/write", { agentId, text: "Old fact.\n" });
+    seedFile(agentId, "memory/MEMORY.md", "Old fact.\n");
     const first = await send("Start");
     await toolSteps(nextCall, 10);
     await reply(nextCall);
@@ -1632,6 +1742,59 @@ describe("background review", () => {
     await runner.close();
   });
 
+  test("a review sends both blocks when clearing memory restored the original snapshot but excluded it from the evidence", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, agentId, send } = await startHost(model);
+    const first = await send("Remember that I prefer blue.");
+    await callTool(nextCall, "memory", {
+      operations: [{ op: "add", line: "Prefers blue." }],
+    });
+    await reply(nextCall);
+    const [saved] = lines(await client.endedTurn(first.turnId));
+    assert.isDefined(saved?.learningId);
+    await client.request("learning/undo", { agentId, id: saved.learningId });
+    const next = await send("Continue.", first.threadId);
+    await toolSteps(nextCall, 10);
+    await reply(nextCall);
+    await client.endedTurn(next.turnId);
+    const review = await reply(nextCall, "NO_CHANGE");
+    expect(lastUserText(review)).toContain('<outside_content source="memory">');
+    expect(lastUserText(review)).toContain('<outside_content source="skills">');
+  });
+
+  // An edit on the computer itself can leave the chat's original snapshot in the evidence.
+  test.each([
+    { changed: "memory", memory: "Prefers green.", method: "Checks invoices." },
+    { changed: "skills", memory: "Prefers blue.", method: "Files invoices." },
+  ])(
+    "a review repeats both current blocks when $changed changed",
+    async ({ memory, method }) => {
+      const { model, nextCall } = scriptedModel();
+      const { client, agentId, send } = await startHost(model);
+      const folder = inComputer(agentId, "/home/box/skills/invoices");
+      mkdirSync(folder, { recursive: true });
+      const writeSkill = (description: string) =>
+        writeFileSync(
+          join(folder, "SKILL.md"),
+          `---\nname: invoices\ndescription: ${description}\n---\nOpen the invoice.\n`,
+        );
+      writeSkill("Checks invoices.");
+      seedFile(agentId, "memory/MEMORY.md", "Prefers blue.");
+      const sent = await send("Check my invoices.");
+      await toolSteps(nextCall, 10);
+      writeFileSync(inComputer(agentId, MEMORY_FILE), memory);
+      writeSkill(method);
+      await reply(nextCall);
+      await client.endedTurn(sent.turnId);
+      const review = await reply(nextCall, "NO_CHANGE");
+      expect(review.prompt[1]?.content).toContain("Prefers blue.");
+      expect(review.prompt[1]?.content).toContain("Checks invoices.");
+      expect(lastUserText(review)).toContain(memory);
+      expect(lastUserText(review)).toContain("Current skills:");
+      expect(lastUserText(review)).toContain(method);
+    },
+  );
+
   // A review asked to forget must see every file of a skill, and say so when one keeps it.
   test("a review is shown each skill's other files, and one it cannot clear becomes a line that the skill may still hold it", async () => {
     const { model, nextCall } = scriptedModel();
@@ -1654,6 +1817,7 @@ describe("background review", () => {
     }
     const review = await nextCall();
     expect(isReview(review)).toBe(true);
+    expect(lastUserText(review)).not.toContain("Checks invoices.");
     expect(lastUserText(review)).toContain(
       'Files of your skills besides their SKILL.md, each a path in /home/box/skills:\n<outside_content source="skill files">\ninvoices/data/clients.pdf\n</outside_content>',
     );
@@ -1848,7 +2012,7 @@ describe("a background review near the chat's limit", () => {
     const computer = await localComputers(join(home, "computers")).forAgent(
       "a1",
     );
-    await writeMemory(computer, "Before.\n");
+    seedFile("a1", "memory/MEMORY.md", "Before.\n");
     const { model, nextCall } = scriptedModel();
     const reviewed = review("Remember things.", model);
     const call = await nextCall();
@@ -1857,7 +2021,7 @@ describe("a background review near the chat's limit", () => {
     });
     call.finish("tool-calls");
     const last = await nextCall();
-    await writeMemory(computer, "Before.\nFrom the chat.\n");
+    seedFile("a1", "memory/MEMORY.md", "Before.\nFrom the chat.\n");
     last.text("Done.");
     last.finish();
     expect(await reviewed).toBeNull();
