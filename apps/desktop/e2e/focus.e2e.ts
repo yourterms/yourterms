@@ -478,10 +478,10 @@ test("a model turned off where only the models on show gives focus to Show all a
 });
 
 /**
- * Fill the daily routine's history, oldest first. A single restart would group all but the
+ * Record missed times for the daily routine, oldest first. A single restart would group all but the
  * newest missed times into one line, so it could never fill more than a page.
  */
-async function missTimes(profile: Profile, agentId: string) {
+async function missTimes(profile: Profile, agentId: string, count: number) {
   await profile.stopHost();
   const store = new Store(
     join(profile.root, "host", "runner.db"),
@@ -491,7 +491,7 @@ async function missTimes(profile: Profile, agentId: string) {
   try {
     const [routine] = store.routines(agentId);
     if (!routine?.nextRunAt) throw new Error("no scheduled routine");
-    for (let days = MAX_ROUTINE_RUNS; days > 0; days--)
+    for (let days = count; days > 0; days--)
       store.saveRun({
         id: `missed-${days}`,
         routineId: routine.id,
@@ -513,7 +513,11 @@ async function missTimes(profile: Profile, agentId: string) {
  * All pages of the agent's missed runs. The routine runs daily in UTC, twelve hours from
  * now so it never comes due during the flow. `replies` are the runs' answers.
  */
-async function missedHistory(profile: Profile, replies: string[]) {
+async function missedHistory(
+  profile: Profile,
+  count: number,
+  replies: string[],
+) {
   const hour = (new Date().getUTCHours() + 12) % 24;
   const { window, client, agent } = await chatWith(profile, []);
   profile.model.replies.push(
@@ -539,7 +543,7 @@ async function missedHistory(profile: Profile, replies: string[]) {
   );
   await sendFrom(client, agent.chatId, "Remind me every day.");
   const before = await connected(window);
-  await missTimes(profile, agent.id);
+  await missTimes(profile, agent.id, count);
   await connected(window, before);
   await parts(window).title.getByRole("button").click();
   const details = window.getByRole("dialog");
@@ -549,27 +553,24 @@ async function missedHistory(profile: Profile, replies: string[]) {
   const history = details.getByRole("region", { name: "Run history" });
   // Only at the history limit can a new run push the focused row out.
   const more = history.getByRole("button", { name: "Show more" });
-  for (let n = ROUTINE_RUNS_PAGE; n < MAX_ROUTINE_RUNS; n += ROUTINE_RUNS_PAGE)
+  for (let n = ROUTINE_RUNS_PAGE; n < count; n += ROUTINE_RUNS_PAGE)
     await more.click();
   const runNow = history.getByRole("button", { name: "Run now" });
-  await expect(runNow).toHaveCount(MAX_ROUTINE_RUNS);
+  await expect(runNow).toHaveCount(count);
   const focusedLine = history
     .getByRole("listitem")
     .and(window.locator(":focus"));
   return { window, routines, history, runNow, focusedLine };
 }
 
-test("Run now on a missed time gives focus to its run's line as its button goes, also as the run pushes the line out of a full history", async ({
+test("Run now gives focus to the new run when it pushes the oldest missed time out of a full history", async ({
   profile,
 }) => {
-  const { window, routines, history, runNow, focusedLine } =
-    await missedHistory(profile, [
-      "Reminded first.",
-      "Next oldest completed.",
-      "Reminded second.",
-      "Reminded third.",
-      "Reminded fourth.",
-    ]);
+  const { runNow, focusedLine } = await missedHistory(
+    profile,
+    MAX_ROUTINE_RUNS,
+    ["Reminded first.", "Next oldest completed."],
+  );
 
   // The oldest: the run it starts pushes its line out, on the host's event.
   const answer = await profile.holdReplies(["routine/run"]);
@@ -582,35 +583,25 @@ test("Run now on a missed time gives focus to its run's line as its button goes,
   // The next oldest line shown by the app must still exist on the host.
   await runNow.last().click();
   await expect(focusedLine).toContainText("Next oldest completed.");
+});
 
-  // The newest line stays. Its run is already present when the button goes.
+test("Run now gives focus to the new run when the missed line stays, unless the member moved on", async ({
+  profile,
+}) => {
+  const { window, routines, history, runNow, focusedLine } =
+    await missedHistory(profile, 2, ["Reminded first.", "Reminded second."]);
   await runNow.first().click();
-  await expect(focusedLine).toContainText("Reminded second.");
-
-  // The newest, with a host that sends the line before the run: its own line, which stays.
-  await profile.swapNextEvents("routine/updated");
-  await runNow.first().click();
-  await expect(history.getByText("Reminded third.")).toBeVisible();
-  await expect(focusedLine).toContainText("Didn’t run");
+  await expect(runNow).toHaveCount(1);
+  await expect(history.getByRole("listitem")).toHaveCount(3);
+  await expect(focusedLine).toContainText("Reminded first.");
 
   // The member who moved on before the run arrived keeps their place.
   const send = await profile.holdSends("routine/run");
-  await runNow.first().click();
+  await runNow.click();
   await routines.click();
   await choiceSurvives(window, send);
-  await expect(history.getByText("Reminded fourth.")).toBeVisible();
-});
-
-test("with a host that sends a missed time's line before its run, Run now on the oldest of a full history gives focus to the run's line", async ({
-  profile,
-}) => {
-  const { runNow, focusedLine } = await missedHistory(profile, [
-    "Reminded first.",
-  ]);
-  // The line naming its run comes first and keeps focus; the run then pushes it out.
-  await profile.swapNextEvents("routine/updated");
-  await runNow.last().click();
-  await expect(focusedLine).toContainText("Reminded first.");
+  await expect(history.getByText("Reminded second.")).toBeVisible();
+  await expect(routines).toBeFocused();
 });
 
 test("deleting a shared reply in chat keeps the dialog busy and returns focus to its branch", async ({

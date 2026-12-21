@@ -513,16 +513,15 @@ function RunHistory({
   useLayoutEffect(() => {
     latest.current = runs;
   });
-  // Hosts send the run first. Older hosts sent the missed line first, so keep focus there
-  // until it goes. At the history limit the run displaces that line and its link to the run.
+  // At the history limit the new run can displace the missed line before it names the run.
+  // Only one run can be active, so look for a Run now still in progress.
   function afterRunNow(missedId: string) {
     const missed = latest.current.find(({ id }) => id === missedId);
-    const started = latest.current.find(({ id, manual, status }) =>
+    const target = latest.current.find(({ id, manual, status }) =>
       missed
         ? id === missed.rerun
         : manual === "runNow" && status === "running",
     );
-    const target = started ?? missed;
     return (
       (target &&
         list.current?.querySelector<HTMLElement>(

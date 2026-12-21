@@ -657,9 +657,9 @@ test("a missed line standing for times up to after a Test lists above it", async
 });
 
 // Show more took its cursor from the last line shown, which a notification could have added or
-// moved, such as an old missed line Run now marked, so it skipped pages; and it joined its page to
-// the runs held before it asked, so a run that came meanwhile went.
-test("Show more reads after the last page read, and keeps a run that came while it loaded", async () => {
+// moved, such as an old missed line Run now marked, so it skipped pages. Joining the page to
+// the runs held before the request also lost any updates that arrived while it loaded.
+test("Show more follows the last page read and keeps a run that completed while it loaded", async () => {
   const host = fakeHost();
   void host.menu.loadRuns("r1");
   host.sent("routine/runs")[0]?.answer({
@@ -670,32 +670,46 @@ test("Show more reads after the last page read, and keeps a run that came while 
     },
   });
   await settle();
-  // Another window's Run now on an old missed line: the line, marked run, and its new run.
+  // Another window starts a run for a missed time on an older page.
+  const started = run("r51", {
+    at: 600,
+    manual: "runNow",
+    status: "running",
+    result: null,
+  });
   host.menu.onNotification({
     method: "routine/updated",
-    params: {
-      routine: routine("r1"),
-      run: run("r3", { status: "missed", result: null, at: 30, rerun: "r51" }),
-    },
+    params: { routine: routine("r1"), run: started },
+  });
+  const missed = run("r3", {
+    status: "missed",
+    result: null,
+    at: 30,
+    rerun: started.id,
+  });
+  host.menu.onNotification({
+    method: "routine/updated",
+    params: { routine: routine("r1"), run: missed },
   });
   void host.menu.loadMoreRuns("r1");
   const more = host.sent("routine/runs")[1];
   expect(more?.params).toEqual({ routineId: "r1", before: "r31" });
+  const completed = run("r51", { at: 600, manual: "runNow" });
   host.menu.onNotification({
     method: "routine/updated",
-    params: { routine: routine("r1"), run: run("r51", { at: 600 }) },
+    params: { routine: routine("r1"), run: completed },
   });
   more?.answer({
     outcome: "result",
     result: { runs: [run("r30", { at: 300 })], more: true },
   });
   await settle();
-  expect(host.menu.getState().runs.r1?.map(({ id }) => id)).toEqual([
-    "r51",
-    "r50",
-    "r31",
-    "r30",
-    "r3",
+  expect(host.menu.getState().runs.r1).toEqual([
+    completed,
+    run("r50", { at: 500 }),
+    run("r31", { at: 310 }),
+    run("r30", { at: 300 }),
+    missed,
   ]);
 });
 
