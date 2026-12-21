@@ -6,9 +6,13 @@ so the promotion command also runs as this one file outside a checkout.
   python3 scripts/release.py ready <tag> <commit> <notes.md>   the release skill, before it tags:
                                                               the release rules for them
   python3 scripts/release.py collect <tag>               release.yml, after building: the files and
-                                                         their SHA256SUMS, in release/
-  python3 scripts/release.py publish <tag>               publish.yml: the rules again, then signs
-                                                         with LATEST_KEY and publishes a pre-release
+                                                         their SHA256SUMS, in release/, all but the
+                                                         Mac's, which publish.yml signs on main
+  python3 scripts/release.py check <tag>                 publish.yml's first job: the rules, before
+                                                         anything is signed, and the build's run
+  python3 scripts/release.py publish <tag>               publish.yml: the rules again, the build's
+                                                         files and the Mac's signed on main, then
+                                                         signs with LATEST_KEY and publishes
   python3 scripts/release.py promote <tag>               the maintainer's promotion to Stable with
                                                          his own key, from his SSH agent
   python3 scripts/release.py check-promotion <tag>       promote.yml's first job: the promotion checks
@@ -73,6 +77,17 @@ def release_files(version: str) -> dict[str, Path]:
     }
 
 
+def signed_on_main(version: str) -> list[str]:
+    """The release's files that publish.yml makes on main from the build's app, signed there with
+    the Developer ID certificate (docs/releasing.md#signing), rather than the tag's build."""
+    return [f"YourTerms-{version}-arm64.dmg", f"YourTerms-{version}-mac-arm64.zip"]
+
+
+def built_by_tag(version: str) -> list[str]:
+    """The release's files that the tag's build makes and lists."""
+    return sorted(set(release_files(version)) - set(signed_on_main(version)))
+
+
 def version_of(tag: str) -> str:
     if not (tag.startswith("v") and VERSION.fullmatch(tag[1:])):
         raise Refused(f"{tag!r} is not a release tag (v and YYYY.M.N, such as v2027.1.3)")
@@ -132,9 +147,9 @@ def sha256(path: Path) -> str:
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def read_sums(path: Path, version: str) -> dict[str, str]:
-    """SHA256SUMS's bytes, in the one format the updaters' reader takes (lines ending in a single
-    LF), naming exactly the release's files, each once, sorted."""
+def read_sums(path: Path, names: list[str]) -> dict[str, str]:
+    """A SHA256SUMS's bytes, in the one format the updaters' reader takes (lines ending in a single
+    LF), naming exactly `names`, each once, sorted."""
     data = path.read_bytes()
     if not data.endswith(b"\n"):
         raise Refused("SHA256SUMS does not end with a newline")
@@ -144,9 +159,26 @@ def read_sums(path: Path, version: str) -> dict[str, str]:
         if not match or match[2].decode() in sums:
             raise Refused(f"SHA256SUMS: not a sum line: {line!r}")
         sums[match[2].decode()] = match[1].decode()
-    if list(sums) != sorted(release_files(version)):
-        raise Refused(f"SHA256SUMS names {list(sums)}, not exactly {sorted(release_files(version))}")
+    if list(sums) != sorted(names):
+        raise Refused(f"SHA256SUMS names {list(sums)}, not exactly {sorted(names)}")
     return sums
+
+
+def write_sums(folder: Path, names: list[str]) -> bytes:
+    """Writes SHA256SUMS in `folder` for `names`, sorted, and returns its bytes."""
+    data = "".join(f"{sha256(folder / name)}  {name}\n" for name in sorted(names)).encode()
+    (folder / "SHA256SUMS").write_bytes(data)
+    return data
+
+
+def checked_files(folder: Path, names: list[str], what: str) -> None:
+    """Refuses unless `folder` holds exactly `names` and their SHA256SUMS, each matching its sum."""
+    present = sorted(path.name for path in folder.iterdir())
+    if present != sorted([*names, "SHA256SUMS"]):
+        raise Refused(f"{what} gave {present}, not exactly {sorted([*names, 'SHA256SUMS'])}")
+    for name, expected in read_sums(folder / "SHA256SUMS", names).items():
+        if sha256(folder / name) != expected:
+            raise Refused(f"{name} does not match its sum")
 
 
 def keys(repo: str, commit: str, channel: str) -> list[str]:
@@ -335,15 +367,30 @@ def ready(tag: str, commit: str, notes_file: str) -> None:
 
 
 def collect(tag: str) -> None:
-    """Moves the built files, by their exact names, into release/ and writes their SHA256SUMS."""
+    """Moves the files the tag's build made, by their exact names, into release/ and writes their
+    SHA256SUMS."""
+    version = version_of(tag)
     out = Path("release")
     out.mkdir()
-    lines = []
-    for name, folder in sorted(release_files(version_of(tag)).items()):
-        shutil.move(folder / name, out / name)
-        lines.append(f"{sha256(out / name)}  {name}\n")
-    (out / "SHA256SUMS").write_bytes("".join(lines).encode())
-    print("".join(lines), end="")
+    files = release_files(version)
+    for name in built_by_tag(version):
+        shutil.move(files[name] / name, out / name)
+    print(write_sums(out, built_by_tag(version)).decode(), end="")
+
+
+def check(tag: str) -> None:
+    """The checks that need no built file, before the Developer ID certificate signs anything: the
+    release rules, the tag's commit on main among them, and the one passed build of the tag, whose
+    run it gives publish.yml's next jobs in GITHUB_OUTPUT as `run`."""
+    repo = repository()
+    _, commit, notes = resolve_tag(repo, tag)
+    rules(repo, version_of(tag), commit, notes)
+    run = build_run(repo, tag, commit)
+    output = os.environ.get("GITHUB_OUTPUT")
+    if output:
+        with open(output, "a", encoding="utf-8") as file:
+            file.write(f"run={run}\n")
+    print(f"check: {tag} may be signed and published from build run {run}")
 
 
 def build_run(repo: str, tag: str, commit: str) -> str:
@@ -384,16 +431,23 @@ def publish(tag: str) -> None:
     last = rules(repo, version, commit, notes)
     run = build_run(repo, tag, commit)
 
+    # This run, where publish.yml's macos-sign job left the Mac's files it signed on main.
+    this_run = os.environ.get("GITHUB_RUN_ID", "")
+    if not this_run.isdigit():
+        raise Refused(f"GITHUB_RUN_ID is not a run ID: {this_run!r}")
+
     with tempfile.TemporaryDirectory() as temporary:
         folder = Path(temporary) / "release"
         quiet("run", "download", run, "--name", "release", "--dir", str(folder))
-        sums = read_sums(folder / "SHA256SUMS", version)
-        present = sorted(path.name for path in folder.iterdir())
-        if present != sorted([*release_files(version), "SHA256SUMS"]):
-            raise Refused(f"the build gave {present}, not exactly {sorted([*release_files(version), 'SHA256SUMS'])}")
-        for name, expected in sums.items():
-            if sha256(folder / name) != expected:
-                raise Refused(f"{name} does not match its sum")
+        checked_files(folder, built_by_tag(version), "the build")
+        mac = Path(temporary) / "macos"
+        quiet("run", "download", this_run, "--name", "macos", "--dir", str(mac))
+        checked_files(mac, signed_on_main(version), "the signing on main")
+        for name in signed_on_main(version):
+            shutil.move(mac / name, folder / name)
+        # The one list of the release, made over the files exactly as they are published.
+        write_sums(folder, list(release_files(version)))
+        sums = read_sums(folder / "SHA256SUMS", list(release_files(version)))
         # Signed here, and put on the draft only once every check has passed, so a draft the gate
         # refused never carries a signature that Latest installs take.
         sign_with_secret(folder / "SHA256SUMS", "latest")
@@ -502,7 +556,7 @@ def candidate(repo: str, tag: str, folder: Path) -> tuple[dict, str, list[str], 
         raise Refused(f"open regression issues name {tag} or a release since {stable or 'the first'}: {'; '.join(blocking)}")
 
     quiet("release", "download", tag, "-R", repo, "-p", "SHA256SUMS", "-p", "SHA256SUMS.sig", "-D", str(folder))
-    sums = read_sums(folder / "SHA256SUMS", version)
+    sums = read_sums(folder / "SHA256SUMS", list(release_files(version)))
     verify(folder / "SHA256SUMS", folder / "SHA256SUMS.sig", "latest", keys(repo, commit, "latest"))
     # Only a key listed at the release's own commit can promote it, so a release cut before a key
     # was listed is refused here, before anyone signs or approves.
@@ -630,13 +684,13 @@ def promote_approved(tag: str) -> None:
 
 def main(argv: list[str]) -> int:
     commands = {
-        "ready": (ready, 5), "collect": (collect, 3), "publish": (publish, 3),
+        "ready": (ready, 5), "collect": (collect, 3), "check": (check, 3), "publish": (publish, 3),
         "promote": (promote, 3), "check-promotion": (check_promotion, 3), "promote-approved": (promote_approved, 3),
     }  # fmt: skip
     # An unknown command has no count that argv can have.
     command, count = commands.get(argv[1] if len(argv) > 1 else "", (None, 0))
     if len(argv) != count:
-        print("usage: release.py ready <tag> <commit> <notes.md> | collect <tag> | publish <tag> | promote <tag> | check-promotion <tag> | promote-approved <tag>", file=sys.stderr)
+        print("usage: release.py ready <tag> <commit> <notes.md> | collect <tag> | check <tag> | publish <tag> | promote <tag> | check-promotion <tag> | promote-approved <tag>", file=sys.stderr)
         return 2
     try:
         command(*argv[2:])

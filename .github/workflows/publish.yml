@@ -1,10 +1,13 @@
 # Publishes a release that release.yml built, as a pre-release that Latest installs take
 # (docs/releasing.md#making-a-release). An agent starts it on main once the build passed:
-# `gh workflow run publish.yml --ref main -f tag=v<version>`. The environment `release` admits jobs on
-# main only and holds the automation key, LATEST_KEY; this is the one job on main that names it. It
-# checks out nothing and runs no npm code: it fetches the gate, scripts/release.py, at this
-# workflow's own commit and runs it with the runner image's Python, gh and ssh-keygen. The gate
-# checks the release rules, signs the build's SHA256SUMS and publishes exactly the built files.
+# `gh workflow run publish.yml --ref main -f tag=v<version>`. Every job here runs this workflow's
+# own commit on main, and none installs or runs npm code. `check` runs the gate, scripts/release.py,
+# on the release rules before anything is signed. `macos-sign`, in the environment `macos-signing`,
+# which admits main only and holds the Developer ID certificate, signs the build's Mac app and makes
+# its disk image and update zip; `macos-check` starts that app in a job without the certificate.
+# `publish`, in the environment `release`, which admits main only and holds the automation key,
+# LATEST_KEY, checks the rules again, lists every file's sums as they are published, signs the
+# list and publishes exactly those files.
 name: publish
 run-name: publish ${{ inputs.tag }}
 
@@ -29,14 +32,148 @@ defaults:
     shell: bash
 
 jobs:
+  # The checks that need no built file: the release rules, the tag's commit on main among them, and
+  # the tag's one passed build, whose run the jobs below take its files from.
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+      pull-requests: read
+      checks: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      # The file must be exactly the blob at this commit, so an empty or partial download stops.
+      - name: Fetch the gate at this workflow's commit
+        run: |
+          blob=$(gh api "repos/$GH_REPO/contents/scripts/release.py?ref=$GITHUB_SHA" --jq .sha)
+          gh api -H "Accept: application/vnd.github.raw" "repos/$GH_REPO/contents/scripts/release.py?ref=$GITHUB_SHA" > "$RUNNER_TEMP/release.py"
+          [ "$(git hash-object "$RUNNER_TEMP/release.py")" = "$blob" ] ||
+            { echo "::error::scripts/release.py as fetched is not the file at $GITHUB_SHA"; exit 1; }
+      - name: Check the release rules
+        id: check
+        env:
+          TAG: ${{ inputs.tag }}
+        run: python3 "$RUNNER_TEMP/release.py" check "$TAG"
+
+  # Signs the build's Mac app with the Developer ID Application certificate and makes its disk image
+  # and update zip from that one signed app, with this commit's recipe (docs/releasing.md#signing).
+  # It runs no npm code and never starts the app: the certificate sits in a keychain of its own,
+  # made here with a password made here, and both it and the certificate's file are removed
+  # whatever happens.
+  macos-sign:
+    needs: check
+    runs-on: macos-15
+    timeout-minutes: 30
+    environment: macos-signing
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+      RUN: ${{ needs.check.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: just@1.59.0
+          fallback: none
+      - name: Fetch the build's app
+        run: |
+          gh run download "$RUN" --name macos-unsigned --dir "$RUNNER_TEMP/build"
+          ditto -x -k "$RUNNER_TEMP/build/YourTerms-unsigned.zip" apps/desktop/out/YourTerms-darwin-arm64
+      - name: Stamp the tag's version
+        run: python3 scripts/version.py stamp "${TAG#v}"
+      # The paths are fixed before anything is made, so the cleanup below finds them however far
+      # this step got.
+      - name: Put the Developer ID certificate in a keychain of its own
+        env:
+          MAC_CERTIFICATE_BASE64: ${{ secrets.MAC_CERTIFICATE_BASE64 }}
+          MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+          KEYCHAIN: ${{ runner.temp }}/signing.keychain-db
+          CERTIFICATE: ${{ runner.temp }}/certificate.p12
+        run: |
+          [ -n "$MAC_CERTIFICATE_BASE64" ] && [ -n "$MAC_CERTIFICATE_PASSWORD" ] ||
+            { echo "::error::MAC_CERTIFICATE_BASE64 and MAC_CERTIFICATE_PASSWORD are not set in the environment macos-signing"; exit 1; }
+          password=$(openssl rand -hex 32)
+          printf '%s' "$MAC_CERTIFICATE_BASE64" | base64 --decode > "$CERTIFICATE"
+          security create-keychain -p "$password" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$password" "$KEYCHAIN"
+          security import "$CERTIFICATE" -P "$MAC_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          rm -f "$CERTIFICATE"
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$KEYCHAIN" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          # The one Developer ID Application identity it holds, by its SHA-1.
+          identity=$(security find-identity -v -p codesigning "$KEYCHAIN" | awk '/"Developer ID Application: /{print $2}')
+          [ "$(printf '%s\n' "$identity" | grep -c .)" = 1 ] ||
+            { echo "::error::the certificate holds no single Developer ID Application identity"; exit 1; }
+          echo "IDENTITY=$identity" >> "$GITHUB_ENV"
+      - run: just desktop-mac-sign "$IDENTITY"
+      - name: Remove the keychain and the certificate's file
+        if: always()
+        env:
+          KEYCHAIN: ${{ runner.temp }}/signing.keychain-db
+          CERTIFICATE: ${{ runner.temp }}/certificate.p12
+        run: |
+          rm -f "$CERTIFICATE"
+          if [ -e "$KEYCHAIN" ]; then security delete-keychain "$KEYCHAIN"; fi
+      - name: List the signed files' sums
+        run: cd apps/desktop/out && shasum -a 256 "YourTerms-${TAG#v}-arm64.dmg" "YourTerms-${TAG#v}-mac-arm64.zip" > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos
+          path: |
+            apps/desktop/out/YourTerms-*-arm64.dmg
+            apps/desktop/out/YourTerms-*-mac-arm64.zip
+            apps/desktop/out/SHA256SUMS
+          if-no-files-found: error
+
+  # Starts the signed app from its disk image once, as `just desktop-dmg` does, in a job without the
+  # certificate, so an image whose app cannot start is never published.
+  macos-check:
+    needs: macos-sign
+    runs-on: macos-15
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: just@1.59.0
+          fallback: none
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos
+          path: apps/desktop/out
+      - name: Stamp the tag's version
+        run: python3 scripts/version.py stamp "${TAG#v}"
+      - run: just desktop-mac-check
+
   publish:
+    needs: macos-check
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release
     permissions:
       # To read files and the tag, and create the release.
       contents: write
-      # To read the runs and download the build's artifact.
+      # To read the runs and download the build's artifact and this run's Mac files.
       actions: read
       # To read release-blocker issues, the merged pull requests and their ci-ok check.
       issues: read
