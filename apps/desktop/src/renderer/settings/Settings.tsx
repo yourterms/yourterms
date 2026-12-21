@@ -36,6 +36,7 @@ import { Switch } from "../agent/tabParts.tsx";
 import type { ListedAgent } from "../agents.ts";
 import { windowLabel } from "../chat/context.ts";
 import { unavailableReason } from "../connection.ts";
+import { watchMemberFocus } from "../focus.ts";
 import { AddressForm } from "../HostAddress.tsx";
 import { IconButton } from "../IconButton.tsx";
 import {
@@ -1145,9 +1146,10 @@ function ProviderModels({
     setBusy(false);
   }
   async function switchOne(model: Model, shown: boolean) {
+    const moved = watchMemberFocus();
     await setShown([model.id], shown);
     // Turned off where only the models on show, its row goes: focus stays near, on Show all.
-    if (onlyOn && !shown) showAllButton.current?.focus();
+    if (onlyOn && !shown && !moved()) showAllButton.current?.focus();
   }
   const ids = models.map(({ id }) => id);
   const action =

@@ -213,7 +213,9 @@ test("Use again puts a message's text in the box to send as it is, Up reads the 
     .getByRole("button", { name: "Delete message" })
     .click();
   await expect(transcript).not.toContainText("Remove this");
-  await editor.focus();
+  // Back to the box with a click, as the member: the deletion's answer may still be on its way, and
+  // moves focus to the transcript unless the member has moved it themselves.
+  await editor.click();
   await editor.press("ArrowUp");
   await expect(editor).toHaveValue("/th");
   await expect(chat).toContainText("Earlier message 2 of 2");

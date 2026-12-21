@@ -15,6 +15,7 @@ import {
   statusWords,
   timeOf,
 } from "../agents.ts";
+import { watchMemberFocus } from "../focus.ts";
 import { IconButton } from "../IconButton.tsx";
 import {
   ArchiveIcon,
@@ -319,10 +320,12 @@ export function useAgentActions({
     return typeof changed === "string" ? changed : null;
   }
   async function quick(update: AgentChange) {
+    const moved = watchMemberFocus();
     const failed = await change(update);
     setError(failed);
     // Hidden, the agent leaves the list, so focus goes where it goes after Archive.
-    if (failed === null && update.hidden) returnFocus.current?.focus();
+    if (failed === null && update.hidden && !moved())
+      returnFocus.current?.focus();
   }
   const { name } = agent;
   const alert = error && (

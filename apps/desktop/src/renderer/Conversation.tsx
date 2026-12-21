@@ -32,6 +32,7 @@ import { landAtEnd } from "./chat/useTail.ts";
 import type { ThreadList } from "./chat/waiting.ts";
 import { unavailableReason } from "./connection.ts";
 import { createDrafts, draftKey } from "./drafts.ts";
+import { watchMemberFocus } from "./focus.ts";
 import { type MessageKey, t } from "./messages.ts";
 import { type OpenThread, syncedHeader } from "./runner/projection.ts";
 import { host } from "./runner/runner.ts";
@@ -510,18 +511,24 @@ export function Conversation({
           onUpdateAgent: (change: AgentChange) =>
             store.updateAgent(agent.id, change),
           onResetChat: async () => {
+            const moved = watchMemberFocus();
             const failed = await store.resetChat(agent.id);
             // The emptied chat shows in a conversation of its own: focus goes to its message box.
             if (failed === null)
-              requestAnimationFrame(() => editorRef.current?.focus());
+              requestAnimationFrame(
+                () => moved() || editorRef.current?.focus(),
+              );
             return failed;
           },
           onDeleteAgent: async () => {
+            const moved = watchMemberFocus();
             const failed = await store.deleteAgent(agent.id);
             // The chat that replaces it shows in a conversation of its own: focus goes to its
             // heading, as More went with the deleted one (Cancel still gives focus back to More).
             if (failed === null)
-              requestAnimationFrame(() => headingRef.current?.focus());
+              requestAnimationFrame(
+                () => moved() || headingRef.current?.focus(),
+              );
             return failed;
           },
           onRestore: async () => {

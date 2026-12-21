@@ -1,5 +1,6 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
+import { watchMemberFocus } from "../focus.ts";
 import { ErrorIcon, Spinner } from "../icons.tsx";
 import {
   dangerButton,
@@ -46,8 +47,8 @@ export function ConfirmDialog({
   returnFocus: RefObject<HTMLElement | null>;
   /**
    * Where focus goes once it is done, as the trigger may go with it: read as the dialog has closed,
-   * also when what it acted on took the dialog with it, so it can be set as the action ends; then
-   * only while focus is still nowhere.
+   * also when what it acted on took the dialog with it, so it can be set as the action ends. Focus
+   * goes there only if the member has not moved it themselves since confirming (`focus.ts`).
    */
   afterConfirm?: RefObject<HTMLElement | null>;
   /** What it acts on, one by one, under the description, such as Close all's cards. */
@@ -55,9 +56,10 @@ export function ConfirmDialog({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<MessageKey | null>(null);
-  // Whether the last confirm was done: focus then goes to `afterConfirm`. A ref, as the close's
-  // focus is moved after the dialog may have unmounted with what it deleted.
-  const confirmed = useRef(false);
+  // Once the last confirm was done, whether the member has moved focus since: focus then goes to
+  // `afterConfirm` unless they have; null while not done. A ref, as the close's focus is moved
+  // after the dialog may have unmounted with what it deleted.
+  const confirmed = useRef<(() => boolean) | null>(null);
   const content = useRef<HTMLDivElement>(null);
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
@@ -75,16 +77,15 @@ export function ConfirmDialog({
         <Dialog.Content
           ref={content}
           onOpenAutoFocus={() => {
-            confirmed.current = false;
+            confirmed.current = null;
           }}
           // Focus moves once the dialog has let go of it, as a move while it is open is taken
           // back into the dialog.
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            (confirmed.current && afterConfirm
-              ? afterConfirm
-              : returnFocus
-            ).current?.focus();
+            const moved = confirmed.current;
+            if (moved === null) returnFocus.current?.focus();
+            else if (!moved()) (afterConfirm ?? returnFocus).current?.focus();
           }}
           className="fixed top-1/2 left-1/2 z-50 grid w-[min(420px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl border border-line bg-card p-5 text-fg shadow-xl data-[state=closed]:animate-fade-out data-[state=open]:animate-fade-in"
         >
@@ -119,20 +120,16 @@ export function ConfirmDialog({
               onClick={async () => {
                 if (busy) return;
                 setBusy(true);
+                const moved = watchMemberFocus();
                 const failed = await onConfirm();
                 setBusy(false);
                 setError(failed);
                 if (failed === null) {
-                  confirmed.current = true;
+                  confirmed.current = moved;
                   onOpenChange(false);
                   // What it acted on took the dialog with it before the host's answer, as a
-                  // deleted row does: its close has moved focus nowhere. Only while it is still
-                  // nowhere, as the answer can come seconds later (a deleted message's files are
-                  // removed first) and the member may have put focus somewhere since.
-                  if (
-                    content.current === null &&
-                    document.activeElement === document.body
-                  )
+                  // deleted row does: its close has moved focus nowhere.
+                  if (content.current === null && !moved())
                     afterConfirm?.current?.focus();
                 }
               }}

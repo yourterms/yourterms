@@ -513,6 +513,20 @@ export async function connected(
 }
 
 /**
+ * Waits until every reply and event the host has sent the window so far has reached it, and what
+ * they set has run: a reply's next frame, and a closed dialog's focus. The window's own request
+ * goes after them, its reply on the same channel, in order.
+ */
+export async function caughtUp(window: Page): Promise<void> {
+  await window.evaluate(async () => {
+    const { host } = globalThis as unknown as { host: RunnerBridge };
+    await host.request("agent/list", {});
+    await new Promise((resolve) => setTimeout(resolve));
+    await new Promise(requestAnimationFrame);
+  });
+}
+
+/**
  * Sends `text` to the conversation `threadId` through `client`, as another app would; resolves the
  * ID of the message's item once its turn has ended.
  */

@@ -1,5 +1,6 @@
 import type { Agent, Routine, RoutineRun } from "@yourterms/protocol";
 import { useId, useRef, useState } from "react";
+import { watchMemberFocus } from "../focus.ts";
 import { IconButton } from "../IconButton.tsx";
 import {
   CheckIcon,
@@ -284,12 +285,14 @@ function RoutineDetails({
   // line of the run it started, so the keyboard keeps a place.
   async function runNow(missedRunId?: string) {
     setProblem(null);
+    const moved = watchMemberFocus();
     const run = await menu.runRoutine(routine.id, missedRunId);
     if (typeof run === "string")
       return setProblem({ title: "routines.testFailed", reason: run });
     if (run.status === "running") setTesting(run.id);
     if (missedRunId === undefined) return;
     await new Promise(requestAnimationFrame);
+    if (moved()) return;
     history.current
       ?.querySelector<HTMLElement>(`[data-run="${run.id}"]`)
       ?.focus();

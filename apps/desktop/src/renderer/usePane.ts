@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PaneOf } from "./Conversation.tsx";
 import { systemLineOf } from "./chat/Turn.tsx";
 import { busyOf, type ThreadList } from "./chat/waiting.ts";
+import { watchMemberFocus } from "./focus.ts";
 import { t } from "./messages.ts";
 import { replyPlace } from "./runner/sends.ts";
 import type { RunnerState, RunnerStore } from "./runner/store.ts";
@@ -220,9 +221,12 @@ export function usePane(
           threadId === null
             ? null
             : async () => {
+                const moved = watchMemberFocus();
                 const failed = await store.deleteThread(threadId);
-                if (failed === null) close();
-                return failed;
+                if (failed !== null) return failed;
+                setPane(null);
+                if (!moved()) onClosed();
+                return null;
               },
         onRename:
           threadId === null
