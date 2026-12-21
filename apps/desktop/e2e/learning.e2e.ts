@@ -68,21 +68,18 @@ test("chat links review and undo the exact requested or automatic save", async (
     await window.setViewportSize({ width: 1280, height: 820 });
     await settled(transcript);
   };
-  const resizeDuringUndo = async () => {
+  const holdUndo = async () => {
     const reply = await profile.holdReplies(["learning/undo"]);
     await confirm.click();
     await expect.poll(reply.held).toBe(1);
-    await shrink();
-    // Clicking beside a busy confirmation takes focus without dismissing it.
-    await window.mouse.click(3, 3);
-    await reply.release();
+    return reply.release;
   };
 
   await changes.first().click();
   const memory = window.getByRole("dialog", { name: "Memory", exact: true });
   await expect(memory).toContainText("Use euros.");
   await expect(memory).not.toContainText("Use monthly reports.");
-  // The dialog stays open even when its control loses focus, as on a window switch.
+  // The comparison stays open even when its control loses focus.
   const close = memory.getByRole("button", { name: "Close" });
   await expect(close).toBeFocused();
   await close.blur();
@@ -98,7 +95,11 @@ test("chat links review and undo the exact requested or automatic save", async (
   await expect(confirmation).toContainText("Use euros.");
   await expect(confirmation).not.toContainText("Use monthly reports.");
   await expect(keep).toBeFocused();
-  await resizeDuringUndo();
+  const refuse = await holdUndo();
+  // Clicking beside a busy confirmation takes focus without dismissing it.
+  await window.mouse.click(3, 3);
+  await shrink();
+  await refuse();
   await expect(window.getByRole("alert")).toContainText("a later edit");
   await keep.click();
   await expect(undo.first()).toBeFocused();
@@ -133,7 +134,10 @@ test("chat links review and undo the exact requested or automatic save", async (
 
   await restore();
   await undo.last().click();
-  await resizeDuringUndo();
+  const finish = await holdUndo();
+  await shrink();
+  await expect(window.getByRole("button", { name: "Undoing…" })).toBeFocused();
+  await finish();
   await expect(changes.nth(1)).toBeFocused();
   await restore();
   await expect(undo).toHaveCount(1);

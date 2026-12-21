@@ -169,5 +169,7 @@ const updates: AppUpdates = {
   install: (version, action) =>
     ipcRenderer.send("updates:install", version, action),
   setFilesHeld: (held) => ipcRenderer.send("updates:setFilesHeld", held),
+  cancel: (version, action) =>
+    ipcRenderer.send("updates:cancel", version, action),
 };
 contextBridge.exposeInMainWorld("updates", updates);

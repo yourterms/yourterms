@@ -3,12 +3,14 @@
 // thread in its pane beside the chat; what the member is looking at as it happens is never counted;
 // and the read state holds across a host restart.
 import type { Page } from "@playwright/test";
+import { startMcpServer } from "../../runner/src/fixtures/mcp-server.ts";
 import {
   agentRow,
   connected,
   deliver,
   expect,
   parts,
+  pressEscapeOnOpen,
   settled,
   test,
 } from "./app.ts";
@@ -23,6 +25,39 @@ function withActivity(window: Page) {
     activity: window.getByRole("navigation", { name: "Activity" }),
   };
 }
+
+test("Escape as Connections takes focus leaves the sign-in row in the Activity drawer", async ({
+  profile,
+}) => {
+  const host = await profile.startHost();
+  const client = await profile.hostClient();
+  const [agent] = (await client.request("agent/list", {})).agents;
+  if (!agent) throw new Error("no first agent");
+  const server = await startMcpServer({ auth: { type: "oauth" } });
+  try {
+    await client.request("mcpServer/add", {
+      agentId: agent.id,
+      name: "notes",
+      transport: {
+        type: "http",
+        url: server.url,
+        headers: {},
+        oauthClient: null,
+      },
+    });
+  } finally {
+    await server.close();
+    await client.close();
+  }
+  const window = await profile.launch({ host });
+  await window.setViewportSize({ width: 480, height: 480 });
+  await window.getByRole("button", { name: /^Open sidebar/ }).click();
+  const { activityTab, activity } = withActivity(window);
+  await activityTab.click();
+  const row = activity.getByRole("button", { name: /Asked you to sign in/ });
+  await pressEscapeOnOpen(row, "Assistant");
+  await expect(row).toHaveAttribute("aria-current", "true");
+});
 
 test("a thread's reply that arrives while the member is elsewhere shows in Activity with a count, opens its thread in place, and stays read across a host restart", async ({
   profile,

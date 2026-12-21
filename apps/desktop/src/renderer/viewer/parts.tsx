@@ -31,7 +31,7 @@ export type PreviewProps = {
   /** The preview's keys, offered before the frame's own. */
   keys: Keys;
   /** Escape: true when the preview closed something of its own, Find. */
-  onEscape: Keys;
+  onEscape: RefObject<(() => boolean) | null>;
   /** A click on the empty ground around the file closes the viewer, as in Slack. */
   onGroundClick: () => void;
   /** Download and Open with your default app, for a file the preview cannot show after all. */
@@ -208,7 +208,7 @@ export type Find = { query: string; current: number };
  * Find in a preview: opened by Ctrl+F (⌘F), whose key `onKey` takes, or by its button; closed by
  * Escape before the viewer, or by its Close, with its marks.
  */
-export function useFind(onEscape: Keys) {
+export function useFind(onEscape: PreviewProps["onEscape"]) {
   const [find, setFind] = useState<Find | null>(null);
   const open = () => setFind((was) => was ?? { query: "", current: 0 });
   const close = () => {

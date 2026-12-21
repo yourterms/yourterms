@@ -15,6 +15,7 @@ import { t } from "./messages.ts";
 import { badgeOf } from "./Rail.tsx";
 import { clampWidth, Splitter, savedWidth } from "./Splitter.tsx";
 import { TopBar, useMenuCommands } from "./TopBar.tsx";
+import { useDialogEscape } from "./useDialogEscape.ts";
 
 /** What the sidebar gets from the shell. */
 export type Nav = {
@@ -84,7 +85,6 @@ export function Shell({
   address,
   onSearch,
   waiting,
-  update,
   rail,
   list,
   collapsible,
@@ -100,8 +100,6 @@ export function Shell({
   onSearch: (nav: Nav) => void;
   /** Open requests across agents, for the toggle when the rail is hidden. */
   waiting: number;
-  /** The top bar's update button. */
-  update?: ReactNode;
   rail: (nav: Nav) => ReactNode;
   /** The list of the rail's choice. */
   list: (nav: Nav) => ReactNode;
@@ -119,6 +117,7 @@ export function Shell({
     () => narrowWidth.matches,
   );
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const drawer = useDialogEscape(setDrawerOpen);
   const { listCollapsed, collapse, shownWidth, handle } = useListWidth(
     threadBeside,
     collapsible,
@@ -222,7 +221,6 @@ export function Shell({
         toggle={toggle}
         address={address}
         onSearch={() => onSearch(nav)}
-        update={update}
       />
       <div className="flex min-h-0 pe-1 pb-1 max-[759.98px]:ps-1">
         {!narrow && railPart}
@@ -251,17 +249,9 @@ export function Shell({
         <Dialog.Portal>
           <Dialog.Overlay className={`${dialogOverlay} z-40`} />
           <Dialog.Content
+            ref={drawer}
             data-drawer=""
             aria-describedby={undefined}
-            // Radix parks focus on the drawer when a focused row goes away.
-            // From the selected rail button both Tab directions stay inside, even
-            // while the closing dialog still has the drawer's focus trap paused.
-            onFocus={(event) => {
-              if (event.target === event.currentTarget)
-                event.currentTarget
-                  .querySelector<HTMLElement>('[aria-current="page"]')
-                  ?.focus();
-            }}
             onCloseAutoFocus={(event) => {
               // After a selection focus goes into the chat; otherwise back to the toggle, which
               // Radix does not do itself as the toggle is not a Dialog.Trigger.
