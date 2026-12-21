@@ -48,6 +48,7 @@ import type { AgentMenuState, AgentMenu as Menu } from "../runner/agentMenu.ts";
 import { narrowWidth } from "../Shell.tsx";
 import type { AgentChange } from "../sidebar/AgentRow.tsx";
 import { ConfirmDialog } from "../sidebar/ConfirmDialog.tsx";
+import { useDialogEscape } from "../useDialogEscape.ts";
 import { viewer } from "../viewer/store.ts";
 import { AddServerDialog } from "./AddServerDialog.tsx";
 import { LearningHistory } from "./LearningHistory.tsx";
@@ -296,6 +297,7 @@ export function AgentMenu({
         : null;
     setLeaving(() => leave);
   }
+  const content = useDialogEscape(() => close());
   const { onDraft } = actions;
   const ask = onDraft && ((text: string) => close(() => onDraft(text)));
   const model = models.find(({ id: modelId }) => modelId === agent?.modelId);
@@ -308,6 +310,7 @@ export function AgentMenu({
       <Dialog.Portal>
         <Dialog.Overlay className={`${dialogOverlay} z-40`} />
         <Dialog.Content
+          ref={content}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             document.getElementById(`${id}-${tab}`)?.focus();
@@ -746,7 +749,7 @@ function SkillsTab({
         danger
         onConfirm={() => menu.removeSkill(agent.id, removing ?? "")}
         returnFocus={removeButton}
-        afterConfirm={list}
+        afterConfirm={() => list.current}
       />
     </div>
   );
@@ -954,7 +957,7 @@ function ServerRow({
           danger
           onConfirm={() => menu.removeServer(server.agentId, server.id)}
           returnFocus={actions}
-          afterConfirm={afterRemove}
+          afterConfirm={() => afterRemove.current}
         />
         {error && <Problem title={error.title} reason={error.reason} />}
         {toolsOpen && (

@@ -18,6 +18,7 @@ import {
 import { type MessageKey, t } from "../messages.ts";
 import { Problem } from "../Problem.tsx";
 import type { AgentMenu } from "../runner/agentMenu.ts";
+import { useDialogEscape } from "../useDialogEscape.ts";
 import { revealField } from "./tabParts.tsx";
 
 type Transport = ClientParams<"mcpServer/add">["transport"];
@@ -55,6 +56,8 @@ export function AddServerDialog({
   const id = useId();
   const [form, setForm] = useState(() => fromProposal(proposal));
   const [adding, setAdding] = useState(false);
+  const change = (next: boolean) => adding || onOpenChange(next);
+  const content = useDialogEscape(change);
   const [error, setError] = useState<MessageKey | null>(null);
   // Each opening starts from the proposal, or empty.
   const [wasOpen, setWasOpen] = useState(open);
@@ -73,13 +76,11 @@ export function AddServerDialog({
   return (
     // While Add is on its way the dialog holds, as a confirmation does, so a Cancel never leaves a
     // connection added behind it or answers a Connect card after it closed.
-    <Dialog.Root
-      open={open}
-      onOpenChange={(next) => adding || onOpenChange(next)}
-    >
+    <Dialog.Root open={open} onOpenChange={change}>
       <Dialog.Portal>
         <Dialog.Overlay className={`${dialogOverlay} z-50`} />
         <Dialog.Content
+          ref={content}
           onCloseAutoFocus={(event) => {
             if (!returnFocus) return;
             event.preventDefault();

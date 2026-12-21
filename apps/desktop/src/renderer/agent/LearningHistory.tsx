@@ -347,7 +347,7 @@ function UndoDialog({
         return failed;
       }}
       returnFocus={returnFocus}
-      afterConfirm={afterConfirm}
+      afterConfirm={() => afterConfirm.current}
     >
       <section
         aria-label={titleOf(change)}

@@ -26,12 +26,14 @@ const KEYS: Record<Channel, readonly string[]> = releaseKeys;
  *   (`notes`, the release's `body` in GitHub's API);
  * - Latest takes that, or a latest key's signature in SHA256SUMS.sig (`signature`, its text).
  *
- * Throws when no such signature holds, or when `sums` is not a list of sums.
+ * Throws when no such signature holds, or when `sums` is not a list of sums. `keys` are
+ * release-key.json's, unless a stand-in release server's (the desktop app's end-to-end flows).
  */
 export function readSignedSums(
   channel: Channel,
   sums: Uint8Array,
   release: { notes: string; signature?: string },
+  keys: Record<Channel, readonly string[]> = KEYS,
 ): Map<string, string> {
   // Each block from its BEGIN line to the next END line with no BEGIN between, so an unfinished
   // block before a whole one does not swallow it.
@@ -40,10 +42,10 @@ export function readSignedSums(
       /-----BEGIN SSH SIGNATURE-----(?:(?!-----BEGIN SSH SIGNATURE-----)[\s\S])*?-----END SSH SIGNATURE-----/g,
     ) ?? [];
   const signed =
-    blocks.some((block) => signedByChannel(sums, block, "stable")) ||
+    blocks.some((block) => signedByChannel(sums, block, keys, "stable")) ||
     (channel === "latest" &&
       release.signature !== undefined &&
-      signedByChannel(sums, release.signature, "latest"));
+      signedByChannel(sums, release.signature, keys, "latest"));
   if (!signed) {
     throw new Error(`no ${channel} key signed this release's SHA256SUMS`);
   }
@@ -67,9 +69,10 @@ export function readSignedSums(
 function signedByChannel(
   message: Uint8Array,
   armored: string,
+  keys: Record<Channel, readonly string[]>,
   channel: Channel,
 ): boolean {
-  return KEYS[channel].some((publicKey) => {
+  return keys[channel].some((publicKey) => {
     try {
       return signedBy(message, armored, publicKey, NAMESPACE[channel]);
     } catch {
