@@ -522,7 +522,7 @@ try {
       ? true
       : undefined,
   );
-  for (const pid of running(good.bundle)) process.kill(pid);
+  for (const pid of running(good.bundle)) process.kill(pid, "SIGKILL");
   await until("B quitting", 30, () =>
     running(good.bundle).length ? undefined : true,
   );
