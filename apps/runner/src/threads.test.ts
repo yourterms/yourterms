@@ -22,6 +22,7 @@ import {
   replyOf,
   seedFile,
   tasksOf,
+  toolSteps,
   useHost,
 } from "./fixtures/host.ts";
 import {
@@ -67,6 +68,7 @@ async function start(
         },
         {
           ...testModel("large", "Large", 10_000_000),
+          readsImages: false,
           provider: providerOf("openai"),
           efforts: ["low", "high"],
         },
@@ -887,6 +889,61 @@ describe("a thread's fork of the chat", () => {
     return request;
   }
 
+  test("a review due during a model change waits for the next turn on the new model", async () => {
+    const { chatId, original, large, send, ended, choose } = await switching();
+    const turnId = await send(chatId, "Check these routes.");
+    await toolSteps(original, 10);
+    const busy = await original();
+    await choose({ modelId: "large", effort: "high" });
+    busy.text("Checked.");
+    busy.finish();
+    await ended(turnId);
+
+    const next = await send(chatId, "Read the new map.");
+    const old = original();
+    const turn = ended(next);
+    await answerOn(large(), old, turn, "Read it.");
+    await turn;
+    const review = await answer(
+      () => Promise.race([large(), old]),
+      "NO_CHANGE",
+    );
+    expect(review.effort).toBe("high");
+    expect(messages(review).at(-1)?.[1]).toContain(prompts.review);
+    expect(JSON.stringify(review.prompt)).toContain("Read the new map.");
+  });
+
+  test("a review only reads through the turn that earned it", async () => {
+    const { chatId, original, send, ended, startThread } = await switching();
+    const turnId = await send(chatId, "Review this route.");
+    await toolSteps(original, 10);
+    const busy = await original();
+    const branch = await startThread("Plan an unrelated route.", "chat");
+    await answer(original, "Planned.");
+    await ended(branch.turnId);
+    busy.text("Checked.");
+    busy.finish();
+    await ended(turnId);
+    const review = await answer(original, "NO_CHANGE");
+    expect(messages(review).at(-1)?.[1]).toContain(prompts.review);
+    expect(JSON.stringify(review.prompt)).toContain("Review this route.");
+    expect(JSON.stringify(review.prompt)).not.toContain(
+      "Plan an unrelated route.",
+    );
+  });
+
+  test("a model change stops a review already in progress", async () => {
+    const { chatId, original, send, ended, choose } = await switching();
+    const turnId = await send(chatId, "Read the map.");
+    await toolSteps(original, 10);
+    await answer(original, "Read.");
+    await ended(turnId);
+    const review = await original();
+    expect(messages(review).at(-1)?.[1]).toContain(prompts.review);
+    await choose({ modelId: "large", effort: "high" });
+    expect(review.aborted()).toBe(true);
+  });
+
   test("Compact after switching providers and instructions uses the chosen larger model", async () => {
     const { client, chatId, original, large, letters, choose, ended } =
       await switching();
@@ -940,6 +997,53 @@ describe("a thread's fork of the chat", () => {
     expect(await turn).toMatchObject({ modelId: "small", status: "completed" });
     return { earlier, received, source };
   }
+
+  test("the previous model gets its own image omission in the summary and its inspection", async () => {
+    const {
+      client,
+      agent,
+      chatId,
+      original,
+      large,
+      small,
+      send,
+      ended,
+      choose,
+      letters,
+    } = await switching();
+    const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    seedFile(agent.id, "chart.png", png);
+    const chart = await send(chatId, "Describe this chart.");
+    await callTool(original, "view_image", { path: "/home/box/chart.png" });
+    const shown = await answer(original, "Three routes.");
+    await ended(chart);
+    expect(JSON.stringify(shown.prompt)).toContain(png.toString("base64"));
+    await choose({ modelId: "large", effort: "high" });
+    await letters(large);
+    await choose({ modelId: "small" });
+    const turnId = await send(chatId, "Compare these.");
+    const { earlier } = await smallerReply(large, small, ended(turnId));
+    expect(JSON.stringify(earlier.prompt)).not.toContain(
+      png.toString("base64"),
+    );
+    expect(JSON.stringify(earlier.prompt)).toContain(
+      "this model cannot read it",
+    );
+    const { calls } = await client.request("thread/calls", {
+      threadId: chatId,
+      turnId,
+    });
+    const call = calls.find(({ kind }) => kind === "summary");
+    if (!call) throw new Error("Missing summary call");
+    expect(call.requested).toMatchObject({ model: "large", effort: "high" });
+    const { parts } = await client.request("thread/call", {
+      threadId: chatId,
+      callId: call.id,
+    });
+    expect(parts.find((part) => part.kind === "cut")?.text).toContain(
+      "this model cannot read it",
+    );
+  });
 
   test("switching to a smaller model keeps the earlier effort for the summary and the new instructions for the reply", async () => {
     const { client, chatId, large, small, send, ended, choose, letters } =

@@ -88,9 +88,13 @@ To use the new model for your message, choose **Send after this reply**. To answ
 
 The new provider may receive earlier messages, the agent’s instructions, memory, skills and earlier routine results. Even a thread started without earlier messages can include material the agent finds in files and other chats. Your agent may also send information to the provider to write titles and summaries or update its memory and skills.
 
+With [**Automatic learning**](agent-settings.md#choose-what-the-agent-can-use) on, your agent may update its memory and skills after a reply. If you switch models during a reply, any update due at the end of that reply waits. The new model handles it after finishing a reply of its own.
+
+Switching models discards an automatic update already in progress without saving its changes. Your agent waits until the next update is due.
+
 If the new model has less room for context, the previous model may summarise earlier messages first. For that summary, the previous provider receives only earlier conversation history and the request to summarise it. Messages and answers for the agent’s next reply stay out of that request, along with changes to instructions, memory and skills.
 
-Images the new model can’t read stay in the chat. The agent sends a note in their place.
+Images stay in the conversation when you switch. The new provider may receive them. The previous provider may receive earlier images as part of the history it summarises. If a model can’t read an image, its provider receives a note in place of the image.
 
 ## Inspect a reply
 

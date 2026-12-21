@@ -112,6 +112,8 @@ export function backgroundReviews({
       agentId === undefined ||
       turn?.status !== "completed" ||
       thread?.activeTurnId !== null ||
+      // A review reads fresh memory and skills. Leave it due for the new model.
+      thread.modelId !== turn.modelId ||
       running.has(workKey("review", threadId)) ||
       !models.ready ||
       closing()
@@ -135,7 +137,7 @@ export function backgroundReviews({
     (async () => {
       const computer = await host.computers.forAgent(agentId);
       const { revision, through } = store.learningBoundary(agentId);
-      const request = requestOf(thread);
+      const request = requestOf(thread, undefined, false, turnId);
       const evidence = reviewEvidence(store, threadId, request, through);
       if (evidence === null) return;
       const current = () =>
@@ -403,6 +405,7 @@ export function meterCounting({
     if (selection.modelId === thread.modelId)
       return { ...thread, ...selectionOf(selection) };
     running.get(workKey("summary", thread.id))?.controller.abort();
+    running.get(workKey("review", thread.id))?.controller.abort();
     countMeter(thread.id);
     const { context: _, ...rest } = thread;
     return { ...rest, ...selectionOf(selection) };

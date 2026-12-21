@@ -215,8 +215,8 @@ export function pauseSummaries({
       return false;
     }
     const prepared = { ...snapshot, setup, language, builtAt: store.deletions };
-    const reread = () =>
-      requestOf(thread, model.id, false, undefined, prepared);
+    const reread = (reader = model.id) =>
+      requestOf(thread, reader, false, undefined, prepared);
     // Past three quarters of the point a summary is due whatever the pointer pass removed; a cold
     // routine's thread, due at once too, gets one only when it is worth one.
     const { request, passed, worth } = passAfterPause(store, threadId, {
