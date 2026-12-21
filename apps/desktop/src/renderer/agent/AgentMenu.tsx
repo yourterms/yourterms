@@ -282,7 +282,7 @@ export function AgentMenu({
 }) {
   const id = useId();
   const { fields, edit, clear, unsaved, pending, error, save } =
-    useSettingsDraft(agent, state, onUpdateAgent);
+    useSettingsDraft(agent, state, menu, onUpdateAgent);
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
   const editingFrom = useRef<HTMLElement | null>(null);
   function close(leave = onClose) {
@@ -381,7 +381,7 @@ export function AgentMenu({
                       draft={fields}
                       pending={pending}
                       error={error}
-                      onDraft={(next) => edit(agent, next)}
+                      onEdit={(change) => edit(agent, change)}
                       onSave={(change) => save(agent, change)}
                       models={models}
                       aliases={aliases}
@@ -475,6 +475,7 @@ export function AgentMenu({
 function useSettingsDraft(
   agent: Agent | null,
   state: AgentMenuState,
+  menu: Menu,
   update: (agentId: string, change: AgentChange) => Promise<Agent | MessageKey>,
 ) {
   const [draft, setDraft] = useState<{
@@ -490,16 +491,23 @@ function useSettingsDraft(
     (changeOf(agent, editing.fields, state.instructions[agent.id]) !== null ||
       (editing.pending && afterSave(editing.fields, editing.pending) !== null));
 
-  function edit(current: Agent, next: SettingsDraft) {
-    const fields = draftOf(
-      current,
-      next,
-      state.instructions[current.id],
-      editing?.pending,
-    );
-    setDraft(
-      fields && { agentId: current.id, fields, pending: editing?.pending },
-    );
+  function edit(current: Agent, change: SettingsDraft) {
+    // A reply can settle between the render and this keystroke. Apply only the
+    // edited field to the latest draft so a completed save never becomes pending again.
+    setDraft((previous) => {
+      const latest = previous?.agentId === current.id ? previous : null;
+      const next = { ...latest?.fields, ...change };
+      if (change.features)
+        next.features = { ...latest?.fields.features, ...change.features };
+      const pending = latest?.pending;
+      const fields = draftOf(
+        current,
+        next,
+        state.instructions[current.id],
+        pending,
+      );
+      return fields && { agentId: current.id, fields, pending };
+    });
   }
 
   async function save(before: Agent, change: AgentChange) {
@@ -508,7 +516,10 @@ function useSettingsDraft(
       (current) =>
         current && { agentId, fields: current.fields, pending: change },
     );
+    const apply = menu.beginInstructions(agentId);
     const result = await update(agentId, change);
+    if (typeof result !== "string" && change.instructions !== undefined)
+      apply(change.instructions);
     setDraft((current) => {
       if (current?.pending !== change) return current;
       if (typeof result === "string") {
