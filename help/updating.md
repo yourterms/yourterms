@@ -148,13 +148,14 @@ If YourTerms closed to install an update and its window doesn't come back within
 
 ## The app on a Mac
 
-A release of YourTerms signed by its developer updates itself on a Mac as it does on Windows: it downloads a new version in the background, checks it, and installs it when you select **Restart to update** on the icon at the bottom of the bar on the left, or, with **Automatic updates** on, once you have been away from the computer for 10 minutes. What [How it updates](#how-it-updates) says about the icon, Settings › Updates, files attached to messages you haven't sent, **Couldn't update** and **Try again** holds on a Mac too; only, on a Mac, the new version takes the old one's place once YourTerms has closed, rather than being installed beside it. YourTerms opens again on the new version by itself, usually within seconds. A version YourTerms installs itself opens straight away, without the Privacy & Security steps a downloaded version needs, and keeps what macOS allowed the version before.
+A release of YourTerms signed by its developer updates itself on a Mac as it does on Windows: it downloads a new version in the background, checks it, and installs it when you select **Restart to update** on the icon at the bottom of the bar on the left, or, with **Automatic updates** on, once you have been away from the computer for 10 minutes. What [How it updates](#how-it-updates) says about the icon, Settings › Updates, files attached to messages you haven't sent, **Couldn't update** and **Try again** holds on a Mac too; only, on a Mac, the new version takes the old one's place once YourTerms has closed, rather than being installed beside it. A new version that has only downloaded changes nothing when you quit. Once you have selected **Restart to update**, or YourTerms began while you were away, the new version is ready to take the old one's place: if YourTerms then stays open, as when you come back or attach a file, the next time you quit YourTerms, it installs the new version as it closes. YourTerms opens again on the new version by itself, usually within seconds. A version YourTerms installs itself opens straight away, without the Privacy & Security steps a downloaded version needs, and keeps what macOS allowed the version before.
 
-YourTerms updates itself wherever you keep it, as long as your Mac account can change both the app and the folder it is in, and only a release signed by its developer does. Otherwise Settings › Updates says why, and you update by hand, below:
+YourTerms updates itself wherever you keep it, as long as your Mac account can change both the app and the folder it is in, and only a release signed by its developer does. Otherwise Settings › Updates says why, and you update by hand, below, into a folder your account can change: usually the Applications folder.
+
 
 - **It runs from a read-only place,** such as straight from the disk image: quit YourTerms, drag it to the Applications folder, and open it from there. It updates itself there if your account can change that folder, as an administrator's can.
-- **Your account can't change it or its folder,** such as the Applications folder on a Mac account that isn't an administrator: keep it in a folder your account can change, such as one in your home folder, or update it by hand, or ask whoever manages the Mac.
-- **It isn't signed,** as a copy you built yourself, or a release from before releases were signed for updates: install a newer release by hand once; after that it updates itself.
+- **Your account can't change it or its folder,** such as the Applications folder on a Mac account that isn't an administrator: install it by hand into a folder your account can change, such as one in your home folder, and open it from there, or ask whoever manages the Mac.
+- **It isn't signed,** or **this copy doesn't update itself,** as a copy you built yourself, or a release from before releases were signed for updates: install a newer release by hand once; after that it updates itself, where your account can change it and its folder.
 
 **When the signature changes.** Releases are signed by YourTerms' developer until the company has its own Apple signature. The first release the company signs can't install itself over one the developer signed: the update shows **Couldn't update**, and **Try again** fails the same way. Install that release by hand once, below; after that it updates itself again.
 
@@ -164,8 +165,8 @@ If YourTerms closed to install an update and its window doesn't come back within
 
 1. Quit YourTerms.
 2. Download the newer `YourTerms-<version>-arm64.dmg` from the [releases page](https://github.com/yourterms/yourterms/releases) and open it.
-3. Drag YourTerms onto the Applications folder, and choose **Replace** if asked. Then eject YourTerms in the Finder's sidebar.
-4. Open YourTerms from the Applications folder and allow it, as steps 4 and 5 of [installing the app on a Mac](installing.md#the-app-on-a-mac) show.
+3. Drag YourTerms onto the folder you keep it in, usually the Applications folder, and choose **Replace** if asked. Then eject YourTerms in the Finder's sidebar.
+4. Open YourTerms from that folder and allow it, as steps 4 and 5 of [installing the app on a Mac](installing.md#the-app-on-a-mac) show.
 
 Your app data and the agent host's address stay, so the app connects as before. When you first install a signed release over an older copy, and once more when the developer's signature changes, macOS may ask again for what the earlier version had:
 

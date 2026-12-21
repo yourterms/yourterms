@@ -86,19 +86,24 @@ test("no feed is made for a saved zip that is no longer what the signed list say
   expect(existsSync(folder)).toBe(false);
 });
 
-// Write access can go while the app runs; Squirrel.Mac would then ask for an administrator.
-test("no feed is made for an app this account can no longer write", async () => {
-  const zip = join(home, "YourTerms-2027.1.2-mac-arm64.zip");
-  const bundle = app("Applications");
-  const signedZip = checked(zip, "the checked zip of 2027.1.2");
-  chmodSync(join(home, "Applications"), 0o500);
-  const folder = join(home, "feed");
-  mkdirSync(folder);
-  const made = mac(bundle).feed([signedZip], folder);
-  await expect(made).rejects.toBeInstanceOf(CannotUpdate);
-  await expect(made).rejects.toMatchObject({ reason: "notWritable" });
-  expect(existsSync(folder)).toBe(false);
-});
+// Write access can go while the app runs; Squirrel.Mac would then ask for an administrator. Not
+// on Windows, where a folder's mode does not deny writing to it.
+const denies = process.platform !== "win32";
+test.runIf(denies)(
+  "no feed is made for an app this account can no longer write",
+  async () => {
+    const zip = join(home, "YourTerms-2027.1.2-mac-arm64.zip");
+    const bundle = app("Applications");
+    const signedZip = checked(zip, "the checked zip of 2027.1.2");
+    chmodSync(join(home, "Applications"), 0o500);
+    const folder = join(home, "feed");
+    mkdirSync(folder);
+    const made = mac(bundle).feed([signedZip], folder);
+    await expect(made).rejects.toBeInstanceOf(CannotUpdate);
+    await expect(made).rejects.toMatchObject({ reason: "notWritable" });
+    expect(existsSync(folder)).toBe(false);
+  },
+);
 
 /** Writes `bytes` to `file` as the app's download, with the sum and size the signed list gives. */
 function checked(file: string, bytes: string): Checked {
@@ -153,6 +158,10 @@ test.each([
     mode: { folder: 0o700, app: 0o700 },
     answer: "unsigned",
   },
+])("an app $case: $answer", eligibility);
+
+// Not on Windows, where a folder's mode does not deny writing to it.
+test.runIf(denies).each([
   {
     case: "in a folder it cannot change",
     signature: signed,
@@ -167,9 +176,21 @@ test.each([
     mode: { folder: 0o700, app: 0o500 },
     answer: "notWritable",
   },
-])("an app $case: $answer", ({ signature, folder, mode, answer }) => {
+])("an app $case: $answer", eligibility);
+
+function eligibility({
+  signature,
+  folder,
+  mode,
+  answer,
+}: {
+  signature: string;
+  folder: string;
+  mode: { folder: number; app: number };
+  answer: string | null;
+}): void {
   const bundle = app(folder);
   chmodSync(bundle, mode.app);
   chmodSync(join(home, folder), mode.folder);
   expect(macUnsupported(bundle, signature)).toBe(answer);
-});
+}

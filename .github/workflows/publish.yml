@@ -1,7 +1,9 @@
 # Publishes a release that release.yml built, as a pre-release that Latest installs take
 # (docs/releasing.md#making-a-release). An agent starts it on main once the build passed:
 # `gh workflow run publish.yml --ref main -f tag=v<version>`. Every job here runs this workflow's
-# own commit on main, and none installs or runs npm code. `check` runs the gate, scripts/release.py,
+# own commit on main, none installs the project's packages, and none that holds a signing
+# credential runs npm code or the packaged app (docs/releasing.md#the-supply-chain-rule); only
+# `macos-check`, which holds none, starts the app. `check` runs the gate, scripts/release.py,
 # on the release rules before anything is signed. `macos-sign`, in the environment `macos-signing`,
 # which admits main only and holds the Developer ID certificate, signs the build's Mac app and makes
 # its disk image and update zip; `macos-check` starts that app in a job without the certificate.
@@ -64,7 +66,7 @@ jobs:
 
   # Signs the build's Mac app with the Developer ID Application certificate and makes its disk image
   # and update zip from that one signed app, with this commit's recipe (docs/releasing.md#signing).
-  # It runs no npm code and never starts the app: the certificate sits in a keychain of its own,
+  # It runs no project install and never starts the app: the certificate sits in a keychain of its own,
   # made here with a password made here, and both it and the certificate's file are removed
   # whatever happens.
   macos-sign:
@@ -88,8 +90,11 @@ jobs:
         with:
           tool: just@1.59.0
           fallback: none
+      # Only the run the gate accepted: with no run ID, gh would take the newest artifact of that
+      # name from any run in the repository.
       - name: Fetch the build's app
         run: |
+          [[ $RUN =~ ^[0-9]+$ ]] || { echo "::error::check gave no build run: '$RUN'"; exit 1; }
           gh run download "$RUN" --name macos-unsigned --dir "$RUNNER_TEMP/build"
           ditto -x -k "$RUNNER_TEMP/build/YourTerms-unsigned.zip" apps/desktop/out/YourTerms-darwin-arm64
       - name: Stamp the tag's version
