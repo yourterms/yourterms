@@ -485,7 +485,7 @@ function FileCard({
             onClick={download}
             className="bg-card"
           >
-            {downloading ? <Spinner /> : <DownloadIcon />}
+            {downloading ? <Spinner standalone /> : <DownloadIcon />}
           </IconButton>
         </div>
       </div>

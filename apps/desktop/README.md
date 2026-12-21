@@ -184,7 +184,7 @@ The transcript shows the latest failed send with its reason and Remove. Earlier 
 
 [Header.tsx](src/renderer/chat/Header.tsx) puts the agent’s name, plain Agent label and chevron in one button that opens [agent details](#the-agents-details). Below 280 px wide, only the name remains in the button. The header shrinks to 32 px when the window is 420 px tall or less. At the other end are **New thread** for active agents, **Search chat and threads** and **More**. More opens the [agent row’s menu](#the-agents-list). A refusal appears below the button.
 
-Closing details returns focus to More when it opened them. Reset chat focuses the empty editor and Delete agent focuses the next chat’s heading. [New message](#new-message-and-starters) replaces the header and tabs with its own heading and recipient field.
+Closing details returns focus to More when it opened them. Archive returns focus to More, Reset chat focuses the empty editor and Delete agent focuses the next chat’s heading. [New message](#new-message-and-starters) replaces the header and tabs with its own heading and recipient field.
 
 **Tabs.** A 32 px second row keeps each view in place, even when empty. A heavier label and 2 px underline identify the selected tab. As the pane narrows, gaps shrink first and then icons give way to labels.
 
@@ -330,6 +330,8 @@ Only the buttons take pointer events. `yieldToControls` lets clicks reach a link
 
 The [menu components](#menus), dialogs, popovers and tooltips use Radix primitives. [look.ts](src/renderer/look.ts) supplies common styles for actions, dialog backdrops, work lines and errors. [Problem.tsx](src/renderer/Problem.tsx) names the failed action and explains why it failed.
 
+**Focus after a change.** A control that can disappear while it has focus uses [useHandOnFocus](src/renderer/focus.ts) to say where focus should go. It still counts as focused while its menu or dialog has focus, and while the menu returns focus to its opener. The host can report the removal before it answers the action. Its answer leaves focus where the member put it.
+
 **Preview.** `preview.html` shows the agents and their chats on samples from `src/renderer/preview/`, with replies played out by a timer; the October check chat (`/preview.html?thread=t-turn`) plays a scripted day as it opens (a turn with reasoning, tool calls, text between them, a memory update and a shared file, then the background review's system line; a question to answer or skip in the request box, a row of a run beside a background export; the export's wake line; thanks the agent answers with a 🙏 reaction), and a message sent in any chat plays a turn of work: start `just desktop` and open `/preview.html` on the development server's address, or run `pnpm exec vite --config vite.renderer.config.ts` in this folder and open it in a browser. `/preview.html?files` shows the sample files of the [file viewer](#file-viewer) as a message shows them, each opening the viewer, and as the composer shows them before Send, one uploading and one refused. `/preview.html?pieces` shows the shared pieces instead: the avatar of a person and of an agent at each size and in the twelve colours, a person's and an agent's message, and their chips. Only the development server serves it; the packaged app builds `index.html` alone.
 
 ### The frame
@@ -370,6 +372,8 @@ The toggle label and `aria-expanded` follow the drag. The window saves `agentsLi
 The strip keeps New message, one 40 px tile per listed agent in order and a final + for New agent. It omits Hidden and Archived and keeps the primary agent’s divider. Each tile carries the [row’s marks](#the-agents-list), with the same accessible name. Its tooltip gives the name and status or latest preview.
 
 **Below 760 CSS px**, Open sidebar brings the rail and full list into a modal drawer below the draggable bar. While the drawer is closed, the button shows the [open request count](#the-agents-list) in a rust badge and includes it in its accessible name. The drawer takes up to 320 px and puts Close above the rail items. Dismissing the drawer restores focus to the toggle. Choosing an agent or Activity row focuses the destination heading, while New message focuses the editor.
+
+Tab and Shift+Tab stay inside the drawer.
 
 ### Settings
 
@@ -481,7 +485,7 @@ The store records a live ending in `endedLive` only if the host counts it as a m
 
 The first group opens tabs in [agent details](#the-agents-details), including Routines. Everyday commands pin, mark read or unread, make primary and hide or show the agent. Archive precedes Reset chat and Delete agent, the two destructive commands. Archived agents offer only Restore and Delete.
 
-The primary agent has no pin or make-primary action. Hide, Archive and Delete share a reason under Hide explaining that another agent must become primary first (`primary_agent`). Choosing a new primary reveals it and returns its predecessor to the ordinary ordering. Hiding an agent is reversible and moves focus as Archive does.
+The primary agent has no pin or make-primary action. Hide, Archive and Delete share a reason under Hide explaining that another agent must become primary first (`primary_agent`). Choosing a new primary reveals it and returns its predecessor to the ordinary ordering. Hiding an agent is reversible. When Hide, Archive or Delete removes a focused row or tile, New agent takes focus.
 
 The menu explains when a lost connection blocks changes. A failed action without a dialog shows the reason under the row with Dismiss.
 
@@ -582,7 +586,9 @@ Opening a thread from any entry point, including reopening the visible thread, a
 
 ## Deleting a message
 
-On one of the member's messages, in the chat or a thread, one sent during a reply included, and on the member's message on top of a thread, the toolbar's More actions holds Delete message…, as Slack's ⋯ does (`useMessageMenu` and `DeletedMessage` in `chat/Turn.tsx`), so in a narrow window, where the thread takes the chat's place, its message can go from there. It asks first in `sidebar/ConfirmDialog.tsx`, saying the message is deleted for good with any files sent with it and the agent is no longer sent it, and that the agent may still remember things from it through earlier summaries or its memory, which it can be asked to forget; Delete message sends [`message/delete`](../../packages/protocol/README.md#deleting-a-message) through `deleteMessage`, and the message comes back deleted in its thread's events; once done, focus goes to the thread line that stays, else to the transcript it was in, and Cancel gives it back to More actions. A deleted message leaves the transcript, and its turn keeps its place, so the agent's reply stays where it was; one a thread hangs on stays as "This message was deleted" under its sender's name, above its thread's line, and the same shows on top of its thread in the pane, also for a thread whose message is past the chat's loaded turns, from the thread's snapshot. Every app hears `message/deleted`, so Search across agents drops the match of a deleted message, one already shown or still on its way, and an Activity row takes its thread's new title when a deleted first message gave the old one. A message sent to the chat from a thread goes from both, as in Slack.
+On one of the member's messages, in the chat or a thread, one sent during a reply included, and on the member's message on top of a thread, the toolbar's More actions holds Delete message…, as Slack's ⋯ does (`useMessageMenu` and `DeletedMessage` in `chat/Turn.tsx`), so in a narrow window, where the thread takes the chat's place, its message can go from there. It asks first in `sidebar/ConfirmDialog.tsx`, saying the message is deleted for good with any files sent with it and the agent is no longer sent it, and that the agent may still remember things from it through earlier summaries or its memory, which it can be asked to forget; Delete message sends [`message/delete`](../../packages/protocol/README.md#deleting-a-message) through `deleteMessage`, and the message comes back deleted in its thread's events. A deleted message leaves the transcript, and its turn keeps its place, so the agent's reply stays where it was; one a thread hangs on stays as "This message was deleted" under its sender's name, above its thread's line, and the same shows on top of its thread in the pane, also for a thread whose message is past the chat's loaded turns, from the thread's snapshot. Every app hears `message/deleted`, so Search across agents drops the match of a deleted message, one already shown or still on its way, and an Activity row takes its thread's new title when a deleted first message gave the old one. A message sent to the chat from a thread goes from both, as in Slack.
+
+Cancel gives focus back to More actions. Once the message is deleted, focus goes to the first branch line under the message. Where no line appears, as at the top of a thread, focus goes to the transcript ([Focus after a change](#shared-parts)). The deletion's event can reach the app before the host replies ([the runner's side](../runner/README.md#deleting-a-members-message)), and a message with no branch then leaves with its dialog.
 
 ## Notifications
 
@@ -796,7 +802,7 @@ The switch reads On or Off. It controls the schedule, as do Pause and Resume in 
 
 **Run history** shows the newest runs first. `runState` distinguishes Running, Completed, Asked for your input, Nothing needed you, Failed and Didn’t run. Rows show the run’s time and result, a failure’s cause and fix, or the reason a run was missed. Test and Run now mark runs the member started.
 
-Opening a run with a `threadId`, even a quiet one, focuses its thread heading beside the chat. A missed run has **Run now** until used, which moves focus to the new run.
+Opening a run with a `threadId`, even a quiet one, focuses its thread heading beside the chat. A missed run offers **Run now** until used. If the button still has focus when it disappears, the new run takes focus. If its notification comes later, the missed time’s row takes focus. When the new run pushes that row out of the list, focus follows the run if the row still held it. If neither row remains, the history takes focus.
 
 The chat and its thread pane share one list of routines. The tab can show another agent's list alongside it. The store (`runner/agentMenu.ts`) reads each list when it first appears and on reconnect, and drops it when the last view closes. Only the selected routine loads its history. `loadMoreRuns` reads a page of `ROUTINE_RUNS_PAGE` runs at a time. **Show more** uses the last row of the previous page as its `before` cursor. Live updates can add or move a row without moving that cursor. A failed read leaves the rows in place and shows the reason under the list. See the protocol's [Routines](../../packages/protocol/README.md#routines).
 
@@ -907,6 +913,8 @@ Switching chats, tabs, rows and panes or opening a dialog takes effect immediate
 Disclosure chevrons and switch thumbs move in place, and status text can fade in. Pressing a quiet control changes its fill and pressing a primary action dims it. Menu highlights follow the pointer or keyboard immediately. The selected list row keeps its fill under the pointer.
 
 Pending text appears at once. A spinner reserves its space immediately and starts after a second, so short waits never flash. A running tool’s icon can pulse in place after the same delay.
+
+If a control would otherwise look empty, the spinner appears at once and stays still for that first second. The Download button on a file card and the rail’s [update icon](#updates) both do this.
 
 With reduced motion, indicators stay still and spinners appear immediately. [Streamed replies](#scrolling-and-the-streamed-reveal) and [jump highlights](#search) also respect this preference.
 
