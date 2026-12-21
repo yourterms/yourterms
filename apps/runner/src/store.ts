@@ -2041,31 +2041,29 @@ export class Store {
   }
 
   /**
-   * The turn's items a request to the model is built from, in the order they started, open ones
-   * with their text so far: only the kinds a request is built from (prompt.ts, a wake's item for
-   * what the wake claimed after it), a tool call in its
-   * first form, which holds all the model sent, and the reasoning that has continuation rows of
-   * `model`, whose text goes back with them; none without a model.
+   * Prepare once for all turns of the request. Read only the items prompt.ts uses, in start
+   * order, including a wake for what it claimed later. Open items carry their text so far.
+   * Tool calls use their first form, which holds all the model sent. Reasoning goes back only
+   * with its continuation rows for `model`, so a request without a model reads none.
    */
-  #modelItems(
-    turnId: string,
-    model: string | null,
-    cut: number | null,
-  ): Item[] {
-    const rows = this.#db
-      .prepare(
-        `SELECT items.id, events.type, events.event FROM items
-         JOIN events ON events.thread_id = items.thread_id
-           AND events.seq = iif(items.type = 'toolCall', items.start_seq, items.seq)
-         WHERE items.turn_id = $turn AND ($cut IS NULL OR items.n <= $cut)
-           AND (items.type IN ('userMessage', 'agentMessage', 'toolCall', 'request', 'wake')
-             OR items.type = 'reasoning' AND EXISTS (SELECT 1 FROM continuations
-               WHERE continuations.turn_id = items.turn_id
-                 AND continuations.item_id = items.id AND continuations.model = $model))
-         ORDER BY items.n`,
-      )
-      .all({ turn: turnId, model, cut }) as (Carrier & { id: string })[];
-    return rows.map((row) => this.#openItem(turnId, row.id) ?? carried(row));
+  #modelItems(model: string | null) {
+    const statement = this.#db.prepare(
+      `SELECT items.id, events.type, events.event FROM items
+       JOIN events ON events.thread_id = items.thread_id
+         AND events.seq = iif(items.type = 'toolCall', items.start_seq, items.seq)
+       WHERE items.turn_id = $turn AND ($cut IS NULL OR items.n <= $cut)
+         AND (items.type IN ('userMessage', 'agentMessage', 'toolCall', 'request', 'wake')
+           OR items.type = 'reasoning' AND EXISTS (SELECT 1 FROM continuations
+             WHERE continuations.turn_id = items.turn_id
+               AND continuations.item_id = items.id AND continuations.model = $model))
+       ORDER BY items.n`,
+    );
+    return (turn: string, cut: number | null): Item[] => {
+      const rows = statement.all({ turn, model, cut }) as (Carrier & {
+        id: string;
+      })[];
+      return rows.map((row) => this.#openItem(turn, row.id) ?? carried(row));
+    };
   }
 
   /** A turn's row with its items. */
@@ -2263,20 +2261,21 @@ export class Store {
     model?: string,
     through?: string,
   ): TurnInContext[] {
-    return this.turnHeadersInContext(threadId, from, through).map(
-      (context) => ({
-        ...context,
-        turn: {
-          ...context.turn,
-          // The turn a fork cuts at its message ends there: how it went on is not the thread's.
-          ...(context.final && {
-            silent: undefined,
-            reacted: undefined,
-          }),
-          items: this.#modelItems(context.turn.id, model ?? null, context.cut),
-        } as Turn,
-      }),
-    );
+    const headers = this.turnHeadersInContext(threadId, from, through);
+    if (headers.length === 0) return [];
+    const itemsFor = this.#modelItems(model ?? null);
+    return headers.map((context) => ({
+      ...context,
+      turn: {
+        ...context.turn,
+        // The turn a fork cuts at its message ends there: how it went on is not the thread's.
+        ...(context.final && {
+          silent: undefined,
+          reacted: undefined,
+        }),
+        items: itemsFor(context.turn.id, context.cut),
+      } as Turn,
+    }));
   }
 
   /** `turnsInContext` without the turns' items, which reads none of them. */

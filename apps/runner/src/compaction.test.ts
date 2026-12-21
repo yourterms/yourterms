@@ -29,6 +29,7 @@ import {
   seedFile,
   sendInThread,
   setModel,
+  toolSteps,
   useHost,
 } from "./fixtures/host.ts";
 import {
@@ -1245,6 +1246,29 @@ async function chatWithThread({
 }
 
 describe("the summary after a pause", () => {
+  test("the summary receives the pointer made during the same pause", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { agentId, send, ended, clock } = await start(model, {
+      budget: HOST,
+    });
+    workspaceFile(agentId, "first.txt", "x".repeat(2400));
+    const first = await send("Read the files.");
+    await read(nextCall, "first.txt");
+    await toolSteps(nextCall, 5);
+    const firstResult = (call: ScriptedCall) =>
+      chat(call).find(([role]) => role === "tool")?.[1];
+    expect(firstResult(await reply(nextCall, "Read."))).toContain(
+      "x".repeat(2400),
+    );
+    await ended(first);
+
+    await longChat(send, nextCall, ended);
+    clock.advance(IDLE_MS);
+    const summary = await nextCall();
+    expect(isSummaryRequest(summary)).toBe(true);
+    expect(firstResult(summary)).toContain("is not shown here");
+  });
+
   test("a pause waits through a restart without the selected effort and resumes when support returns", async () => {
     await savedHighChat();
     const { runner, clock, client } = await start(scriptedModel().model);

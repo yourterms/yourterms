@@ -371,17 +371,16 @@ export async function summarise(run: SummaryRun): Promise<SummaryOutcome> {
 }
 
 /**
- * The start of the summary after a pause, outside any turn, for a chat or a thread
- * alike: the pointer pass the next turn would run. Returns how many outputs it changed, and
- * whether the chat is then still worth a summary (`summarise` with `background`): always when it is
- * `due` whatever the pass removed (an early summary's), else at 60,000 tokens or more, or half the
- * limit for a window so small that half is less, measured only then.
+ * Run the next turn's pointer pass after a pause. Return the resulting request, the number
+ * of outputs changed and whether the chat is still worth a background summary. An early
+ * summary marked `due` runs whatever the pass removed. Otherwise measure the chat after the
+ * pass and summarise at 60,000 tokens or half the model's limit, whichever is less.
  */
 export function passAfterPause(
   store: Store,
   threadId: string,
   {
-    request,
+    reread,
     model,
     toolCharacters,
     baseline,
@@ -390,21 +389,27 @@ export function passAfterPause(
     /** Whether a summary follows whatever the pass removed. */
     due: boolean;
     /** The chat's request as stored now, as the next turn on `model` would send it. */
-    request: () => ChatRequest;
+    reread: () => ChatRequest;
     model: ConfiguredModel;
     toolCharacters: number;
     /** The chat's baseline (`Usage`), which the estimate starts from while it applies. */
     baseline: Baseline | undefined;
   },
-): { passed: number; worth: boolean } {
-  const passed = store.transaction(() =>
-    pointerPass(store, threadId, request(), { newest: KEEP_NEWEST }),
-  );
+): { request: ChatRequest; passed: number; worth: boolean } {
+  const { before, passed } = store.transaction(() => {
+    const before = reread();
+    const passed = pointerPass(store, threadId, before, {
+      newest: KEEP_NEWEST,
+    });
+    return { before, passed };
+  });
+  const request = passed === 0 ? before : reread();
   return {
+    request,
     passed,
     worth:
       due ||
-      estimate(request(), toolCharacters, model, baseline) >=
+      estimate(request, toolCharacters, model, baseline) >=
         Math.min(PAUSE_SUMMARY_FROM, contextLimit(model) / 2),
   };
 }
