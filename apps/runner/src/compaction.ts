@@ -333,6 +333,16 @@ export function summarizerOf(
   };
 }
 
+// A checkpoint and the input repeated with it have no position but belong to the
+// stored history. The rest are turn or thread notices.
+function inHistory(request: ChatRequest, index: number) {
+  return (
+    Boolean(request.positions[index]) ||
+    (request.checkpoint && index === 0) ||
+    index === request.repeated
+  );
+}
+
 /**
  * On a handoff, send only stored history to the previous model. The current prefix, tool
  * catalogue and turn notices can all contain fresh information, including a routine's edited
@@ -352,23 +362,29 @@ function summaryInput(run: SummaryRun, request: ChatRequest) {
     repeated: undefined,
   };
   // A chat without an assistant round would otherwise be summarised in full.
-  const last = request.positions.findLastIndex((p) => p?.turnId === through);
+  const end = Math.min(
+    start,
+    request.positions.findLastIndex((p) => p?.turnId === through) + 1,
+  );
   let kept = 0;
   for (const [index, message] of request.messages.entries()) {
-    const position = request.positions[index];
-    if (
-      !position &&
-      !(index === 0 && request.checkpoint) &&
-      index !== request.repeated
-    )
-      continue;
+    if (!inHistory(request, index)) continue;
+    // Without its live notice, a routine can start with an assistant message. Some
+    // providers reject that opening. Label the history without restoring the notice.
+    if (!chat.messages.length && message.role === "assistant") {
+      chat.messages.push({
+        role: "user",
+        content: "Runner notice. Earlier conversation follows.",
+      });
+      chat.positions.push(null);
+    }
     const at = chat.messages.length;
     if (index === request.repeated) chat.repeated = at;
     if (index === request.latest?.index)
       chat.latest = { ...request.latest, index: at };
-    if (index < start && index <= last) kept++;
     chat.messages.push(message);
-    chat.positions.push(position ?? null);
+    chat.positions.push(request.positions[index] ?? null);
+    if (index < end) kept = chat.messages.length;
   }
   return { request: chat, start: kept };
 }

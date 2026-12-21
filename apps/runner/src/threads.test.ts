@@ -815,6 +815,31 @@ describe("a thread's fork of the chat", () => {
         await ended(turnId);
       }
     }
+    async function dateCheck() {
+      const sent = await send(chatId, "Every Friday, check the date.");
+      await callTool(original.nextCall, "call_tool", {
+        id: "save_routine",
+        input: {
+          name: "Dates",
+          instruction: "Check the date.",
+          when: "Every Friday at 9:00",
+          schedule: "0 9 * * 5",
+          report: "every",
+        },
+      });
+      await answer(original.nextCall, "Scheduled.");
+      await ended(sent);
+      const {
+        routines: [routine],
+      } = await client.request("routine/list", { agentId: agent.id });
+      if (!routine) throw new Error("Missing routine");
+      const routineId = routine.id;
+      await client.request("routine/setModel", {
+        routineId,
+        selection: { modelId: "large" },
+      });
+      return routineId;
+    }
     // Without a confirmed source, the selected model must make both calls.
     async function onlySmall(
       turnId: string,
@@ -834,6 +859,7 @@ describe("a thread's fork of the chat", () => {
     }
     return {
       ...session,
+      dateCheck,
       onlySmall,
       choose,
       letters,
@@ -988,11 +1014,71 @@ describe("a thread's fork of the chat", () => {
     );
   });
 
+  test("a routine's earlier tool call follows a neutral notice when switching to a smaller model", async () => {
+    const { client, large, small, dateCheck } = await switching();
+    const routineId = await dateCheck();
+    const run = async () => {
+      const { run } = await client.request("routine/run", { routineId });
+      return client.until(() =>
+        client.routineRuns.find(
+          (item) => item.id === run.id && item.status !== "running",
+        ),
+      );
+    };
+    for (const day of ["14", "21"]) {
+      const done = run();
+      await callTool(large, "read_file", { path: "dates.txt" });
+      await answer(large, `Friday ${day}\n`.repeat(1_600));
+      expect((await done).status).toBe("completed");
+    }
+    await client.request("routine/setModel", {
+      routineId,
+      selection: { modelId: "small" },
+    });
+    const done = run();
+    const next = small();
+    const previous = await Promise.race([
+      large(),
+      next.then(() => {
+        throw new Error("Missing earlier summary");
+      }),
+    ]);
+    // Some providers reject requests that start with an assistant message. The routine's
+    // notice can have changed, so the opening must be independent of its instructions.
+    expect(previous.prompt.slice(0, 3).map((m) => m.role)).toEqual([
+      "user",
+      "assistant",
+      "tool",
+    ]);
+    expect(JSON.stringify(previous.prompt)).not.toContain("Check the date.");
+    expect(previous.tools).toHaveLength(0);
+    previous.text(summary("Checked 14 and 21."));
+    previous.finish();
+    const current = await next;
+    expect(JSON.stringify(current.prompt)).toContain("Check the date.");
+    current.text("Friday 28.");
+    current.finish();
+    const final = await done;
+    expect(final.status).toBe("completed");
+    const threadId = final.threadId ?? "";
+    const { calls } = await client.request("thread/calls", { threadId });
+    const call = calls.find(({ kind }) => kind === "summary");
+    if (!call) throw new Error("Missing summary call");
+    const { parts } = await client.request("thread/call", {
+      threadId,
+      callId: call.id,
+    });
+    expect(parts[0]).toMatchObject({
+      source: "Notice",
+      text: messages(previous)[0]?.[1],
+    });
+  });
+
   test.each(["thread post", "routine report", "part of a routine report"])(
     "a %s does not give its provider the main chat when branching",
     async (source) => {
       const trial = await switching();
-      const { client, chatId, original, large, startThread, ended } = trial;
+      const { client, chatId, large, startThread, ended } = trial;
       await trial.letters();
       if (source === "thread post") {
         const posted = await startThread("Post the date.", undefined, {
@@ -1002,28 +1088,7 @@ describe("a thread's fork of the chat", () => {
         await answer(large, "Posted.");
         await ended(posted.turnId);
       } else {
-        const sent = await trial.send(chatId, "Every Friday, check the date.");
-        await callTool(original, "call_tool", {
-          id: "save_routine",
-          input: {
-            name: "Dates",
-            instruction: "Check the date.",
-            when: "Every Friday at 9:00",
-            schedule: "0 9 * * 5",
-            report: "every",
-          },
-        });
-        await answer(original, "Scheduled.");
-        await ended(sent);
-        const {
-          routines: [routine],
-        } = await client.request("routine/list", { agentId: trial.agent.id });
-        if (!routine) throw new Error("Missing routine");
-        const routineId = routine.id;
-        await client.request("routine/setModel", {
-          routineId,
-          selection: { modelId: "large" },
-        });
+        const routineId = await trial.dateCheck();
         const { run } = await client.request("routine/run", { routineId });
         const call = await large();
         if (source === "part of a routine report") call.text("I will check.");
