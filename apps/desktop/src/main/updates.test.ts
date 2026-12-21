@@ -1429,6 +1429,27 @@ test("a start removes what the updater of an earlier version left", async () => 
   expect(readdirSync(folder)).toEqual([]);
 });
 
+// Squirrel may still finish later, so the version stays recorded, as after any failed hand-over.
+test("a built-in updater that has not got the update ready within five minutes fails it, the app left open", async () => {
+  fakeTime();
+  const { consent, settled, status, installed, restarts } = startUpdater(
+    gitHub([stable], stable),
+    { starts: ["hangs"] },
+  );
+  await settled();
+  consent("2027.1.2");
+  await expect.poll(() => installed).toHaveLength(1);
+  vi.advanceTimersByTime(5 * 60 * 1000 - 1);
+  expect(status()).toEqual({ state: "installing", version: "2027.1.2" });
+  vi.advanceTimersByTime(1);
+  await expect.poll(status).toEqual({
+    state: "failed",
+    version: "2027.1.2",
+    reason: "install",
+  });
+  expect(restarts).toEqual([]);
+});
+
 test("a hand-over that fails after the next check was due checks once at once, then at the usual pace", async () => {
   fakeTime();
   const github = gitHub([stable], stable);
