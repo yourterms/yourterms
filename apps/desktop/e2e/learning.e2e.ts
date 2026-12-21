@@ -59,11 +59,28 @@ test("chat links review and undo the exact requested or automatic save", async (
   await expect(changes).toHaveCount(3);
   await settled(transcript);
 
+  // Shrinking the window moves the older save out of the virtualized view.
+  const shrink = async () => {
+    await window.setViewportSize({ width: 320, height: 450 });
+    await expect(window.getByText("Saved both.")).not.toBeInViewport();
+  };
+  const restore = () => window.setViewportSize({ width: 1280, height: 820 });
+  const resizeDuringUndo = async () => {
+    const reply = await profile.holdReplies(["learning/undo"]);
+    await confirm.click();
+    await expect.poll(reply.held).toBe(1);
+    await shrink();
+    await reply.release();
+  };
+
   await changes.first().click();
   const memory = window.getByRole("dialog", { name: "Memory", exact: true });
   await expect(memory).toContainText("Use euros.");
   await expect(memory).not.toContainText("Use monthly reports.");
+  await shrink();
+  await expect(memory).toBeVisible();
   await window.keyboard.press("Escape");
+  await restore();
   await expect(changes.first()).toBeFocused();
   await undo.first().click();
   // Several saves can show the same time. Identify this one before committing.
@@ -72,7 +89,7 @@ test("chat links review and undo the exact requested or automatic save", async (
   await expect(confirmation).toContainText("Use euros.");
   await expect(confirmation).not.toContainText("Use monthly reports.");
   await expect(keep).toBeFocused();
-  await confirm.click();
+  await resizeDuringUndo();
   await expect(window.getByRole("alert")).toContainText("a later edit");
   await keep.click();
   await expect(undo.first()).toBeFocused();
@@ -104,8 +121,11 @@ test("chat links review and undo the exact requested or automatic save", async (
     (await client.request("skill/read", { agentId, name: "invoices" })).text,
   ).toContain("Check totals.");
 
+  await restore();
   await undo.last().click();
-  await confirm.click();
+  await resizeDuringUndo();
+  await expect(changes.nth(1)).toBeFocused();
+  await restore();
   await expect(undo).toHaveCount(1);
   expect((await client.request("skill/list", { agentId })).skills).toEqual([]);
   await client.close();

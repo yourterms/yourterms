@@ -17,15 +17,22 @@ import type { CustomItemComponentProps, VirtualizerHandle } from "virtua";
 // the newest row, whose real size places the view's end (`useTail`).
 // The keyboard moves across the edge of the mounted rows (`useRowKeys`).
 
-/** A row of the virtualized transcript, which names its place for `useKeptRows`. */
+/** React focus events reach the row even from its menus and dialogs in portals outside the transcript. */
 export function RowItem({
   style,
   index,
   children,
   ref,
 }: CustomItemComponentProps) {
+  const memory = useContext(RowMemory);
   return (
-    <div ref={ref} style={style} data-index={index}>
+    <div
+      ref={ref}
+      style={style}
+      data-index={index}
+      onFocusCapture={() => memory?.onFocusChange(index)}
+      onBlurCapture={() => memory?.onFocusChange(null)}
+    >
       {children}
     </div>
   );
@@ -78,11 +85,24 @@ export function useKeptRows(
   scroller: RefObject<HTMLElement | null>,
   { keys, index }: Rows,
   target: string | undefined,
-): number[] {
+) {
   const [selected, setSelected] = useState<[string, string] | null>(null);
   const [focused, setFocused] = useState<string | null>(null);
   const rows = useRef(keys);
   rows.current = keys;
+  const [memory] = useState(() => {
+    let blur = 0;
+    return {
+      choices: new Map<string, unknown>(),
+      // Releasing on blur can unmount an offscreen row between two buttons in its dialog.
+      // Give the next focus event in this list a chance to cancel the release.
+      onFocusChange(row: number | null) {
+        cancelAnimationFrame(blur);
+        if (row === null) blur = requestAnimationFrame(() => setFocused(null));
+        else setFocused(rows.current[row] ?? null);
+      },
+    };
+  });
 
   useEffect(() => {
     const element = scroller.current;
@@ -126,19 +146,9 @@ export function useKeptRows(
             : [first, last],
       );
     };
-    const onFocusIn = (event: FocusEvent) =>
-      setFocused(keyOf(event.target as Node));
-    const onFocusOut = (event: FocusEvent) => {
-      if (!element.contains(event.relatedTarget as Node | null))
-        setFocused(null);
-    };
     document.addEventListener("selectionchange", onSelection);
-    element.addEventListener("focusin", onFocusIn);
-    element.addEventListener("focusout", onFocusOut);
     return () => {
       document.removeEventListener("selectionchange", onSelection);
-      element.removeEventListener("focusin", onFocusIn);
-      element.removeEventListener("focusout", onFocusOut);
     };
   }, [scroller]);
 
@@ -152,7 +162,7 @@ export function useKeptRows(
   }
   for (const key of [focused, target]) if (at(key) !== -1) kept.push(at(key));
   kept.push(keys.length - 1);
-  return kept;
+  return { kept, memory };
 }
 
 // The focusable parts of a row, in order, as Tab reaches them; the messages ↑ and ↓ move between.
@@ -288,11 +298,13 @@ function entryOf(
 }
 
 /**
- * What the member chose in rows that may unmount as they scroll away, by key (a turn's opened work
- * lines, a long message's whole text), kept for the open conversation (`MessagesPanel`), at most
- * `ROW_MEMORY` choices, the oldest going first.
+ * The open conversation tracks focus and keeps the member's choices in rows that scroll away
+ * (a turn's opened work lines, a long message's whole text). At most `ROW_MEMORY` choices, oldest out first.
  */
-export const RowMemory = createContext<Map<string, unknown> | null>(null);
+export const RowMemory = createContext<{
+  choices: Map<string, unknown>;
+  onFocusChange: (row: number | null) => void;
+} | null>(null);
 const ROW_MEMORY = 100;
 
 /** `useState` whose value outlives its row's unmount, under `key` in the conversation's memory. */
@@ -300,7 +312,7 @@ export function useRowState<T>(
   key: string,
   initial: T,
 ): [T, (next: (was: T) => T) => void] {
-  const memory = useContext(RowMemory);
+  const memory = useContext(RowMemory)?.choices;
   const [value, setValue] = useState<T>(() =>
     memory?.has(key) ? (memory.get(key) as T) : initial,
   );

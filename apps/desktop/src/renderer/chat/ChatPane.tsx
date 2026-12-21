@@ -548,8 +548,6 @@ function MessagesPanel(
   const { scroller } = props;
   const content = useRef<HTMLDivElement>(null);
   const list = useRef<VirtualizerHandle>(null);
-  // The member's choices in rows that scroll away (`useRowState`), for this conversation.
-  const [rowMemory] = useState(() => new Map<string, unknown>());
   // The tail's `show`, which the search's jump uses and the tail is made after it.
   const placeAt = useRef((_at: Range | Element) => {});
   const { jump, view, shownTurns, streamed, earlier, jumpRoom } = useSearch(
@@ -725,7 +723,7 @@ function MessagesPanel(
     jump.leave();
     tail.land();
   });
-  const kept = useKeptRows(scroller, rows, jump.target?.turnId);
+  const { kept, memory } = useKeptRows(scroller, rows, jump.target?.turnId);
   const onRowKey = useRowKeys(scroller, list, rows.keys.length);
   const prepended = usePrepended(turnRows);
 
@@ -771,7 +769,7 @@ function MessagesPanel(
             className={`grid min-h-full ${tail.aligned ? "content-start" : "content-end"} pt-8 ${jumpRoom}`}
           >
             <LiveStatus.Provider value={liveStatus(running, live, placeholder)}>
-              <RowMemory.Provider value={rowMemory}>
+              <RowMemory.Provider value={memory}>
                 <Virtualizer
                   // Each chat is a list of its own, measured afresh.
                   key={threadId}
