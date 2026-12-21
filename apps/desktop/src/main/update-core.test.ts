@@ -549,7 +549,9 @@ const performers: {
     const g = next.ghost;
     const takeover = g.takeover;
     if (!takeover)
-      return broken("I8 the app restarted for no update the built-in updater got ready");
+      return broken(
+        "I8 the app restarted for no update the built-in updater got ready",
+      );
     if (g.filesHeld && takeover.by !== "confirmation")
       broken(
         "I4 the app restarted while attached files were held, without a confirmation of that offer",
@@ -636,7 +638,9 @@ function heldBack(next: Node, broken: Broke): void {
   const takeover = g.takeover;
   if (!takeover) return;
   if (mayClose(g, takeover, next.away))
-    broken("I4 the update was ready and the app could close, and it stayed open");
+    broken(
+      "I4 the update was ready and the app could close, and it stayed open",
+    );
   reached.add(
     takeover.by === "click"
       ? "a click's restart held back as files came"
@@ -1523,7 +1527,10 @@ test("a file attached while the built-in updater gets a click's update ready hol
     "download: ready",
     `Restart to update on ${A}`,
   ]);
-  const nodes = replay(last(handed), ["files attached", "built-in updater ready"]);
+  const nodes = replay(last(handed), [
+    "files attached",
+    "built-in updater ready",
+  ]);
   expect(last(nodes).effects).toEqual([]);
   expect(status(nodes)).toMatchObject({ state: "asking", version: A });
   expect(last(nodes).saved.unresolved).toEqual([A]);
@@ -1531,9 +1538,7 @@ test("a file attached while the built-in updater gets a click's update ready hol
     `Restart on ${A}`,
     "built-in updater ready",
   ]);
-  expect(last(confirmed).effects.map((each) => each.type)).toEqual([
-    "restart",
-  ]);
+  expect(last(confirmed).effects.map((each) => each.type)).toEqual(["restart"]);
 });
 
 test("Restart to update clicked while a check runs installs at once, and that check's answer changes nothing", () => {

@@ -114,7 +114,7 @@ function build(): void {
     for (const version of [A, B]) {
       const since = Date.now();
       run("python", ["scripts/version.py", "stamp", version]);
-      rmSync(path.join(root, "apps/desktop/out"), {
+      rmSync(path.join(root, "apps/desktop/out/make"), {
         recursive: true,
         force: true,
       });
@@ -245,9 +245,9 @@ async function check(): Promise<void> {
     "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\YourTerms";
   const registered = (value = "DisplayVersion") => {
     try {
-      return run("reg", ["query", uninstallKey, "/v", value]).match(
-        new RegExp(`${value}\\s+REG_SZ\\s+(.+)`),
-      )?.[1]?.trim();
+      return run("reg", ["query", uninstallKey, "/v", value])
+        .match(new RegExp(`${value}\\s+REG_SZ\\s+(.+)`))?.[1]
+        ?.trim();
     } catch {
       return undefined; // no entry
     }
@@ -655,66 +655,64 @@ async function check(): Promise<void> {
         rmSync(home, { recursive: true, force: true, maxRetries: 5 });
       },
     ],
-    ...NSIS.map(
-      (version): [string, () => Promise<void>] => [
-        // A member on a release NSIS installed closes it, uninstalls it and runs the new Setup:
-        // their profile stays, and the new shortcuts open the new app.
-        `moving from ${version}`,
-        async () => {
-          stopAll();
-          rmSync(home, { recursive: true, force: true, maxRetries: 5 });
-          rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
-          const old = path.join(work, setupOf(version));
-          const response = await fetch(
-            `https://github.com/yourterms/yourterms/releases/download/v${version}/${setupOf(version)}`,
-          );
-          if (!response.ok) throw new Error(`HTTP ${response.status}`);
-          writeFileSync(old, Buffer.from(await response.arrayBuffer()));
-          run(old, ["/S"]);
-          expect(registered(), version);
-          spawn(path.join(nsisHome, "YourTerms.exe"), [], {
-            detached: true,
-            stdio: "ignore",
-          }).unref();
-          await until("the old app writing its profile", 60, () =>
-            existsSync(profile) ? true : undefined,
-          );
-          writeFileSync(
-            path.join(profile, "updates.json"),
-            `${JSON.stringify({ channel: "latest", automatic: true, unresolved: [] })}\n`,
-          );
-          stopAll();
-          await sleep(1000);
-          run(path.join(nsisHome, "Uninstall YourTerms.exe"), ["/S"]);
-          await until("the old app's uninstall", 60, () =>
-            existsSync(nsisHome) || registered() ? undefined : true,
-          );
-          await setup(A);
-          const link = ps(
-            "(Get-ChildItem -LiteralPath ([Environment]::GetFolderPath('Programs')) -Recurse -Filter 'YourTerms.lnk' | Select-Object -First 1).FullName",
-          );
-          const shortcut = ps(
-            `(New-Object -ComObject WScript.Shell).CreateShortcut('${link}').TargetPath`,
-          );
-          fact(`the Start menu shortcut: ${link}`);
-          rmSync(path.join(profile, "DevToolsActivePort"), { force: true });
-          spawn(shortcut, ["--remote-debugging-port=0"], {
-            detached: true,
-            stdio: "ignore",
-          }).unref();
-          const window = await windowOf(profile, A);
-          const channel = await evaluate(
-            window,
-            "new Promise((resolve) => window.updates.onChange((updates) => resolve(updates.channel)))",
-          );
-          fact(
-            `from ${version}: uninstalled, then Setup: entry ${registered()}, Start menu shortcut ${shortcut}, the profile's channel ${channel}`,
-          );
-          expect([registered(), shortcut, channel], [A, stub, "latest"]);
-          stopAll();
-        },
-      ],
-    ),
+    ...NSIS.map((version): [string, () => Promise<void>] => [
+      // A member on a release NSIS installed closes it, uninstalls it and runs the new Setup:
+      // their profile stays, and the new shortcuts open the new app.
+      `moving from ${version}`,
+      async () => {
+        stopAll();
+        rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+        rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+        const old = path.join(work, setupOf(version));
+        const response = await fetch(
+          `https://github.com/yourterms/yourterms/releases/download/v${version}/${setupOf(version)}`,
+        );
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        writeFileSync(old, Buffer.from(await response.arrayBuffer()));
+        run(old, ["/S"]);
+        expect(registered(), version);
+        spawn(path.join(nsisHome, "YourTerms.exe"), [], {
+          detached: true,
+          stdio: "ignore",
+        }).unref();
+        await until("the old app writing its profile", 60, () =>
+          existsSync(profile) ? true : undefined,
+        );
+        writeFileSync(
+          path.join(profile, "updates.json"),
+          `${JSON.stringify({ channel: "latest", automatic: true, unresolved: [] })}\n`,
+        );
+        stopAll();
+        await sleep(1000);
+        run(path.join(nsisHome, "Uninstall YourTerms.exe"), ["/S"]);
+        await until("the old app's uninstall", 60, () =>
+          existsSync(nsisHome) || registered() ? undefined : true,
+        );
+        await setup(A);
+        const link = ps(
+          "(Get-ChildItem -LiteralPath ([Environment]::GetFolderPath('Programs')) -Recurse -Filter 'YourTerms.lnk' | Select-Object -First 1).FullName",
+        );
+        const shortcut = ps(
+          `(New-Object -ComObject WScript.Shell).CreateShortcut('${link}').TargetPath`,
+        );
+        fact(`the Start menu shortcut: ${link}`);
+        rmSync(path.join(profile, "DevToolsActivePort"), { force: true });
+        spawn(shortcut, ["--remote-debugging-port=0"], {
+          detached: true,
+          stdio: "ignore",
+        }).unref();
+        const window = await windowOf(profile, A);
+        const channel = await evaluate(
+          window,
+          "new Promise((resolve) => window.updates.onChange((updates) => resolve(updates.channel)))",
+        );
+        fact(
+          `from ${version}: uninstalled, then Setup: entry ${registered()}, Start menu shortcut ${shortcut}, the profile's channel ${channel}`,
+        );
+        expect([registered(), shortcut, channel], [A, stub, "latest"]);
+        stopAll();
+      },
+    ]),
   ];
 
   const started = Date.now();

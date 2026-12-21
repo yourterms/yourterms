@@ -41,12 +41,7 @@ import { mcpSignIn } from "./mcp-sign-in.ts";
 import { createRunnerLink } from "./runner-link.ts";
 import { isRelease } from "./update-core.ts";
 import { updateStandIn } from "./update-stand-in.ts";
-import {
-  type BuiltIn,
-  createUpdater,
-  RELEASES,
-  windows,
-} from "./updates.ts";
+import { type BuiltIn, createUpdater, RELEASES, windows } from "./updates.ts";
 import { fitInto } from "./window-place.ts";
 
 // Set by Forge's Vite plugin: the dev server URL under `electron-forge start`, undefined when packaged.
@@ -64,7 +59,9 @@ declare const YOURTERMS_DEBUG_BUILD: string | null;
  */
 const squirrelEvent =
   process.platform === "win32" &&
-  /^--squirrel-(install|updated|uninstall|obsolete)$/.test(process.argv[1] ?? "")
+  /^--squirrel-(install|updated|uninstall|obsolete)$/.test(
+    process.argv[1] ?? "",
+  )
     ? process.argv[1]
     : null;
 if (squirrelEvent === "--squirrel-obsolete") app.exit();
