@@ -32,7 +32,7 @@ import {
 } from "../icons.tsx";
 import { dialogOverlay, primaryButton, secondaryButton } from "../look.ts";
 import { messageTime } from "../Message.tsx";
-import { menuContent, menuItem } from "../menu.ts";
+import { menuContent, menuItem, menuPadding } from "../menu.ts";
 import { type MessageKey, t } from "../messages.ts";
 import { memberName } from "../profile.ts";
 import { ImageView } from "./ImageView.tsx";
@@ -199,7 +199,7 @@ function FileViewer({ opened }: { opened: Opened }) {
           event.preventDefault();
           event.stopPropagation();
         }}
-        className="fixed inset-x-12 inset-y-7 z-40 mx-auto flex max-w-[1280px] flex-col overflow-hidden rounded-xl border border-line-strong bg-card text-fg shadow-xl outline-none max-[900px]:inset-0 max-[900px]:rounded-none max-[900px]:border-0"
+        className="fixed inset-x-12 top-10 bottom-7 z-40 mx-auto flex max-w-[1280px] flex-col overflow-hidden rounded-xl border border-line-strong bg-card text-fg shadow-xl outline-none max-[900px]:inset-x-0 max-[900px]:bottom-0 max-[900px]:rounded-none max-[900px]:border-0"
       >
         <Header
           name={name}
@@ -328,7 +328,7 @@ function Header({
       : null;
   const place = [when, where].filter(Boolean).join(" ");
   return (
-    <div className="flex h-12 flex-none items-center gap-2 border-line border-b ps-4 pe-3">
+    <div className="flex h-12 flex-none items-center gap-2 border-line border-b ps-4 pe-3 max-[300px]:gap-1 max-[300px]:px-1 max-[300px]:[&>:first-child]:hidden">
       <Avatar
         name={shared.sender.name}
         color={shared.sender.color}
@@ -339,10 +339,13 @@ function Header({
         <div className="flex min-w-0 items-baseline gap-1 text-fg-2 text-small">
           {place && (
             <>
-              <span className="truncate tabular-nums" title={place}>
+              <span
+                className="truncate tabular-nums max-[300px]:hidden"
+                title={place}
+              >
                 {place}
               </span>
-              <span>–</span>
+              <span className="max-[300px]:hidden">–</span>
             </>
           )}
           <Dialog.Title
@@ -384,7 +387,8 @@ function Header({
           <Menu.Content
             align="end"
             sideOffset={4}
-            className={`${menuContent} z-50`}
+            collisionPadding={menuPadding}
+            className={menuContent}
           >
             {!program && (
               <Menu.Item
@@ -407,7 +411,10 @@ function Header({
           </Menu.Content>
         </Menu.Portal>
       </Menu.Root>
-      <span className="mx-1 h-6 w-px flex-none bg-line" aria-hidden="true" />
+      <span
+        className="mx-1 h-6 w-px flex-none bg-line max-[300px]:hidden"
+        aria-hidden="true"
+      />
       <Dialog.Close asChild>
         <IconButton label={t("viewer.close")} side="bottom">
           <CloseIcon />

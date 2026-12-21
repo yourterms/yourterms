@@ -376,7 +376,7 @@ export function ChatPane(props: ChatPaneProps) {
   return (
     <Root
       aria-label={rootLabel}
-      className="@container flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl bg-window ring-1 ring-fg/5"
+      className="@container flex min-h-0 min-w-0 flex-col overflow-auto rounded-xl bg-window ring-1 ring-fg/5"
     >
       <Header {...props} onFind={props.agent.find.onOpen} />
       {!props.newMessage && (
@@ -724,7 +724,7 @@ function MessagesPanel(
       {...tabPanel(props.panel)}
       inert={!props.shown}
       onKeyDown={onKeyDown}
-      className="flex min-h-0 flex-1 flex-col inert:invisible"
+      className="relative flex min-h-0 flex-1 flex-col inert:invisible inert:overflow-hidden"
     >
       <JumpNotice status={jump.status} />
 
@@ -735,7 +735,9 @@ function MessagesPanel(
         />
       )}
 
-      <div className="relative min-h-0 flex-1">
+      {/* Keep a line above Jump to newest even at high zoom. If the composer and transcript
+          no longer fit together, the pane scrolls. */}
+      <div className="relative min-h-16 flex-1">
         <section
           ref={scroller}
           aria-label={transcriptLabel}
@@ -1004,10 +1006,14 @@ function JumpToNewest({
             event.preventDefault();
             onBack();
           }}
-          className={`${secondaryButton} pointer-events-auto bg-card hover:bg-sunk`}
+          className={`${secondaryButton} pointer-events-auto max-w-full bg-card hover:bg-sunk`}
         >
           <ArrowDownIcon />
-          {working ? t("turn.agentWorking", { name }) : t("chat.jumpToLatest")}
+          <span className="truncate">
+            {working
+              ? t("turn.agentWorking", { name })
+              : t("chat.jumpToLatest")}
+          </span>
         </button>
       </div>
     </>

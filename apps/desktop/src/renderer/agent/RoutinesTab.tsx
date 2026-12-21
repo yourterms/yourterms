@@ -111,7 +111,7 @@ export function RoutinesTab({
               aria-current={routine.id === active.id}
               aria-controls={details}
               onClick={() => setOpen(routine.id)}
-              className="control flex min-h-8 flex-none scroll-mx-2 items-center gap-2 rounded-row px-3 py-1 text-start hover:bg-hover focus-visible:-outline-offset-2 aria-[current=true]:bg-selected aria-[current=true]:font-medium max-[960px]:max-w-[min(15rem,50%)] max-[960px]:px-2 max-[400px]:gap-1"
+              className="control flex min-h-8 flex-none scroll-mx-2 items-center gap-2 rounded-row px-3 py-1 text-start hover:bg-hover focus-visible:-outline-offset-2 aria-[current=true]:bg-selected aria-[current=true]:font-medium max-[960px]:max-w-[min(15rem,50%)] max-[375px]:max-w-full max-[960px]:px-2 max-[400px]:gap-1"
             >
               <span className="min-w-0 flex-1 truncate" title={routine.name}>
                 {routine.name}
@@ -252,7 +252,7 @@ function RoutineDetails({
   }
 
   return (
-    <div className="grid min-w-0 gap-2 wrap-anywhere">
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2 wrap-anywhere">
       <div className="flex flex-wrap items-center gap-2">
         <div className="grid min-w-0 flex-1 basis-44 gap-1">
           <h3 className="title">{routine.name}</h3>
@@ -269,7 +269,7 @@ function RoutineDetails({
           />
           {t(routine.paused ? "routines.off" : "routines.on")}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             aria-disabled={!startable}

@@ -44,7 +44,7 @@ The app has three parts, each in its own folder under `src/`, and each built by 
 
 **The top bar.** [TopBar.tsx](src/renderer/TopBar.tsx) draws a draggable 40 px bar in place of the system title bar (`titleBarStyle: "hidden"`). The host address form keeps the bar so the member can move the window and open the menu. In the agents view the sidebar toggle sits at the start and the [update button](#updates) at the end.
 
-The centre field opens [Search across agents](#search). It takes up to 44% of the window, capped at 560 px. Below 640 px a search icon at the end replaces it. The outer columns reserve room for the system controls so search stays centred.
+The centre field opens [Search across agents](#search). It takes up to 44% of the window, capped at 560 px. Below 640 px a search icon at the end replaces it. The outer columns reserve room for the system controls so search stays centred. Dialogs and menus keep their controls below the bar because Electron handles dragging and system clicks there before the page receives them.
 
 **The application menu** uses Electron’s native controls (`setMenu` in [main.ts](src/main/main.ts)). File offers **New message** and **New agent…**. View controls the list, zoom and full screen, with Reload and, where allowed, developer tools. Edit and Help keep the system commands, including About YourTerms under Help.
 
@@ -192,7 +192,7 @@ Each sender has a 28 px avatar, a semibold name and a 24-hour time with the full
 
 An agent’s message holds its runs, cards, task lines and texts in order, starting at the turn’s time. A member’s message that joins the turn splits the reply where it arrives. The member’s row shows “Sent during this reply” without a separate timestamp. Hover, keyboard focus or an open toolbar menu highlights the row across the pane.
 
-**Grouping.** [grouping.ts](src/renderer/chat/grouping.ts) groups consecutive messages from one sender up to five minutes apart. A grouped message shows its time in the gutter on hover or keyboard focus. A divider breaks the group. A thread parent and the message after it each have their own header.
+**Grouping.** [grouping.ts](src/renderer/chat/grouping.ts) groups consecutive messages from one sender up to five minutes apart. A grouped message shows its time in the gutter on hover or keyboard focus. A day divider breaks the group. A thread parent and the message after it each have their own header.
 
 Routine quotes count as parents from the start. Messages sent from a thread to the chat also get headers. `layoutOf` uses each parent item’s identity, counting a deleted parent as the member’s. `speakersOf` reuses settled turns’ senders and days so streaming only recalculates the current turn.
 
@@ -242,7 +242,7 @@ A divider labelled New marks later replies that were unread on opening, without 
 
 When idle, the editor names the agent in its placeholder, or says Reply… in a thread. The Add files button sits below the text. The context ring and split Send button sit at the other end. During a reply, **Stop reply** appears between them.
 
-The editor grows with the draft. In short windows its minimum height and toolbar shrink together. Attachments and [request cards](#requests) can scroll within their own boxes. The whole box takes the focus outline while editing.
+The editor grows with the draft. In short windows its minimum height and toolbar shrink together. When zoom leaves little room, the toolbar wraps and the pane scrolls so the transcript keeps at least one line above Jump to newest message. Attachments and [request cards](#requests) can scroll within their own boxes. The whole box takes the focus outline while editing.
 
 **Send** and its 32 px arrow share one edge. The arrow opens More ways to send (`SendButton` in [Composer.tsx](src/renderer/chat/Composer.tsx)). Each shortcut works with the menu closed. The menu shows the keys and exposes them through `aria-keyshortcuts`.
 
@@ -318,7 +318,7 @@ The Main navigation rail has a 32 px icon tile above each destination’s name. 
 | Agents | [Agent row counts](#the-agents-list) for all unarchived agents, including hidden ones. The badge turns rust when any has an open request. |
 | Activity | Unread [Activity](#activity) rows, always in a neutral badge. |
 
-The member’s picture at the foot opens a menu to its right with their name, Profile and [Settings](#settings). New agent belongs at the end of the agents list.
+The rail scrolls when the window is too short to show all destinations. The member’s picture at the foot opens a menu to its right with their name, Profile and [Settings](#settings). New agent belongs at the end of the agents list.
 
 **Resizing.** [Splitter.tsx](src/renderer/Splitter.tsx) centres an 8 px target on the gap beside each resizable pane. A 2 px line appears during a drag or after 100 ms of hover. The focusable separator exposes its pane through `aria-controls`, with the width as its value.
 
@@ -376,7 +376,7 @@ The confirmation waits for every answer. A pending row shows a spinner and block
 
 Show all and Show fewer change that scope. Turning off a model in the shorter list moves focus to Show all. Lists grow by 50 rows up to 200, then require search.
 
-Turn all on and Turn all off cover the whole provider regardless of filters. Aggregators start with models off, other providers with models on. Switching one off removes it from new choices. Existing assignments keep it.
+Turn all on and Turn all off cover the whole provider regardless of filters. Under the [provider defaults](../../packages/protocol/README.md#client-requests), aggregator models start off and other providers’ models start on. Switching one off removes it from new choices. Existing assignments keep it.
 
 The host applies `model/setShown` for everyone connected to it and sends `model/updated` before the reply. A refusal appears under the provider. The host checks availability again on `agent/update`, including across reconnects.
 
@@ -440,7 +440,7 @@ The [rail](#the-frame) sums these counts across unarchived agents. A plain unrea
 
 The [collapsed strip](#the-frame) puts that count at the tile’s upper trailing corner. The lower corner shows a failure icon or, if work is running without a failure, a spinner.
 
-`Agent.failed` means the newest unread chat message is a failed turn. A background failure alone leaves the agent unmarked. Turn and background activity include unarchived threads. A [failed thread](#waiting-for-you) keeps its error mark until opened.
+[`Agent.failed`](../../packages/protocol/README.md#agents) means the newest unread chat message is a failed turn. A background failure alone leaves the agent unmarked. Turn and background activity include unarchived threads. A [failed thread](#waiting-for-you) keeps its error mark until opened.
 
 **Reading.** Opening an unread agent sends `agent/open`, advancing the chat’s read position to its end. Sending a message in that chat or resetting it also reads it. Reading leaves requests open.
 
@@ -456,7 +456,7 @@ The primary agent has no pin or make-primary action. Hide, Archive and Delete sh
 
 The menu explains when a lost connection blocks changes. A failed action without a dialog shows the reason under the row with Dismiss.
 
-**New agent** (`sidebar/AgentDialog.tsx`) asks for a name of 1 to 64 characters and shows its initials on the chosen colour. As in Profile, `nameCheck` and `NameHint` report a name that is too long or that the member cleared. The colour starts on the one after the newest agent's. `ColorChoice` in `Avatar.tsx` lists twelve swatches in two rows of six. Each is a radio named by its colour.
+**New agent** (`sidebar/AgentDialog.tsx`) asks for a name of 1 to 64 characters and shows its initials on the chosen colour. As in Profile, `nameCheck` and `NameHint` report a name that is too long or that the member cleared. The colour starts on the one after the newest agent's. `ColorChoice` in `Avatar.tsx` lists twelve swatches, up to six per row. Each is a radio named by its colour.
 
 **Instructions** are optional. Create agent sends them with [`agent/create`](../../packages/protocol/README.md#host-requests) when filled in. A click outside keeps typed text. Escape, Cancel and Close return focus to the opener. The host chooses the model. If none is available the dialog stays open with the reason and, when needed, points to Settings › Models. Once created, the agent's chat opens with focus in its message box.
 
@@ -525,7 +525,7 @@ Each Ready triggers fresh first pages, including after a loss the window missed.
 Clicking a row opens the thread. Hover or focus reveals ⋯ in place of its time. The button and the [context menu](#menus) offer the same actions.
 
 - Show in chat opens the parent message. `thread/turns` with `holding` can find it outside loaded turns.
-- Mark as unread sends `thread/update` only for a read thread with `Thread.hasReply`. The host requires a reply row in Activity. A stopped reply does not qualify, but a silent turn’s posted result does.
+- Mark as unread sends `thread/update` only for a read thread with [`Thread.hasReply`](../../packages/protocol/README.md#threads-on-a-message). The host requires a reply row in Activity. A stopped reply does not qualify, but a silent turn’s posted result does.
 - Rename thread… selects the whole title. Saving even unchanged text preserves it as the member’s title. Renaming a routine changes its thread title.
 - Delete thread… returns focus to the next row, the preceding row if last, or the tab if none remain.
 
@@ -666,7 +666,7 @@ Every line starts closed, also while it runs, and opens and closes on click, Ent
 
 **A quoted result** appears as the agent's message with the routine's icon and name beside the sender (`RoutineMark` in `chat/Turn.tsx`). Test and Run now identify runs the member started. The chat previews “{routine}: {reply}”. The quote stays as sent, even if a card awaits an answer in the thread.
 
-The routine's line opens the shared thread. A quote opens the original thread at the run, including for runs saved in individual threads. Both links disappear if their thread is deleted. A quiet run stays in the thread.
+The routine's line opens the shared thread. A quote opens the original thread at the run, including for [older runs saved in separate threads](../runner/README.md#a-routines-runs). Both links disappear if their thread is deleted. A quiet run stays in the thread.
 
 **Run outcomes** follow the [runner's rules](../runner/README.md#a-routines-runs). `runState` and `runLine` in `routineRuns.ts` supply the wording for the Routines tab and history. A failure's [Activity](#activity) row shows the host's cause and fix. The agent's `save_routine`, `list_routines` and `delete_routine` calls have rows with the routine icon (Saved a routine · {name}).
 
@@ -706,7 +706,7 @@ The **Instructions** field holds the member's standing directions, up to `MAX_IN
 
 The **model picker** (`agent/ModelPicker.tsx`, with selection rules in `agent/models.ts`) shows a section per provider. The search covers model and provider names and accepts part of a provider name. The same model from two providers has two entries. Settings shows the marketed model name, context size and provider. A missing model shows by ID. Models switched off in Settings stay visible for work already using them.
 
-The provider sections show their first three models and the chosen one. Show more reveals 50 more at a time up to 200, then search narrows the list. The arrow keys move the highlight. Enter expands a section or selects a model and closes the picker. The details show its context size, what it reads, any retirement date and why an unsupported model is unavailable. Manage models… opens the Models settings. Escape closes the picker.
+The provider sections show their first three models and the chosen one. Show more reveals 50 more at a time up to 200, then search narrows the list. The arrow keys move the highlight. Enter expands a section or selects a model and closes the picker. The highlighted model’s details appear beside the list or below it in narrow windows. They show its context size, what it reads, any retirement date and why an unsupported model is unavailable. Manage models… opens the Models settings. Escape closes the picker.
 
 The picker waits for the host to confirm the catalogue. The agent’s Settings tab holds the choice in its draft until Save changes. If someone switches off that model before the member saves, the member must choose again.
 
@@ -720,13 +720,13 @@ Removing a skill asks for confirmation.
 
 **Change history** (`agent/LearningHistory.tsx`) lists the agent's recent memory and skill saves, newest first. Opening a row shows the files before and after the save. Only the open tab holds those previews. Show older changes reads another page from `learning/list`.
 
-One save can cover both memory and skills, so **Undo change** asks once for all its files. A memory draft blocks Undo for a change that includes memory. The host checks for later edits before restoring files (`learning/undo`). On success the row says Undone and the Memory and Skills tabs read fresh copies when opened. Earlier messages stay in place and an open conversation may still use an [older snapshot](../runner/README.md#memory-skills-and-the-background-review).
+One save can cover both memory and skills, so **Undo change…** asks once for all its files. A memory draft blocks Undo for a change that includes memory. The host checks for later edits before restoring files (`learning/undo`). On success the row says Undone and the Memory and Skills tabs read fresh copies when opened. Earlier messages stay in place and an open conversation may still use an [older snapshot](../runner/README.md#memory-skills-and-the-background-review).
 
 **Connections** lists MCP servers oldest first. Each shows its command or HTTP origin, state, Tools switches and a menu with Remove connection…, which asks first. Sign-in required puts a rust dot on the tab.
 
 Sign in starts the browser flow via `window.host.startMcpSignIn` and refreshes the list when it ends. Connection errors appear on the server row.
 
-**Add connection…** (`agent/AddServerDialog.tsx`) takes a unique name and either an address with optional headers and OAuth client details, or a command with its arguments and environment variables. Each invalid field explains what to fix. The action buttons and host errors stay in view. While adding, the dialog waits for the host before allowing dismissal, so Cancel cannot leave a connection added behind it. A browser sign-in, if needed, is a separate step on the saved connection.
+**Add connection…** (`agent/AddServerDialog.tsx`) takes a unique name and either an address with optional headers and OAuth client details, or a command with its arguments and environment variables. Each invalid field explains what to fix. The action buttons and host errors stay in view unless the window is too short to show the fields, when the whole form scrolls. While adding, the dialog waits for the host before allowing dismissal, so Cancel cannot leave a connection added behind it. A browser sign-in, if needed, is a separate step on the saved connection.
 
 **Background tasks** (`TaskLine` in `chat/Tasks.tsx`). A command or a call to an MCP server that the agent runs in the background is a row of the run that started it: the row of the call that started it or moved it there (`runEntries` in `chat/toolRows.ts`, `ToolCallRow` in `chat/ToolCall.tsx`), with the task's mark and words, the call's details and the task's output, the same row, open or not and focused, before and after a command moves to the background, so a job is one row in the same words and order wherever it shows: its row, its Background work row and its wake's line, like any other step, quiet as the run's other rows; its end, when it wakes the agent, is that wake's [system line](#system-lines). The row is a button with its mark, what it does, as the call's title, and how it is now, breathing while it runs (Running in the background with how long, ticking each second), then Finished with how long, Failed (with a command's exit code when it has one) with how long, Stopped, Stopped by the agent, Stopped at its time limit, Stopped: its output passed 100 MB, Stopped: the server stopped responding (a call's idle limit), Stopped when the chat was archived, Stopped when the host lost touch with it (a lost command it stopped, on a restart or while it ran on), Its stop couldn’t be confirmed, so it may still be running (a lost command whose stop the host could not confirm, `unconfirmedStop`), or, for a call, Lost: no answer came from the server, kept current from its `item/updated` in whichever turn started it. On the [Background work tab](#the-agents-details), whose count of running work is the at-a-glance indicator, as Claude Code's, while it runs or may still run the row has **Stop** (`task/stop`); the transcript's row has none. Stop turns it to Stopping… with the [delayed spinner](#motion-and-focus) and says why under the row when the host refuses or never answers (Not stopped), and waits while the host is not connected. The button opens the output in place: a box with Output and Copy output and the command's log as its log holds it (`task/output`; a long one as its start and end), at most 12 lines, then scrolling, following new output while the reader is within 48 px of its end, read as it opens and every 2 seconds while the task runs and the row's page shows (under another tab it keeps what it read); it stays open when the task finishes, on the tab too, where the task moves from Running to Finished; No output yet or No output; a read that fails says why with Try again; a call to a connected server says that its result goes to the agent, in the chat, because the host keeps it only as the agent's notice. Stop of a turn leaves the tasks running.
 
@@ -764,7 +764,7 @@ Requests are `chat/RequestCard.tsx` and `chat/RequestBox.tsx`. No answer is held
 
 The heading button folds the box to its title for the session. Enter and Space toggle it and `aria-expanded` reports its state. Open, the heading identifies the request type. Folded, `waitingWords` counts questions and connections, counting each question in a group separately.
 
-New cards join after the oldest without unfolding the box or taking focus. Answer in the transcript or opening an outstanding card from [Activity](#activity) reveals that card. Each thread pane has its own box.
+The box starts on the oldest card. New cards join at the end without unfolding the box or taking focus. Answer in the transcript or opening an outstanding card from [Activity](#activity) reveals that card. Each thread pane has its own box.
 
 Previous and Next or Alt+Left and Alt+Right cycle through cards, with the current position in the heading. A multi-question card also offers Skip these questions. `currentCard` preserves the selection if an earlier card settles. When the current card settles, it shows the next or, at the end, the previous card.
 
@@ -780,7 +780,7 @@ When a focused control disappears with a card, focus stays in the box or returns
 
 Sending a message leaves the cards open. When a turn completes with a request card and no reply text, the app omits “The reply came back empty.”
 
-[Close all](#waiting-for-you) can dismiss thread requests together. Approvals remain individual. [Tab marks](#the-conversation) and [agent counts](#the-agents-list) use thread list headers because a reopened conversation may still have an older header while catching up.
+[Close all](#waiting-for-you) can dismiss thread requests together. There is no Approve all. The member approves each action on its own card. [Tab marks](#the-conversation) and [agent counts](#the-agents-list) use thread list headers because a reopened conversation may still have an older header while catching up.
 
 ### Forwarding and sharing
 
@@ -808,7 +808,7 @@ Two actions, as Slack keeps them apart, in `chat/Forward.tsx`: **Forward message
 
 A sent or shared file opens in a quick look over the whole window, as Slack's (`viewer/`). It shows the file, zooms, finds, downloads and shares; it holds no quotes, edits or other tools. A file reaches an agent by Share file… ([Forwarding and sharing](#forwarding-and-sharing)).
 
-**The frame** (`viewer/FileViewer.tsx`) is one Radix dialog, mounted once in the window (`FileViewerHost`) and opened by a file's thumbnail or card (`useOpenFile` in `viewer/store.ts`), so one file shows at a time. It keeps 28 px above and below and 48 px at each side, at most 1280 px wide, over the scrim; below 900 px wide it fills the window. The header holds, on the left, the sharer's picture and name, then when and where it was shared (as the message showing the card says: its sender and the item's time) and the file's name ("Today at 14:32 in Anna's chat – offer.pdf", or "in a thread"), the name being the dialog's title; on the right Download, Share file… (whose dialog opens over the viewer), More (Open with your default app, Show in folder, through `window.files` above) and, after a divider, Close (Esc). A program, script, installer or shortcut, which opening in its app would run, never offers Open with your default app: its More holds Show in folder alone, and the main process refuses it too. Focus goes to the file once it shows. Esc closes Find first, then the viewer; so do Close, a press and release on the scrim, and a click on the empty ground around an image or between PDF pages, never the end of a drag or a text selection; focus then goes back to the thumbnail or card that opened it, or, when that card is gone (a message on its way replaced by its accepted turn), to a card of the same file, else to the message box. Typed letters do nothing in it, so typing meant for the message box changes nothing: only + = − and 0 zoom, without Ctrl, so the View menu's Ctrl+= zoom stays the window's. While it is open the app's own shortcuts wait (Ctrl+F's search, Ctrl+N, Ctrl+K and F10's menu), and the application menu's New message, New agent…, Settings… and Collapse agents list are disabled (`window.appMenu.suspend`), then enabled again as they were set once it closes; Tab stays inside it. Loading file… appears immediately with a [delayed spinner](#motion-and-focus). A failed read shows the host’s reason and Try again. A missing file shows “This file was deleted.”
+**The frame** (`viewer/FileViewer.tsx`) is one Radix dialog, mounted once in the window (`FileViewerHost`) and opened by a file's thumbnail or card (`useOpenFile` in `viewer/store.ts`), so one file shows at a time. The viewer starts below the 40 px top bar, leaving 28 px below and 48 px at each side, up to 1280 px wide. Below 900 px wide it fills the space under the bar. The header holds, on the left, the sharer's picture and name, then when and where it was shared (as the message showing the card says: its sender and the item's time) and the file's name ("Today at 14:32 in Anna's chat – offer.pdf", or "in a thread"), the name being the dialog's title; on the right Download, Share file… (whose dialog opens over the viewer), More (Open with your default app, Show in folder, through `window.files` above) and, after a divider, Close (Esc). A program, script, installer or shortcut, which opening in its app would run, never offers Open with your default app: its More holds Show in folder alone, and the main process refuses it too. Focus goes to the file once it shows. Esc closes Find first, then the viewer; so do Close, a press and release on the scrim, and a click on the empty ground around an image or between PDF pages, never the end of a drag or a text selection; focus then goes back to the thumbnail or card that opened it, or, when that card is gone (a message on its way replaced by its accepted turn), to a card of the same file, else to the message box. Typed letters do nothing in it, so typing meant for the message box changes nothing: only + = − and 0 zoom, without Ctrl, so the View menu's Ctrl+= zoom stays the window's. While it is open the app's own shortcuts wait (Ctrl+F's search, Ctrl+N, Ctrl+K and F10's menu), and the application menu's New message, New agent…, Settings… and Collapse agents list are disabled (`window.appMenu.suspend`), then enabled again as they were set once it closes; Tab stays inside it. Loading file… appears immediately with a [delayed spinner](#motion-and-focus). A failed read shows the host’s reason and Try again. A missing file shows “This file was deleted.”
 
 **Previews** by type (`viewer/kinds.ts`, from the name, then the media type, then whether the first bytes are text). A new type is a name in `Preview`, its extensions and a line in `previews` in `FileViewer.tsx`. Each preview brings its own tools in a small toolbar floating at the bottom of the file.
 
@@ -878,9 +878,9 @@ Use `select-text` on copyable content such as messages, code, tool output, quest
 
 [MenuParts.tsx](src/renderer/MenuParts.tsx) and [menu.ts](src/renderer/menu.ts) share the appearance and behaviour of command menus and short lists of choices. Use a dialog for decisions that need explanation and a searchable picker for lists that grow with the member’s data.
 
-**Layout.** The menu is an opaque card with a thin edge, 12 px corners, shadow and 4 px padding. Command menus span 192–320 px. `DropdownOn` aligns the end with its button, 4 px below, allowing 8 px at the window edge. Select menus align at the start and are at least as wide as their trigger.
+**Layout.** The menu is an opaque card with a thin edge, 12 px corners, shadow and 4 px padding. Command menus span 192–320 px when space permits. Menus fit the space Radix finds beside their trigger and scroll when necessary. If a resize or zoom moves the button for an open menu or popover out of view, the window scrolls the button back into view so the controls stay reachable. `DropdownOn` aligns the end with its button, 4 px below, allowing 8 px at the window edge. Select menus align at the start and are at least as wide as their trigger.
 
-A standard item is 32 px high with 12 px side padding and an 8 px gap. Pair each command’s single-line label with a consistent line icon. Put any working shortcut at the end. A select puts a tick beside the active choice.
+A standard item is 32 px high with 12 px side padding and an 8 px gap. In very narrow windows, labels can wrap. Pair each command’s label with a consistent line icon. Put any working shortcut at the end. A select puts a tick beside the active choice.
 
 **Order.** Lead with an object’s views, then everyday actions and lifecycle commands. Keep menus to about ten items. Put irreversible actions last, after a divider, with Delete at the end. They can stand alone.
 

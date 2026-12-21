@@ -801,7 +801,7 @@ const en = {
   "settings.loadingInstructions": "Loading instructions…",
   "settings.advanced": "Advanced",
   "settings.advancedHint":
-    "Saved changes apply from the next reply. The agent keeps memory and skills in files on its computer. It can still read the files with these switches off.",
+    "Saved changes apply from the next reply. Even with Saved memory or Skills off, commands the agent runs can still read or change its memory and skill files.",
   "settings.memory": "Saved memory",
   "settings.memoryHint":
     "Let the agent remember and use facts and preferences across tasks.",

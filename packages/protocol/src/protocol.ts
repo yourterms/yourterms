@@ -1411,10 +1411,9 @@ export const routine = z.object({
   /** The IANA time zone its schedule runs in, the host's when it was saved, such as "Europe/Brussels". */
   timeZone: z.string().min(1).max(64),
   /**
-   * What the agent sends to the chat, which it decides each run by this setting: `every` run's
-   * result, changed or not, or only what is new or needs the member (`attention`). A run that
-   * completed with a reply and without the mark that it needs nobody is quoted; every run is in its
-   * history either way.
+   * The agent reports every result (`every`) or only new findings or new reasons to act since
+   * the last result shown in chat (`attention`). The host quotes replies unless the run failed or
+   * the agent marked it quiet. The history keeps every run.
    */
   report: z.enum(["every", "attention"]),
   paused: z.boolean(),

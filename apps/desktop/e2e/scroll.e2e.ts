@@ -316,7 +316,7 @@ test("Jump to newest message goes to the newest text of a reply still streaming,
   profile.model.replies.push({ text: tall("Alpha") });
   const window = await profile.launch({ host });
   await window.setViewportSize({ width: 1280, height: 800 });
-  const { editor, transcript, stop } = parts(window);
+  const { editor, transcript, stop, send, title } = parts(window);
   const jump = window.getByRole("button", { name: jumpName });
   await exchange(window, "First", "Alpha line 30");
   await expect.poll(() => below(transcript)).toBeLessThan(1);
@@ -358,6 +358,24 @@ test("Jump to newest message goes to the newest text of a reply still streaming,
   await expect(stop).toBeHidden();
   await expect.poll(() => below(transcript)).toBeLessThan(1);
   await expect(jump).toBeHidden();
+
+  // At 250% zoom in the smallest window the chat used to lose its transcript
+  // and clip Send. Jump back to the last line, then scroll to the composer.
+  await window.setViewportSize({ width: 192, height: 192 });
+  await settled(transcript);
+  await transcript.press("Home");
+  await expect(jump).toBeInViewport({ ratio: 1 });
+  await settled(transcript);
+  await jump.click();
+  await settled(transcript);
+  await expect(transcript.getByText("Gamma line 30,")).toBeInViewport();
+  await title.hover();
+  await window.mouse.wheel(0, 480);
+  await expect(editor).toBeInViewport();
+  await expect(send).toBeInViewport({ ratio: 1 });
+  await expect(
+    window.getByRole("button", { name: "More ways to send" }),
+  ).toBeInViewport({ ratio: 1 });
 });
 
 /**

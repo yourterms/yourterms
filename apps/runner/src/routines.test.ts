@@ -224,6 +224,10 @@ describe("routines", () => {
     });
     const { turnId } = await send(client, agentId, "Save this schedule.");
     const call = await nextCall();
+    const instructions = call.prompt.filter(({ role }) => role === "system");
+    expect(JSON.stringify(instructions)).not.toMatch(
+      /\broutines?\b|scheduled work/i,
+    );
     expect(call.definitions.describe_tool?.description).not.toContain(
       "routines",
     );
@@ -1641,7 +1645,7 @@ describe("routines", () => {
     const call = await nextCall();
     const notice = userTexts(call.prompt).at(-1);
     expect(notice).toContain(
-      "Reports in the chat: only what is new or needs the user’s attention, excluding questions sent on their own.",
+      "Reports in the chat: only new findings or new reasons to act since the last result shown in chat.",
     );
     expect(notice).toContain(prompts.routineRun);
     // A bare NO_REPLY still marks the run as one that needed nobody.

@@ -262,10 +262,11 @@ function listing(entry: Skill) {
 }
 
 /** Keep the same limit on all models, counting escaping, the wrapper and the search hint. */
-function skillsBlock(skills: Skill[], more: boolean) {
+function skillsBlock(skills: Skill[], more: boolean, review: boolean) {
+  const heading = review ? "Current skills" : "Skills snapshot";
   const lines = skills.map(listing);
   for (;;) {
-    const block = `Current skills:\n${outsideContent("skills", lines.join("\n"))}${more ? "\nFor more skills, use search_skills." : ""}`;
+    const block = `${heading}:\n${outsideContent("skills", lines.join("\n"))}${more ? "\nFor more skills, use search_skills." : ""}`;
     if (block.length <= 4000) return block;
     lines.pop();
     more = true;
@@ -281,7 +282,7 @@ export async function skillDirectory(computer: Computer, review = false) {
     folders.slice(0, DIRECTORY_FOLDERS),
   ))
     if (entry) skills.push(entry);
-  const block = skillsBlock(skills, folders.length > DIRECTORY_FOLDERS);
+  const block = skillsBlock(skills, folders.length > DIRECTORY_FOLDERS, review);
   if (!review || !skills.length) return block;
   // Every name has passed skill.shape.name and contains only letters, digits and internal hyphens.
   const paths = skills.map(({ name }) => name).join(" ");

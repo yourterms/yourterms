@@ -22,7 +22,9 @@ Expand **Advanced** in **Settings**. Each switch starts on. Saved changes apply 
 | Manage routines in chat | You can ask the agent to list, create, edit or delete routines. Existing routines keep running if you turn this off. |
 | Conversation search | The agent can search its chat and threads by keyword. With search off, it can still read messages in the chat or thread where it’s replying. |
 
-Memory and skills are files on [the agent’s computer](agents-computer.md). Turning off **Saved memory** or **Skills** stops the app from supplying that information and the tools to update it. The agent can still read the files and refer to earlier messages. To remove an entry, edit **Memory** or remove the skill under **Skills**.
+Memory and skills are files on [the agent’s computer](agents-computer.md). With **Saved memory** or **Skills** off, the app stops sending the agent those files and blocks its requests to open or update them. Commands the agent runs on its computer can still read or change those files. The agent can also use facts and methods from earlier messages.
+
+To remove a fact or a skill, go to **Memory** or **Skills**. Earlier messages stay in place, and open conversations may keep the old version until the agent summarises them. If a correction matters now, tell the agent in that conversation.
 
 ## Find a skill
 
