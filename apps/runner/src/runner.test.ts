@@ -282,14 +282,13 @@ describe("runner", () => {
       () => {},
       () => {},
     );
-    const [, ...rest] = store.prefix(sent.threadId) ?? [];
+    const [, ...rest] = store.prefix(sent.threadId)?.prefix ?? [];
     store.transaction(() =>
-      store.replacePrefix(
-        sent.threadId,
-        [{ role: "system", content: "An older base prompt." }, ...rest],
-        "scripted",
-        store.prefixConnectors(sent.threadId) ?? "",
-      ),
+      store.replacePrefix(sent.threadId, "scripted", {
+        prefix: [{ role: "system", content: "An older base prompt." }, ...rest],
+        connectors: store.prefixConnectors(sent.threadId) ?? "",
+        learningRevision: 0,
+      }),
     );
     store.close();
 

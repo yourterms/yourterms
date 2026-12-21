@@ -1910,15 +1910,14 @@ describe("routines", () => {
       () => {},
       () => {},
     );
-    const [, ...rest] = store.prefix(first.chatId) ?? [];
+    const [, ...rest] = store.prefix(first.chatId)?.prefix ?? [];
     const older = `An older base prompt.\n\n${prompts.language.nl}\n\n${prompts.computer}`;
     store.transaction(() =>
-      store.replacePrefix(
-        first.chatId,
-        [{ role: "system", content: older }, ...rest],
-        store.prefixModel(first.chatId) ?? "",
-        store.prefixConnectors(first.chatId) ?? "",
-      ),
+      store.replacePrefix(first.chatId, store.prefixModel(first.chatId) ?? "", {
+        prefix: [{ role: "system", content: older }, ...rest],
+        connectors: store.prefixConnectors(first.chatId) ?? "",
+        learningRevision: 0,
+      }),
     );
     store.close();
     const { model, nextCall } = scriptedModel();

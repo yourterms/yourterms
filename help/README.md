@@ -5,7 +5,7 @@ YourTerms gives you AI agents, each with a chat of its own, that do work for you
 These pages come with each release of the agent host and describe the version it runs. Ask an agent about YourTerms and it can look up these pages for the version on your agent host.
 
 - [Installing YourTerms](installing.md) explains how to set up the agent host and connect the app.
-- [Choosing and managing AI models](model-keys.md) covers adding a key, switching models and updating workspace aliases.
+- [Choosing and managing AI models](model-keys.md) covers adding a key, switching models, updating workspace aliases and inspecting replies.
 - [Setting up an agent](agent-settings.md) explains how to give an agent a job, control what it can use and review what it learns.
 - [Working in several threads](threads.md) shows how to give one agent several tasks at once.
 - [Routines](routines.md) covers scheduling work, finding reports and getting a routine running again.

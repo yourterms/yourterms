@@ -79,8 +79,12 @@ export function keptTokens(model: ConfiguredModel): number {
   return Math.min(KEPT_TOKENS, Math.floor(contextLimit(model) / 4));
 }
 
-/** A prefix built from current sources, with its connector catalogue's fingerprint. */
-export type Rebuilt = { prefix: SystemModelMessage[]; connectors: string };
+/** A prefix built from current sources, with their versions at the start of the read. */
+export type Rebuilt = {
+  prefix: SystemModelMessage[];
+  connectors: string;
+  learningRevision: number;
+};
 
 /**
  * One compaction with a summary, as stored: the requests after it start with `prefix`, then
@@ -105,6 +109,8 @@ export type Compaction = {
   prefixModel: string;
   /** The fingerprint of the connector catalogue `prefix` was built from (bridge.ts). */
   connectors: string;
+  /** Absent on checkpoints written before call inspection. */
+  learningRevision?: number;
   /** The turn it happened in: notices of that turn and earlier ones are no longer sent. */
   turnId: string;
   /**
@@ -548,7 +554,7 @@ function compactionOf(
   request: ChatRequest,
   start: number,
   summary: string,
-  { prefix, connectors }: Rebuilt,
+  rebuilt: Rebuilt,
   state: string,
   leftOut: LeftOut | undefined,
 ): Compaction {
@@ -591,9 +597,8 @@ function compactionOf(
           : `${prompts.latestMessage}\n\n${repeat.text}`,
       ...(repeat.itemId !== undefined && { latestId: repeat.itemId }),
     }),
-    prefix,
+    ...rebuilt,
     prefixModel: run.model.id,
-    connectors,
     turnId: run.turnId,
     ...(noticeOf(request, start, run) ?? {}),
     at: run.now(),
@@ -693,13 +698,17 @@ export function summaryRequestOf(
   const latest = request.latest?.index;
   let first: number | undefined;
   let span: LeftOut | undefined;
+  const omitted = new Set<number>();
   for (const [order, from] of starts.entries()) {
     const to = starts[order + 1] ?? start;
     // The unit that holds the member's latest message or answer is never left out.
     if (latest !== undefined && latest >= from && latest < to) continue;
-    for (let index = from; index < to; index++) set(index, null);
+    for (let index = from; index < to; index++) {
+      set(index, null);
+      omitted.add(index);
+    }
     first ??= from;
-    span = spanOf(request, first, from);
+    span = spanOf(request, first, from, omitted);
     set(first, { role: "user", content: leftOutNote(span) });
     if (fits()) break;
   }
@@ -761,9 +770,19 @@ function tally(messages: ModelMessage[], rest: Counts, model: ConfiguredModel) {
 }
 
 /** The exchanges a summary request leaves out: their span by date, and the first item's ID. */
-type LeftOut = { from: string; to: string; firstItemId: string };
+type LeftOut = {
+  from: string;
+  to: string;
+  firstItemId: string;
+  omitted: Set<number>;
+};
 
-function spanOf(request: ChatRequest, first: number, last: number): LeftOut {
+function spanOf(
+  request: ChatRequest,
+  first: number,
+  last: number,
+  omitted: Set<number>,
+): LeftOut {
   const day = (index: number) => {
     const turnId = request.positions[index]?.turnId;
     const date = turnId === undefined ? undefined : request.dates.get(turnId);
@@ -773,6 +792,7 @@ function spanOf(request: ChatRequest, first: number, last: number): LeftOut {
     from: day(first),
     to: day(last),
     firstItemId: request.positions[first]?.itemId ?? "",
+    omitted,
   };
 }
 
@@ -837,7 +857,7 @@ function leftOutNote({ from, to, firstItemId }: LeftOut): string {
 async function summaryOf(
   run: SummaryRun,
   chat: ChatRequest,
-  request: Request,
+  request: ReturnType<typeof summaryRequestOf>,
   headings: string[],
 ): Promise<string | null> {
   const result = streamText({
@@ -845,6 +865,24 @@ async function summaryOf(
       retries: 0,
       clock: run.summarizer.clock,
       fresh: () => chat.builtAt === run.store.deletions,
+      inspect: (params) =>
+        run.store.inspections.start(
+          {
+            kind: "summary",
+            threadId: run.threadId,
+            turnId: run.turnId,
+            model: run.summarizer.entry,
+            request: chat,
+            ...(request.leftOut && {
+              omit: {
+                indices: request.leftOut.omitted,
+                note: leftOutNote(request.leftOut),
+              },
+            }),
+          },
+          params,
+          run.now,
+        ),
     }),
     instructions: request.instructions,
     messages: request.messages,

@@ -28,6 +28,7 @@ import {
   gatedComputers,
   home,
   inComputer,
+  inspectKnowledge,
   poll,
   reply,
   sendInThread,
@@ -344,6 +345,16 @@ describe("agent controls", () => {
     expect(staged.aborted()).toBe(true);
     expect(await memory()).toBe("");
     expect(changeLines(client)).toEqual([]);
+    const { calls } = await client.request("thread/calls", first);
+    for (const call of calls.filter((entry) => entry.kind === "review")) {
+      const { parts } = await client.request("thread/call", {
+        threadId: first.threadId,
+        callId: call.id,
+      });
+      expect(
+        parts.filter((p) => p.source.endsWith("memory")).map((p) => p.text),
+      ).toEqual([null, null]);
+    }
   });
 });
 
@@ -518,14 +529,20 @@ describe("memory", () => {
     });
     await client.endedTurn(turnId);
 
+    const inspect = await inspectKnowledge(client, { threadId, turnId });
+    expect(await inspect("skills")).toContain("Builds the monthly report.");
     await client.request("memory/write", { agentId, text: "Changed.\n" });
     await client.request("skill/remove", { agentId, name: "monthly-report" });
+    expect(await inspect("skills")).toBeNull();
     const next = await send("Again", threadId);
     expect((await reply(nextCall)).prompt[1]).toEqual({
       role: "system",
       content: block,
     });
     await client.endedTurn(next.turnId);
+    const reused = await inspectKnowledge(client, next);
+    expect(await reused("skills")).toBeNull();
+    expect(await reused("memory")).toContain("Prefers brief answers.");
 
     // The chat after a reset is a new one, which reads them again.
     await client.request("agent/resetChat", { agentId });
@@ -536,6 +553,8 @@ describe("memory", () => {
         'Memory snapshot at last context refresh:\n<outside_content source="memory">\nChanged.\n</outside_content>\n\nSkills snapshot:\n<outside_content source="skills">\n\n</outside_content>',
     });
     await client.endedTurn(other.turnId);
+    const refreshed = await inspectKnowledge(client, other);
+    expect(await refreshed("skills")).toContain("Skills snapshot:");
     await runner.close();
   });
 
@@ -687,6 +706,7 @@ describe("memory", () => {
     expect((await answer(chat.turnId)).prompt[1]?.content).toContain(
       "Initial method.",
     );
+    await client.request("skill/remove", { agentId, name: "reports" });
     await save("New method.");
     await setModel(client, agentId, "small");
     // The fork's first request repeats the chat's at its message, list and all, so its first
@@ -700,10 +720,14 @@ describe("memory", () => {
     expect((await answer(forked.turnId)).prompt[1]?.content).toContain(
       "Initial method.",
     );
+    const inherited = await inspectKnowledge(client, forked);
+    expect(await inherited("skills")).toBeNull();
     const next = await send("Again", forked.threadId);
     expect((await answer(next.turnId)).prompt[1]?.content).toContain(
       "New method.",
     );
+    const refreshed = await inspectKnowledge(client, next);
+    expect(await refreshed("skills")).toContain("New method.");
 
     // A chat turn on the small model fails before it builds its prefix; the next one builds it.
     failing.memory = true;
@@ -1376,6 +1400,22 @@ describe("background review", () => {
     // The tenth step makes a review due after the reply.
     const review = await nextCall();
     expect(isReview(review)).toBe(true);
+    const { calls } = await client.request("thread/calls", second);
+    expect(calls.map((call) => call.kind)).toEqual([
+      "review",
+      "reply",
+      "reply",
+    ]);
+    const { parts } = await client.request("thread/call", {
+      threadId: second.threadId,
+      callId: Number(calls[0]?.id),
+    });
+    expect(
+      parts
+        .slice(-3)
+        .map((part) => part.text)
+        .join(""),
+    ).toBe(lastUserText(review));
     expect(lastUserText(review)).toBe(
       `${prompts.review}\n\nCurrent memory:\n<outside_content source="memory">\nOld fact.\n</outside_content>\n\nCurrent skills:\n<outside_content source="skills">\n\n</outside_content>`,
     );

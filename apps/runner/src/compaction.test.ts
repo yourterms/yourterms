@@ -22,7 +22,14 @@ import {
 import { config } from "./config.ts";
 import type { ConfiguredModel } from "./counting.ts";
 import { Client, manualClock, NOW } from "./fixtures/client.ts";
-import { home, sendInThread, setModel, useHost } from "./fixtures/host.ts";
+import {
+  callTool,
+  home,
+  inspectKnowledge,
+  sendInThread,
+  setModel,
+  useHost,
+} from "./fixtures/host.ts";
 import {
   messages,
   type ScriptedCall,
@@ -243,6 +250,7 @@ describe("a summary request that does not fit, exactly", () => {
         { role: "user", content: "Summarise." },
       ],
       leftOut: {
+        omitted: new Set([0]),
         from: "2026-11-26, Thursday",
         to: "2026-11-26, Thursday",
         firstItemId: "item-1-0",
@@ -265,6 +273,7 @@ describe("a summary request that does not fit, exactly", () => {
         { role: "user", content: "Summarise." },
       ],
       leftOut: {
+        omitted: new Set([0, 1, 2, 3]),
         from: "2026-11-26, Thursday",
         to: "2026-11-27, Friday",
         firstItemId: "item-1-0",
@@ -600,7 +609,27 @@ describe("the summary", () => {
       "agentMessage",
     ]);
     expect(lines(turn)[0]?.status).toBe("completed");
-    // After the summary the meter counts the prefix, tools, checkpoint and 3,000-token round kept.
+    const threadId = thread().id;
+    const { calls } = await client.request("thread/calls", {
+      threadId,
+      turnId: third,
+    });
+    expect(calls.map((call) => call.kind)).toEqual(["reply", "summary"]);
+    const [answerCall, summaryCall] = calls;
+    if (!answerCall || !summaryCall) throw new Error("Missing model call");
+    const context = (callId: number) =>
+      client.request("thread/call", { threadId, callId });
+    expect(
+      (await context(answerCall.id)).parts.find(
+        (part) => part.kind === "summary",
+      )?.text,
+    ).toBe(checkpoint("The user sent two long messages."));
+    expect(
+      (await context(summaryCall.id)).parts.find(
+        (part) => part.kind === "history",
+      )?.text,
+    ).toBe(big("1", 3000));
+    // The meter counts the prefix, tools, checkpoint and 3,000-token round kept.
     expect(thread().context?.tokens).toBeLessThan(11_000);
 
     // The next turn starts from the same compaction.
@@ -1075,8 +1104,7 @@ describe("Compact", () => {
     await savedHighChat();
     const { model, nextCall } = scriptedModel();
     const { client, agentId, ended, threadId } = await start(model, {
-      // The old model's smaller output cap distinguishes it from the replacement.
-      entry: { efforts: ["low"], maxTokens: 1_000 },
+      entry: { efforts: ["low"] },
     });
     const chat = { threadId: threadId() };
     await expect(client.request("thread/compact", chat)).rejects.toMatchObject({
@@ -1084,13 +1112,12 @@ describe("Compact", () => {
     });
     await setModel(client, agentId, "twin");
     const { turnId } = await client.request("thread/compact", chat);
-    const summary = await reply(nextCall, headed("Three messages."));
-    expect(summary.maxOutputTokens).toBe(SMALL.maxTokens);
-    expect(summary.effort).toBeUndefined();
-    expect(await ended(turnId)).toMatchObject({
-      status: "completed",
-      modelId: "twin",
-    });
+    await reply(nextCall, headed("Three messages."));
+    expect(await ended(turnId)).toMatchObject({ status: "completed" });
+    const { calls } = await client.request("thread/calls", { ...chat, turnId });
+    expect(calls).toMatchObject([
+      { kind: "summary", requested: { model: "twin", effort: null } },
+    ]);
   });
 
   test("a summary that fails twice ends the Compact turn failed and stores nothing", async () => {
@@ -1975,10 +2002,8 @@ describe("on a host", () => {
     "the pointer pass turns every output of 2,000 characters or more into its pointer, except the newest 5, with no summary: %s",
     async (_, idle) => {
       const { model, nextCall } = scriptedModel();
-      const { runner, client, send, ended, agentId, clock } = await start(
-        model,
-        { budget: HOST },
-      );
+      const { runner, client, send, ended, agentId, clock, threadId } =
+        await start(model, { budget: HOST });
       for (const name of ["a", "b", "c", "d", "e", "f", "g"])
         workspaceFile(agentId, `${name}.txt`, name.repeat(2400));
       workspaceFile(agentId, "short.txt", "s".repeat(1999));
@@ -2002,6 +2027,26 @@ describe("on a host", () => {
       const next = await reply(nextCall, "Going on.");
       expect(isSummaryRequest(next)).toBe(false);
       expect(prefix(next)).toEqual(prefix(last));
+      const inspect = async (index: number, turnId?: string) => {
+        const call = (
+          await client.request("thread/calls", { threadId: threadId(), turnId })
+        ).calls.at(index);
+        if (!call) throw new Error("Missing call");
+        return (
+          await client.request("thread/call", {
+            threadId: threadId(),
+            callId: call.id,
+          })
+        ).parts;
+      };
+      // The third call received a.txt whole. By the last call it can already be a pointer.
+      expect(
+        (await inspect(-3, first)).filter((part) => part.kind === "result")[1]
+          ?.text,
+      ).toContain("a".repeat(2400));
+      expect(
+        (await inspect(0)).filter((part) => part.kind === "cut")[0]?.text,
+      ).toContain("read_chat_item");
       const results = chat(next).filter(([role]) => role === "tool");
       const ids = (await ended(first)).items.flatMap((item) =>
         item.type === "toolCall" ? [item.id] : [],
@@ -2076,7 +2121,7 @@ describe("on a host", () => {
 
   test("a summary mid-turn keeps whole rounds and repeats the member's latest message before them whole, a long one with its path", async () => {
     const { model, nextCall } = scriptedModel();
-    const { send, ended, agentId } = await start(model, {
+    const { send, ended, agentId, client, threadId } = await start(model, {
       budget: LONG,
     });
     workspaceFile(agentId, "a.txt", "a".repeat(12_000));
@@ -2118,6 +2163,17 @@ describe("on a host", () => {
       "tool",
     ]);
     expect(kept[3]?.[1]).toContain("a".repeat(12_000));
+    const { calls } = await client.request("thread/calls", {
+      threadId: threadId(),
+      turnId: second,
+    });
+    const { parts } = await client.request("thread/call", {
+      threadId: threadId(),
+      callId: Number(calls[0]?.id),
+    });
+    expect(parts.find((part) => part.source === "Repeated input")?.text).toBe(
+      kept[1]?.[1],
+    );
     expect(lines(await ended(second))).toMatchObject([{ status: "completed" }]);
   });
 
@@ -2839,14 +2895,20 @@ describe("on a host", () => {
 
   test("the rebuilt prefix holds the current memory and today's date, and the notices it covers are no longer sent", async () => {
     const { model, nextCall } = scriptedModel();
-    const { client, send, ended, agentId, clock } = await start(model, {
-      budget: HOST,
-    });
+    const { client, send, ended, agentId, clock, threadId } = await start(
+      model,
+      {
+        budget: HOST,
+      },
+    );
     await client.request("memory/write", {
       agentId: String(agentId),
       text: "Old fact.",
     });
     await send(big("1", 4000));
+    await callTool(nextCall, "memory", {
+      operations: [{ op: "remove", text: "Old fact." }],
+    });
     const first = await reply(nextCall, "One.");
     expect(prefix(first).join("\n")).toContain("Old fact.");
     await client.request("memory/write", {
@@ -2868,7 +2930,7 @@ describe("on a host", () => {
     clock.advance(24 * 60 * 60 * 1000);
     // The pause starts a summary in the background, which the message drops.
     expect(isSummaryRequest(await nextCall())).toBe(true);
-    await send(big("3", 4000));
+    const third = await send(big("3", 4000));
     const summary = await nextCall();
     expect(isSummaryRequest(summary)).toBe(true);
     summary.text(headed("Two long messages."));
@@ -2883,6 +2945,12 @@ describe("on a host", () => {
       ["assistant", "Two."],
       ["user", big("3", 4000)],
     ]);
+    await ended(third);
+    const sent = { threadId: threadId(), turnId: third };
+    const beforeRefresh = await inspectKnowledge(client, sent, "summary");
+    const refreshed = await inspectKnowledge(client, sent);
+    expect(await beforeRefresh("memory")).toBeNull();
+    expect(await refreshed("memory")).toContain("New fact.");
   });
 
   // On a shared host, the language is the sending member's, taken when the turn is accepted.

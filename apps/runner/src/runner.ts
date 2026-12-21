@@ -267,6 +267,7 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
         params: { [change]: row, unread: store.unreadActivity() },
       }),
     options.vaultKey,
+    (agentId) => look.notifyAgent(agentId, true),
   );
   const models = options.models((provider) => store.modelKey(provider));
   const core: Core = {
@@ -574,10 +575,10 @@ function lookups({
     });
   }
 
-  function notifyAgent(agentId: string): void {
+  function notifyAgent(agentId: string, sourcesErased?: true): void {
     const agent = store.agent(agentId);
     if (agent !== undefined)
-      notifyAll({ method: "agent/updated", params: { agent } });
+      notifyAll({ method: "agent/updated", params: { agent, sourcesErased } });
   }
 
   function requireThread(id: string): Thread {

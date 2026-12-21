@@ -1621,6 +1621,53 @@ const searchCursor = z.string().regex(/^[1-9][0-9]{0,14}$/);
 
 // ---- Methods ----
 
+/** One attempt on the wire. Unknown values stay null, including unconfirmed settings. */
+const count = z.int().nonnegative();
+const reported = z.string().min(1).max(256);
+export const contextCall = z.object({
+  id: z.int().positive(),
+  kind: z.enum(["reply", "summary", "review", "title"]),
+  startedAt: timestamp,
+  durationMs: count.nullable(),
+  status: z.enum(["running", "finished", "failed"]),
+  requested: z.object({
+    provider: reported,
+    model: reported,
+    effort: reported.nullable(),
+  }),
+  confirmed: z.object({
+    provider: reported.nullable(),
+    model: reported.nullable(),
+    effort: reported.nullable(),
+  }),
+  inputTokens: count.nullable(),
+  outputTokens: count.nullable(),
+  reasoningTokens: count.nullable(),
+  cacheRead: count.nullable(),
+  cacheWrite: count.nullable(),
+  /** Request content bytes, before the provider's framing. */
+  bytes: count,
+});
+
+/** One source in the request or an action and its result. Deleted or unavailable text is null. */
+export const contextPart = z.object({
+  kind: z.enum([
+    "instructions",
+    "memory",
+    "skills",
+    "history",
+    "summary",
+    "tools",
+    "action",
+    "result",
+    "cut",
+    "other",
+  ]),
+  source: reported,
+  bytes: count,
+  text: z.string().nullable(),
+});
+
 /** The params or result of a method that has none. */
 export const empty = z.object({});
 
@@ -1688,6 +1735,31 @@ const fileData = z.base64().max(Math.ceil(MAX_FILE_BYTES / 3) * 4);
 
 /** Requests from the client to the runner: the method name, its params and its result. */
 export const clientRequests = {
+  /** A turn's calls, newest first. Without a turn ID, the latest reply attempt in this thread. */
+  "thread/calls": {
+    params: z.object({
+      threadId: id,
+      turnId: id.optional(),
+      before: z.int().positive().optional(),
+    }),
+    result: z.object({
+      turnId: id.nullable(),
+      calls: z.array(contextCall).max(32),
+      before: z.int().positive().nullable(),
+    }),
+  },
+  /** The context behind a particular call, in order, and any actions it took. */
+  "thread/call": {
+    params: z.object({
+      threadId: id,
+      callId: z.int().positive(),
+      after: count.optional(),
+    }),
+    result: z.object({
+      parts: z.array(contextPart).max(64),
+      after: count.nullable(),
+    }),
+  },
   "runner/status": { params: runnerStatusParams, result: runnerStatus },
   /** The language the agent helps the member in; null lets the agent choose. */
   "runner/setLanguage": {
@@ -2399,7 +2471,11 @@ export const runnerNotifications = {
     delta: z.string().min(1),
   }),
   /** An agent was created, renamed or changed state; sent to every connection. */
-  "agent/updated": z.object({ agent }),
+  "agent/updated": z.object({
+    agent,
+    /** Discard open reply inspections for this agent after clearing memory or removing a skill. */
+    sourcesErased: z.literal(true).optional(),
+  }),
   /** Models were switched on or off (`model/setShown`), each as it is now; sent to every connection. */
   "model/updated": z.object({ models: z.array(model) }),
   /**
@@ -2534,6 +2610,8 @@ function forwardPayload({
 // ---- Types ----
 
 export type RunnerStatus = z.infer<typeof runnerStatus>;
+export type ContextCall = z.infer<typeof contextCall>;
+export type ContextPart = z.infer<typeof contextPart>;
 export type Language = z.infer<typeof language>;
 export type Model = z.infer<typeof model>;
 export type ReasoningEffort = z.infer<typeof reasoningEffort>;

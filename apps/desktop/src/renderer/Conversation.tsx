@@ -31,6 +31,7 @@ import {
   ThreadModels,
   useThreadModel,
 } from "./chat/ModelChoice.tsx";
+import { useInspection } from "./chat/ReplyContext.tsx";
 import type { BackgroundWork } from "./chat/Tasks.tsx";
 import type { ChatThreads } from "./chat/Threads.tsx";
 import type { NewMessage } from "./chat/ToField.tsx";
@@ -355,6 +356,7 @@ export function Conversation({
     place: draftId,
   });
   const { shownOpen, thread, turns, pending } = view;
+  const inspection = useInspection(store, state, agent, shownOpen);
   const { stopTurn, stopSend } = stopTarget(thread, pending);
   const stopping =
     (stopTurn !== null && stopTurn in state.stopping) ||
@@ -548,6 +550,7 @@ export function Conversation({
           agent,
           routines,
           ...parts.chatOf(threadId),
+          onInspect: inspection.open,
           attachments: chips,
           sendingFiles,
           onAddFiles: (files: File[]) => attachments.add(key, files),
@@ -656,6 +659,7 @@ export function Conversation({
         pane={pane && { ...pane, alsoToChat, onAlsoToChat: setAlsoToChat }}
         unreadFrom={newFrom}
       />
+      {inspection.dialog}
     </ConversationPlace.Provider>
   );
   return <ThreadModels value={choices}>{conversation}</ThreadModels>;

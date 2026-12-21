@@ -43,8 +43,10 @@ type Model = Exclude<LanguageModel, string>;
 type StreamResult = Awaited<
   ReturnType<NonNullable<LanguageModelMiddleware["wrapStream"]>>
 >;
-type Part = StreamResult["stream"] extends ReadableStream<infer P> ? P : never;
+export type Part =
+  StreamResult["stream"] extends ReadableStream<infer P> ? P : never;
 type Call = Parameters<NonNullable<LanguageModelMiddleware["wrapStream"]>>[0];
+export type Inspect = (params: Call["params"]) => (part?: Part) => void;
 
 /**
  * `model` with a time limit and retries, as Claude Code's (`apps/runner/README.md`, "The loop").
@@ -67,11 +69,14 @@ export function patient(
     retries,
     clock,
     fresh,
+    inspect,
   }: {
     retries: number;
     clock: Pick<Clock, "now" | "setTimeout">;
     /** Whether the request still holds no message deleted since it was built; asked before each attempt. */
     fresh?: () => boolean;
+    /** Each request that passed the freshness check, including each retry. */
+    inspect?: Inspect;
   },
 ): Model {
   return wrapLanguageModel({
@@ -81,7 +86,13 @@ export function patient(
         let stalls = 0;
         for (let attempt = 0; ; attempt++) {
           try {
-            return await attemptOf(model, params, clock.setTimeout, fresh);
+            return await attemptOf(
+              model,
+              params,
+              clock.setTimeout,
+              fresh,
+              inspect,
+            );
           } catch (error) {
             if (error instanceof Stalled) stalls++;
             if (
@@ -155,14 +166,17 @@ async function attemptOf(
   params: Call["params"],
   setTimeout: Clock["setTimeout"],
   fresh: (() => boolean) | undefined,
+  inspect: Inspect | undefined,
 ): Promise<StreamResult> {
   // Not transient, so it is not asked again: the caller builds the request again.
   if (fresh?.() === false) throw new StaleRequest();
+  const observe = inspect?.(params);
   const attempt = new AbortController();
   let stalled = false;
   let stop = () => {};
   /** Starts the stall's time limit again, or ends it at the answer's `finish`. */
   const seen = (part?: Part) => {
+    if (part !== undefined) observe?.(part);
     stop();
     stop =
       part?.type === "finish"
@@ -187,13 +201,17 @@ async function attemptOf(
     reader = result.stream.getReader();
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) {
+        observe?.();
+        break;
+      }
       seen(value);
       if (value.type === "error" && transient(value.error)) throw value.error;
       held.push(value);
       if (isOutput(value)) break;
     }
   } catch (error) {
+    observe?.();
     stop();
     attempt.abort();
     throw stalled ? new Stalled() : error;
@@ -217,6 +235,7 @@ async function attemptOf(
     controller: ReadableStreamDefaultController<Part>,
     error: unknown,
   ) => {
+    observe?.();
     if (called) return brokeOff(controller, stalled ? new Stalled() : error);
     stop();
     if (!stalled) return controller.error(error);
@@ -231,6 +250,7 @@ async function attemptOf(
       try {
         const { done, value } = await reader.read();
         if (done) {
+          observe?.();
           stop();
           controller.close();
           return;
@@ -245,6 +265,7 @@ async function attemptOf(
       }
     },
     cancel: (reason) => {
+      observe?.();
       stop();
       return reader.cancel(reason);
     },

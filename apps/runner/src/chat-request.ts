@@ -40,6 +40,7 @@ export type AgentSetup = { features: AgentFeatures; instructions: string };
 /** The prefix checked for a running reply or summary, before any source disappears. */
 type Prepared = {
   prefix: SystemModelMessage[];
+  learningRevision?: number;
   setup: AgentSetup;
   language: Language | null;
   builtAt: number;
@@ -77,6 +78,10 @@ export function chatRequests({
     catalogue: Catalogue,
     { features, instructions }: AgentSetup,
   ): Promise<Rebuilt> {
+    // A read that spans an erasure can still return the old bytes.
+    const { revision: learningRevision } = store.learningBoundary(
+      thread.agentId,
+    );
     const prefix = requestPrefix({
       base: systemText(prompts, language, instructions),
       memoryAndSkills:
@@ -90,7 +95,7 @@ export function chatRequests({
       startedAt,
       locale,
     });
-    return { prefix, connectors: catalogue.fingerprint };
+    return { prefix, connectors: catalogue.fingerprint, learningRevision };
   }
 
   /**
@@ -99,8 +104,8 @@ export function chatRequests({
    * alone, so a prefix written before a release of the base prompt or computer text still reads.
    */
   function languageOf(threadId: string): Language | null {
-    const base = (store.compaction(threadId)?.prefix ??
-      store.prefix(threadId))?.[0]?.content;
+    const base = (store.compaction(threadId) ?? store.prefix(threadId))
+      ?.prefix[0]?.content;
     const fixed = Object.keys(prompts.language).filter(
       (key): key is Language => key !== "auto",
     );
@@ -128,18 +133,18 @@ export function chatRequests({
     catalogue: Catalogue,
     setup: AgentSetup,
   ): Promise<Prepared> {
-    const stored = store.prefix(thread.id);
     const compaction = store.compaction(thread.id);
-    const inUse = compaction?.prefix ?? stored;
+    const inUse = compaction ?? store.prefix(thread.id);
     const fork = forkedFirst(thread.id);
     const chosen = fork ? languageOf(thread.id) : language;
     if (
       inUse !== undefined &&
       (fork || store.prefixModel(thread.id) === model.id) &&
-      matchesSetup(inUse, chosen, setup)
+      matchesSetup(inUse.prefix, chosen, setup)
     )
       return {
-        prefix: inUse,
+        prefix: inUse.prefix,
+        learningRevision: inUse.learningRevision,
         setup,
         language: chosen,
         builtAt: store.deletions,
@@ -150,7 +155,7 @@ export function chatRequests({
         ? store.firstTurn(thread.id)
         : { startedAt: compaction.at };
     if (source === undefined) throw new Error(`no turns in ${thread.id}`);
-    const { prefix, connectors } = await prefixFrom(
+    const rebuilt = await prefixFrom(
       thread,
       source.startedAt,
       language,
@@ -162,19 +167,18 @@ export function chatRequests({
       ? undefined
       : store.compaction(thread.id)?.checkpoint;
     store.transaction(() =>
-      stored === undefined
-        ? store.savePrefix(thread.id, prefix, model.id, connectors)
+      inUse === undefined
+        ? store.savePrefix(thread.id, model.id, rebuilt)
         : store.replacePrefix(
             thread.id,
-            prefix,
             model.id,
-            connectors,
+            rebuilt,
             checkpoint === undefined
               ? undefined
               : withoutCheckpointSkills(checkpoint),
           ),
     );
-    return { prefix, setup, language, builtAt: store.deletions };
+    return { ...rebuilt, setup, language, builtAt: store.deletions };
   }
 
   /**
@@ -182,25 +186,21 @@ export function chatRequests({
    * changed Instructions. Use the prefix already checked for this turn if that happens.
    */
   function prefixForRequest(threadId: string, prepared?: Prepared) {
-    const prefix = store.prefix(threadId);
-    if (!prefix) throw new Error(`no prefix for ${threadId}`);
     const compaction = store.compaction(threadId);
+    const snapshot = compaction ?? store.prefix(threadId);
+    if (!snapshot) throw new Error(`no prefix for ${threadId}`);
     if (
       !prepared ||
       prepared.builtAt === store.deletions ||
-      matchesSetup(
-        compaction?.prefix ?? prefix,
-        prepared.language,
-        prepared.setup,
-      )
+      matchesSetup(snapshot.prefix, prepared.language, prepared.setup)
     )
-      return { prefix, compaction };
+      return { snapshot, compaction };
     if (compaction) {
       compaction.prefix = prepared.prefix;
       if (!prepared.setup.features.skills)
         compaction.checkpoint = withoutCheckpointSkills(compaction.checkpoint);
     }
-    return { prefix: prepared.prefix, compaction };
+    return { snapshot: prepared, compaction };
   }
 
   /** Skip incompatible images in this request, leaving each original in the store. */
@@ -232,7 +232,7 @@ export function chatRequests({
     prepared?: Prepared,
   ) {
     const features = prepared?.setup.features ?? featuresOf(thread.agentId);
-    const { prefix, compaction } = prefixForRequest(thread.id, prepared);
+    const { snapshot, compaction } = prefixForRequest(thread.id, prepared);
     // Only the turns from the compaction's cut on are sent, so only those are read.
     const from = compaction?.cut.turnId;
     const turns = withNotices(
@@ -257,7 +257,7 @@ export function chatRequests({
       ({ id }) => id === (model ?? thread.modelId),
     );
     const request = assembleRequest(
-      prefix,
+      snapshot.prefix,
       inheritedOnly ? turns.filter(({ inherited }) => inherited) : turns,
       resultsFor(thread.id, from, reader),
       store.claimedDeliveries(thread.id, from, reader && stepAllowance(reader)),
@@ -273,7 +273,7 @@ export function chatRequests({
         ? undefined
         : store.continuations(thread.id, model, from),
     );
-    return { ...request, builtAt };
+    return { ...request, builtAt, learningRevision: snapshot.learningRevision };
   }
 
   /**

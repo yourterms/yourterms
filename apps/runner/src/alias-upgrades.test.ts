@@ -753,6 +753,16 @@ test("switching to a text model marks the original image as omitted and switchin
     "this model cannot read it",
   );
   await client.turnCompleted(next.turnId);
+  const { calls } = await client.request("thread/calls", next);
+  const main = calls.find((c) => c.kind === "reply");
+  if (!main) throw new Error("Missing main reply");
+  const detail = await client.request("thread/call", {
+    threadId: next.threadId,
+    callId: main.id,
+  });
+  expect(detail.parts.find((part) => part.kind === "cut")?.text).toContain(
+    "this model cannot read it",
+  );
   await setModel(client, agentId, "large");
   await send(client, agentId, "And now?");
   expect(JSON.stringify((await reply(nextCall)).prompt)).toContain(

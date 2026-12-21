@@ -61,8 +61,9 @@ import {
   whenLive,
 } from "@yourterms/protocol";
 import type { JSONValue, ProviderMetadata, SystemModelMessage } from "ai";
-import type { Compaction } from "./compaction.ts";
+import type { Compaction, Rebuilt } from "./compaction.ts";
 import type { ContinuationRule, Usage } from "./counting.ts";
+import { Inspections } from "./inspection.ts";
 import {
   BASELINE_VERSION,
   repliersOf,
@@ -397,6 +398,8 @@ type Pending = Pick<Delivery, "itemId" | "text" | "serverId"> & {
  */
 export type Claimed = Pick<Delivery, "itemId" | "text" | "words"> & {
   after: string | null;
+  n?: number;
+  pointer?: true;
 };
 
 /** What a tool call returned to the model, and the number of the model call in its turn that asked. */
@@ -872,6 +875,7 @@ export class Store {
     activity: Activity,
     change: "added" | "changed",
   ) => void;
+  readonly #onSourcesErased: (agentId: string) => void;
   /** The runner's clock, for when each item started. */
   readonly #now: () => number;
   /** Events appended in the open transaction; they go to `onEvent` once it commits. */
@@ -895,6 +899,7 @@ export class Store {
   #deletions = 0;
   /** A removed source leaves no item row to check when an earlier request finishes. */
   #sourceRemoved = 0;
+  readonly inspections: Inspections;
   /** The items the next change of a thread's title or last message comes from (`textsFrom`). */
   #texts: Texts = {};
 
@@ -919,10 +924,12 @@ export class Store {
       change: "added" | "changed",
     ) => void = () => {},
     vaultKey?: string,
+    onSourcesErased: (agentId: string) => void = () => {},
   ) {
     this.#onEvent = onEvent;
     this.#onDelta = onDelta;
     this.#onActivity = onActivity;
+    this.#onSourcesErased = onSourcesErased;
     this.#now = now;
     this.#home = locked(join(dirname(path), "runner.lock"));
     // Read without writing, so a database or vault this host refuses stays exactly as it was.
@@ -988,6 +995,7 @@ export class Store {
       this.#home.close();
       throw error;
     }
+    this.inspections = new Inspections(this.#db, this);
     this.#deletions = (
       this.#db
         .prepare(
@@ -3315,6 +3323,8 @@ export class Store {
       "DELETE FROM prefix_revisions WHERE thread_id = ?",
       "DELETE FROM compactions WHERE thread_id = ?",
       "DELETE FROM usage WHERE thread_id = ?",
+      "DELETE FROM model_calls WHERE thread_id = ?",
+      "DELETE FROM call_versions WHERE thread_id = ?",
       "DELETE FROM continuations WHERE thread_id = ?",
       "DELETE FROM reviews WHERE thread_id = ?",
       "DELETE FROM forks WHERE thread_id = ?",
@@ -3572,16 +3582,24 @@ export class Store {
     return row?.rowid ?? 0;
   }
 
-  /** The system messages every request of the thread starts with, once its first one is made. */
-  prefix(threadId: string): SystemModelMessage[] | undefined {
+  /** The system messages and their learning revision, absent on pre-inspection snapshots. */
+  prefix(threadId: string) {
     const row = this.#db
       .prepare(
         `SELECT coalesce((SELECT instructions FROM prefix_revisions WHERE thread_id = ?1
-           ORDER BY n DESC, rowid DESC LIMIT 1), instructions) AS instructions
+           ORDER BY n DESC, rowid DESC LIMIT 1), instructions) AS instructions,
+           (SELECT learning_revision FROM prefix_connectors WHERE thread_id = ?1
+           ORDER BY n DESC, rowid DESC LIMIT 1) AS revision
          FROM prefixes WHERE thread_id = ?1`,
       )
-      .get(threadId) as { instructions: string } | undefined;
-    return row === undefined ? undefined : JSON.parse(row.instructions);
+      .get(threadId) as
+      | { instructions: string; revision: number | null }
+      | undefined;
+    if (row === undefined) return;
+    return {
+      prefix: JSON.parse(row.instructions) as SystemModelMessage[],
+      learningRevision: row.revision ?? undefined,
+    };
   }
 
   /**
@@ -3960,7 +3978,7 @@ export class Store {
     const rows = this.#db
       .prepare(
         `${HISTORY}
-         SELECT turn_id, item_id, iif(answer_size > $room, NULL, text) AS text, words, after_item FROM history
+         SELECT n, turn_id, item_id, iif(answer_size > $room, NULL, text) AS text, words, after_item FROM history
            JOIN deliveries ON deliveries.turn_id = history_id
          WHERE cut IS NULL OR after_item IS NULL
            OR (SELECT n FROM items WHERE id = after_item) < cut
@@ -3974,13 +3992,16 @@ export class Store {
       turn_id: string;
       item_id: string;
       text: string | null;
+      n: number;
       words: number;
       after_item: string | null;
     }[];
     const claimed = new Map<string, Claimed[]>();
     for (const row of rows) {
       const delivery = {
+        n: row.n,
         itemId: row.item_id,
+        ...(row.text === null && { pointer: true as const }),
         text:
           row.text ??
           `The user's answer is too long to include here. Read the full answer with read_chat_item using ID ${row.item_id}, following its page offsets.`,
@@ -4052,25 +4073,23 @@ export class Store {
   }
 
   /**
-   * Saves the thread's first prefix, built for `model`, from the connector catalogue whose
-   * fingerprint is `connectors` (bridge.ts). Call inside a transaction.
+   * Saves the thread's first prefix and the versions it read. Call inside a transaction.
    */
   savePrefix(
     threadId: string,
-    instructions: SystemModelMessage[],
     model: string,
-    connectors: string,
+    { prefix, connectors, learningRevision }: Rebuilt,
   ): void {
     this.#db
       .prepare(
         "INSERT INTO prefixes (thread_id, instructions, model) VALUES (?, ?, ?)",
       )
-      .run(threadId, JSON.stringify(instructions), model);
+      .run(threadId, JSON.stringify(prefix), model);
     this.#db
       .prepare(
-        "INSERT INTO prefix_connectors (thread_id, n, fingerprint) VALUES (?, -1, ?)",
+        "INSERT INTO prefix_connectors (thread_id, n, fingerprint, learning_revision) VALUES (?, -1, ?, ?)",
       )
-      .run(threadId, connectors);
+      .run(threadId, connectors, learningRevision);
   }
 
   /**
@@ -4116,9 +4135,8 @@ export class Store {
    */
   replacePrefix(
     threadId: string,
-    instructions: SystemModelMessage[],
     model: string,
-    connectors: string,
+    rebuilt: Rebuilt,
     checkpoint?: string,
   ): void {
     const compaction = this.compaction(threadId);
@@ -4126,9 +4144,8 @@ export class Store {
       this.saveCompaction(threadId, {
         ...compaction,
         checkpoint: checkpoint ?? compaction.checkpoint,
-        prefix: instructions,
+        ...rebuilt,
         prefixModel: model,
-        connectors,
       });
       return;
     }
@@ -4141,12 +4158,12 @@ export class Store {
       .prepare(
         "INSERT INTO prefix_revisions (thread_id, n, instructions, model) VALUES (?, ?, ?, ?)",
       )
-      .run(threadId, n, JSON.stringify(instructions), model);
+      .run(threadId, n, JSON.stringify(rebuilt.prefix), model);
     this.#db
       .prepare(
-        "INSERT INTO prefix_connectors (thread_id, n, fingerprint) VALUES (?, ?, ?)",
+        "INSERT INTO prefix_connectors (thread_id, n, fingerprint, learning_revision) VALUES (?, ?, ?, ?)",
       )
-      .run(threadId, n, connectors);
+      .run(threadId, n, rebuilt.connectors, rebuilt.learningRevision);
   }
 
   /**
@@ -4214,6 +4231,18 @@ export class Store {
         ...(row.note !== null && { note: row.note }),
       };
     });
+  }
+
+  /** The original result and the pointer visible in this conversation, for earlier calls. */
+  inspectedTool(threadId: string, itemId: string) {
+    return this.#db
+      .prepare(
+        `${SOURCES}
+         SELECT tool_results.call, tool_results.content, fork_pointers.content AS pointer
+         FROM tool_results LEFT JOIN fork_pointers ON fork_pointers.rowid = ${POINTER}
+         WHERE tool_results.item_id = $item`,
+      )
+      .get({ thread: threadId, item: itemId, from: null });
   }
 
   /** A pass changes only this conversation. The original bytes stay available to earlier forks. */
@@ -5083,11 +5112,11 @@ export class Store {
          WHERE thread_id = $chat`,
       )
       .run(values);
-    // The fingerprint of the prefix it takes, in step with it (`prefixConnectors`).
+    // Inherit the connector fingerprint and learning revision from the same prefix.
     this.#db
       .prepare(
-        `INSERT INTO prefix_connectors (thread_id, n, fingerprint)
-         SELECT $thread, -1, fingerprint FROM prefix_connectors
+        `INSERT INTO prefix_connectors (thread_id, n, fingerprint, learning_revision)
+         SELECT $thread, -1, fingerprint, learning_revision FROM prefix_connectors
          WHERE thread_id = $chat AND n <= $through
          ORDER BY n DESC, rowid DESC LIMIT 1`,
       )
@@ -5772,6 +5801,22 @@ export class Store {
 
   // ---- Background reviews ----
 
+  /** After publication, record the change and hide erased sources together. Tell open
+   * viewers only after commit, once even if Undo removed both memory and a skill. */
+  knowledgeChanged(
+    agentId: string,
+    erased: { memory?: boolean; skills?: boolean } = {},
+    record?: () => void,
+  ) {
+    this.transaction(() => {
+      record?.();
+      this.fenceLearning(agentId);
+      if (erased.memory) this.inspections.erase(agentId, "memory");
+      if (erased.skills) this.inspections.erase(agentId, "skills");
+    });
+    if (erased.memory || erased.skills) this.#onSourcesErased(agentId);
+  }
+
   /** Older messages, even in a parallel chat, must never teach a correction back. */
   fenceLearning(agentId: string): void {
     this.#db
@@ -5827,7 +5872,6 @@ export class Store {
            SELECT id FROM learning_changes WHERE agent_id = ? ORDER BY id DESC LIMIT 1 OFFSET 50)`,
       )
       .run(agentId);
-    this.fenceLearning(agentId);
   }
 
   /** Only previews travel to the desktop. Read one extra row to decide whether to offer more. */
@@ -5874,7 +5918,6 @@ export class Store {
         "UPDATE learning_changes SET undone = 1, versions = NULL WHERE agent_id = ? AND id = ?",
       )
       .run(agentId, id);
-    this.fenceLearning(agentId);
   }
 
   expireLearning(): void {

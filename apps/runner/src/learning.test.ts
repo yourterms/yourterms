@@ -5,6 +5,7 @@ import {
   callTool,
   gatedComputers,
   inComputer,
+  inspectKnowledge,
   reply,
   send,
   toolSteps,
@@ -64,7 +65,11 @@ test("a save survives restart and chat reset, belongs to one agent and expires",
   const old = await send(restarted, agentId, "Check the blue ledger.");
   await reply(nextCall);
   await restarted.endedTurn(old.turnId);
+  const inspect = await inspectKnowledge(restarted, old);
+  expect(await inspect("memory")).toContain("Uses the blue ledger.");
   await restarted.request("learning/undo", { agentId, id });
+  expect(await inspect("memory")).toBeNull();
+  expect(restarted.sourcesErased).toEqual([agentId]);
   expect(await restarted.request("memory/read", { agentId })).toEqual({
     text: "",
   });
@@ -76,6 +81,8 @@ test("a save survives restart and chat reset, belongs to one agent and expires",
   const chat = await reply(nextCall);
   await restarted.endedTurn(fresh.turnId);
   expect(JSON.stringify(chat.prompt)).toContain("blue ledger");
+  const reused = await inspectKnowledge(restarted, fresh);
+  expect(await reused("memory")).toBeNull();
   const review = await reply(nextCall, "NO_CHANGE");
   expect(JSON.stringify(review.prompt)).toContain("today's invoices");
   expect(JSON.stringify(review.prompt)).not.toContain("blue ledger");
@@ -87,6 +94,112 @@ test("a save survives restart and chat reset, belongs to one agent and expires",
   await expect(
     restarted.request("learning/undo", { agentId, id }),
   ).rejects.toMatchObject({ code: errorCodes.not_found });
+});
+
+test("undo during a prefix read hides that snapshot across restart, but a review can read the same words afresh", async () => {
+  const { model, nextCall } = scriptedModel();
+  const { computers, gate } = gatedComputers();
+  const { runner, client, agentId } = await host.startHost(model, {
+    computers,
+  });
+  const save = await send(client, agentId, "Remember my colour.");
+  await callTool(nextCall, "memory", {
+    operations: [{ op: "add", line: "Prefers blue." }],
+  });
+  await reply(nextCall);
+  await client.endedTurn(save.turnId);
+  const { changes } = await client.request("learning/list", { agentId });
+  assert.isDefined(changes[0]);
+  await client.request("agent/resetChat", { agentId });
+
+  const read = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  gate.read = async (path) => {
+    if (path !== MEMORY_FILE) return;
+    read.resolve();
+    await resume.promise;
+  };
+  const sent = await send(client, agentId, "Choose a colour.");
+  await read.promise;
+  await client.request("learning/undo", { agentId, id: changes[0].id });
+  resume.resolve();
+  expect((await reply(nextCall)).prompt[1]?.content).toContain("Prefers blue.");
+  await client.endedTurn(sent.turnId);
+  const inspect = await inspectKnowledge(client, sent);
+  expect(await inspect("memory")).toBeNull();
+  await runner.close();
+
+  // The file on the agent's computer can change independently of the open conversation.
+  writeFileSync(inComputer(agentId, MEMORY_FILE), "Prefers blue.\n");
+  const { client: restarted } = await host.startHost(model);
+  const again = await send(restarted, agentId, "Check the palette.");
+  await toolSteps(nextCall, 10);
+  await reply(nextCall);
+  await restarted.endedTurn(again.turnId);
+  await reply(nextCall, "NO_CHANGE");
+  const reused = await inspectKnowledge(restarted, again);
+  const current = await inspectKnowledge(restarted, again, "review");
+  expect(await reused("memory")).toBeNull();
+  expect(await current("memory")).toContain("Prefers blue.");
+});
+
+test("undoing a new skill and clearing memory in chat hide only the erased source in earlier calls", async () => {
+  const { model, nextCall } = scriptedModel();
+  const { client, agentId } = await host.startHost(model);
+  await client.request("memory/write", { agentId, text: "Prefers blue." });
+  const save = await send(client, agentId, "Save this method.");
+  await callTool(nextCall, "skill", {
+    name: "letters",
+    description: "Print letters.",
+    method: "Print.",
+  });
+  await reply(nextCall);
+  await client.endedTurn(save.turnId);
+  const { changes } = await client.request("learning/list", { agentId });
+  assert.isDefined(changes[0]);
+  await client.request("agent/resetChat", { agentId });
+  const old = await send(client, agentId, "Print today's letters.");
+  await reply(nextCall);
+  await client.endedTurn(old.turnId);
+  const inspect = await inspectKnowledge(client, old);
+  expect(await inspect("skills")).toContain("Print letters.");
+  await client.request("learning/undo", { agentId, id: changes[0].id });
+  expect(await inspect("skills")).toBeNull();
+  expect(await inspect("memory")).toContain("Prefers blue.");
+  expect(client.sourcesErased).toEqual([agentId]);
+
+  const clear = await send(client, agentId, "Forget my colour preference.");
+  await callTool(nextCall, "memory", {
+    operations: [{ op: "remove", text: "Prefers blue." }],
+  });
+  await reply(nextCall);
+  await client.endedTurn(clear.turnId);
+  expect(await inspect("memory")).toBeNull();
+  expect(client.sourcesErased).toEqual([agentId, agentId]);
+});
+
+test("a review clearing memory hides earlier snapshots only once it publishes", async () => {
+  const { model, nextCall } = scriptedModel();
+  const { client, agentId } = await host.startHost(model);
+  await client.request("memory/write", { agentId, text: "Prefers blue." });
+  const sent = await send(client, agentId, "Please forget that colour.");
+  await toolSteps(nextCall, 10);
+  await reply(nextCall);
+  await client.endedTurn(sent.turnId);
+  await callTool(nextCall, "memory", {
+    operations: [{ op: "replace", old_text: "Prefers blue.", new_text: " " }],
+  });
+  const staged = await nextCall();
+  const inspect = await inspectKnowledge(client, sent);
+  expect(await inspect("memory")).toContain("Prefers blue.");
+  staged.text("Done.");
+  staged.finish("stop");
+  await client.event(
+    ({ event }) =>
+      event.type === "item/completed" && event.item.type === "memoryChanged",
+  );
+  expect(await inspect("memory")).toBeNull();
+  expect(client.sourcesErased).toEqual([agentId]);
 });
 
 test("a file edited while undo is staging keeps the entire multi-file save", async () => {
@@ -164,7 +277,14 @@ test("undoing a chat installation restores omitted binary assets and removes new
   const { changes } = await client.request("learning/list", { agentId });
   expect(changes[0]?.files).toHaveLength(3);
   assert.isDefined(changes[0]);
+  await client.request("agent/resetChat", { agentId });
+  const oldCall = await send(client, agentId, "Draft a letter.");
+  await reply(nextCall);
+  await client.endedTurn(oldCall.turnId);
+  const inspect = await inspectKnowledge(client, oldCall);
   await client.request("learning/undo", { agentId, id: changes[0].id });
+  expect(await inspect("skills")).toContain("Draft letters.");
+  expect(client.sourcesErased).toEqual([]);
   expect(
     (await client.request("skill/list", { agentId })).skills[0]?.description,
   ).toBe("Print letters.");

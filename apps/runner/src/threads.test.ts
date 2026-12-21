@@ -662,7 +662,7 @@ describe("a thread's fork of the chat", () => {
 
   test("above half the limit, a pointer pass runs at the fork, kept by the thread, and the chat's requests stay as they were", async () => {
     const { model, nextCall } = scriptedModel();
-    const { agent, chatId, send, startThread, reply, ended } =
+    const { client, agent, chatId, send, startThread, reply, ended } =
       await start(model);
     const names = ["a", "b", "c", "d", "e", "f", "g"];
     for (const name of names)
@@ -703,6 +703,16 @@ describe("a thread's fork of the chat", () => {
     const nested = await answer(nextCall, "One more difference.");
     await ended(child.turnId);
     expect(results(nested)).toEqual(results(forkCall));
+    const { calls } = await client.request("thread/calls", child);
+    const callId = calls.find(({ kind }) => kind === "reply")?.id;
+    if (!callId) throw new Error("Missing reply call");
+    const { parts } = await client.request("thread/call", {
+      threadId: child.threadId,
+      callId,
+    });
+    expect(parts.find(({ kind }) => kind === "cut")?.text).toBe(
+      results(forkCall)[0],
+    );
 
     const again = await send(chatId, "Anything else?");
     const chatCall = await answer(nextCall, "No.");

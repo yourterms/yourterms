@@ -202,19 +202,19 @@ export function pauseSummaries({
     const { thread, usage, model, turnId } = pause;
     const setup = setupOf(thread.agentId);
     const language = languageOf(threadId);
-    const prefix = store.compaction(threadId)?.prefix ?? store.prefix(threadId);
+    const snapshot = store.compaction(threadId) ?? store.prefix(threadId);
     // Never start background work with a disabled store's old snapshot or tool budget.
     // The next turn builds its new prefix before it decides whether to compact.
     if (
-      prefix === undefined ||
-      !matchesSetup(prefix, language, setup) ||
+      snapshot === undefined ||
+      !matchesSetup(snapshot.prefix, language, setup) ||
       JSON.stringify(usage.features ?? DEFAULT_AGENT_FEATURES) !==
         JSON.stringify(setup.features)
     ) {
       settlePause(threadId);
       return false;
     }
-    const prepared = { prefix, setup, language, builtAt: store.deletions };
+    const prepared = { ...snapshot, setup, language, builtAt: store.deletions };
     const request = () =>
       requestOf(thread, model.id, false, undefined, prepared);
     // Past three quarters of the point a summary is due whatever the pointer pass removed; a cold

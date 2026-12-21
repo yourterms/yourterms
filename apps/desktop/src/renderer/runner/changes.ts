@@ -172,6 +172,26 @@ export function createChanges(
         ? modelChangeFailure(reply, target, get())
         : failure(reply);
     },
+    // Reply inspection is a read on demand. No part of a request goes into the thread projection.
+    replyCalls(threadId: string, selected?: string) {
+      // The ring asks for the latest reply once. Keep its turn when paging in either direction.
+      let turnId = selected;
+      return async (before?: number) => {
+        const reply = await bridge.request("thread/calls", {
+          threadId,
+          turnId,
+          before,
+        });
+        if (reply.outcome !== "result") return failure(reply);
+        turnId = reply.result.turnId ?? undefined;
+        return { rows: reply.result.calls, next: reply.result.before };
+      };
+    },
+    async callParts(params: ClientParams<"thread/call">) {
+      const reply = await bridge.request("thread/call", params);
+      if (reply.outcome !== "result") return failure(reply);
+      return { rows: reply.result.parts, next: reply.result.after };
+    },
     /**
      * A page of a thread's turns apart from its projection (`thread/turns`), such as the page that
      * ends with a search match's turn; resolves it, or the catalogue key of why not.

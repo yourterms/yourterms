@@ -141,6 +141,18 @@ export function backgroundReviews({
       const current = () =>
         request.builtAt === store.deletions &&
         store.learningBoundary(agentId).revision === revision;
+      const instruction = [
+        prompts.review,
+        await memoryAndSkills(computer, features, true),
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+      const inspection = store.inspections.review(
+        threadId,
+        turnId,
+        instruction,
+        revision,
+      );
       const changes = await runReview({
         model: patient(
           models.languageModel(turn.modelId, cacheKeyOf(threadId)),
@@ -149,6 +161,25 @@ export function backgroundReviews({
             clock,
             // A message deleted since the review read the chat ends the review unsent.
             fresh: current,
+            inspect: (params) =>
+              store.inspections.start(
+                {
+                  kind: "review",
+                  review: inspection.site,
+                  threadId,
+                  turnId,
+                  model,
+                  request,
+                  ...(evidence.omitted && {
+                    omit: {
+                      indices: evidence.omitted,
+                      instructionCount: evidence.instructions.length,
+                    },
+                  }),
+                },
+                params,
+                clock.now,
+              ),
           },
         ),
         entry: model,
@@ -156,24 +187,22 @@ export function backgroundReviews({
         chatId: threadId,
         toolCharacters: store.usage(threadId)?.tools ?? 0,
         request: evidence,
+        onTools: inspection.step,
         baseline:
           through === 0
             ? (store.usage(threadId)?.baseline ?? undefined)
             : undefined,
         tools: hostToolsFor(features),
         features,
-        instruction: [
-          prompts.review,
-          await memoryAndSkills(computer, features, true),
-        ]
-          .filter((part) => part !== "")
-          .join("\n\n"),
+        instruction,
         agentId,
         current,
         computer: withHistory(store, agentId, computer, true),
         signal: review.controller.signal,
       });
-      if (changes !== null && changes.length > 0)
+      if (changes === null) return;
+      inspection.publish();
+      if (changes.length > 0)
         store.transaction(() => changeLines(store, threadId, turnId, changes));
     })()
       .catch((error: unknown) =>
@@ -287,9 +316,24 @@ export function threadNaming({
       ended: ended.promise,
     };
     running.set(workKey("title", threadId), work);
+    const titleModel = titleModelOf(model, models);
+    const entry = models.list.find(({ id }) => id === titleModel) ?? model;
+    const turnId = store.item(threadId, message.id)?.turnId;
     makeTitle({
       models,
-      modelId: titleModelOf(model, models),
+      modelId: titleModel,
+      inspect: (params) =>
+        store.inspections.start(
+          {
+            kind: "title",
+            threadId,
+            turnId,
+            model: entry,
+            title: { messageId: message.id, repliedTo: repliedTo?.id },
+          },
+          params,
+          clock.now,
+        ),
       prompt: prompts.title[language ?? "auto"],
       repliedTo: repliedTo?.text ?? null,
       message: wholeText(message),
