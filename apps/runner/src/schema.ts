@@ -258,6 +258,7 @@ WHERE chat.thread ->> '$.ownerChatId' IS NULL;
   ANSWER_SIZES,
   SAVED_MODELS,
   inspectionSchema(),
+  "ALTER TABLE turns ADD COLUMN conversation_search INTEGER NOT NULL DEFAULT 1;",
 ];
 
 // Each attempt has a small header and a list of page keys. Unchanged pages and tool
@@ -427,7 +428,8 @@ CREATE INDEX threads_failed ON threads (
 CREATE TABLE turns (
   id TEXT PRIMARY KEY,
   thread_id TEXT NOT NULL,
-  turn TEXT NOT NULL
+  turn TEXT NOT NULL,
+  conversation_search INTEGER NOT NULL DEFAULT 1
 ) STRICT;
 CREATE INDEX turns_by_thread ON turns (thread_id);
 

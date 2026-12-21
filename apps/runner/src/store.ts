@@ -235,7 +235,7 @@ const PARENT_TYPES = THREAD_PARENT_TYPES.map((type) => `'${type}'`).join(", ");
 /** The types of the lines that say the agent changed its memory or a skill, as an SQL list. */
 const CHANGE_TYPES = "'memoryChanged', 'skillChanged', 'skillNotCleared'";
 
-/** Tools whose output only repeats the chats, which the search index holds already. */
+/** Tools whose output only repeats the chats. */
 const UNINDEXED_TOOLS = new Set(["search_chats", "read_chat_item"]);
 
 /**
@@ -1756,15 +1756,16 @@ export class Store {
              ON CONFLICT (id) DO UPDATE SET thread = excluded.thread`,
           )
           .run(threadId, JSON.stringify(event.thread));
-        // The title's one row in each index, rewritten only when the title changed: `titles` for
-        // every thread, `thread_titles` for every thread outside the main chat (`searchTitles`).
+        // A rename also drops an old title indexed before the agent’s search was switched off.
+        // The member’s search of threads outside the main chat (`thread_titles`) stays on.
         if (before?.title !== event.thread.title) {
           this.#deleteTitle(threadId);
           this.#db
             .prepare(
               `INSERT INTO titles (rowid, agent, title)
                SELECT rowid, thread ->> '$.agentId', thread ->> '$.title'
-               FROM threads WHERE id = ?`,
+               FROM threads WHERE id = ? AND (SELECT agent ->> '$.features.conversationSearch'
+                 FROM agents WHERE id = threads.thread ->> '$.agentId') IS NOT 0`,
             )
             .run(threadId);
           this.#db
@@ -1779,8 +1780,14 @@ export class Store {
       }
       case "turn/started": {
         const { items, ...turn } = event.turn;
+        // A setting change takes effect next turn, even for a task whose log arrives later.
         this.#db
-          .prepare("INSERT INTO turns (id, thread_id, turn) VALUES (?, ?, ?)")
+          .prepare(
+            `INSERT INTO turns (id, thread_id, turn, conversation_search)
+             VALUES (?1, ?2, ?3, (SELECT agent ->> '$.features.conversationSearch'
+               FROM threads JOIN agents ON agents.id = thread ->> '$.agentId'
+               WHERE threads.id = ?2) IS NOT 0)`,
+          )
           .run(turn.id, threadId, JSON.stringify(turn));
         // The index reads a turn's item from `$.turn.items[0]` alone.
         if (items.length > 1)
@@ -1933,7 +1940,7 @@ export class Store {
   /**
    * Adds a message's text, or a tool call's output, to the search index under the thread's agent.
    * A body saved as a file is indexed whole where it is saved (`indexText`), not as its preview.
-   * The search tools' own outputs only repeat what is indexed already, so they are left out.
+   * The search tools' own outputs only repeat the chats, so they are left out.
    */
   #index(threadId: string, item: Item): void {
     if (item.type === "userMessage" && item.file === undefined)
@@ -1949,29 +1956,34 @@ export class Store {
   }
 
   /**
-   * Indexes `text` as the item's, for `search_chats`: a tool call's or a background task's as
-   * output, a message's as message, which `message/search` finds too. Call inside a transaction.
+   * The member can always search messages. The turn's setting decides whether the agent can
+   * search them and the output of tools and background tasks. Call inside a transaction.
    */
   indexText(threadId: string, itemId: string, text: string): void {
     if (text === "") return;
-    this.#db
+    const row = this.#db
       .prepare(
-        `INSERT INTO messages (rowid, agent, text)
-         SELECT items.n, replace(threads.thread ->> '$.agentId', '-', ''), ?1
+        `SELECT items.n, thread ->> '$.agentId' AS agent, turns.conversation_search AS search,
+                items.type IN ('toolCall', 'task') AS output
          FROM items JOIN threads ON threads.id = items.thread_id
-         WHERE items.id = ?2 AND threads.id = ?3 AND items.type NOT IN ('toolCall', 'task')`,
+           JOIN turns ON turns.id = items.turn_id
+         WHERE items.id = ? AND threads.id = ?`,
       )
-      .run(text, itemId, threadId);
-    this.#db
-      .prepare(
-        `INSERT INTO search (rowid, agent, message, output)
-         SELECT items.n, threads.thread ->> '$.agentId',
-           iif(items.type IN ('toolCall', 'task'), NULL, ?1),
-           iif(items.type IN ('toolCall', 'task'), ?1, NULL)
-         FROM items JOIN threads ON threads.id = items.thread_id
-         WHERE items.id = ?2 AND threads.id = ?3`,
-      )
-      .run(text, itemId, threadId);
+      .get(itemId, threadId) as
+      | { n: number; agent: string; search: number; output: number }
+      | undefined;
+    if (row === undefined) return;
+    const { n, agent, output } = row;
+    if (!output)
+      this.#db
+        .prepare("INSERT INTO messages (rowid, agent, text) VALUES (?, ?, ?)")
+        .run(n, agent.replaceAll("-", ""), text);
+    if (row.search)
+      this.#db
+        .prepare(
+          "INSERT INTO search (rowid, agent, message, output) VALUES (?, ?, ?, ?)",
+        )
+        .run(n, agent, output ? null : text, output ? text : null);
   }
 
   #deleteTitle(threadId: string): void {

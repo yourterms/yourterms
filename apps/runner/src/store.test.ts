@@ -2200,6 +2200,16 @@ describe("store", () => {
     db.close();
   });
 
+  test("version 70 keeps search on for existing turns whose tasks may still finish", () => {
+    databaseAt(70);
+    open().close();
+    const db = new DatabaseSync(join(home, "runner.db"));
+    expect(db.prepare("SELECT conversation_search FROM turns").all()).toEqual([
+      { conversation_search: 1 },
+    ]);
+    db.close();
+  });
+
   test("version 65 keeps the original chat's pointer and a branch's own pointer on different outputs", () => {
     databaseAt(65);
     const db = new DatabaseSync(join(home, "runner.db"));

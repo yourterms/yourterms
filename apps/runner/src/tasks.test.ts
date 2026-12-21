@@ -1372,41 +1372,57 @@ test("a chat left past its log total by a lost runner is brought within it as th
 });
 
 // The chat's own search left out its task, as if its request showed the log whole.
-test("what a task printed in the background is found by search_chats, also in its own chat, pointing to its log", async () => {
-  const { model, nextCall } = scriptedModel();
-  const { client, agentId, clock } = await startHost(model);
-  const { threadId, turnId } = await send(client, agentId);
-  await shell(nextCall, {
-    command: `echo begun; ${waitFor("go")}; echo zanzibarquartz`,
-    wait_seconds: 1,
-  });
-  await client.delta(({ delta }) => delta.includes("begun"));
-  await poll(() => clock.pending().includes(1_000));
-  clock.advance(1_000);
-  await reply(nextCall, "It runs.");
-  await client.turnCompleted(turnId);
-  const moved = await task(client, threadId);
-  writeFileSync(inComputer(agentId, "workspace/go"), "");
-  const wake = await client.otherTurn(threadId, [turnId]);
-  await reply(nextCall, "Done.");
-  await client.turnCompleted(wake);
+test.each([true, false])(
+  "a background log follows conversation search at the start of its turn (%s) even when it finishes later",
+  async (enabled) => {
+    const { model, nextCall } = scriptedModel();
+    const { client, agentId, clock } = await startHost(model);
+    const setSearch = (conversationSearch: boolean) =>
+      client.request("agent/update", {
+        agentId,
+        features: { conversationSearch },
+      });
+    await setSearch(enabled);
+    const { threadId, turnId } = await send(client, agentId);
+    await shell(nextCall, {
+      command: `echo begun; ${waitFor("go")}; echo zanzibarquartz`,
+      wait_seconds: 1,
+    });
+    await client.delta(({ delta }) => delta.includes("begun"));
+    await poll(() => clock.pending().includes(1_000));
+    clock.advance(1_000);
+    await reply(nextCall, "It runs.");
+    await client.turnCompleted(turnId);
+    const moved = await task(client, threadId);
+    await setSearch(!enabled);
+    writeFileSync(inComputer(agentId, "workspace/go"), "");
+    const wake = await client.otherTurn(threadId, [turnId]);
+    expect(sentText(await reply(nextCall, "Done."))).toContain(
+      "zanzibarquartz",
+    );
+    await client.turnCompleted(wake);
 
-  // From the chat itself, whose request holds only the notice's last lines of the log.
-  const asking = await send(client, agentId, "What did the export print?");
-  const search = await nextCall();
-  search.toolCall("search_chats", { query: "zanzibarquartz" });
-  search.finish("tool-calls");
-  const found = await nextCall();
-  const result = JSON.stringify(found.prompt.at(-1));
-  expect(result).toContain(
-    `output of the background task “Export”: the match is in its log, ${moved.log}, which read_file reads.`,
-  );
-  // Its ID would give read_chat_item the task's record, not its log.
-  expect(result).not.toContain(`(ID ${moved.id})`);
-  found.text("It printed it.");
-  found.finish();
-  await client.turnCompleted(asking.turnId);
-});
+    // From the chat itself, whose request holds only the notice's last lines of the log.
+    await setSearch(true);
+    const asking = await send(client, agentId, "What did the export print?");
+    const search = await nextCall();
+    search.toolCall("search_chats", { query: "zanzibarquartz" });
+    search.finish("tool-calls");
+    const found = await nextCall();
+    const result = JSON.stringify(found.prompt.at(-1));
+    expect(
+      result.includes(
+        `output of the background task “Export”: the match is in its log, ${moved.log}, which read_file reads.`,
+      ),
+    ).toBe(enabled);
+    expect(result.includes("Nothing matched")).toBe(!enabled);
+    // Its ID would give read_chat_item the task's record, not its log.
+    expect(result).not.toContain(`(ID ${moved.id})`);
+    found.text("It printed it.");
+    found.finish();
+    await client.turnCompleted(asking.turnId);
+  },
+);
 
 // A chat's total of finished logs, as each finished log is counted and the oldest are chosen to go.
 test("a chat's finished logs keep their total, and past it the oldest go first", () => {

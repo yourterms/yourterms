@@ -242,7 +242,7 @@ Every agent carries all five switches. Each conversation uses the new settings f
 | `skills` | The agent receives no skills list and loses access to `search_skills`, `skill` and `install_skill`. |
 | `learning` | Automatic learning stops. The member can still ask the agent to save to [memory](#memory) or [skills](#skills) when enabled. |
 | `routines` | The agent cannot list, save or delete [routines](#routines) in chat. Existing schedules keep running. |
-| `conversationSearch` | The agent cannot use `search_chats`. It can still use `read_chat_item` by ID for items in this conversation, including the history inherited through each branch point. |
+| `conversationSearch` | The agent cannot use `search_chats`. Messages, tool results and titles added with search off stay out of [`search_chats`](../../apps/runner/README.md#search-of-chats) after the member turns it back on. The agent can still use `read_chat_item` by ID for items in this conversation, including the history inherited through each branch point. |
 
 Members keep access in the app, including [search](#search). Turning off memory or skills leaves earlier messages, saved files and the agent's shell access intact.
 

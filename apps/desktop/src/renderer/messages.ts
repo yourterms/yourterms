@@ -925,7 +925,7 @@ const en = {
     "Let the agent list, create, edit or delete routines in chat. Existing routines keep running if you turn this off.",
   "settings.conversationSearch": "Conversation search",
   "settings.conversationSearchHint":
-    "Let the agent search its chat and threads by keyword. With search off, it can still use the current conversation.",
+    "Let the agent search its chat and threads. Anything added while this is off stays out of the agent’s search even after you turn it back on. You can still search your messages.",
   "settings.save": "Save changes",
   "settings.model": "Model",
   "settings.modelHint":
