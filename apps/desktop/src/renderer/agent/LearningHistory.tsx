@@ -180,7 +180,7 @@ export function LearningActions({ id }: { id: number }) {
     if (change.undone) {
       setUndone(() => true);
       if (action === "undo") {
-        show.current?.focus();
+        if (document.activeElement === undo.current) show.current?.focus();
         return;
       }
     }

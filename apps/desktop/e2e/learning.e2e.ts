@@ -64,7 +64,10 @@ test("chat links review and undo the exact requested or automatic save", async (
     await window.setViewportSize({ width: 320, height: 450 });
     await expect(window.getByText("Saved both.")).not.toBeInViewport();
   };
-  const restore = () => window.setViewportSize({ width: 1280, height: 820 });
+  const restore = async () => {
+    await window.setViewportSize({ width: 1280, height: 820 });
+    await settled(transcript);
+  };
   const resizeDuringUndo = async () => {
     const reply = await profile.holdReplies(["learning/undo"]);
     await confirm.click();
@@ -101,6 +104,7 @@ test("chat links review and undo the exact requested or automatic save", async (
   await expect(undo.first()).toBeFocused();
 
   await window.setViewportSize({ width: 480, height: 480 });
+  await settled(transcript);
   await changes.last().click();
   const review = window.getByRole("dialog", { name: "Memory and skills" });
   await expect(review).toContainText("Automatic learning");
@@ -134,5 +138,19 @@ test("chat links review and undo the exact requested or automatic save", async (
   await restore();
   await expect(undo).toHaveCount(1);
   expect((await client.request("skill/list", { agentId })).skills).toEqual([]);
+
+  // Another window undid the last save. A late reply must leave focus in the editor.
+  const { changes: saves } = await client.request("learning/list", { agentId });
+  const remaining = saves.find((save) => !save.undone);
+  if (!remaining) throw new Error("no remaining save");
+  await client.request("learning/undo", { agentId, id: remaining.id });
+  const reply = await profile.holdReplies(["learning/list"]);
+  await undo.click();
+  await expect.poll(reply.held).toBe(1);
+  await editor.click();
+  await expect(editor).toBeFocused();
+  await reply.release();
+  await expect(undo).toHaveCount(0);
+  await expect(editor).toBeFocused();
   await client.close();
 });
