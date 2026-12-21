@@ -191,7 +191,7 @@ desktop-mac-sign identity timestamp="apple":
 desktop-mac-check:
     #!/usr/bin/env bash
     set -euo pipefail
-    version=$(node -p 'require("./apps/desktop/package.json").version')
+    version=$(python3 -c 'import json; print(json.load(open("apps/desktop/package.json"))["version"])')
     dmg="apps/desktop/out/YourTerms-$version-arm64.dmg"
     mount=$(mktemp -d)
     profile=$(mktemp -d)

@@ -1,8 +1,9 @@
 # Builds a release when its tag is pushed (docs/releasing.md#making-a-release): the agent host's
 # release, the Windows installer, and the macOS disk image and update zip, with the tag's version,
-# and SHA256SUMS, their list of sums, kept as this run's artifact `release`. These jobs install and
-# run npm code, so they hold no secret and cannot write to the repository; publish.yml checks the
-# release rules and publishes what they built.
+# and SHA256SUMS, their list of sums, kept as this run's artifact `release`. The jobs that install
+# and run npm code hold no secret and cannot write to the repository; the one that signs the macOS
+# app with the Developer ID certificate runs no npm code, only the workflow's own steps and
+# codesign; publish.yml checks the release rules and publishes what they built.
 name: release
 
 on:
@@ -18,7 +19,7 @@ defaults:
     shell: bash
 
 jobs:
-  # The macOS disk image needs Apple's codesign, so it is built on a Mac; `build` lists it with the rest.
+  # The macOS app is packaged on a Mac, unsigned; `macos-sign` signs it.
   macos:
     runs-on: macos-15
     timeout-minutes: 30
@@ -40,7 +41,68 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Stamp the tag's version
         run: python3 scripts/version.py stamp "${TAG#v}"
-      - run: just desktop-dmg
+      - run: just desktop-mac-package
+      # ditto keeps the bundle's links and modes, which the artifact's own zip would not.
+      - run: ditto -c -k --keepParent apps/desktop/out/YourTerms-darwin-arm64/YourTerms.app YourTerms-unsigned.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-unsigned
+          path: YourTerms-unsigned.zip
+          if-no-files-found: error
+
+  # Signs the app with the maintainer's Developer ID Application certificate, from the environment
+  # `macos-signing`, which admits only this workflow's tag runs, and makes its disk image and update
+  # zip from the same signed app (docs/releasing.md#the-macos-app). It runs no npm code and never
+  # starts the app: the certificate sits in a keychain of its own, made here with a password made
+  # here, and is deleted before the job ends.
+  macos-sign:
+    needs: macos
+    runs-on: macos-15
+    timeout-minutes: 30
+    environment: macos-signing
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: just@1.59.0
+          fallback: none
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-unsigned
+      - name: Stamp the tag's version
+        run: python3 scripts/version.py stamp "${TAG#v}"
+      - run: ditto -x -k YourTerms-unsigned.zip apps/desktop/out/YourTerms-darwin-arm64
+      - name: Put the Developer ID certificate in a keychain of its own
+        env:
+          MAC_CERTIFICATE_BASE64: ${{ secrets.MAC_CERTIFICATE_BASE64 }}
+          MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+        run: |
+          [ -n "$MAC_CERTIFICATE_BASE64" ] && [ -n "$MAC_CERTIFICATE_PASSWORD" ] ||
+            { echo "::error::MAC_CERTIFICATE_BASE64 and MAC_CERTIFICATE_PASSWORD are not set in the environment macos-signing"; exit 1; }
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(openssl rand -hex 32)
+          printf '%s' "$MAC_CERTIFICATE_BASE64" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$MAC_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          # The one Developer ID Application identity it holds, by its SHA-1.
+          identity=$(security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application: /{print $2}')
+          [ "$(printf '%s\n' "$identity" | grep -c .)" = 1 ] ||
+            { echo "::error::the certificate holds no single Developer ID Application identity"; exit 1; }
+          echo "IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+      - run: just desktop-mac-sign "$IDENTITY"
+      - name: Delete the keychain
+        if: always()
+        run: if [ -n "${KEYCHAIN:-}" ]; then security delete-keychain "$KEYCHAIN"; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos
@@ -49,8 +111,32 @@ jobs:
             apps/desktop/out/YourTerms-*-mac-arm64.zip
           if-no-files-found: error
 
+  # Starts the signed app from its disk image once, as `just desktop-dmg` does, in a job without the
+  # certificate, so an image whose app cannot start never ships.
+  macos-check:
+    needs: macos-sign
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: just@1.59.0
+          fallback: none
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos
+          path: apps/desktop/out
+      - name: Stamp the tag's version
+        run: python3 scripts/version.py stamp "${TAG#v}"
+      - run: just desktop-mac-check
+
   build:
-    needs: macos
+    needs: macos-check
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:

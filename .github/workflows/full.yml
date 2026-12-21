@@ -128,8 +128,6 @@ jobs:
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm install --frozen-lockfile
-      # What Electron's built-in updater on macOS does with a throwaway certificate (temporary).
-      - run: node apps/desktop/e2e/mac-squirrel-probe.ts
       - run: just desktop-dmg
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
