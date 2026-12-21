@@ -12,6 +12,7 @@ import {
   textField,
 } from "../look.ts";
 import { type MessageKey, t } from "../messages.ts";
+import { useDialogEscape } from "../useDialogEscape.ts";
 
 export type AgentLooks = Required<
   Pick<ClientParams<"agent/create">, "name" | "color">
@@ -62,6 +63,7 @@ export function AgentDialog({
     }
   }
   const input = useRef<HTMLInputElement>(null);
+  const content = useDialogEscape(onOpenChange);
   const trimmed = name.trim();
   const { valid, problem } = nameCheck(name, edited);
   const hint = useId();
@@ -71,6 +73,7 @@ export function AgentDialog({
       <Dialog.Portal>
         <Dialog.Overlay className={`${dialogOverlay} z-40`} />
         <Dialog.Content
+          ref={content}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             input.current?.select();

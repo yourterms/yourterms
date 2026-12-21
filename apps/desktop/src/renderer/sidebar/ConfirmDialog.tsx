@@ -9,6 +9,7 @@ import {
   secondaryButton,
 } from "../look.ts";
 import { type MessageKey, t } from "../messages.ts";
+import { useDialogEscape } from "../useDialogEscape.ts";
 
 // Archive, Reset and Delete ask first, saying what each leaves behind, and so do Remove of a
 // skill or a connection and unsaved edits before they go. A destructive action's button is in the
@@ -59,7 +60,7 @@ export function ConfirmDialog({
   // it is read as the dialog goes, also with what it acted on.
   const confirmed = useRef(false);
   // Focus inside the dialog moves on as the dialog goes (`focus.ts`), never on the host's answer.
-  const handOn = useHandOnFocus(() =>
+  const { ref, ...focus } = useHandOnFocus(() =>
     confirmed.current && afterConfirm ? afterConfirm() : returnFocus.current,
   );
   const [wasOpen, setWasOpen] = useState(open);
@@ -68,15 +69,15 @@ export function ConfirmDialog({
     if (open) setError(null);
   }
 
+  const change = (next: boolean) => busy || onOpenChange(next);
+  const panel = useDialogEscape(change, ref);
   return (
-    <Dialog.Root
-      open={open}
-      onOpenChange={(next) => busy || onOpenChange(next)}
-    >
+    <Dialog.Root open={open} onOpenChange={change}>
       <Dialog.Portal>
         <Dialog.Overlay className={`${dialogOverlay} z-50`} />
         <Dialog.Content
-          {...handOn}
+          ref={panel}
+          {...focus}
           onOpenAutoFocus={() => {
             confirmed.current = false;
           }}

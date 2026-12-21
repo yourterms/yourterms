@@ -7,7 +7,15 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator } from "@playwright/test";
 import type { FileOpener } from "../src/preload/bridge.ts";
-import { deliver, expect, parts, pick, settled, test } from "./app.ts";
+import {
+  deliver,
+  dismissTooltip,
+  expect,
+  parts,
+  pick,
+  settled,
+  test,
+} from "./app.ts";
 
 const fixture = (name: string) =>
   readFileSync(
@@ -33,7 +41,7 @@ const samples = () => [
   { name: "voice.mp3", mimeType: "audio/mpeg", buffer: Buffer.from("ID3 ") },
 ];
 
-test("files added by button, paste and drop go without words, shown with the message on its way, and Escape closes the viewer's Find first", async ({
+test("files added by button, paste and drop go without words, shown with the message on its way, and Escape closes the tooltip before Find and the viewer", async ({
   profile,
 }) => {
   const host = await profile.startHost();
@@ -91,6 +99,9 @@ test("files added by button, paste and drop go without words, shown with the mes
   await expect(window.locator("main")).toContainText("Got all five.");
   await window.keyboard.press("Control+f");
   const find = viewer.getByRole("textbox", { name: "Find in file" });
+  await expect(find).toBeFocused();
+  await viewer.getByRole("button", { name: "More actions" }).hover();
+  await dismissTooltip(window, "More actions");
   await expect(find).toBeFocused();
   await window.keyboard.press("Escape");
   await expect(find).toBeHidden();

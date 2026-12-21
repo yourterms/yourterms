@@ -9,6 +9,7 @@ import {
   expectBusyIcon,
   parts,
   pick,
+  pressEscapeOnOpen,
   sendFrom,
   settled,
   test,
@@ -64,6 +65,11 @@ test("in short windows Tab reveals the agent's colour, Instructions and connecti
   const args = window.getByRole("textbox", { name: "Arguments" });
   await expect(args).toBeFocused();
   await expect(args).toBeInViewport({ ratio: 1 });
+  const add = window.getByRole("button", { name: "Add connection…" });
+  await args.press("Escape");
+  await expect(add).toBeFocused();
+  await pressEscapeOnOpen(add, "Add connection");
+  await expect(add).toBeFocused();
 });
 
 // A read, search or command that succeeds, with its output streamed: one ordered call that streams

@@ -15,6 +15,7 @@ import { t } from "./messages.ts";
 import { badgeOf } from "./Rail.tsx";
 import { clampWidth, Splitter, savedWidth } from "./Splitter.tsx";
 import { TopBar, useMenuCommands } from "./TopBar.tsx";
+import { useDialogEscape } from "./useDialogEscape.ts";
 
 /** What the sidebar gets from the shell. */
 export type Nav = {
@@ -116,6 +117,7 @@ export function Shell({
     () => narrowWidth.matches,
   );
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const drawer = useDialogEscape(setDrawerOpen);
   const { listCollapsed, collapse, shownWidth, handle } = useListWidth(
     threadBeside,
     collapsible,
@@ -247,6 +249,7 @@ export function Shell({
         <Dialog.Portal>
           <Dialog.Overlay className={`${dialogOverlay} z-40`} />
           <Dialog.Content
+            ref={drawer}
             data-drawer=""
             aria-describedby={undefined}
             onCloseAutoFocus={(event) => {
