@@ -172,12 +172,12 @@ export function AgentMenu({
             event.preventDefault();
             opener.focus();
           }}
-          className="fixed top-1/2 left-1/2 z-50 flex h-[min(560px,calc(100vh-64px))] w-[min(640px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-line-strong bg-card text-fg shadow-xl"
+          className="dialog-panel flex h-[560px] max-w-[640px] flex-col"
         >
           {agent && (
             <>
               <div className="px-5 pt-5">
-                <div className="flex items-center gap-3 pe-8">
+                <div className="flex items-center gap-3 pe-8 max-[300px]:[&>:first-child]:hidden">
                   <Avatar
                     name={agent.name}
                     color={agent.color}
@@ -197,7 +197,9 @@ export function AgentMenu({
                           <span aria-hidden="true">·</span>
                           <span className="inline-flex flex-none items-center gap-1 [&>svg]:size-3">
                             <StarIcon />
-                            {t("agent.primary")}
+                            <span className="max-[300px]:sr-only">
+                              {t("agent.primary")}
+                            </span>
                           </span>
                         </>
                       )}
@@ -213,7 +215,7 @@ export function AgentMenu({
                   aria-label={t("agentMenu.tabs")}
                   tabIndex={-1}
                   onKeyDown={onTabKey}
-                  className="mt-2 flex h-8 gap-4 border-line border-b"
+                  className="mt-2 flex gap-4 overflow-x-auto overflow-y-hidden border-line border-b"
                 >
                   {tabs.map((each) => (
                     <button
@@ -227,7 +229,7 @@ export function AgentMenu({
                       aria-controls={`${id}-panel`}
                       tabIndex={each.id === tab ? 0 : -1}
                       onClick={() => onTab(each.id)}
-                      className="group/tab relative flex items-center gap-2 font-medium text-fg-2 text-ui hover:text-fg aria-selected:font-semibold aria-selected:text-fg"
+                      className="group/tab relative flex h-8 flex-none items-center gap-2 font-medium text-fg-2 text-ui hover:text-fg aria-selected:font-semibold aria-selected:text-fg focus-visible:-outline-offset-2"
                     >
                       {t(each.label)}
                       {each.id === "connections" && needsSignIn && (
@@ -237,7 +239,7 @@ export function AgentMenu({
                           </span>
                         </span>
                       )}
-                      <span className="absolute inset-x-0 -bottom-px hidden h-0.5 bg-cue group-aria-selected/tab:block forced-colors:bg-[Highlight] forced-colors:forced-color-adjust-none" />
+                      <span className="absolute inset-x-0 bottom-0 hidden h-0.5 bg-cue group-aria-selected/tab:block forced-colors:bg-[Highlight] forced-colors:forced-color-adjust-none" />
                     </button>
                   ))}
                 </div>
@@ -247,7 +249,7 @@ export function AgentMenu({
                 role="tabpanel"
                 aria-labelledby={`${id}-${tab}`}
                 // Tabbing to a setting scrolls it clear of the sticky Save changes bar.
-                className={`min-h-0 flex-1 overflow-y-auto px-5 pt-4 pb-5 ${tab === "settings" ? "scroll-pb-24" : ""}`}
+                className={`min-h-0 flex-1 overflow-y-auto px-5 pt-4 pb-5 short:flex-none ${tab === "settings" ? "scroll-pb-24" : ""}`}
               >
                 {!ready && (
                   <p className="mb-3 text-fg-2 text-small">

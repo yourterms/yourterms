@@ -5,7 +5,7 @@ import { ColorChoice, NameHint, nameCheck } from "../Avatar.tsx";
 import { shortTokens } from "../chat/context.ts";
 import { CheckIcon, ChevronDownIcon, ErrorIcon, Spinner } from "../icons.tsx";
 import { primaryButton, selectTrigger, textField } from "../look.ts";
-import { menuItem, selectContent } from "../menu.ts";
+import { menuItem, menuPadding, selectContent } from "../menu.ts";
 import { type MessageKey, t } from "../messages.ts";
 import type { AgentChange } from "../sidebar/AgentRow.tsx";
 import { ModelField, ModelPicker } from "./ModelPicker.tsx";
@@ -134,7 +134,10 @@ export function SettingsTab({
       }}
     >
       {/* The fields wait while Save changes is on its way, so no edit is lost when it lands. */}
-      <fieldset disabled={saving} className="grid max-w-md gap-2">
+      <fieldset
+        disabled={saving}
+        className="grid min-w-0 max-w-md grid-cols-1 gap-2"
+      >
         <div className="grid gap-1">
           <label htmlFor={field} className="font-medium">
             {t("agent.name")}
@@ -239,7 +242,7 @@ function ModelChoice({
           disabled={!verified}
           aria-labelledby={label}
           aria-describedby={`${label}-value ${label}-hint`}
-          className="min-w-72 max-w-full"
+          className="min-w-[min(18rem,100%)] max-w-full"
         />
       </ModelPicker>
       <span id={`${label}-hint`} className="text-fg-3 text-ui">
@@ -281,7 +284,7 @@ function CompactChoice({
         <Menu.Trigger
           aria-labelledby={label}
           aria-describedby={`${label}-value ${label}-hint`}
-          className={`${selectTrigger} min-w-60 max-w-full`}
+          className={`${selectTrigger} min-w-[min(15rem,100%)] max-w-full`}
         >
           <span
             id={`${label}-value`}
@@ -295,7 +298,7 @@ function CompactChoice({
           <Menu.Content
             align="start"
             sideOffset={4}
-            collisionPadding={16}
+            collisionPadding={menuPadding}
             className={selectContent}
           >
             <Menu.RadioGroup

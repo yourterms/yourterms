@@ -1563,7 +1563,7 @@ describe("routines", () => {
     const call = await nextCall();
     const notice = userTexts(call.prompt).at(-1);
     expect(notice).toContain(
-      "Reports in the chat: new findings or results that need the user’s attention, excluding questions sent on their own.",
+      "Reports in the chat: only new findings or new reasons to act since the last result shown in chat.",
     );
     expect(notice).toContain(prompts.routineRun);
     // A bare NO_REPLY still marks the run as one that needed nobody.

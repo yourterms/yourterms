@@ -13,7 +13,7 @@ import {
 } from "react";
 import { IconButton } from "../IconButton.tsx";
 import { ChevronDownIcon, StopIcon } from "../icons.tsx";
-import { menuContent } from "../menu.ts";
+import { menuContent, menuPadding } from "../menu.ts";
 import { type MessageKey, t } from "../messages.ts";
 import {
   AddFiles,
@@ -260,9 +260,8 @@ export function Composer({
             className={`${editorSpace} field-sizing-content w-full resize-none bg-transparent outline-none placeholder:text-fg-3`}
           />
         </div>
-        <div className="flex h-12 items-center gap-2 px-2 [@media(max-height:760px)]:h-10">
+        <div className="flex flex-wrap items-center justify-end gap-2 p-2 [@media(max-height:760px)]:py-1">
           {attach && <AddFiles onAdd={attach.onAdd} />}
-          <span className="ms-auto" />
           {tools}
           {action !== "send" && (
             <StopButton
@@ -470,7 +469,8 @@ function SendButton({
             align="end"
             side="top"
             sideOffset={8}
-            className={`${menuContent} max-w-80`}
+            collisionPadding={menuPadding}
+            className={menuContent}
             onCloseAutoFocus={(event) => {
               if (!chosen.current) return;
               chosen.current = false;

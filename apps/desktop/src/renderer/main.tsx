@@ -2,6 +2,7 @@ import "./theme.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
+import { menuPadding } from "./menu.ts";
 import { t } from "./messages.ts";
 
 document.title = t("app.name");
@@ -18,6 +19,18 @@ addEventListener(
   true,
 );
 addEventListener("keydown", () => page.removeAttribute("data-pointer"), true);
+
+// Radix positions a menu or popover next to its button. Zooming an open
+// form can move that button out of view, taking the popover with it.
+addEventListener("resize", () => {
+  const button = document.querySelector<HTMLButtonElement>(
+    'button[aria-haspopup][aria-controls][aria-expanded="true"]',
+  );
+  if (!button) return;
+  const { top, bottom } = button.getBoundingClientRect();
+  if (top < menuPadding.top || bottom > innerHeight - menuPadding.bottom)
+    button.scrollIntoView({ block: "center", inline: "nearest" });
+});
 
 const root = document.getElementById("root");
 if (!root) throw new Error("index.html has no #root element");

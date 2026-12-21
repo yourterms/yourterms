@@ -1,13 +1,18 @@
-// Shared by context menus and dropdowns. Commands highlight immediately on pointer and
-// keyboard navigation. A disabled command keeps the reason just below its label.
-export const menuContent =
-  "z-50 min-w-48 max-w-80 rounded-xl border border-line-strong bg-card p-1 text-fg shadow-lg data-[state=open]:animate-fade-in";
+/** Keep 8 px clear of each edge and the top bar, which takes native clicks. */
+export const menuPadding = { top: 48, right: 8, bottom: 8, left: 8 };
+
+// Radix measures the space left on the side where the menu opens. At high zoom a
+// menu can outgrow even the larger side, so let its items scroll inside that space.
+const panel =
+  "z-50 max-h-(--radix-popper-available-height) max-w-[min(320px,var(--radix-popper-available-width))] overflow-auto rounded-xl border border-line-strong bg-card p-1 text-fg shadow-lg data-[state=open]:animate-fade-in";
+
+export const menuContent = `${panel} min-w-[min(192px,var(--radix-popper-available-width))]`;
 
 /** A select's menu: at least as wide as its button. */
-export const selectContent = `${menuContent} min-w-(--radix-dropdown-menu-trigger-width)`;
+export const selectContent = `${panel} min-w-(--radix-dropdown-menu-trigger-width)`;
 
 const item =
-  "flex h-8 items-center gap-2 whitespace-nowrap rounded-row px-3 text-body data-[highlighted]:bg-hover data-[disabled]:text-fg-3 aria-disabled:text-fg-3 [&>svg]:flex-none data-[disabled]:[&>svg]:text-fg-3 aria-disabled:[&>svg]:text-fg-3";
+  "flex min-h-8 items-center gap-2 whitespace-nowrap rounded-row px-3 text-body data-[highlighted]:bg-hover data-[disabled]:text-fg-3 aria-disabled:text-fg-3 max-[300px]:whitespace-normal [&>svg]:flex-none data-[disabled]:[&>svg]:text-fg-3 aria-disabled:[&>svg]:text-fg-3";
 
 export const menuItem = `${item} [&>svg]:text-fg-2`;
 
