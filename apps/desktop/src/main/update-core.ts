@@ -152,6 +152,13 @@ export type State = {
   channel: UpdateChannel;
   automatic: boolean;
   unresolved: string[];
+  /**
+   * The version newer than the running one that the built-in updater has installed in this run of
+   * the app, ready to restart into: a fact about the installation, kept whatever becomes of the
+   * offer or download that led to it. A restart into it needs no download, no hand-over and no
+   * write of the record, which holds it already.
+   */
+  installed: string | null;
   /** An unsent message in the window holds attached files, which a restart loses. */
   filesHeld: boolean;
   /** The last check could not read the release list or its signed list. */
@@ -217,7 +224,12 @@ export type Event =
       type: "handedOver";
       job: number;
       result: "started" | "failed" | "unrecorded";
-    };
+    }
+  /**
+   * The built-in updater has installed `version`, ready to restart into: told when its work ends,
+   * also when the hand-over that asked for it stopped waiting for it.
+   */
+  | { type: "installed"; version: string };
 
 /** When an event happens, and how long the member has been away from the computer then. */
 export type Sample = { now: number; idle: number };
@@ -255,6 +267,7 @@ export function initial(version: string, supported: boolean): State {
     channel: "stable",
     automatic: false,
     unresolved: [],
+    installed: null,
     filesHeld: false,
     checkFailed: false,
     check: null,
@@ -270,8 +283,12 @@ const record = (s: State): Saved => ({
   unresolved: s.unresolved,
 });
 
-/** Whether Automatic updates may install the offer: not one recorded as unresolved. */
-const automaticMay = (s: State, offer: Offer) => s.automatic && !offer.held;
+/**
+ * Whether Automatic updates may install the offer: not one recorded as unresolved, unless the
+ * built-in updater has installed it, so that only the restart is left.
+ */
+const automaticMay = (s: State, offer: Offer) =>
+  s.automatic && (!offer.held || offer.version === s.installed);
 
 const handingOver = (s: State) => s.offer?.phase.kind === "handingOver";
 
@@ -295,8 +312,14 @@ function ready(d: Draft, job: number): void {
   if (offer) offer.phase = { kind: "ready", id: fresh(d), job };
 }
 
+// The offer's files come from a download; a version the built-in updater installed needs none, and
+// waits for its restart under a job of its own, which no download has.
 function download(d: Draft, offer: Offer): void {
   const job = fresh(d);
+  if (offer.version === d.s.installed) {
+    offer.phase = { kind: "ready", id: fresh(d), job };
+    return;
+  }
   offer.phase = { kind: "downloading", id: job, percent: null };
   const { version, files } = offer;
   d.effects.push({ type: "download", job, version, files });
@@ -309,6 +332,12 @@ type HandedBy = "click" | "confirmation" | "away";
 function handOver(d: Draft, offer: Offer, job: number, by: HandedBy): void {
   const { s } = d;
   s.check = null;
+  // Installed already: the record holds it, and only the restart is left.
+  if (offer.version === s.installed) {
+    offer.phase = { kind: "handingOver", id: fresh(d), job, added: false, by };
+    d.effects.push({ type: "restart", job });
+    return;
+  }
   const added = !offer.held;
   if (added) s.unresolved = [...s.unresolved, offer.version];
   offer.held = true;
@@ -350,8 +379,9 @@ function offerVerified(d: Draft, version: string, files: Verified[]) {
     phase: { kind: "failed", id: fresh(d), reason: "unfinished" },
   };
   s.offer = offer;
-  // A version whose install was tried before waits for Try again; any other downloads at once.
-  if (!held) download(d, offer);
+  // A version whose install was tried before waits for Try again, unless the built-in updater has
+  // installed it; any other downloads at once.
+  if (!held || version === s.installed) download(d, offer);
   return offer;
 }
 
@@ -507,9 +537,12 @@ const on: Handlers = {
     else if (phase.kind === "ready") handOver(d, offer, phase.job, "click");
     else if (phase.kind === "asking")
       handOver(d, offer, phase.job, "confirmation");
-    // Try again checks the release again first.
-    else if (phase.kind === "failed")
-      startCheck(d, { offer: offer.id, failure: phase.id });
+    // Try again checks the release again first, and is used up: the failure shows under a new
+    // action, which a check that fails offers again.
+    else if (phase.kind === "failed" && !d.s.check) {
+      offer.phase = { ...phase, id: fresh(d) };
+      startCheck(d, { offer: offer.id, failure: offer.phase.id });
+    }
   },
   cancel(d, { version, action }) {
     const shown = offered(d.s);
@@ -528,6 +561,9 @@ const on: Handlers = {
   poll(d) {
     load(d);
     autoInstall(d);
+  },
+  installed(d, { version }) {
+    if (isNewer(version, d.s.version)) d.s.installed = version;
   },
   handedOver(d, { job, result }) {
     const { s } = d;

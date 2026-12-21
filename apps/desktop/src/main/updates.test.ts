@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import {
   chmodSync,
   existsSync,
@@ -18,7 +19,7 @@ import releaseKeys from "../../../../packages/protocol/src/release-key.json" wit
 };
 import type { Updates } from "../preload/bridge.ts";
 import { isRelease } from "./update-core.ts";
-import { createUpdater, windows } from "./updates.ts";
+import { builtIn, createUpdater, windows } from "./updates.ts";
 
 // Folder removals a test can hold, as a slow disk delays them; each one's promise is kept, so a
 // test can wait for them to end.
@@ -270,6 +271,55 @@ const fakeTime = () =>
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 /**
+ * Electron's `autoUpdater` as `builtIn` drives it: one object whose calls answer with events.
+ * `starts` says how each `checkForUpdates` ends: ready, failing, not answering until the test says
+ * (`hangs`, `waits`), or with nothing to install (`none`); `quitAndInstall` answers its first
+ * `refuses` calls with an error, and `restarts` records each one it takes.
+ */
+class FakeAutoUpdater extends EventEmitter {
+  url = "";
+  checks = 0;
+  onFeed = (_url: string) => {};
+  starts: string[];
+  refuses: number;
+  restarts: string[];
+  constructor(starts: string[], refuses: number, restarts: string[]) {
+    super();
+    this.starts = starts;
+    this.refuses = refuses;
+    this.restarts = restarts;
+  }
+  setFeedURL({ url }: { url: string }) {
+    this.url = url;
+  }
+  checkForUpdates() {
+    this.checks++;
+    this.onFeed(this.url);
+    const start = this.starts.shift() ?? "starts";
+    const end = {
+      starts: "update-downloaded",
+      fails: "error",
+      none: "update-not-available",
+    }[start];
+    if (end)
+      setImmediate(() =>
+        this.emit(
+          end,
+          ...(end === "error" ? [new Error("Command failed: 1")] : []),
+        ),
+      );
+  }
+  quitAndInstall() {
+    if (this.refuses-- > 0)
+      this.emit(
+        "error",
+        new Error("No update available, can't quit and install"),
+      );
+    else this.restarts.push("restart");
+  }
+}
+
+/**
  * An updater on GitHub `github`, with a stand-in for Electron's built-in updater on the Windows
  * platform. `installed` records the package of each feed the built-in updater was handed, the moment
  * it was, and checks the feed holds the checked files alone; `starts` says how each hand-over goes:
@@ -283,8 +333,8 @@ function startUpdater(
     idle = { seconds: 0 },
     folder = join(home, "Updates"),
     settingsFile = join(home, "updates.json"),
-    starts = [] as ("starts" | "fails" | "hangs" | "waits")[],
-    refuses = false,
+    starts = [] as ("starts" | "fails" | "hangs" | "waits" | "none")[],
+    refuses = 0,
     onChange = (_: Updates) => {},
   } = {},
 ) {
@@ -292,11 +342,16 @@ function startUpdater(
   /** The versions the profile held unresolved at each hand-over. */
   const recorded: unknown[] = [];
   const told: Updates[] = [];
-  /** Fails the hand-over that hangs, as a built-in updater that never gets ready. */
-  let failLaunch = () => {};
-  /** Lets the hand-over that waits get ready. */
-  let takeOver = () => {};
   const restarts: string[] = [];
+  const native = new FakeAutoUpdater(starts, refuses, restarts);
+  // What the built-in updater was handed, the moment it was: the checked files alone.
+  native.onFeed = (url) => {
+    const feed = readdirSync(url).sort();
+    const pkg = feed.find((name) => name.endsWith(".nupkg")) ?? "";
+    expect(feed).toEqual(["RELEASES", pkg]);
+    installed.push(readFileSync(join(url, pkg), "utf8"));
+    recorded.push(JSON.parse(readFileSync(settingsFile, "utf8")).unresolved);
+  };
   const updater = createUpdater({
     version,
     supported: true,
@@ -306,33 +361,7 @@ function startUpdater(
     fetch: github.fetch,
     idleSeconds: () => idle.seconds,
     platform: windows,
-    builtIn: {
-      prepare: async (url) => {
-        const start = starts.shift();
-        const feed = readdirSync(url).sort();
-        const pkg = feed.find((name) => name.endsWith(".nupkg")) ?? "";
-        expect(feed).toEqual(["RELEASES", pkg]);
-        installed.push(readFileSync(join(url, pkg), "utf8"));
-        recorded.push(
-          JSON.parse(readFileSync(settingsFile, "utf8")).unresolved,
-        );
-        if (start === "hangs")
-          return new Promise<void>((_, reject) => {
-            failLaunch = () =>
-              reject(new Error("the built-in updater did not answer"));
-          });
-        if (start === "fails") throw new Error("Command failed: 4294967295");
-        if (start === "waits")
-          return new Promise<void>((resolve) => {
-            takeOver = resolve;
-          });
-      },
-      restart: () => {
-        if (refuses)
-          throw new Error("No update available, can't quit and install");
-        restarts.push("restart");
-      },
-    },
+    builtIn: builtIn(native),
     onChange: (updates) => {
       told.push(updates);
       onChange(updates);
@@ -373,8 +402,11 @@ function startUpdater(
     settled,
     told,
     consent,
-    failLaunch: () => failLaunch(),
-    takeOver: () => takeOver(),
+    /** Ends the operation that hangs with an error, as a built-in updater that fails late. */
+    failLaunch: () => native.emit("error", new Error("Command failed: 1")),
+    /** Ends the operation that waits: its update is ready. */
+    takeOver: () => native.emit("update-downloaded"),
+    native,
     restarts,
     recorded,
   };
@@ -1194,13 +1226,19 @@ test("a download folder that cannot be made fails that download only, and the ne
 });
 
 // The built-in updater can fail to get the update ready, as when Squirrel's Update.exe ends with an
-// error, or refuse to restart into it.
+// error, or refuse to restart into it. Try again then gets it ready again, or, when the built-in
+// updater installed it already, only restarts.
 test.each([
-  { how: "fails to get it ready", starts: ["fails"] as const, refuses: false },
-  { how: "refuses to restart", starts: [] as const, refuses: true },
+  {
+    how: "fails to get it ready",
+    starts: ["fails"] as const,
+    refuses: 0,
+    handOvers: 2,
+  },
+  { how: "refuses to restart", starts: [] as const, refuses: 1, handOvers: 1 },
 ])(
-  "a built-in updater that $how leaves the app open, saying so, and Try again offers it for Restart to update",
-  async ({ starts, refuses }) => {
+  "a built-in updater that $how leaves the app open, saying so, and Try again then Restart to update restarts, after $handOvers hand-over(s)",
+  async ({ starts, refuses, handOvers }) => {
     const { installed, settled, consent, status, restarts } = startUpdater(
       gitHub([stable], stable),
       { starts: [...starts], refuses },
@@ -1220,9 +1258,102 @@ test.each([
     consent("2027.1.2");
     expect(await settled()).toMatchObject({ state: "ready" });
     consent("2027.1.2");
-    await expect.poll(() => installed.length).toBeGreaterThan(0);
+    await expect.poll(() => restarts).toEqual(["restart"]);
+    expect(installed).toHaveLength(handOvers);
   },
 );
+
+// The built-in updater's operations do not overlap: one the app stopped waiting for still ends with
+// its own answer, and a later hand-over waits for that end, so the late answer never reaches it.
+test("a hand-over after one the app stopped waiting for waits for that one to end, and its late error does not fail it", async () => {
+  fakeTime();
+  const { consent, settled, status, installed, restarts, failLaunch, native } =
+    startUpdater(gitHub([stable], stable), { starts: ["hangs", "starts"] });
+  await settled();
+  consent("2027.1.2");
+  await expect.poll(() => installed).toHaveLength(1);
+  vi.advanceTimersByTime(5 * 60 * 1000);
+  await expect
+    .poll(status)
+    .toMatchObject({ state: "failed", reason: "install" });
+  consent("2027.1.2");
+  await expect.poll(status).toMatchObject({ state: "ready" });
+  consent("2027.1.2");
+  // Turns of the event loop enough for a hand-over that did not wait to have handed its feed over:
+  // its files are copied first.
+  for (let turn = 0; turn < 100 && native.checks < 2; turn++) await flush();
+  expect(native.checks).toBe(1);
+  failLaunch();
+  await expect.poll(() => restarts).toEqual(["restart"]);
+  expect(native.checks).toBe(2);
+});
+
+// What the built-in updater installed stays installed, so the question's Restart has only the
+// restart left: no second write of the record, which holds the version already.
+test("the question's Restart for an update the built-in updater installed restarts, even when the record can no longer be written", async () => {
+  const { updater, consent, installed, restarts, takeOver, status, native } =
+    startUpdater(gitHub([stable], stable), { starts: ["waits"] });
+  await expect.poll(status).toEqual({ state: "ready", version: "2027.1.2" });
+  consent("2027.1.2");
+  await expect.poll(() => installed).toHaveLength(1);
+  updater.setFilesHeld(true);
+  takeOver();
+  await expect.poll(status).toEqual({ state: "asking", version: "2027.1.2" });
+  // Writing the profile goes through this name, which a folder now holds.
+  mkdirSync(join(home, "updates.json.tmp"));
+  consent("2027.1.2");
+  await expect.poll(() => restarts).toEqual(["restart"]);
+  expect(native.checks).toBe(1);
+});
+
+// A switch of channel drops the offer and its download, not what the built-in updater installed:
+// the other channel's same version restarts on a click.
+test("an update the built-in updater installed, offered again on another channel, restarts on a click with no new download or hand-over", async () => {
+  const github = gitHub([stable], stable);
+  const { updater, settled, consent, takeOver, status, restarts, native } =
+    startUpdater(github, { starts: ["waits"] });
+  await expect.poll(status).toEqual({ state: "ready", version: "2027.1.2" });
+  consent("2027.1.2");
+  await expect.poll(() => native.checks).toBe(1);
+  updater.setFilesHeld(true);
+  takeOver();
+  await expect.poll(status).toEqual({ state: "asking", version: "2027.1.2" });
+  updater.setFilesHeld(false);
+  updater.setChannel("latest");
+  expect(await settled()).toEqual({ state: "ready", version: "2027.1.2" });
+  consent("2027.1.2");
+  await expect.poll(() => restarts).toEqual(["restart"]);
+  expect(
+    github.downloads.filter((each) => each === packageOf("2027.1.2")),
+  ).toHaveLength(1);
+  expect(native.checks).toBe(1);
+});
+
+// Each hand-over's feed goes with its operation's end, and one the app left as it closed goes at the
+// next start, so a version keeps one copy of its package on disk however often a try is cut off.
+test("hand-overs cut off by the app closing leave one copy of the package on disk", async () => {
+  const github = gitHub([stable], stable);
+  const packages = () =>
+    readdirSync(join(home, "Updates"), { recursive: true }).filter((each) =>
+      String(each).endsWith(".nupkg"),
+    ).length;
+  for (let start = 0; start < 3; start++) {
+    const { settled, consent, installed } = startUpdater(github, {
+      starts: ["hangs"],
+    });
+    if (start > 0) {
+      expect(await settled()).toMatchObject({ reason: "unfinished" });
+      consent("2027.1.2");
+    }
+    expect(await settled()).toMatchObject({ state: "ready" });
+    expect(packages()).toBe(1);
+    consent("2027.1.2");
+    await expect.poll(() => installed).toHaveLength(1);
+  }
+  expect(
+    github.downloads.filter((each) => each === packageOf("2027.1.2")),
+  ).toHaveLength(1);
+});
 
 // The acceptance test: an installer that is not the one its signed list names is never
 // installed, and its download is deleted.
@@ -1350,20 +1481,25 @@ test("a file attached while the built-in updater gets a click's update ready hol
   expect(installed).toHaveLength(1);
 });
 
-test("an automatic update whose member came back while the built-in updater got it ready keeps the app open, and waits for the member's click", async () => {
+// Once installed, only the restart is left: the next time the member is away it restarts, with no
+// second hand-over.
+test("an automatic update whose member came back while the built-in updater got it ready keeps the app open, and restarts when they are away again", async () => {
+  fakeTime();
   choose({ channel: "stable", automatic: true });
   const idle = { seconds: 10 * 60 };
   const github = gitHub([stable], stable);
-  const { updater, installed, restarts, takeOver, status } = startUpdater(
-    github,
-    { idle, starts: ["waits"] },
-  );
+  const { updater, installed, restarts, takeOver, status, native } =
+    startUpdater(github, { idle, starts: ["waits"] });
   await expect.poll(() => installed).toHaveLength(1);
   idle.seconds = 0;
   takeOver();
   await expect.poll(status).toEqual({ state: "ready", version: "2027.1.2" });
   expect(restarts).toEqual([]);
-  expect(updater.state().status).toMatchObject({ installsWhenAway: false });
+  expect(updater.state().status).toMatchObject({ installsWhenAway: true });
+  idle.seconds = 10 * 60;
+  vi.advanceTimersByTime(30_000);
+  await expect.poll(() => restarts).toEqual(["restart"]);
+  expect(native.checks).toBe(1);
 });
 
 test("a clicked update restarts the app once the built-in updater has it ready, whoever is at the computer", async () => {
@@ -1384,7 +1520,7 @@ test("a clicked update restarts the app once the built-in updater has it ready, 
 // with Squirrel's RELEASES the same bytes as the release's list.
 test("the built-in updater gets copies of the checked files alone, the list under Squirrel's name", async () => {
   const github = gitHub([stable], stable);
-  let feed = "";
+  const feed: Record<string, string> = {};
   const updater = createUpdater({
     version: "2027.1.1",
     supported: true,
@@ -1396,7 +1532,8 @@ test("the built-in updater gets copies of the checked files alone, the list unde
     platform: windows,
     builtIn: {
       prepare: async (url) => {
-        feed = url;
+        for (const name of readdirSync(url))
+          feed[name] = readFileSync(join(url, name), "utf8");
       },
       restart: () => {},
     },
@@ -1406,12 +1543,19 @@ test("the built-in updater gets copies of the checked files alone, the list unde
   await expect.poll(() => updater.state().status.state).toBe("ready");
   const shown = updater.state().status;
   updater.install("2027.1.2", "action" in shown ? shown.action : 0);
-  await expect.poll(() => feed).not.toBe("");
-  expect(readdirSync(feed).sort()).toEqual(["RELEASES", packageOf("2027.1.2")]);
-  expect(readFileSync(join(feed, "RELEASES"), "utf8")).toBe("list of 2027.1.2");
-  expect(readFileSync(join(feed, packageOf("2027.1.2")), "utf8")).toBe(
-    "installer of 2027.1.2",
-  );
+  await expect.poll(() => Object.keys(feed).length).toBe(2);
+  expect(feed).toEqual({
+    RELEASES: "list of 2027.1.2",
+    [packageOf("2027.1.2")]: "installer of 2027.1.2",
+  });
+  // The feed goes once the built-in updater is done with it.
+  await expect
+    .poll(() =>
+      readdirSync(join(home, "Updates")).filter((name) =>
+        name.startsWith("feed-"),
+      ),
+    )
+    .toEqual([]);
 });
 
 // A start removes what earlier versions of the updater left: the installers they handed over and

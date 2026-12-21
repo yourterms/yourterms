@@ -41,7 +41,7 @@ import { mcpSignIn } from "./mcp-sign-in.ts";
 import { createRunnerLink } from "./runner-link.ts";
 import { isRelease } from "./update-core.ts";
 import { updateStandIn } from "./update-stand-in.ts";
-import { type BuiltIn, createUpdater, RELEASES, windows } from "./updates.ts";
+import { builtIn, createUpdater, RELEASES, windows } from "./updates.ts";
 import { fitInto } from "./window-place.ts";
 
 // Set by Forge's Vite plugin: the dev server URL under `electron-forge start`, undefined when packaged.
@@ -666,7 +666,7 @@ function updateApp(): void {
     fetch: (url, init) => net.fetch(url, init),
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
     platform: windows,
-    builtIn: standIn?.builtIn ?? builtInUpdater(),
+    builtIn: standIn?.builtIn ?? builtIn(autoUpdater),
     onChange: (updates) => {
       for (const window of BrowserWindow.getAllWindows())
         if (!window.webContents.isDestroyed())
@@ -698,46 +698,6 @@ function updateApp(): void {
   void updater.start();
   // A computer that slept may have missed releases; checking at once on waking, as VS Code does.
   powerMonitor.on("resume", () => updater.check());
-}
-
-// Electron's autoUpdater, one feed at a time (updates.ts): getting an update ready ends with its
-// `update-downloaded`, or with its `error`, or with `update-not-available` when the feed offers
-// nothing newer than what it installed; restarting into it is `quitAndInstall`, which tells of
-// having nothing to restart into only by an `error` event, at once.
-function builtInUpdater(): BuiltIn {
-  return {
-    prepare: (url) =>
-      new Promise((resolve, reject) => {
-        const settle = (error?: Error) => {
-          autoUpdater.off("update-downloaded", ready);
-          autoUpdater.off("update-not-available", none);
-          autoUpdater.off("error", settle);
-          if (error) reject(error);
-          else resolve();
-        };
-        const ready = () => settle();
-        const none = () => settle(new Error("the feed offers no update"));
-        autoUpdater.on("update-downloaded", ready);
-        autoUpdater.on("update-not-available", none);
-        autoUpdater.on("error", settle);
-        try {
-          autoUpdater.setFeedURL({ url });
-          void autoUpdater.checkForUpdates();
-        } catch (error) {
-          settle(error as Error);
-        }
-      }),
-    restart: () => {
-      let refused: Error | undefined;
-      const refuse = (error: Error) => {
-        refused = error;
-      };
-      autoUpdater.once("error", refuse);
-      autoUpdater.quitAndInstall();
-      autoUpdater.off("error", refuse);
-      if (refused) throw refused;
-    },
-  };
 }
 
 app.on("window-all-closed", () => {
