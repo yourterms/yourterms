@@ -338,7 +338,7 @@ A failure also shows where its work lives, such as "Failing (N in a row)" on the
 | A sign-in needed, a routine held by it included | Request | Its connection's or routine's owner | Needs you | Yes, with Reconnect |
 | Background work failed | Failure | Whoever started it | Its line in the conversation | Yes |
 | A routine run failed or could not start | Failure | The routine's owner | Failing (N in a row) | One per run; Pause from 3 |
-| A new version of the app, and its update failing | Silent | The member at this app | The [update icon](#updates) at the rail's foot, while it downloads, is ready, restarts or failed, until the update installs or a check finds nothing to offer, and its words for screen readers | None, because it concerns this app on this computer, not a conversation |
+| A new version of the app, and its update failing | Silent | The member at this app | The [update icon](#updates) at the rail's foot, while it downloads, is ready, restarts or failed, until the app runs as the new version or a check finds nothing to offer (a version the built-in updater installed but the app has not restarted into stays ready to restart), and its words for screen readers | None, because it concerns this app on this computer, not a conversation |
 | A provider's API key saved, replaced or removed (`model/listChanged`) | Silent | – | None | None |
 | Every other silent event | Silent | – | None | None |
 

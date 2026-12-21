@@ -465,6 +465,28 @@ async function hasSum(file: string, sum: string): Promise<boolean> {
   return hash.digest("hex") === sum;
 }
 
+/**
+ * What hears each chunk's bytes of a download of `files` and tells `told` the whole percentage of
+ * their size received each time it changes, so at most 101 times; nothing while a file's size is
+ * unknown.
+ */
+function progressOf(files: Verified[], told: (percent: number) => void) {
+  const sizes = files.map((each) => each.size);
+  const size = sizes.every((each) => each !== null)
+    ? sizes.reduce((a, b) => a + b, 0)
+    : null;
+  let received = 0;
+  let last = -1;
+  return (bytes: number) => {
+    received += bytes;
+    if (!size) return;
+    const percent = Math.min(100, Math.floor((received * 100) / size));
+    if (percent === last) return;
+    last = percent;
+    told(percent);
+  };
+}
+
 /** How often a download waiting for the member to be away looks whether they are. */
 const POLL_MS = 30_000;
 
@@ -686,22 +708,9 @@ export function createUpdater(options: {
       discarded: false,
     };
     jobs.set(effect.job, job);
-    // The progress is the whole percentage of the files' size received, told each time it changes,
-    // so at most 101 times; unknown while a file's size is.
-    const sizes = effect.files.map((each) => each.size);
-    const size = sizes.every((each) => each !== null)
-      ? sizes.reduce((a, b) => a + b, 0)
-      : null;
-    let received = 0;
-    let told = -1;
-    const progress = (bytes: number) => {
-      received += bytes;
-      const percent =
-        size && Math.min(100, Math.floor((received * 100) / size));
-      if (!size || percent === told) return;
-      told = percent as number;
-      dispatch({ type: "progress", job: effect.job, percent: told });
-    };
+    const progress = progressOf(effect.files, (percent) =>
+      dispatch({ type: "progress", job: effect.job, percent }),
+    );
     void (async () => {
       if (reused) {
         const paths = effect.files.map((each) =>

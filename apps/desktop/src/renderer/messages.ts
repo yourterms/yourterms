@@ -683,7 +683,7 @@ const en = {
   "update.unrecorded":
     "Couldn’t get YourTerms {version} ready to install, so nothing changed. Closing other programs that may be using YourTerms’ files can help; then select Try again.",
   "update.unfinished":
-    "The update to YourTerms {version} didn’t finish. YourTerms won’t try it again by itself: select Try again to download it again.",
+    "The update to YourTerms {version} didn’t finish. YourTerms won’t try it again by itself: select Try again.",
   "update.unread":
     "Updates are paused because YourTerms can’t read its update settings. It keeps trying by itself; closing other programs that may be using YourTerms’ files can help.",
   "update.verifyFailed":
