@@ -48,13 +48,44 @@ const skill = (name: string) => ({ name, description: `About ${name}` });
 test("a late instructions read leaves a newer save in place", async () => {
   const host = fakeHost();
   const read = host.menu.loadInstructions("a1");
-  host.menu.setInstructions("a1", "Check the ticket board");
+  const saved = host.menu.beginInstructions("a1");
+  saved("Check the ticket board");
   host.sent("instructions/read")[0]?.answer({
     outcome: "result",
     result: { text: "Old job" },
   });
   expect(await read).toBeNull();
   expect(host.menu.getState().instructions.a1).toBe("Check the ticket board");
+});
+
+test("the latest visit reads another client's edit even if the previous read comes back first", async () => {
+  const { menu, sent } = fakeHost();
+  const first = menu.loadInstructions("a1");
+  const second = menu.loadInstructions("a1");
+  sent("instructions/read")[0]?.answer({
+    outcome: "result",
+    result: { text: "Old job" },
+  });
+  await first;
+  sent("instructions/read")[1]?.answer({
+    outcome: "result",
+    result: { text: "New job" },
+  });
+  await second;
+  expect(menu.getState().instructions.a1).toBe("New job");
+});
+
+test("a late save keeps the instructions read on a later visit", async () => {
+  const { menu, sent } = fakeHost();
+  const saved = menu.beginInstructions("a1");
+  const read = menu.loadInstructions("a1");
+  sent("instructions/read")[0]?.answer({
+    outcome: "result",
+    result: { text: "Changed elsewhere" },
+  });
+  await read;
+  saved("Earlier save");
+  expect(menu.getState().instructions.a1).toBe("Changed elsewhere");
 });
 
 function server(id: string, change: Partial<McpServer> = {}): McpServer {
@@ -642,15 +673,21 @@ test("a routine explains when its chosen alias was removed before the switch", a
   expect(await switching).toBe("alias.reselect");
 });
 
-test("a routine cannot switch models until a long queued message clears", async () => {
-  const host = fakeHost();
-  const switching = host.menu.setRoutineModel("r1", { modelId: "small" });
-  host.sent("routine/setModel")[0]?.answer({
-    outcome: "error",
-    error: { code: errorCodes.text_too_long, message: "Too long" },
-  });
-  expect(await switching).toBe("settings.modelReadsLess");
-});
+test.each([
+  [errorCodes.text_too_long, "settings.modelReadsLess"],
+  [errorCodes.thread_archived, "error.routineModelArchived"],
+] as const)(
+  "a routine explains why the host refused a model change with %i",
+  async (code, key) => {
+    const host = fakeHost();
+    const switching = host.menu.setRoutineModel("r1", { modelId: "small" });
+    host.sent("routine/setModel")[0]?.answer({
+      outcome: "error",
+      error: { code, message: "Refused" },
+    });
+    expect(await switching).toBe(key);
+  },
+);
 
 // QA of 8 Dec: Resume on a routine whose stored schedule no longer reads said only that something
 // unexpected went wrong; the host refuses it, and the app says to ask the agent.

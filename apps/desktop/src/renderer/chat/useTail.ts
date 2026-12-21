@@ -598,6 +598,13 @@ function viewMoves(tail: Tail) {
   // then is, as a reply revealed word by word grows; all the way in one step once the member asks
   // for reduced motion. Waits while a mouse button is held in the transcript.
   function follow(element: HTMLElement, smooth: boolean) {
+    // The browser clamps the view to a nearer end, as when a placeholder measures shorter than
+    // its estimate. Remember the clamp now. If the reply grows before the scroll event arrives,
+    // the old position would make that scroll look like the reader moved up.
+    wrote.current = Math.min(
+      wrote.current,
+      element.scrollHeight - element.clientHeight,
+    );
     // A glide on its way goes on to where the end now is.
     if (
       !attached.current ||

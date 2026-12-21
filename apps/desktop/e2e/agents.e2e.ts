@@ -72,6 +72,89 @@ test("in short windows Tab reveals the agent's colour, Instructions and connecti
   await expect(add).toBeFocused();
 });
 
+test("returning to Settings keeps a new edit but waits for the previous save", async ({
+  profile,
+}) => {
+  const host = await profile.startHost();
+  const window = await profile.launch({ host });
+  await parts(window).title.getByRole("button").click();
+  const instructions = window.getByRole("textbox", { name: "Instructions" });
+  const save = window.getByRole("button", { name: "Save changes" });
+  await instructions.fill("Check the sources");
+  const replies = await profile.holdReplies([
+    "agent/update",
+    "instructions/read",
+  ]);
+  // A last keystroke before the form redraws must keep the save pending.
+  await instructions.evaluate((field: HTMLTextAreaElement) => {
+    field.form?.requestSubmit();
+    field.setRangeText(".");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await expect.poll(replies.held).toBe(1);
+
+  await window.getByRole("tab", { name: "Memory" }).click();
+  await window.getByRole("tab", { name: "Settings" }).click();
+  await expect.poll(replies.held).toBe(2);
+  await expect(instructions).toHaveValue("Check the sources.");
+  await instructions.fill("");
+  await window.getByText("Advanced", { exact: true }).click();
+  await window.getByRole("switch", { name: "Skills" }).click();
+  await expect(save).toBeDisabled();
+  await replies.release();
+  await save.click();
+  await expect(window.getByText("Saved", { exact: true })).toBeVisible();
+  await expect(instructions).toHaveValue("");
+});
+
+test("a refusal on another tab explains the failure and lets reverted fields follow the host", async ({
+  profile,
+}) => {
+  const host = await profile.startHost();
+  const client = await profile.hostClient();
+  const { agent } = await client.request("agent/create", { name: "Bea" });
+  const window = await profile.launch({ host });
+  await agentRow(window, "Bea").click();
+  await parts(window).title.getByRole("button").click();
+  const instructions = window.getByRole("textbox", { name: "Instructions" });
+  const memory = window.getByRole("tab", { name: "Memory" });
+  const settings = window.getByRole("tab", { name: "Settings" });
+  await instructions.fill("New directions");
+  await window
+    .getByRole("tabpanel")
+    .getByRole("button", { name: /^Model/ })
+    .click();
+  const picker = window.getByRole("dialog", { name: "Choose a model" });
+  await picker.getByRole("option", { name: /^GPT-6.2 Sol/ }).click();
+  await picker.getByRole("button", { name: "Use model" }).click();
+
+  // An archived agent cannot switch model. The member takes back the
+  // Instructions edit while the refusal of the whole save is on its way.
+  await client.request("agent/update", { agentId: agent.id, archived: true });
+  const replies = await profile.holdReplies(["agent/update"]);
+  await window.getByRole("button", { name: "Save changes" }).click();
+  await expect.poll(replies.held).toBe(1);
+  await memory.click();
+  await settings.click();
+  await instructions.fill("");
+  await memory.click();
+  await replies.release();
+  await settings.click();
+  await expect(window.getByRole("tabpanel").getByRole("alert")).toContainText(
+    "Nothing was saved",
+  );
+
+  await memory.click();
+  await client.request("agent/update", {
+    agentId: agent.id,
+    archived: false,
+    instructions: "Changed elsewhere",
+  });
+  await settings.click();
+  await expect(instructions).toHaveValue("Changed elsewhere");
+  await client.close();
+});
+
 // A read, search or command that succeeds, with its output streamed: one ordered call that streams
 // its output while it runs and opens on click, in a run of work whose one line says Worked for once
 // the reply is done, as in Codex's desktop app, and stays where it is; an agent created and deleted

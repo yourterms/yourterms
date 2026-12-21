@@ -68,17 +68,24 @@ export function createAgentMenu(
     for (const listener of listeners) listener();
   }
 
-  function setInstructions(agentId: string, text: string): void {
-    update({ instructions: { ...state.instructions, [agentId]: text } });
+  // Reads on successive visits and saves share one order per agent. A later successful
+  // request wins even when an earlier reply was still in flight when it started.
+  const instructionsApplied = new Map<string, number>();
+  let nextInstructions = 0;
+  function beginInstructions(agentId: string) {
+    const order = ++nextInstructions;
+    return (text: string) => {
+      if ((instructionsApplied.get(agentId) ?? 0) > order) return;
+      instructionsApplied.set(agentId, order);
+      update({ instructions: { ...state.instructions, [agentId]: text } });
+    };
   }
 
   async function loadInstructions(agentId: string): Promise<MessageKey | null> {
-    const saved = state.instructions[agentId];
+    const apply = beginInstructions(agentId);
     const reply = await request("instructions/read", { agentId });
     if (reply.outcome !== "result") return failure(reply);
-    // A save can finish while a read from a previous visit is still on its way.
-    if (state.instructions[agentId] === saved)
-      setInstructions(agentId, reply.result.text);
+    apply(reply.result.text);
     return null;
   }
 
@@ -286,8 +293,8 @@ export function createAgentMenu(
 
   return {
     loadInstructions,
-    /** Keep the instructions that agent/update just saved. */
-    setInstructions,
+    /** Start before agent/update, then apply the text if it succeeded. */
+    beginInstructions,
     getState: (): AgentMenuState => state,
     subscribe(listener: () => void): () => void {
       listeners.add(listener);
@@ -321,7 +328,12 @@ export function createAgentMenu(
     ): Promise<MessageKey | null> {
       const reply = await request("routine/setModel", { routineId, selection });
       if (reply.outcome !== "result")
-        return modelChangeFailure(reply, selection ?? undefined, catalogue());
+        return modelChangeFailure(
+          reply,
+          selection ?? undefined,
+          catalogue(),
+          "error.routineModelArchived",
+        );
       setRoutine(reply.result.routine);
       return null;
     },

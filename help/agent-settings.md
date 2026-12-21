@@ -6,6 +6,10 @@ Select the agent’s name above the chat to open its details. If the agent has [
 
 In **Settings** you can [change the model](model-keys.md#change-a-model) and choose when the agent summarises earlier messages under **Compact automatically at**. Choose **Save changes** when you’re done.
 
+If a save fails, the reason appears above **Save changes** until you edit a field. Your edits stay in **Settings** when you open another tab, such as **Memory**. Closing the agent’s details asks before discarding them.
+
+If you return to **Settings** during a save, you can edit the fields again. Wait for the spinner on **Save changes** to disappear. Check for a message above the button before saving again.
+
 ## Give the agent a standing job
 
 Use **Instructions** for directions that apply across tasks. For example, “You’re our accounts assistant. Always check invoices against the payment terms in each contract and list disputed amounts separately.”

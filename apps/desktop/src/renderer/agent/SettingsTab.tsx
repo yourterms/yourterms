@@ -57,28 +57,41 @@ function changedFeatures(
  */
 const COMPACT_AMOUNTS = [100_000, 200_000, 400_000, 600_000, 800_000];
 
+/**
+ * Drop reverted fields so they follow later changes elsewhere. A field in a pending
+ * save has no settled value to compare with until its reply. Keep spaces while typing.
+ */
+export function draftOf(
+  agent: Agent,
+  draft: SettingsDraft,
+  instructions?: string,
+  pending?: AgentChange,
+): SettingsDraft | null {
+  const features: Partial<AgentFeatures> = { ...agent.features };
+  for (const key of advanced) {
+    if (pending?.features?.[key] !== undefined) delete features[key];
+  }
+  return afterSave(draft, {
+    features,
+    name:
+      pending?.name === undefined && draft.name === agent.name
+        ? agent.name
+        : undefined,
+    color: pending?.color === undefined ? agent.color : undefined,
+    compactAt: pending?.compactAt === undefined ? agent.compactAt : undefined,
+    selection: pending?.selection === undefined ? agent : undefined,
+    instructions:
+      pending?.instructions === undefined ? instructions : undefined,
+  });
+}
+
 /** What the edited fields change of the agent, or null when they change nothing. */
 export function changeOf(
   agent: Agent,
   draft: SettingsDraft,
   instructions?: string,
 ): AgentChange | null {
-  const name = draft.name?.trim();
-  const change: AgentChange = {
-    ...changedFeatures(draft.features, agent.features),
-    ...(draft.instructions !== undefined &&
-      draft.instructions !== instructions && {
-        instructions: draft.instructions,
-      }),
-    ...(name !== undefined && name !== agent.name && { name }),
-    ...(draft.color !== undefined &&
-      draft.color !== agent.color && { color: draft.color }),
-    ...(draft.selection &&
-      !sameSelection(draft.selection, agent) && { selection: draft.selection }),
-    ...(draft.compactAt !== undefined &&
-      draft.compactAt !== agent.compactAt && { compactAt: draft.compactAt }),
-  };
-  return Object.keys(change).length === 0 ? null : change;
+  return draftOf(agent, { ...draft, name: draft.name?.trim() }, instructions);
 }
 
 /**
@@ -119,9 +132,10 @@ export function SettingsTab({
   instructions,
   ready,
   draft,
-  onDraft,
+  onEdit,
   onSave,
-  onSaved,
+  error,
+  pending,
   models,
   aliases,
   modelsVerified,
@@ -137,11 +151,12 @@ export function SettingsTab({
   modelsVerified: boolean;
   /** The fields the member edited, or null while it is the agent as saved. */
   draft: SettingsDraft | null;
-  onDraft: (draft: SettingsDraft) => void;
+  onEdit: (change: SettingsDraft) => void;
   /** Resolves the changed agent, or the catalogue key of why not. */
   onSave: (change: AgentChange) => Promise<Agent | MessageKey>;
-  /** `change` was saved: the details clear from the draft what it sent (`afterSave`). */
-  onSaved: (change: AgentChange) => void;
+  /** The previous visit may still be saving when the member returns to this tab. */
+  pending: boolean;
+  error?: MessageKey;
   onManageModels: (from: HTMLElement | null) => void;
 }) {
   const shown = {
@@ -152,7 +167,6 @@ export function SettingsTab({
     ...draft,
   };
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<MessageKey | null>(null);
   const [saved, setSaved] = useState(false);
   const field = useId();
   const hint = useId();
@@ -160,7 +174,7 @@ export function SettingsTab({
   const { valid, problem } = nameCheck(shown.name, draft?.name !== undefined);
   const issue = selectionIssue(change?.selection, models, aliases);
   const warning = issue ?? error;
-  const disabled = change === null || !valid || !ready || saving || !!issue;
+  const disabled = change === null || !valid || !ready || pending || !!issue;
   const load = useLoad(
     () => (ready ? menu.loadInstructions(agent.id) : Promise.resolve(null)),
     `${agent.id} ${ready}`,
@@ -174,16 +188,9 @@ export function SettingsTab({
         event.preventDefault();
         if (disabled) return;
         setSaving(true);
-        const saved = await onSave(change);
+        const result = await onSave(change);
         setSaving(false);
-        const failed = typeof saved === "string" ? saved : null;
-        setError(failed);
-        setSaved(failed === null);
-        if (failed === null) {
-          if (change.instructions !== undefined)
-            menu.setInstructions(agent.id, change.instructions);
-          onSaved(change);
-        }
+        setSaved(typeof result !== "string");
       }}
     >
       {/* The fields wait while Save changes is on its way, so no edit is lost when it lands. */}
@@ -201,9 +208,7 @@ export function SettingsTab({
               value={shown.name}
               aria-describedby={hint}
               aria-invalid={problem !== null}
-              onChange={(event) =>
-                onDraft({ ...draft, name: event.target.value })
-              }
+              onChange={(event) => onEdit({ name: event.target.value })}
               className={textField}
             />
             <NameHint id={hint} problem={problem}>
@@ -212,7 +217,7 @@ export function SettingsTab({
           </div>
           <ColorChoice
             value={shown.color}
-            onChange={(color) => onDraft({ ...draft, color })}
+            onChange={(color) => onEdit({ color })}
             kind="agent"
           />
         </div>
@@ -222,7 +227,7 @@ export function SettingsTab({
           ) : (
             <Instructions
               text={draft?.instructions ?? instructions ?? ""}
-              onChange={(instructions) => onDraft({ ...draft, instructions })}
+              onChange={(instructions) => onEdit({ instructions })}
             />
           )}
         </div>
@@ -232,7 +237,7 @@ export function SettingsTab({
           models={models}
           aliases={aliases}
           verified={modelsVerified}
-          onChange={(selection) => onDraft({ ...draft, selection })}
+          onChange={(selection) => onEdit({ selection })}
           onManage={onManageModels}
         />
         <CompactChoice
@@ -241,7 +246,7 @@ export function SettingsTab({
             models.find(({ id }) => id === shown.selection.modelId)
               ?.contextLimit
           }
-          onChange={(compactAt) => onDraft({ ...draft, compactAt })}
+          onChange={(compactAt) => onEdit({ compactAt })}
         />
         <details className="group/advanced border-line border-t py-3">
           <summary className="flex w-fit cursor-pointer list-none items-center gap-2 rounded-lg font-semibold [&>svg]:-rotate-90 [&>svg]:transition-transform [&>svg]:duration-150 group-open/advanced:[&>svg]:rotate-0">
@@ -267,12 +272,7 @@ export function SettingsTab({
                 describedBy={`${advancedId}-${key}`}
                 on={draft?.features?.[key] ?? agent.features[key]}
                 disabled={!ready || saving}
-                onChange={(on) =>
-                  onDraft({
-                    ...draft,
-                    features: { ...draft?.features, [key]: on },
-                  })
-                }
+                onChange={(on) => onEdit({ features: { [key]: on } })}
               />
             </div>
           ))}
@@ -293,7 +293,7 @@ export function SettingsTab({
             aria-disabled={disabled}
             className={primaryButton}
           >
-            {saving && <Spinner />}
+            {pending && <Spinner />}
             {t("settings.save")}
           </button>
           <span role="status" className="text-fg-2 text-small">

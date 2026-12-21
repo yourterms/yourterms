@@ -2783,7 +2783,7 @@ describe("thread titles", () => {
     });
   });
 
-  test("Mark as unread makes the thread's newest reply unread again, refused while it has none, and Show in chat finds the turn that holds its message", async () => {
+  test("Mark as unread makes the thread's newest reply unread again, refused while it has none, and a branch finds the turn holding its original message", async () => {
     const { model, nextCall } = scriptedModel();
     const started = await start(model);
     const { client, chatId, ended } = started;

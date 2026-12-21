@@ -186,6 +186,21 @@ test("a send attaches the view to the reply, a turn of the wheel up detaches it 
   await settled(transcript);
   expect((await placed()).steps).toBe(1);
 
+  // Bring the end up and back down before the browser delivers the first scroll, as when a
+  // shorter placeholder replaces an estimated row and then the reply grows. It used to detach.
+  await transcript.evaluate((element) =>
+    requestAnimationFrame(() => {
+      const resized = new ResizeObserver(() => {
+        resized.disconnect();
+        element.style.height = "";
+      });
+      resized.observe(element);
+      element.style.height = `${element.clientHeight + 100}px`;
+    }),
+  );
+  await settled(transcript);
+  expect(await below(transcript)).toBeLessThan(1);
+
   // While only the placeholder says the agent is working, a turn of the wheel up scrolls as usual
   // without waiting for the app (a reported bug: it only stopped the view then), also after
   // a smaller window moved the view down to the end (the code review: that resize let the wheel
