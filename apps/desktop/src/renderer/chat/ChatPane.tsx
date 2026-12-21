@@ -657,17 +657,14 @@ function MessagesPanel(
   );
   const running = runningTurn(props);
   const { live, fresh } = latest(view === null, status, pending, turnRows);
-  // The reply's placeholder while the agent works.
-  const placeholder = (activity: string | null) =>
-    live && (
-      <WorkingPlaceholder
-        status={live}
-        activity={activity}
-        name={props.agent.agent.name}
-        pending={pending}
-        active={running}
-      />
-    );
+  const placeholder = (label: MessageKey) => (
+    <WorkingPlaceholder
+      status={label}
+      name={props.agent.agent.name}
+      pending={pending}
+      active={running}
+    />
+  );
   const row = rowsOf({
     head,
     turns: turnRows,
@@ -690,7 +687,7 @@ function MessagesPanel(
             <PendingReply
               at={sending.sentAt}
               agent={agentTurns}
-              placeholder={placeholder(null)}
+              placeholder={placeholder(live)}
             />
           ) : null
         }
@@ -1478,13 +1475,15 @@ function latest(
     : { live: null, fresh: null };
 }
 
-/** The running turn's placeholder maker, while the agent works on it. */
+/** The same waiting line from the pending send to the accepted turn. */
 function liveStatus(
   running: Turn | undefined,
   live: MessageKey | null,
-  placeholder: (activity: string | null) => ReactNode,
+  placeholder: (label: MessageKey) => ReactNode,
 ) {
-  return running && live ? { turnId: running.id, placeholder } : null;
+  return running && live
+    ? { turnId: running.id, placeholder: placeholder(live) }
+    : null;
 }
 
 /**
@@ -2125,14 +2124,11 @@ function Elapsed({ since }: { since: number }) {
 
 function WorkingPlaceholder({
   status,
-  activity,
   name,
   pending,
   active,
 }: {
   status: MessageKey;
-  /** What the agent is doing now, as its running tool's line names it; null for working. */
-  activity: string | null;
   /** The agent's, for the statuses that name it. */
   name: string;
   pending: PendingSend | null;
@@ -2150,19 +2146,16 @@ function WorkingPlaceholder({
     origins.set(working, pending?.sentAt ?? active?.startedAt ?? Date.now());
   const since = working === null ? undefined : origins.get(working);
   const words =
-    status === "turn.agentWorking"
-      ? (activity ?? t("turn.working"))
-      : t(status, { name });
+    status === "turn.agentWorking" ? t("turn.working") : t(status, { name });
   return (
-    // Keep the first line's height while the reply starts. The spinner reserves its space
-    // immediately and waits a second before it moves.
+    // The run above already names the active tool. Keep the waiting words where
+    // the first line of the answer will appear, with one animation for the whole reply.
     <div
       data-reply-placeholder
       aria-hidden="true"
       className="message-text flex min-w-0 items-center gap-2 text-fg-2"
     >
-      <Spinner />
-      <span className="min-w-0 truncate">{words}</span>
+      <span className="waiting-words min-w-0 truncate">{words}</span>
       {since !== undefined && (
         <span className="text-small">
           <Elapsed since={since} />

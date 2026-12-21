@@ -45,8 +45,7 @@ import { useRowState } from "./virtualRows.tsx";
 
 // The work in a reply, as Codex's desktop app shows it: each run of tool calls and reasoning
 // between two texts is one quiet line, no card, whose words change in place and whose height never
-// does. While the run is the reply's latest, the line names what happens now: the first call still
-// running (the calls of one step all start at once), else the latest call, or Thinking… while the
+// does. A live run names its first unfinished call, else the latest call, or Thinking… while the
 // model reasons. Once the reply moved on, it says only its outcome: "Worked for 12s", with no mark
 // and no count of failed calls, the turn's first run the whole turn's time once the turn has ended,
 // as Codex's line; a failed call's own row inside keeps its mark. The agent's own words between
@@ -57,8 +56,8 @@ import { useRowState } from "./virtualRows.tsx";
 //
 // A call's line is its tool's row (toolRows.ts): the tool's icon, its verb in the call's tense
 // ("Reading a file", then "Read a file") and, in ink, what it worked on ("notes.md"), as Claude
-// sets the verb in grey and the target dark. The icon breathes while the call runs and stays the
-// tool's own in every state: a failure, an interruption or a Stop says so in the label's words,
+// sets the verb in grey and the target dark. The icon stays the tool's own in every state.
+// The label says whether the call failed, was interrupted or stopped,
 // never with a crimson mark (`RowMark`). Behind it, `·` and the
 // outcome in words (`outcomeOf`): the result's summary ("12 lines", "5 results") for a call that
 // succeeded; for a failure what went wrong in the tool's words ("Exit code 127", "No file at …"),
@@ -88,10 +87,10 @@ function useOpen(id: string): [boolean, () => void] {
 }
 
 /**
- * One run of work; `live` while it is the latest part of a reply that is still coming; `time`, how
- * long it worked once the reply moved on, when known. `servers` are the agent's MCP servers as last
- * read, for its connectors' icons; a run with a connector's call reads them while they are
- * undefined. `cardRow` draws a card's or a background task's row, and `tasks` reads a background
+ * A run stays live while a call is running or the reply is still on this run.
+ * `time` gives the duration once the reply has moved on, when known.
+ * `servers` holds the agent's last known MCP servers for the connector icons.
+ * A run with a connector call loads the list if missing. `cardRow` draws a card's or a background task's row, and `tasks` reads a background
  * task's output in the row of the call that started it; `reveal`, an item a search or Activity
  * shows, opens the run that holds it.
  */
@@ -151,7 +150,7 @@ export function WorkRun({
           <CallNow call={now} servers={servers} />
         ) : (
           <>
-            <Breathing />
+            <RowMark status="running" icon={ThoughtIcon} />
             <span className="min-w-0 truncate">{t("reasoning.live")}</span>
           </>
         )}
@@ -328,9 +327,8 @@ function CallLine({
 }
 
 /**
- * A row's icon, the tool's own in every state, which breathes while the call runs; how it ended is
- * the row's grey words, as Codex desktop's: a step the agent dealt with is no failure the member
- * must fix, so it is never crimson. A connector's own icon is a small source mark.
+ * Opening a run can show the same call twice. Keep both marks still while the reply waits.
+ * A connector's own icon is a small source mark.
  */
 function RowMark({
   status,
@@ -341,7 +339,7 @@ function RowMark({
 }) {
   return (
     <span
-      className={`flex-none ${status === "running" ? "text-fg-2 motion-safe:animate-breathe" : "text-fg-3"}`}
+      className={`flex-none ${status === "running" ? "text-fg-2" : "text-fg-3"}`}
     >
       {typeof Icon === "string" ? (
         // A connector's own colours stay for a call that went well; one that did not is grey too.
@@ -624,18 +622,22 @@ export function Disclosure({ open }: { open: boolean }) {
   );
 }
 
-function Breathing() {
-  return (
-    <span className="grid size-4 flex-none place-items-center">
-      <span className="size-2 rounded-full bg-fg-2 motion-safe:animate-breathe" />
-    </span>
-  );
-}
-
-export function StatusMark({ status }: { status: ToolCall["status"] }) {
+export function StatusMark({
+  status,
+  pulse = false,
+}: {
+  status: ToolCall["status"];
+  pulse?: boolean;
+}) {
   switch (status) {
     case "running":
-      return <Breathing />;
+      return (
+        <span className="grid size-4 flex-none place-items-center">
+          <span
+            className={`size-2 rounded-full bg-fg-2 ${pulse ? "motion-safe:animate-breathe" : ""}`}
+          />
+        </span>
+      );
     case "failed":
     case "interrupted":
       return <ErrorIcon />;

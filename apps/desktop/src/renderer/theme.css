@@ -232,6 +232,33 @@
   @apply mx-auto w-full max-w-[928px] px-(--column-pad);
 }
 
+/* The waiting words stay readable as ordinary text when the system removes
+   backgrounds or motion. The first second and the elapsed time stay still. */
+@utility waiting-words {
+  @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+    background:
+      linear-gradient(
+        90deg,
+        var(--color-fg-2) 40%,
+        var(--color-fg) 50%,
+        var(--color-fg-2) 60%
+      )
+      0 0 / 250% 100%;
+    background-clip: text;
+    color: transparent;
+    animation: shimmer 2s linear 1s infinite;
+  }
+}
+
+@keyframes shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0 0;
+  }
+}
+
 @utility message-text {
   @apply text-prose;
   @media (max-height: 760px) {
