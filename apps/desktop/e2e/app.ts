@@ -42,8 +42,16 @@ const electronPath: string = createRequire(import.meta.url)("electron");
 export class Profile {
   /** The stand-in model; a flow queues scripted replies in its `replies`. */
   readonly model: ModelServer;
-  constructor(model: ModelServer) {
+  /**
+   * Where each app's Playwright trace is saved as it quits, or null to record none: in CI, the
+   * test's output folder, which Playwright keeps only for a failed attempt (the config's
+   * `preserveOutput`), so a flaky flow's first failure can be seen afterwards.
+   */
+  private readonly traces: string | null;
+  private traced = 0;
+  constructor(model: ModelServer, traces: string | null) {
     this.model = model;
+    this.traces = traces;
   }
   private host: Runner | null = null;
   /** The host's port, which a restarted host listens on again. */
@@ -78,6 +86,8 @@ export class Profile {
         ...(this.screen && { DISPLAY: this.screen.display }),
       },
     });
+    if (this.traces !== null)
+      await this.app.context().tracing.start({ snapshots: true });
     const window = await this.app.firstWindow();
     if (host !== null) await connected(window);
     return window;
@@ -91,6 +101,10 @@ export class Profile {
     const app = this.app;
     if (app === null) return;
     this.app = null;
+    if (this.traces !== null)
+      await app.context().tracing.stop({
+        path: join(this.traces, `trace-${++this.traced}.zip`),
+      });
     const exited = new Promise((resolve) =>
       app.process().once("exit", resolve),
     );
@@ -447,8 +461,11 @@ async function startScreen(): Promise<{
 
 export const test = base.extend<{ profile: Profile }>({
   // biome-ignore lint/correctness/noEmptyPattern: Playwright reads a fixture's dependencies from this pattern
-  profile: async ({}, use) => {
-    const profile = new Profile(await startModelServer());
+  profile: async ({}, use, testInfo) => {
+    const profile = new Profile(
+      await startModelServer(),
+      process.env.CI ? testInfo.outputDir : null,
+    );
     await use(profile);
     await profile.dispose();
   },
