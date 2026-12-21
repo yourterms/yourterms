@@ -4,6 +4,7 @@
 import {
   type Item,
   type LiveItem,
+  MAX_THREAD_LINKS,
   type Thread,
   type ThreadDeltaParams,
   type ThreadEvent,
@@ -227,12 +228,21 @@ export function withEarlier(
 /** The projection with these threads of its messages known, each in place of an older copy. */
 export function withThreads(open: OpenThread, threads: Thread[]): OpenThread {
   if (threads.length === 0) return open;
-  // One pass over the projection's threads however many come, each looked up by its ID.
-  const byId = new Map(threads.map((thread) => [thread.id, thread]));
-  const held = open.threads.map((thread) => byId.get(thread.id) ?? thread);
-  const known = new Set(open.threads.map(({ id }) => id));
-  const added = [...byId.values()].filter(({ id }) => !known.has(id));
-  return { ...open, threads: [...held, ...added] };
+  // Match the host's recent links per message as new branches arrive. Headers for messages
+  // shared into this conversation may have a different source and still need their own link.
+  const byId = new Map(open.threads.map((thread) => [thread.id, thread]));
+  for (const thread of threads) byId.set(thread.id, thread);
+  const links = Map.groupBy(byId.values(), ({ parent }) =>
+    parent?.threadId === open.threadId ? parent.itemId : null,
+  );
+  for (const [source, children] of links) {
+    if (!source || children.length <= MAX_THREAD_LINKS) continue;
+    children.sort(
+      (a, b) => b.lastActivityAt - a.lastActivityAt || a.id.localeCompare(b.id),
+    );
+    for (const extra of children.slice(MAX_THREAD_LINKS)) byId.delete(extra.id);
+  }
+  return { ...open, threads: [...byId.values()] };
 }
 
 /** The list with `value` in place of the entry with its ID, or added at the end. */

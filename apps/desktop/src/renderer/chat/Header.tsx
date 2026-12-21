@@ -51,10 +51,11 @@ export function Header(props: ChatPaneProps & { onFind: () => void }) {
     );
   const { agent } = props.agent;
   return (
-    <header className="relative flex h-12 flex-none items-center gap-1 ps-3 pe-2">
+    <header className="relative flex h-12 flex-none items-center gap-1 ps-3 pe-2 @max-[280px]:gap-0 @max-[280px]:px-1 [@media(max-height:420px)]:h-8">
       {/* The name's button spans the label and the chevron too, so the heading holds
-          the name alone, and its hover and press fills cover them all. */}
-      <div className="relative flex h-8 min-w-0 items-center gap-2 rounded-lg px-1 has-[button:focus-visible]:focus-ring has-[button:hover:not(:active)]:bg-hover has-[button:active]:bg-press">
+          the name alone, and its hover and press fills cover them all. In the narrowest
+          pane, the two spans give way to the name. */}
+      <div className="relative flex h-8 min-w-0 items-center gap-2 rounded-lg px-1 has-[button:focus-visible]:focus-ring has-[button:hover:not(:active)]:bg-hover has-[button:active]:bg-press @max-[280px]:[&>span]:hidden">
         <h1 ref={props.headingRef} tabIndex={-1} className="min-w-0">
           <button
             type="button"
@@ -72,12 +73,17 @@ export function Header(props: ChatPaneProps & { onFind: () => void }) {
           <ChevronDownIcon />
         </span>
       </div>
-      <IconButton
-        label={t("find.open")}
-        side="bottom"
-        onClick={props.onFind}
-        className="ms-auto"
-      >
+      <span className="ms-auto" />
+      {props.threads && !agent.archived && (
+        <IconButton
+          label={t("thread.newThread")}
+          side="bottom"
+          onClick={() => props.threads?.onNew()}
+        >
+          <ThreadIcon />
+        </IconButton>
+      )}
+      <IconButton label={t("find.open")} side="bottom" onClick={props.onFind}>
         <SearchIcon />
       </IconButton>
       <MoreMenu {...props} />
@@ -223,7 +229,7 @@ export function ChatTabs({
           <span className="truncate">{t(each.label)}</span>
           {each.id === "messages" && messagesMark > 0 && (
             <>
-              <span className="sr-only">{t("thread.needsYou")}</span>
+              <span className="sr-only">{t("threads.waiting")}</span>
               <CountBadge count={messagesMark} />
             </>
           )}
@@ -294,7 +300,8 @@ function PaneHeader(props: ChatPaneProps & { pane: ThreadPane }) {
     <header className="flex h-12 flex-none items-center gap-2 ps-4 pe-2">
       <div className="min-w-0 flex-1">
         <h1 ref={props.headingRef} tabIndex={-1} className="title truncate">
-          {props.thread?.title ?? t("thread.title")}
+          {props.thread?.title ??
+            t(pane.onDelete ? "thread.title" : "thread.newThread")}
         </h1>
         <p className="flex min-w-0 items-center gap-2 text-fg-3 text-small">
           <span className="truncate">{props.agent.agent.name}</span>

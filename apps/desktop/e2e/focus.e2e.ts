@@ -16,6 +16,7 @@ import {
   type Profile,
   parts,
   sendFrom,
+  settled,
   test,
   threadFrom,
   toolbarOf,
@@ -412,18 +413,14 @@ test("a thread deleted from its pane gives focus back to the chat as the pane go
   await threadFrom(client, agent, move, "Book the movers");
   await threadFrom(client, agent, books, "Buy boxes");
   const { editor, pane, paneEditor, transcript } = parts(window);
-  const open = async (text: string) => {
-    const message = transcript
-      .getByRole("group", { name: "Message from You" })
-      .filter({ hasText: text });
-    await (await toolbarOf(message))
-      .getByRole("button", { name: /thread/ })
-      .click();
+  const open = async (title: string) => {
+    await settled(transcript);
+    await transcript.getByRole("button", { name: title }).click();
     await expect(pane).toBeVisible();
   };
 
   const answer = await profile.holdReplies(["thread/delete"]);
-  await open("Plan the move");
+  await open("Book the movers");
   await pane.getByRole("button", { name: "Thread actions" }).click();
   await window.getByRole("menuitem", { name: "Delete thread…" }).click();
   await window
@@ -434,7 +431,7 @@ test("a thread deleted from its pane gives focus back to the chat as the pane go
   await expect(editor).toBeFocused();
 
   // Another thread opened, and typed in, before the answer stays open with its words.
-  await open("Pack the books");
+  await open("Buy boxes");
   await paneEditor.click();
   await window.keyboard.type("draft");
   await choiceSurvives(window, answer.release);
@@ -611,7 +608,7 @@ test("with a host that sends a missed time's line before its run, Run now on the
   await expect(focusedLine).toContainText("Reminded first.");
 });
 
-test("deleting a shared reply in chat keeps the dialog busy and returns focus to its thread line", async ({
+test("deleting a shared reply in chat keeps the dialog busy and returns focus to its branch", async ({
   profile,
 }) => {
   const { window, client, agent, ids } = await chatWith(profile, [
@@ -635,7 +632,7 @@ test("deleting a shared reply in chat keeps the dialog busy and returns focus to
   const { transcript } = parts(window);
   const mine = transcript
     .getByRole("group", { name: "Message from You" })
-    .filter({ hasText: "Replied to a thread:" });
+    .filter({ hasText: "Book the movers" });
   await expect(mine).toContainText("Move on Friday");
   await (await toolbarOf(mine))
     .getByRole("button", { name: "More actions" })
@@ -652,5 +649,7 @@ test("deleting a shared reply in chat keeps the dialog busy and returns focus to
   );
   await expect(window.getByRole("button", { name: "Deleting…" })).toBeFocused();
   await answer.release();
-  await expect(mine.getByRole("button", { name: /repl/ })).toBeFocused();
+  await expect(
+    mine.getByRole("button", { name: "Book the movers" }),
+  ).toBeFocused();
 });

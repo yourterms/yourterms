@@ -6,17 +6,25 @@
 // React reads it through runner.ts.
 import {
   type Agent,
+  type ClientResult,
+  isThreadParent,
   type Language,
   language,
   type Model,
   type ModelProvider,
   type RunnerNotification,
-  type RunnerNotificationParams,
   type Thread,
   type ThreadDeltaParams,
   type ThreadEventParams,
 } from "@yourterms/protocol";
 import type { Connection, RunnerBridge } from "../../preload/bridge.ts";
+import { createAttachments } from "../attachments.ts";
+import {
+  createDrafts,
+  draftKey,
+  replyDraftId,
+  threadDraftsKey,
+} from "../drafts.ts";
 import { type ActivityState, createActivity } from "./activity.ts";
 import { createChanges } from "./changes.ts";
 import { createLines, withoutLines } from "./lines.ts";
@@ -62,11 +70,7 @@ export type RunnerState = {
    */
   open: Record<string, OpenThread>;
   submissions: Record<string, Submission>;
-  /**
-   * Start a thread's sends the runner accepted, by submission ID, with the chat each went to
-   * and the thread it started, from the answer or the chat's record of the message, whichever came
-   * first, until the window opens that thread (`takeStarted`).
-   */
+  /** New threads accepted by the host, by local draft ID, until the window moves the draft. */
   started: Record<string, { chatId: string; threadId: string }>;
   /** Turns the user asked to stop that have not ended yet, each with its thread's ID. */
   stopping: Record<string, string>;
@@ -135,11 +139,6 @@ export function createRunnerStore(
     ...empty,
   };
   const listeners = new Set<() => void>();
-  // Who hears each `thread/deleted` as the runner sent it, with the message the thread hung on.
-  const deletions = new Set<
-    (deleted: RunnerNotificationParams<"thread/deleted">) => void
-  >();
-
   function update(change: Partial<RunnerState>): void {
     state = { ...state, ...change };
     notify();
@@ -177,9 +176,18 @@ export function createRunnerStore(
     if (open) setOpen({ ...open, ...change });
   }
 
+  const drafts = createDrafts(storage);
+  const attachments = createAttachments(newId);
+  const restoreReplies = createReplyMigration(
+    bridge,
+    () => state,
+    drafts,
+    attachments,
+  );
   const sends = createSends(bridge, newId, storage, () => state, update);
   const lines = createLines(bridge, () => state, setOpen, removeThreads);
   const threads = createThreads(bridge, () => state, {
+    restoreReplies,
     update,
     copyHeader,
     setOpen,
@@ -190,6 +198,7 @@ export function createRunnerStore(
   });
   const activity = createActivity(bridge, () => state, update, threads.seesNow);
   const changes = createChanges(bridge, () => state, {
+    restoreReplies,
     setAgent,
     setOpen,
     removeThreads,
@@ -218,7 +227,7 @@ export function createRunnerStore(
       update({
         ...empty,
         runnerId,
-        submissions: sends.savedSubmissions(runnerId),
+        submissions: sends.savedSubmissions(runnerId, drafts),
       });
     }
     update({ connection, readies: state.readies + 1 });
@@ -307,7 +316,6 @@ export function createRunnerStore(
         break;
       case "thread/deleted":
         removeThreads(new Set([notification.params.threadId]));
-        for (const listener of deletions) listener(notification.params);
         break;
       case "thread/event":
         onEvent(notification.params);
@@ -376,6 +384,7 @@ export function createRunnerStore(
   // Deleted threads go from the list, and an open one closes.
   function removeThreads(gone: Set<string>): void {
     threads.forget(gone);
+    sends.forget(gone);
     // The chats' lines of these threads go too, open or left, so a chat opened again does not
     // bring a line back.
     lines.dropThreads(gone);
@@ -429,18 +438,14 @@ export function createRunnerStore(
   bridge.onEvent(onNotification);
 
   return {
+    drafts,
+    attachments,
     getState: (): RunnerState => state,
     subscribe(listener: () => void): () => void {
       listeners.add(listener);
       return () => {
         listeners.delete(listener);
       };
-    },
-    /** Calls `listener` with each `thread/deleted` the runner sends. */
-    onThreadDeleted(
-      listener: (deleted: RunnerNotificationParams<"thread/deleted">) => void,
-    ): void {
-      deletions.add(listener);
     },
     /** Tells the runner the language saved under `languageKey`, now if it is Ready, else when it is. */
     languageChanged(): void {
@@ -459,5 +464,76 @@ export function createRunnerStore(
     reconnect(): void {
       bridge.reconnect();
     },
+  };
+}
+
+// A reply key from before a message could have several threads names only the message.
+// Discover its owner from a page the window loads, without scanning chats or local storage.
+function createReplyMigration(
+  bridge: RunnerBridge,
+  get: () => RunnerState,
+  drafts: ReturnType<typeof createDrafts>,
+  attachments: ReturnType<typeof createAttachments>,
+) {
+  function restoreReply(
+    runnerId: string,
+    chatId: string,
+    itemId: string,
+    threads: Thread[],
+  ) {
+    const id = replyDraftId(itemId);
+    const from = draftKey(runnerId, id);
+    if (!drafts.has(from)) return;
+    const list = threadDraftsKey(runnerId, chatId);
+    if (drafts.localDrafts(list).some((entry) => entry.id === id)) return;
+    const matches = threads.filter(
+      ({ parent }) => parent?.threadId === chatId && parent.itemId === itemId,
+    );
+    const [only] = matches;
+    if (matches.length === 1 && only?.ownerChatId === chatId) {
+      const to = draftKey(runnerId, only.id);
+      if (!attachments.get(to).length && drafts.bind(from, to)) return;
+    }
+    // Keep an unsent reply or a conflict independent, with its recovery copies under the same ID.
+    drafts.remember(list, id, {
+      id,
+      chatId,
+      parentRef: { threadId: chatId, itemId },
+    });
+  }
+
+  // Opening a thread directly can precede loading its source. Its header alone cannot say
+  // whether it is the only thread on that message.
+  async function checkParent(runnerId: string, thread: Thread) {
+    const { parent } = thread;
+    if (!parent || parent.threadId !== thread.ownerChatId) return;
+    if (!drafts.has(draftKey(runnerId, replyDraftId(parent.itemId)))) return;
+    const reply = await bridge.request("thread/headers", {
+      itemIds: [parent.itemId],
+    });
+    if (
+      reply.outcome === "result" &&
+      get().runnerId === runnerId &&
+      !get().gone[thread.id]
+    )
+      restoreReply(
+        runnerId,
+        parent.threadId,
+        parent.itemId,
+        reply.result.threads,
+      );
+  }
+
+  return (thread: Thread | null, page: ClientResult<"thread/turns">): void => {
+    const { runnerId } = get();
+    if (!runnerId || !thread) return;
+    if (thread.ownerChatId) {
+      void checkParent(runnerId, thread);
+      return;
+    }
+    for (const turn of page.turns)
+      for (const item of turn.items)
+        if (isThreadParent(item, turn))
+          restoreReply(runnerId, thread.id, item.id, page.threads);
   };
 }

@@ -116,7 +116,10 @@ export function threadRemoval({
         );
       },
     );
-    store.transaction(() => store.deleteThread(thread.id));
+    store.transaction(() => {
+      store.detachBranches(thread.id);
+      store.deleteThread(thread.id);
+    });
     threadsDeleted([thread]);
     notifyActivity();
   }
@@ -232,8 +235,13 @@ export function threadMethods({
     },
 
     // The Threads list, a page at a time; the cursor is the last thread's activity and ID.
-    "thread/headers": ({ threadIds }) => ({
-      threads: threadIds.flatMap((threadId) => store.thread(threadId) ?? []),
+    "thread/headers": (params) => ({
+      threads:
+        "itemIds" in params
+          ? store.threadsOnMessages(params.itemIds, [])
+          : params.threadIds.flatMap(
+              (threadId) => store.thread(threadId) ?? [],
+            ),
     }),
 
     "thread/onChat": ({ chatId, after, failed }) => {

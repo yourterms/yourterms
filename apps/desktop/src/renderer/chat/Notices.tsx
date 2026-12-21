@@ -86,7 +86,7 @@ export function DraftNotes({
       {withdrawn && (
         <span className="inline-flex flex-none items-center gap-2">
           <span className="font-medium">{t("send.withdrawn")}</span>
-          {draft === withdrawn.text ? (
+          {!withdrawn.onRemove && draft === withdrawn.text ? (
             t("send.withdrawnInBox")
           ) : (
             <RecoverPrompt
@@ -95,6 +95,14 @@ export function DraftNotes({
               hasDraft={draft.trim() !== ""}
               onRestore={onRestore}
             />
+          )}
+          {withdrawn.onRemove && (
+            <IconButton
+              label={t("followUp.remove")}
+              onClick={withdrawn.onRemove}
+            >
+              <CloseIcon />
+            </IconButton>
           )}
         </span>
       )}

@@ -3,14 +3,14 @@
 import * as z from "zod";
 
 /** Raised on every change that an older client or runner could not safely ignore. */
-export const PROTOCOL_VERSION = 54;
+export const PROTOCOL_VERSION = 55;
 
 /**
  * The oldest protocol version this side still speaks: the app refuses a host older than it, and
- * the host an app (README, Versions). Older clients ignore the cursor in a skill list
- * and stop showing skills after the first page.
+ * the host an app (README, Versions). Older clients treat a fresh thread as the main
+ * chat. Older hosts cannot start a second thread from the same message.
  */
-export const MIN_PROTOCOL_VERSION: number = 54;
+export const MIN_PROTOCOL_VERSION: number = 55;
 
 /** The longest message a user can send, in UTF-16 code units (about 1 MB of text). */
 export const MAX_TEXT_LENGTH = 1_000_000;
@@ -43,6 +43,9 @@ const MIN_COMPACT_AT = 50_000;
 
 /** The most threads on a chat's messages one `thread/onChat` page holds. */
 export const MAX_LISTED_THREADS = 50;
+
+/** The most recent branches returned alongside each source message. */
+export const MAX_THREAD_LINKS = 3;
 
 /** The most threads one page of `thread/search` holds. */
 export const MAX_TITLE_MATCHES = 5;
@@ -466,7 +469,7 @@ export const file = z.object({
 const messageRef = z.object({ threadId: id, itemId: id });
 
 /**
- * The items of a chat a thread can hang on (Reply in thread): a message, the member's or the
+ * The items of a chat a thread can hang on (Continue in thread): a message, the member's or the
  * agent's, or the item of a system line: a Compact's `compaction`, a wake's `wake`, a
  * background review's change (`isThreadParent` says which).
  */
@@ -538,8 +541,8 @@ export function isThreadParent(
 export const thread = z.object({
   id,
   /**
-   * Its name: the first line of its first message at once; for a thread on a message, the short
-   * title the host then makes, unless the member renamed it.
+   * A fresh thread or branch starts with its opening line and gets a short title from the host
+   * unless the member renamed it. A routine thread takes its routine's name.
    */
   title,
   /** The agent the thread belongs to. */
@@ -611,10 +614,9 @@ export const thread = z.object({
   createdAt: timestamp,
   /** When the thread last started or ended a turn; rename, pin, archive and move leave it alone. */
   lastActivityAt: timestamp,
-  /**
-   * The message of its agent's chat the thread hangs on (Reply in thread): that chat's ID and the
-   * message's item ID. Null for a chat, and for a thread started without one.
-   */
+  /** The agent's main chat. Absent on the chat itself. A source may be another thread or go away. */
+  ownerChatId: id.optional(),
+  /** The conversation and message continued here. Null on a main chat or without a source. */
   parent: messageRef.nullable(),
   /**
    * The thread's messages: each of the member's and each reply a turn ended with. What the line
@@ -639,15 +641,15 @@ export const thread = z.object({
    */
   hasReply: z.boolean(),
   /**
-   * A thread on a message whose turn failed, or whose background task failed on its own, since the
+   * A thread whose turn failed, or whose background task failed on its own, since the
    * member last opened it (`thread/open`); always false for a chat, whose failure its agent's
    * `failed` says. A wake reporting the task leaves it.
    */
   failed: z.boolean(),
   /**
-   * For a chat: how many threads on its messages are `failed` and not archived, kept by the host,
+   * For a chat, how many fresh threads and branches are `failed` and not archived, kept by the host,
    * so a client counts them without holding every one (`thread/onChat` with `failed` pages them);
-   * 0 for a thread on a message.
+   * 0 for any thread outside the main chat.
    */
   failedThreads: z.int().nonnegative(),
   /**
@@ -845,7 +847,7 @@ const quote = z.object({
   threadId: id,
   turnId: id,
   itemId: id,
-  /** The original was in a thread on a message, not in the agent's chat. */
+  /** The original was in a thread of the agent’s main chat. */
   inThread: z.boolean(),
   /** Its text, whole: an agent's reply is its texts joined by a blank line, as Copy text copies it. */
   text: z.string(),
@@ -907,7 +909,7 @@ const followUpItem = z.object({
    */
   sentAs: id.optional(),
   /**
-   * In a thread on a message: the member sent it to the chat as well (`alsoToChat`), which it
+   * In a thread the member sent it to the chat as well (`alsoToChat`), which it
    * goes to once it is `sent`, as the message it became; never when withdrawn or returned.
    */
   alsoToChat: z.literal(true).optional(),
@@ -1294,11 +1296,11 @@ export const threadSnapshot = z.object({
   /** The `seq` of the last event this snapshot includes. */
   asOfSeq: z.int().positive(),
   /**
-   * The threads on the messages of `turns`, and those their messages came from (`fromThread`):
+   * Recent threads on the messages of `turns`, and those their messages came from (`fromThread`):
    * what their lines and marks show. Later changes come as each thread's `thread/updated`.
    */
   threads: z.array(thread),
-  /** For a thread on a message: that message of its chat, as it is now; else null. */
+  /** The source message as it is now, or null without one. */
   parent: item.nullable(),
 });
 
@@ -1312,7 +1314,7 @@ const messageMatch = z.object({
   itemId: id,
   /** Who wrote it: the member (a `userMessage`) or the agent (an `agentMessage`). */
   author: z.enum(["member", "agent"]),
-  /** For a thread on a message, its title as it is now; null for the chat. */
+  /** For a thread, its title as it is now; null for the chat. */
   thread: title.nullable(),
   /** The message on one line around its first match, about 240 characters, `…` where it is cut. */
   excerpt: z.string().max(MAX_EXCERPT_LENGTH),
@@ -1477,7 +1479,7 @@ export const activity = z.object({
    */
   turnId: id.nullable(),
   itemId: id.nullable(),
-  /** For a thread on a message, its title as it is now; null for the chat. */
+  /** For a thread, its title as it is now; null for the chat. */
   thread: title.nullable(),
   /**
    * On one line, cut to `MAX_LAST_MESSAGE_LENGTH`: the reply, the question, the server's name, the
@@ -1584,15 +1586,14 @@ const turnStart = {
   /** The follow-up offered back that this message sends again, which alone it settles. */
   returnedId: id.optional(),
   /**
-   * In a thread on a message: the message goes to the chat as well, as a message of its own
-   * there. Refused with `invalid_params` in a thread without a parent.
+   * In a thread, also send the message to the agent's main chat. Refused in that chat.
    */
   alsoToChat: z.literal(true).optional(),
   /**
    * Forward message…: the message sends this message of a host's thread, frozen as
    * `forwarded`, with `text` as the member's note and copies of its files as `attachments`, to an
    * agent's chat; `member` is how the member shows now in the client, frozen where they wrote it.
-   * Refused with `invalid_params` in a thread on a message or with files of its own.
+   * Refused with `invalid_params` outside the main chat or with files of its own.
    */
   forward: messageRef.extend({ member: author }).optional(),
   /**
@@ -1647,11 +1648,9 @@ export const clientRequests = {
     result: z.object({ models: z.array(model) }),
   },
   /**
-   * The chats and other threads not on a message, and the threads on messages that are working,
-   * have an open card or run background work, whose statuses are their agents'; every other thread
-   * on a message, a thread that is only `failed` too, comes with its chat's turns or
-   * `thread/onChat`, and the chat's `failedThreads` counts the failed ones, so the list stays as
-   * long as the work going on, whatever failures wait to be opened.
+   * The main chats and the threads working, waiting on a card or running a background task.
+   * The chat's `failedThreads` counts unopened failures even after a thread leaves this list.
+   * See `thread/onChat` for the paged list that includes idle threads.
    */
   "thread/list": {
     params: z.object({ archived: z.boolean() }),
@@ -1693,15 +1692,17 @@ export const clientRequests = {
   /**
    * The threads `threadIds` as they are now, for headers a client holds that changed while it was
    * away (a reply or a read in a thread it was not subscribed to); one deleted since is left out.
+   * With `itemIds`, refresh the recent branches of those messages, as on a page of turns.
    */
   "thread/headers": {
-    params: z.object({
-      threadIds: z.array(id).min(1).max(MAX_LISTED_THREADS),
-    }),
+    params: z.union([
+      z.object({ threadIds: z.array(id).min(1).max(MAX_LISTED_THREADS) }),
+      z.object({ itemIds: z.array(id).min(1).max(MAX_LISTED_THREADS) }),
+    ]),
     result: z.object({ threads: z.array(thread) }),
   },
   /**
-   * A page of the threads on a chat's messages, most recent activity first (the Threads list):
+   * A page of the agent's threads at any depth, most recent activity first (the Threads list):
    * `MAX_LISTED_THREADS` of them after `after`, the cursor of the page before, and the cursor for
    * the next page, null after the last.
    */
@@ -1720,13 +1721,13 @@ export const clientRequests = {
   "thread/unsubscribe": { params: z.object({ threadId: id }), result: empty },
   /**
    * Deletes the thread with its history, its files, its background tasks and its search entries,
-   * for good; a thread on a message also leaves the line under it. What the thread sent to the chat
+   * for good; a branch also leaves the line under its source message. What the thread sent to the chat
    * stays there. An agent's chat goes only with its agent or `agent/resetChat`.
    */
   "thread/delete": { params: z.object({ threadId: id }), result: empty },
   /**
-   * Creates a thread of the agent beside its chat by sending its first message, on a message of
-   * the chat (`parent`) or as a new message there (`chat`). The thread runs on its agent's model.
+   * Sends the first message of a fresh thread or a branch (`parent`). With `chat`,
+   * the member starts a thread by posting its opening message to the chat.
    */
   "thread/start": {
     // Strict, so a field threads no longer have, such as their own `modelId`, is refused.
@@ -1736,9 +1737,8 @@ export const clientRequests = {
         /** The agent the thread is for. */
         agentId: id,
         /**
-         * Reply in thread, required unless `chat` is given: the member's or the agent's message in
-         * the agent's chat the thread hangs on. The thread's agent starts from the chat as it stood
-         * at that message.
+         * Continue in thread from a message of this agent, through that message. Omit both this
+         * and `chat` for fresh work, which starts without a transcript.
          */
         parent: messageRef.optional(),
         /** With `parent`: the message goes to the chat as well, as a message of its own there. */
@@ -1828,7 +1828,7 @@ export const clientRequests = {
       /** The member's title (Rename thread): the host never replaces it with one it makes. */
       title: title.optional(),
       /**
-       * A thread on a message: Mark as unread, its newest reply's Activity row unread again, so
+       * Mark as unread marks the thread’s newest reply in Activity unread again, so
        * `unreadFrom` points at that reply.
        */
       unread: z.literal(true).optional(),
@@ -1872,7 +1872,7 @@ export const clientRequests = {
   },
 
   /**
-   * The threads on a message whose title holds every word of `query`, as `message/search` matches a
+   * The threads whose title holds every word of `query`, as `message/search` matches a
    * message's words: of the agent `agentId`, or of every agent. Newest thread first, `limit` at a
    * time; `before` is the `next` of the page before.
    */
@@ -1947,7 +1947,7 @@ export const clientRequests = {
     result: z.object({ agent }),
   },
   /**
-   * The member opened the thread on a message, also again while it shows: it is no longer
+   * The member opened the thread, also again while it shows: it is no longer
    * `failed`, which a `thread/updated` tells every client.
    */
   "thread/open": {
@@ -2417,12 +2417,10 @@ export type ForwardedMessage = z.infer<typeof forwardedMessage>;
 export type Thread = z.infer<typeof thread>;
 
 /**
- * Whether the thread belongs to its agent's chat as one of its threads, on one of its messages or a
- * routine's, rather than being a chat itself.
+ * Fresh, branched and routine threads identify the main chat that owns them.
  */
-export const isThread = (
-  thread: Pick<Thread, "parent" | "routineId">,
-): boolean => thread.parent !== null || thread.routineId !== undefined;
+export const isThread = (thread: Pick<Thread, "ownerChatId">): boolean =>
+  thread.ownerChatId !== undefined;
 export type MessageRef = z.infer<typeof messageRef>;
 export type Item = z.infer<typeof item>;
 export type Turn = z.infer<typeof turn>;

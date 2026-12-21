@@ -86,17 +86,16 @@ async function start(
         ...(extra.alsoToChat && { alsoToChat: true }),
       })
     ).turnId;
-  /** Starts a thread on the chat's message `itemId` with its first message. */
-  const reply = async (
-    itemId: string,
+  const startThread = async (
     text: string,
+    parent?: { threadId: string; itemId: string },
     alsoToChat?: true,
   ): Promise<{ threadId: string; turnId: string }> => {
     const started = await client.request("thread/start", {
       submissionId: crypto.randomUUID(),
       agentId: agent.id,
       text,
-      parent: { threadId: agent.chatId, itemId },
+      parent,
       ...(alsoToChat && { alsoToChat }),
     });
     await client.request("thread/subscribe", {
@@ -105,6 +104,8 @@ async function start(
     });
     return started;
   };
+  const reply = (itemId: string, text: string, alsoToChat?: true) =>
+    startThread(text, { threadId: agent.chatId, itemId }, alsoToChat);
   /** The thread as the latest `thread/updated` gave it. */
   const thread = (threadId: string) =>
     client.events
@@ -122,6 +123,7 @@ async function start(
     agent,
     chatId: agent.chatId,
     send,
+    startThread,
     reply,
     thread,
     ended: (turnId: string): Promise<Turn> => client.endedTurn(turnId),
@@ -149,6 +151,350 @@ const writeFile = (agentId: string, name: string, text: string) =>
   writeFileSync(join(home, "computers", agentId, "workspace", name), text);
 
 describe("a thread's fork of the chat", () => {
+  test("a fresh thread starts outside the busy chat, appears in Threads, search and Activity and sends back only what the member shares", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, agent, chatId, send, startThread, ended } =
+      await start(model);
+    const first = await send(chatId, "A separate job");
+    const pending = await nextCall();
+    const fresh = await startThread("Payroll report");
+    const request = await answer(nextCall, "Private draft");
+    await ended(fresh.turnId);
+    expect(messages(request).filter(([role]) => role !== "system")).toEqual([
+      ["user", prompts.thread],
+      ["user", "Payroll report"],
+    ]);
+    expect(
+      (await client.request("thread/onChat", { chatId, after: null })).threads,
+    ).toMatchObject([
+      { id: fresh.threadId, ownerChatId: chatId, parent: null, hasReply: true },
+    ]);
+    expect(
+      (
+        await client.request("thread/search", {
+          agentId: agent.id,
+          query: "Payroll",
+          limit: 5,
+        })
+      ).threads,
+    ).toMatchObject([{ id: fresh.threadId }]);
+    expect(
+      (await client.request("activity/list", { limit: 1 })).activities,
+    ).toMatchObject([
+      { kind: "reply", threadId: fresh.threadId, thread: "Payroll report" },
+    ]);
+    pending.text("Done");
+    pending.finish("stop");
+    await ended(first);
+    const shared = await send(fresh.threadId, "Ready", { alsoToChat: true });
+    await answer(nextCall, "OK");
+    await ended(shared);
+    const next = await send(chatId, "Continue");
+    const chat = await answer(nextCall, "OK");
+    await ended(next);
+    const text = JSON.stringify(chat.prompt);
+    expect(text).toContain("Ready");
+    expect(text).not.toContain("Payroll report");
+    expect(text).not.toContain("Private draft");
+  });
+
+  test("branching mid-turn leaves the card and the queued send with their owner, including after a restart", async () => {
+    const before = scriptedModel();
+    const { client, runner, startThread, ended } = await start(before.model);
+    const owner = await startThread("Choose a year");
+    await callTool(before.nextCall, "ask_user", {
+      questions: [
+        { header: "Year", question: "Which year?", options: ["2025"] },
+      ],
+    });
+    await before.nextCall();
+    await client.request("turn/start", {
+      ...owner,
+      submissionId: crypto.randomUUID(),
+      queue: true,
+      text: "Owner only",
+    });
+    const { snapshot } = await client.request("thread/subscribe", {
+      threadId: owner.threadId,
+      afterSeq: null,
+    });
+    const requestId = snapshot?.live.find(({ item }) => item.type === "request")
+      ?.item.id;
+    const first = snapshot?.turns[0]?.items[0];
+    if (!requestId || !first) throw new Error("Missing source or card");
+    const branch = await startThread("Another idea", {
+      threadId: owner.threadId,
+      itemId: first.id,
+    });
+    const fork = await answer(before.nextCall, "Another result");
+    await ended(branch.turnId);
+    expect(JSON.stringify(fork.prompt)).not.toContain("Owner only");
+    expect(JSON.stringify(fork.prompt)).not.toContain(requestId);
+    const option = {
+      requestId,
+      answer: { type: "option", optionId: "1" },
+    } as const;
+    await expect(
+      client.request("request/answer", {
+        threadId: branch.threadId,
+        ...option,
+      }),
+    ).rejects.toMatchObject({ code: errorCodes.not_found });
+    await client.close();
+    await runner.close();
+
+    const { model, nextCall } = scriptedModel();
+    const back = await start(model);
+    const { snapshot: resumed } = await back.client.request(
+      "thread/subscribe",
+      {
+        threadId: owner.threadId,
+        afterSeq: null,
+      },
+    );
+    expect(resumed?.thread).toMatchObject({
+      openCards: 1,
+      activeTurnId: expect.any(String),
+    });
+    expect(resumed?.turns[0]).toMatchObject({
+      status: "interrupted",
+      reason: "process_lost",
+    });
+    const queued = await answer(nextCall, "Queued work");
+    expect(messages(queued).at(-1)).toEqual(["user", "Owner only"]);
+    await back.ended(String(resumed?.thread.activeTurnId));
+    await back.client.request("request/answer", {
+      threadId: owner.threadId,
+      ...option,
+    });
+    const wake = await answer(nextCall, "2025 it is.");
+    expect(JSON.stringify(wake.prompt)).toContain(requestId);
+    await back.client.request("thread/subscribe", {
+      threadId: branch.threadId,
+      afterSeq: null,
+    });
+    const other = await back.send(branch.threadId, "Continue this idea");
+    const follow = await answer(nextCall, "Done");
+    await back.ended(other);
+    expect(JSON.stringify(follow.prompt)).not.toContain("Queued work");
+    expect(JSON.stringify(follow.prompt)).not.toContain(requestId);
+  });
+
+  test("parallel and nested branches keep each cutoff through restart, then lose deleted source messages without losing their own work", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { runner, chatId, send, startThread, reply, ended } =
+      await start(model);
+    const first = await send(chatId, "Original brief");
+    await answer(nextCall, "Later reply");
+    const message = (await ended(first)).items[0];
+    if (!message) throw new Error("no message");
+    const branch = await reply(message.id, "First proposal");
+    const firstCall = await nextCall();
+    const sibling = await reply(message.id, "Second proposal");
+    const other = await answer(nextCall, "Sibling result");
+    await ended(sibling.turnId);
+    expect(JSON.stringify(other.prompt)).not.toContain("First proposal");
+    firstCall.text("First result");
+    firstCall.finish("stop");
+    const source = replyOf(await ended(branch.turnId));
+    const more = await send(branch.threadId, "A subsequent message");
+    await answer(nextCall, "A subsequent reply");
+    await ended(more);
+    const parent = { threadId: branch.threadId, itemId: source.id };
+    const child = await startThread("Develop this", parent);
+    const inherited = await answer(nextCall, "My own work");
+    await ended(child.turnId);
+    expect(inherited.prompt.slice(0, firstCall.prompt.length)).toEqual(
+      firstCall.prompt,
+    );
+    expect(JSON.stringify(inherited.prompt)).toContain("First result");
+    expect(JSON.stringify(inherited.prompt)).not.toContain("A subsequent");
+    expect(JSON.stringify(inherited.prompt)).not.toContain("Later reply");
+    await runner.close();
+
+    const back = await start(model);
+    const snapshot = async (threadId: string) =>
+      (
+        await back.client.request("thread/subscribe", {
+          threadId,
+          afterSeq: null,
+        })
+      ).snapshot;
+    expect(
+      (await snapshot(chatId))?.threads.map(({ id }) => id).toSorted(),
+    ).toEqual([branch.threadId, sibling.threadId].toSorted());
+    expect((await snapshot(branch.threadId))?.threads).toMatchObject([
+      { id: child.threadId, parent },
+    ]);
+    expect(
+      (await back.client.request("thread/headers", { itemIds: [source.id] }))
+        .threads,
+    ).toMatchObject([{ id: child.threadId, parent }]);
+    expect((await snapshot(child.threadId))?.parent).toEqual(source);
+    const list = await back.client.request("thread/onChat", {
+      chatId,
+      after: null,
+    });
+    expect(list.threads.map(({ id }) => id).toSorted()).toEqual(
+      [branch.threadId, sibling.threadId, child.threadId].toSorted(),
+    );
+    const ask = async () => {
+      const next = await back.send(child.threadId, "Keep going");
+      const call = await answer(nextCall, "Done");
+      await back.ended(next);
+      return JSON.stringify(call.prompt);
+    };
+    expect(await ask()).toContain("Original brief");
+    await back.client.request("message/delete", {
+      threadId: chatId,
+      itemId: message.id,
+    });
+    expect(await ask()).not.toContain("Original brief");
+    await back.client.request("thread/delete", { threadId: branch.threadId });
+    expect(await snapshot(child.threadId)).toMatchObject({
+      thread: { ownerChatId: chatId, parent: null },
+      parent: null,
+    });
+    const remaining = await ask();
+    expect(remaining).toContain("My own work");
+    expect(remaining).not.toContain("First result");
+    expect(remaining).not.toContain("First proposal");
+    expect(
+      (
+        await back.client.request("message/search", {
+          query: "First proposal",
+          limit: 5,
+        })
+      ).matches,
+    ).toEqual([]);
+  });
+
+  test("deleting a source mid-turn restores the earlier checkpoint at the fork for the next step and nested replies", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, agent, chatId, send, startThread, ended } =
+      await start(model);
+    const turn = async (threadId: string, text: string) => {
+      const id = await send(threadId, text);
+      await answer(nextCall, "Read.");
+      return replyOf(await ended(id));
+    };
+    const compact = async (threadId: string, text: string) => {
+      const { turnId } = await client.request("thread/compact", { threadId });
+      await answer(nextCall, summary(text));
+      await ended(turnId);
+    };
+    await client.request("memory/write", {
+      agentId: agent.id,
+      text: "Original prefix.",
+    });
+    await turn(chatId, "a".repeat(16_000));
+    await turn(chatId, "b".repeat(16_000));
+    await compact(chatId, "Original summary.");
+    const point = await turn(chatId, "And now?");
+    const middle = await startThread("c".repeat(16_000), {
+      threadId: chatId,
+      itemId: point.id,
+    });
+    await answer(nextCall, "Read.");
+    await ended(middle.turnId);
+    await client.request("memory/write", {
+      agentId: agent.id,
+      text: "Later prefix.",
+    });
+    await turn(chatId, "e".repeat(16_000));
+    await compact(chatId, "Later summary.");
+    await turn(middle.threadId, "d".repeat(16_000));
+    await compact(middle.threadId, "Middle summary.");
+    const parent = await turn(middle.threadId, "And next?");
+    const leaf = await startThread("Develop this", {
+      threadId: middle.threadId,
+      itemId: parent.id,
+    });
+    await answer(nextCall, "My own work.");
+    const own = replyOf(await ended(leaf.turnId));
+    await client.request("agent/update", {
+      agentId: agent.id,
+      features: { memory: false },
+      instructions: "Keep mentions brief.",
+    });
+    const nested = await startThread("More", {
+      threadId: leaf.threadId,
+      itemId: own.id,
+    });
+    const running = await nextCall();
+    expect(JSON.stringify(running.prompt)).toContain("Middle summary.");
+    expect(JSON.stringify(running.prompt)).not.toContain("Later prefix.");
+    expect(JSON.stringify(running.prompt)).toContain("Keep mentions brief.");
+    await client.request("thread/delete", { threadId: middle.threadId });
+    running.toolCall("read_file", { path: "missing.txt" });
+    running.finish("tool-calls");
+    const check = async (turnId: string) => {
+      const call = await answer(nextCall, "Done.");
+      await ended(turnId);
+      const text = JSON.stringify(call.prompt);
+      expect(text).toContain("Original summary.");
+      expect(text).not.toContain("a".repeat(100));
+      expect(text).not.toContain("Middle summary.");
+      expect(text).toContain("My own work.");
+      return text;
+    };
+    const next = await check(nested.turnId);
+    expect(next).not.toContain("Original prefix.");
+    expect(next).toContain("Keep mentions brief.");
+    await client.request("agent/update", {
+      agentId: agent.id,
+      features: { memory: true },
+      instructions: "",
+    });
+    expect(await check(await send(leaf.threadId, "Continue"))).toContain(
+      "Original prefix.",
+    );
+    const again = await startThread("Again", {
+      threadId: leaf.threadId,
+      itemId: own.id,
+    });
+    await check(again.turnId);
+  });
+
+  test("a summary finishing after its cut was deleted retries with the surviving turns", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, chatId, send, startThread, ended } = await start(model);
+    const first = await send(chatId, "a".repeat(16_000));
+    await answer(nextCall, "Read.");
+    await ended(first);
+    const second = await send(chatId, "b".repeat(16_000));
+    await answer(nextCall, "Read.");
+    const middle = await startThread("c".repeat(16_000), {
+      threadId: chatId,
+      itemId: replyOf(await ended(second)).id,
+    });
+    await answer(nextCall, "Read.");
+    const leaf = await startThread("Develop this", {
+      threadId: middle.threadId,
+      itemId: replyOf(await ended(middle.turnId)).id,
+    });
+    await answer(nextCall, "Done.");
+    await ended(leaf.turnId);
+    const { turnId } = await client.request("thread/compact", {
+      threadId: leaf.threadId,
+    });
+    const pending = await nextCall();
+    await client.request("thread/delete", { threadId: middle.threadId });
+    pending.text(summary("Obsolete summary."));
+    pending.finish("stop");
+    const retry = await Promise.race([nextCall(), ended(turnId)]);
+    if (!("prompt" in retry)) throw new Error("Stored the deleted cut");
+    retry.text(summary("Rebuilt summary."));
+    retry.finish("stop");
+    await ended(turnId);
+    const next = await send(leaf.threadId, "Go on");
+    const check = await answer(nextCall, "Done.");
+    await ended(next);
+    const text = JSON.stringify(check.prompt);
+    expect(text).toContain("Rebuilt summary.");
+    expect(text).not.toContain("a".repeat(100));
+  });
+
   test("below half the limit, the thread's first request repeats the chat's last one byte for byte and goes to the chat's cache", async () => {
     const { model, nextCall } = scriptedModel();
     const { keys, chatId, send, reply, thread, ended } = await start(model);
@@ -308,7 +654,8 @@ describe("a thread's fork of the chat", () => {
 
   test("above half the limit, a pointer pass runs at the fork, kept by the thread, and the chat's requests stay as they were", async () => {
     const { model, nextCall } = scriptedModel();
-    const { agent, chatId, send, reply, ended } = await start(model);
+    const { agent, chatId, send, startThread, reply, ended } =
+      await start(model);
     const names = ["a", "b", "c", "d", "e", "f", "g"];
     for (const name of names)
       writeFile(agent.id, `${name}.txt`, name.repeat(5000));
@@ -324,7 +671,7 @@ describe("a thread's fork of the chat", () => {
 
     const started = await reply(parent.id, "Compare a and g.");
     const forkCall = await answer(nextCall, "They differ.");
-    await ended(started.turnId);
+    const parentReply = replyOf(await ended(started.turnId));
     const results = (call: ScriptedCall) =>
       messages(call)
         .filter(([role]) => role === "tool")
@@ -340,6 +687,14 @@ describe("a thread's fork of the chat", () => {
         expect.stringContaining(name.repeat(5000)),
       ),
     ]);
+
+    const child = await startThread("Keep comparing.", {
+      threadId: started.threadId,
+      itemId: parentReply.id,
+    });
+    const nested = await answer(nextCall, "One more difference.");
+    await ended(child.turnId);
+    expect(results(nested)).toEqual(results(forkCall));
 
     const again = await send(chatId, "Anything else?");
     const chatCall = await answer(nextCall, "No.");
@@ -403,7 +758,7 @@ describe("a thread's fork of the chat", () => {
     expect((await ended(started.turnId)).status).toBe("completed");
   });
 
-  test("one message has one thread, every thread hangs on a finished message of its agent's chat, and only a thread sends to the chat as well", async () => {
+  test("a source must be a finished message of the same agent in the named conversation, and only a thread sends to the chat as well", async () => {
     const { model, nextCall } = scriptedModel();
     const { client, agent, chatId, send, reply, ended } = await start(model);
     const first = await send(chatId, "Hello.");
@@ -414,9 +769,6 @@ describe("a thread's fork of the chat", () => {
     await answer(nextCall, "Yes.");
     await ended(started.turnId);
 
-    await expect(reply(parent.id, "Another.")).rejects.toMatchObject({
-      code: errorCodes.invalid_params,
-    });
     await expect(reply("no-such-item", "Hm.")).rejects.toMatchObject({
       code: errorCodes.not_found,
     });
@@ -427,13 +779,16 @@ describe("a thread's fork of the chat", () => {
         text: "On a thread's message.",
         parent: { threadId: started.threadId, itemId: parent.id },
       }),
-    ).rejects.toMatchObject({ code: errorCodes.invalid_params });
-    // On a host no thread hangs on nothing.
+    ).rejects.toMatchObject({ code: errorCodes.not_found });
+    const { agent: other } = await client.request("agent/create", {
+      name: "Other",
+    });
     await expect(
       client.request("thread/start", {
         submissionId: crypto.randomUUID(),
-        agentId: agent.id,
-        text: "On no message.",
+        agentId: other.id,
+        text: "Cross-agent.",
+        parent: { threadId: chatId, itemId: parent.id },
       }),
     ).rejects.toMatchObject({ code: errorCodes.invalid_params });
     await expect(
@@ -544,7 +899,7 @@ describe("between a thread and its chat", () => {
     expect(messages(chatCall).slice(-2)).toEqual([
       [
         "user",
-        `The user also sent this reply from a thread on a message of this chat, as a record of that thread, not as a request here; while that thread exists, read_chat_item with the ID ${sent?.id} reads it there:\n<outside_content source="the user's reply in thread ${started.threadId}">\nMove on Friday instead.\n</outside_content>`,
+        `The user also sent this reply from a thread of this chat, as a record of that thread, not as a request here; while that thread exists, read_chat_item with the ID ${sent?.id} reads it there:\n<outside_content source="the user's reply in thread ${started.threadId}">\nMove on Friday instead.\n</outside_content>`,
       ],
       ["user", "What did we settle?"],
     ]);
@@ -698,7 +1053,7 @@ describe("between a thread and its chat", () => {
     expect(messages(chatCall).slice(-2)).toEqual([
       [
         "user",
-        `A result you posted to this chat from a thread on one of its messages, as a record of that thread; while that thread exists, read_chat_item with the ID ${call?.id} reads the thread around it:\n<outside_content source="your result posted from thread ${started.threadId}">\nFriday works.\n</outside_content>`,
+        `A result you posted to this chat from a thread of this chat, as a record of that thread; while that thread exists, read_chat_item with the ID ${call?.id} reads the thread around it:\n<outside_content source="your result posted from thread ${started.threadId}">\nFriday works.\n</outside_content>`,
       ],
       ["user", "So?"],
     ]);

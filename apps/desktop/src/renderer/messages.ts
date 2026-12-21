@@ -5,6 +5,8 @@
 import {
   type ClientMethod,
   errorCodes,
+  MAX_TEXT_LENGTH,
+  type MessageRef,
   type TurnError,
 } from "@yourterms/protocol";
 import type { RunnerReply } from "../preload/bridge.ts";
@@ -147,8 +149,9 @@ const en = {
   "chat.sentDuringReply": "Sent during this reply",
   "chat.restoring": "Updating chat…",
 
-  "thread.reply": "Reply in thread",
-  "thread.replyToYours": "Reply in thread to your message",
+  "thread.newThread": "New thread",
+  "thread.reply": "Continue in thread",
+  "thread.replyToYours": "Continue in thread from your message",
   "thread.oneReply": "1 reply",
   "thread.replying": "{name} is replying…",
   "thread.started": "Thread started",
@@ -156,7 +159,6 @@ const en = {
   "thread.lastReply": "Last reply {time}",
   "thread.unread": "Unread replies",
   "thread.new": "New",
-  "thread.needsYou": "Needs you",
   "thread.failed": "Failed",
   "thread.answered": "✓ Answered",
   "thread.answeredWith": "✓ {answer}",
@@ -169,7 +171,12 @@ const en = {
   "thread.actions": "Thread actions",
   "thread.delete": "Delete thread…",
   "thread.actionsOf": "Actions for {title}",
-  "thread.showInChat": "Show in chat",
+  "thread.showInChat": "Show original message",
+  "thread.cannotContinue":
+    "Couldn’t use the original message. Check that it’s still there before you try again.",
+  "thread.checkingSource": "Checking the original message…",
+  "thread.sourceGone":
+    "The original message is no longer available. A new thread starts without the earlier messages.",
   "thread.markUnread": "Mark as unread",
   "thread.markUnreadNone": "This thread has no reply to mark as unread.",
   "thread.rename": "Rename thread…",
@@ -213,7 +220,7 @@ const en = {
   "forward.inChat": "In {name}’s chat",
   "forward.inThread": "In a thread of {name}’s chat",
   "forward.view": "View message",
-  "forward.unavailable": "The original message is no longer there.",
+  "forward.unavailable": "The original message is no longer available.",
   "forward.again": "Forward again",
   "forward.againSent": "Forwarded again",
   "forward.queued": "Forwarded message",
@@ -251,8 +258,11 @@ const en = {
   "tabs.messages": "Messages",
   "threads.title": "Threads",
   "threads.loading": "Loading threads…",
+  "threads.moreWaiting": "Show more waiting threads",
   "threads.more": "Show more threads",
   "threads.empty": "No threads yet",
+  "threads.drafts": "Drafts",
+  "threads.moreDrafts": "Show more drafts",
   "threads.waiting": "Waiting for you",
   "header.more": "More",
   "header.settings": "Agent settings…",
@@ -308,8 +318,9 @@ const en = {
   "composer.moreWays": "More ways to send",
   "composer.sendNow": "Send now",
   "composer.sendAfter": "Send after this reply",
-  "composer.startThread": "Start a thread",
-  "composer.startThreadNote": "{name} replies in the thread, not in the chat",
+  "composer.startThread": "Send in new thread",
+  "composer.moveThread": "Move to new thread",
+  "composer.startThreadNote": "Starts without earlier messages.",
   "composer.sendKey": isMac ? "Return" : "Enter",
   "composer.queueKey": isMac ? "⌘Return" : "Ctrl+Enter",
   "composer.threadKey": isMac ? "⌘⌥Return" : "Ctrl+Alt+Enter",
@@ -333,6 +344,7 @@ const en = {
     "This AI model isn’t available. Choose another in the agent’s Settings, or try again later.",
   "error.messageTooLong":
     "This message is too long to send. Shorten it and try again.",
+  "error.sendInvalid": "Check the message and try again.",
   "error.followUpsFull":
     "Too many messages are waiting for this reply. Send this one after it, or withdraw one.",
   "error.changeInvalid":
@@ -348,7 +360,7 @@ const en = {
   "turnError.providerUnreachable":
     "Couldn’t reach the AI model. Check the internet connection, then send the message again.",
   "turnError.contextTooLong":
-    "The AI model can’t take in this much text. Shorten your latest message, choose a model with a larger context, or use Reset chat to start the chat over.",
+    "The AI model can’t take in this much text. Shorten your message, choose a model with a larger context or start a new thread.",
   "turnError.providerError":
     "The AI model returned an error. Send the message again.",
   "turnError.internalError":
@@ -1103,7 +1115,7 @@ const en = {
   "request.skip": "Skip",
   "request.skipped": "Skipped",
   "request.withdrawn": "Withdrawn by the agent",
-  "request.connect": "Connection suggested",
+  "request.connect": "Proposed connection",
   "request.connectAction": "Add connection…",
   "request.connected": "Connected",
   "request.added": "Connection added",
@@ -1123,7 +1135,7 @@ const en = {
   "request.closeFailed": "Not closed",
   "request.closed": "This request was already answered or closed.",
   "requests.closeAll": "Close all",
-  "requests.box": "Open questions",
+  "requests.box": "Open requests",
   "requests.question": "Question",
   "requests.questions": "Questions",
   "requests.approval": "Approval",
@@ -1238,7 +1250,7 @@ const en = {
   "compactError.providerOutOfCredit":
     "The AI model’s account is out of credit. Add credit with the model provider, then use Compact chat again.",
   "compactError.contextTooLong":
-    "The earlier part of this chat is too long for the AI model to summarise. Choose a model with a larger context, or use Reset chat to start the chat over.",
+    "The earlier part of this chat is too long for the AI model to summarise. Choose a model with a larger context or start a new thread.",
   "compactError.providerError":
     "The AI model didn’t write a usable summary. Use Compact chat to try again.",
   "compactError.internalError":
@@ -1281,11 +1293,13 @@ export function failure(
  */
 export function requestErrorKey(
   code: number,
-  request: "send" | "change",
+  request: "change" | { text: string; parent?: MessageRef },
 ): MessageKey {
   switch (code) {
     case errorCodes.not_found:
-      return "host.notFound";
+      return request !== "change" && request.parent
+        ? "thread.cannotContinue"
+        : "host.notFound";
     case errorCodes.thread_busy:
       return "error.threadBusy";
     case errorCodes.thread_archived:
@@ -1299,13 +1313,11 @@ export function requestErrorKey(
       return "error.followUpsFull";
     case errorCodes.primary_agent:
       return "agent.primaryFirst";
-    // The window makes every other field of a send itself and never sends empty text, so a send
-    // that fails the schema has text over the protocol's limit. A change it makes itself, so one
-    // that fails the schema is a fault of the app.
+    // Both the window's length check and the host's check of the original message use this code.
     case errorCodes.invalid_params:
-      return request === "send"
-        ? "error.messageTooLong"
-        : "error.changeInvalid";
+      if (request === "change") return "error.changeInvalid";
+      if (request.text.length > MAX_TEXT_LENGTH) return "error.messageTooLong";
+      return request.parent ? "thread.cannotContinue" : "error.sendInvalid";
     default:
       return "host.error";
   }

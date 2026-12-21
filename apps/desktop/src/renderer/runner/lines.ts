@@ -3,10 +3,11 @@
 // store (store.ts), which gives it the state.
 import {
   type Item,
+  isThreadParent,
   MAX_LISTED_THREADS,
   type Thread,
 } from "@yourterms/protocol";
-import type { RunnerBridge, RunnerReply } from "../../preload/bridge.ts";
+import type { RunnerBridge } from "../../preload/bridge.ts";
 import { type OpenThread, withThreads, withTurnsShown } from "./projection.ts";
 import type { RunnerState } from "./store.ts";
 
@@ -77,7 +78,7 @@ export function createLines(
   // Threads on messages move their chats' lines, each chat's once for all of them.
   function onThreadsOfChats(threads: Thread[]): void {
     const byChat = Map.groupBy(
-      threads.filter(({ parent }) => parent !== null),
+      threads.filter(({ id, parent }) => parent !== null && !get().gone[id]),
       ({ parent }) => parent?.threadId ?? "",
     );
     for (const [chatId, ofChat] of byChat) onThreadsOfChat(chatId, ofChat);
@@ -118,25 +119,22 @@ export function createLines(
     }
   }
 
-  // A chat that catches up after the window was away may hold messages with threads started on them
-  // meanwhile, such as a routine's run the host started as it came back, whose headers went out
-  // before the window was connected: read the chat's threads, every page, and those on its loaded
-  // messages join their lines. No thread the window holds tells where the changes end (a read cut
-  // off, or a header read again before the chat opened, leaves it current), so the reads grow with
-  // the chat's threads, a page of `MAX_LISTED_THREADS` a request. The first reply comes after the
-  // replay, so the messages are there.
+  // Branches started while away leave no event in the source conversation. After replay, read
+  // only the links on messages the window is showing, even if the agent has years of threads.
   async function adoptThreads(threadId: string): Promise<void> {
-    if (get().open[threadId]?.thread?.parent !== null) return;
-    let after: string | null = null;
-    do {
-      const reply: RunnerReply<"thread/onChat"> = await bridge.request(
-        "thread/onChat",
-        { chatId: threadId, after },
-      );
-      if (reply.outcome !== "result") return;
-      onThreadsOfChat(threadId, reply.result.threads);
-      after = reply.result.next;
-    } while (after !== null);
+    const open = get().open[threadId];
+    if (!open?.thread) return;
+    const ids = open.turns.flatMap((turn) =>
+      turn.items
+        .filter((item) => isThreadParent(item, turn))
+        .map(({ id }) => id),
+    );
+    for (let start = 0; start < ids.length; start += MAX_LISTED_THREADS) {
+      const itemIds = ids.slice(start, start + MAX_LISTED_THREADS);
+      const reply = await bridge.request("thread/headers", { itemIds });
+      if (reply.outcome !== "result" || !get().open[threadId]) return;
+      onThreadsOfChats(reply.result.threads);
+    }
   }
 
   // Messages threads hang on, as their chat has them now, such as a routine's run summary that
@@ -187,6 +185,12 @@ export function withoutLines(
   projection: OpenThread,
   gone: Set<string>,
 ): OpenThread {
+  if (projection.thread?.parent && gone.has(projection.thread.parent.threadId))
+    projection = {
+      ...projection,
+      thread: { ...projection.thread, parent: null },
+      parent: null,
+    };
   return projection.threads.some((thread) => gone.has(thread.id))
     ? {
         ...projection,

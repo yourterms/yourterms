@@ -257,11 +257,8 @@ export function threadNaming({
     const thread = store.thread(threadId);
     const model = modelOf(thread?.modelId);
     if (thread === undefined || model === undefined || closing()) return;
-    // A member's message read deletes; the agent's never does.
-    const sources = [
-      message.id,
-      ...(repliedTo?.type === "userMessage" ? [repliedTo.id] : []),
-    ];
+    // The member can delete a message or the entire source thread while the title runs.
+    const sources = [message.id, ...(repliedTo ? [repliedTo.id] : [])];
     const fresh = () =>
       store.placeholderTries(threadId) !== undefined && store.standing(sources);
     const ended = Promise.withResolvers<void>();

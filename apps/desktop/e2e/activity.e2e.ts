@@ -3,7 +3,15 @@
 // thread in its pane beside the chat; what the member is looking at as it happens is never counted;
 // and the read state holds across a host restart.
 import type { Page } from "@playwright/test";
-import { agentRow, connected, expect, parts, settled, test } from "./app.ts";
+import {
+  agentRow,
+  connected,
+  deliver,
+  expect,
+  parts,
+  settled,
+  test,
+} from "./app.ts";
 
 /** The window's parts, with the rail's Agents and Activity and the Activity list. */
 function withActivity(window: Page) {
@@ -39,7 +47,7 @@ test("a thread's reply that arrives while the member is elsewhere shows in Activ
 
   // A reply the member watches arrive in the thread is not counted.
   await p.chat
-    .getByRole("button", { name: "Reply in thread", exact: true })
+    .getByRole("button", { name: "Continue in thread", exact: true })
     .press("Enter");
   await p.paneEditor.fill("Make it shorter");
   await p.paneEditor.press("Enter");
@@ -148,7 +156,7 @@ test("in a narrow window the chat behind a thread is not seen: its card is count
   await p.editor.press("Enter");
   await expect(p.chat).toContainText("Here is the plan.");
   await p.chat
-    .getByRole("button", { name: "Reply in thread", exact: true })
+    .getByRole("button", { name: "Continue in thread", exact: true })
     .press("Enter");
   await p.paneEditor.fill("Make it shorter");
   await p.paneEditor.press("Enter");
@@ -178,7 +186,9 @@ test("in a narrow window the chat behind a thread is not seen: its card is count
     .click();
   await expect(p.pane).toBeHidden();
   const card = p.chat.getByRole("region", { name: "Question from the agent" });
-  await expect(card).toBeInViewport();
+  await expect(
+    card.getByRole("textbox", { name: "Your answer" }),
+  ).toBeInViewport({ ratio: 1 });
   await window.setViewportSize({ width: 1000, height: 800 });
   await expect(p.activityTab).toHaveAccessibleName("Activity");
   await window.setViewportSize({ width: 480, height: 480 });
@@ -187,6 +197,77 @@ test("in a narrow window the chat behind a thread is not seen: its card is count
   await expect(sidebar).toHaveAccessibleName("Open sidebar");
   await expect(sidebar).toHaveText("");
   await other.close();
+});
+
+test("switching requests in a short window shows the new proposal above its actions and a draft with files", async ({
+  profile,
+}) => {
+  const host = await profile.startHost();
+  const url = `http://127.0.0.1:9/mcp/${"bookings/".repeat(20)}`;
+  profile.model.replies.push(
+    {
+      toolCalls: [
+        {
+          name: "ask_user",
+          arguments: {
+            questions: [
+              {
+                header: "Date",
+                question: "Which day?",
+                options: ["Friday", "Monday"],
+              },
+            ],
+          },
+        },
+        { name: "connect_server", arguments: { name: "bookings", url } },
+      ],
+    },
+    { text: "Check the proposed connection." },
+  );
+  const window = await profile.launch({ host });
+  const { chat, editor, send, transcript } = parts(window);
+  await window.setViewportSize({ width: 480, height: 480 });
+  await editor.fill("Connect to bookings");
+  await editor.press("Enter");
+  await expect(transcript).toContainText("Check the proposed connection.");
+  await expect(editor).toBeFocused();
+  await editor.fill(
+    "Confirm the date\nCheck the time\nAsk the venue\nReview the plan\nInvite the team\nBook",
+  );
+  // The next card must start at its name even when the previous card scrolled to its field.
+  const answer = chat.getByRole("textbox", { name: "Your answer" });
+  await answer.fill("Another day\nCheck the venue first.\nI prefer Tuesday.");
+  await answer.press("Alt+ArrowRight");
+  const proposal = chat.getByRole("region", { name: "Proposed connection" });
+  const name = proposal.getByText("bookings", { exact: true });
+  const decline = proposal.getByRole("button", { name: "Decline" });
+  await expect(name).toBeInViewport({ ratio: 1 });
+  await expect(decline).toBeInViewport({ ratio: 1 });
+  await expect(
+    chat.getByRole("region", { name: "Open requests" }),
+  ).toBeFocused();
+  await window.setViewportSize({ width: 384, height: 384 });
+  await deliver(editor, "drop", [
+    { name: "agenda.txt", mimeType: "text/plain", bytes: [49] },
+  ]);
+  await expect(chat.getByText("agenda.txt")).toBeInViewport({ ratio: 1 });
+  // A pinned action can cover text even when the text is in the viewport.
+  await name.hover();
+  await expect(decline).toBeInViewport({ ratio: 1 });
+  await chat.getByRole("button", { name: "Remove agenda.txt" }).click();
+  await expect(send).toBeInViewport({ ratio: 1 });
+
+  // At 250% zoom the two actions wrap. Both the proposal above them
+  // and the question that takes its place must still be usable.
+  await window.setViewportSize({ width: 192, height: 192 });
+  await name.hover();
+  await decline.click();
+  await chat.getByRole("button", { name: "Question", exact: true }).click();
+  await chat.getByRole("button", { name: "1 question" }).click();
+  await answer.click();
+  await expect(answer).toBeInViewport({ ratio: 1 });
+  await answer.press("Enter");
+  await expect(editor).toBeFocused();
 });
 
 test("in a narrow window, New message again over a thread closes the thread and focuses the message box", async ({
@@ -205,7 +286,7 @@ test("in a narrow window, New message again over a thread closes the thread and 
   await window.keyboard.press("Control+n");
   await expect(p.editor).toBeFocused();
   await p.chat
-    .getByRole("button", { name: "Reply in thread", exact: true })
+    .getByRole("button", { name: "Continue in thread", exact: true })
     .press("Enter");
   await expect(p.chat).toBeHidden();
 

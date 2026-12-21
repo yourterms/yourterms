@@ -41,7 +41,7 @@ export function FollowUps({
   onPutBack: (item: FollowUpItem) => Promise<MessageKey | null>;
   onSend: (item: FollowUpItem) => Promise<MessageKey | null>;
   onPutBackSend: (submission: Submission) => Promise<MessageKey | null>;
-  onRemoveSend: (submission: Submission) => Promise<MessageKey | null>;
+  onRemoveSend: (id: string) => Promise<MessageKey | null>;
 }) {
   const [acting, setActing] = useState(false);
   const [error, setError] = useState<MessageKey | null>(null);
@@ -84,7 +84,7 @@ export function FollowUps({
                 act(() => onPutBackSend(submission)),
               )}
             {button("followUp.remove", () =>
-              act(() => onRemoveSend(submission)),
+              act(() => onRemoveSend(submission.id)),
             )}
           </li>
         ))}

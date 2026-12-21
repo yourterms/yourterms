@@ -9,6 +9,24 @@
 // a newer one takes the slot. Each draft has a revision, which tells two moments of it apart by
 // identity, never by their words.
 
+import type { MessageRef } from "@yourterms/protocol";
+
+/** A thread before its first send. Keep references here and fetch the source when reopening. */
+export type ThreadDraft = {
+  id: string;
+  chatId: string;
+  parentRef: MessageRef | null;
+};
+
+export function threadDraftsKey(runnerId: string, chatId: string) {
+  return `thread-drafts:${runnerId}:${chatId}`;
+}
+
+// Before a message could have several threads, its ID identified the pane's draft.
+export function replyDraftId(itemId: string) {
+  return `reply:${itemId}`;
+}
+
 const SAVE_DELAY_MS = 250;
 
 /** The key of a chat's draft: it belongs to the runner (`runnerId`) that holds the chat. */
@@ -39,8 +57,8 @@ export function createDrafts(
   // The newest recovery copy of each draft as last read, so the window, which asks on every render
   // and every keystroke, does not read and parse it each time; cleared on each change.
   const newest = new Map<string, string | null>();
-  // Each draft whose last replacing action did nothing, its copy refused, by its revision then.
-  const refused = new Map<string, number>();
+  // Report a failed write where the draft is now, even when Send opened another pane.
+  const refused = new Map<string, "draft" | "send">();
   const listeners = new Set<() => void>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   // Each draft's revision, from one counter, set anew by each change to it, so a revision is never
@@ -49,6 +67,7 @@ export function createDrafts(
   let counter = 0;
 
   function changed(key: string): void {
+    refused.delete(key);
     counter += 1;
     revisions.set(key, counter);
   }
@@ -97,6 +116,25 @@ export function createDrafts(
     return unsaved.get(key) ?? storage.getItem(key) ?? "";
   }
 
+  function localDrafts(key: string): ThreadDraft[] {
+    return JSON.parse(get(key) || "[]");
+  }
+
+  function has(key: string): boolean {
+    return (
+      get(key) !== "" ||
+      get(slotKey(key)) !== "" ||
+      get(recoveryKey(key)) !== ""
+    );
+  }
+
+  function set(key: string, text: string): void {
+    unsaved.set(key, text);
+    changed(key);
+    timer ??= setTimeout(save, SAVE_DELAY_MS);
+    notify();
+  }
+
   function slot(key: string): string | null {
     const saved = storage.getItem(slotKey(key));
     return saved === null ? null : JSON.parse(saved);
@@ -142,7 +180,7 @@ export function createDrafts(
     kept: boolean,
   ): Kept {
     if (!writeAll(changes)) {
-      refused.set(key, revisions.get(key) ?? 0);
+      refused.set(key, "draft");
       notify();
       return "full";
     }
@@ -155,11 +193,17 @@ export function createDrafts(
 
   return {
     get,
-    set(key: string, text: string): void {
-      unsaved.set(key, text);
-      changed(key);
-      timer ??= setTimeout(save, SAVE_DELAY_MS);
-      notify();
+    set,
+    has,
+    localDrafts,
+    // Keep only the references needed to resume a draft, never the source text.
+    remember(key: string, id: string, draft?: ThreadDraft) {
+      const list = localDrafts(key);
+      const kept = list.filter((entry) => entry.id !== id);
+      if (!draft && list.length === kept.length) return;
+      if (draft) kept.unshift(draft);
+      set(key, kept.length ? JSON.stringify(kept) : "");
+      save();
     },
     /**
      * Puts `text` in the draft, keeping the draft it replaces as the newest recovery copy, unless
@@ -223,6 +267,51 @@ export function createDrafts(
       newest.clear();
       notify();
     },
+    /** A moved draft must be reachable in Drafts after a restart. Its old copies stay behind. */
+    move(
+      from: string,
+      runnerId: string,
+      target: ThreadDraft,
+      text: string,
+    ): string | null {
+      const to = draftKey(runnerId, target.id);
+      const index = threadDraftsKey(runnerId, target.chatId);
+      const list = localDrafts(index);
+      if (
+        !writeAll([
+          [from, ""],
+          [to, text],
+          [index, JSON.stringify([target, ...list])],
+        ])
+      ) {
+        refused.set(from, "draft");
+        notify();
+        return null;
+      }
+      unsaved.delete(from);
+      unsaved.delete(index);
+      changed(from);
+      changed(to);
+      notify();
+      return to;
+    },
+    /** Move a draft and all its copies together, only into an empty conversation. */
+    bind(from: string, to: string): boolean {
+      if (has(to)) return false;
+      const changes: [string, string][] = [];
+      for (const part of [(key: string) => key, slotKey, recoveryKey]) {
+        const old = part(from);
+        changes.push([old, ""], [part(to), get(old)]);
+      }
+      if (!writeAll(changes)) return false;
+      unsaved.delete(from);
+      unsaved.delete(to);
+      newest.clear();
+      changed(from);
+      changed(to);
+      notify();
+      return true;
+    },
     /** Drops the draft `key` and its recovery copies, as its thread is deleted. */
     remove(key: string): void {
       unsaved.delete(key);
@@ -237,7 +326,14 @@ export function createDrafts(
     },
     /** Whether the draft's last replacing action did nothing, its copy refused, until it changes. */
     notKept(key: string): boolean {
-      return refused.get(key) === (revisions.get(key) ?? 0);
+      return refused.get(key) === "draft";
+    },
+    sendFailed(key: string): void {
+      refused.set(key, "send");
+      notify();
+    },
+    notSent(key: string): boolean {
+      return refused.get(key) === "send";
     },
     /** The draft's revision now: a new one after each change, also to the same words. */
     revision(key: string): number {

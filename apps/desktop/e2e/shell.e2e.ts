@@ -244,7 +244,7 @@ test("the thread pane widens until the chat keeps 300 px, and as the window narr
   await editor.press("Enter");
   await expect(transcript).toContainText("That is the whole reply.");
   await chat
-    .getByRole("button", { name: "Reply in thread", exact: true })
+    .getByRole("button", { name: "Continue in thread", exact: true })
     .press("Enter");
   await paneHandle.focus();
   await window.keyboard.press("End");

@@ -16,28 +16,27 @@ import {
   type Turn,
 } from "@yourterms/protocol";
 import type { RunnerBridge } from "../../preload/bridge.ts";
-import { type MessageKey, t } from "../messages.ts";
+import { type MessageKey, requestErrorKey, t } from "../messages.ts";
 import type { SentFile } from "../viewer/store.ts";
 import { createAnswers } from "./answers.ts";
 import { createJournal } from "./journal.ts";
 import { createStops } from "./stops.ts";
 import type { RunnerState } from "./store.ts";
 
-/**
- * A message sent to a chat or a thread, or with `thread/start` Reply in thread's first message,
- * which starts the thread on its message, or a message sent with Start a thread (`chat`).
- */
+/** The draft identifies a start until the host has assigned its own thread ID. */
 type SubmissionRequest =
   | { method: "turn/start"; params: ClientParams<"turn/start"> }
-  | { method: "thread/start"; params: ClientParams<"thread/start"> };
+  | {
+      method: "thread/start";
+      draftId: string;
+      chatId: string;
+      params: ClientParams<"thread/start">;
+    };
 
-/**
- * Where a send shows: its thread, for Reply in thread's first message the message's place, and for
- * Start a thread the chat, whose message it becomes.
- */
-export function placeOf(request: SubmissionRequest): string {
-  if (request.method === "turn/start") return request.params.threadId;
-  return request.params.chat ?? replyPlace(request.params.parent?.itemId ?? "");
+function placeOf(request: SubmissionRequest): string {
+  return request.method === "turn/start"
+    ? request.params.threadId
+    : request.draftId;
 }
 
 /** Whether the send forwards a message, or a forward again. */
@@ -48,26 +47,9 @@ function forwards({ method, params }: SubmissionRequest): boolean {
   );
 }
 
-/** Whether the send starts a thread with its message in the chat (Start a thread). */
-function startsThread(request: SubmissionRequest): request is {
-  method: "thread/start";
-  params: ClientParams<"thread/start"> & { chat: string };
-} {
-  return request.method === "thread/start" && request.params.chat !== undefined;
-}
-
-/**
- * The send as the member wrote it, to put back in the message box: Start a thread's with the
- * `/thread` it goes as again, so sending it once more starts the thread, not a chat turn.
- */
+/** The send as the member wrote it, to put back in the same composer. */
 export function draftOf(submission: Submission): string {
-  const text = submission.typed ?? submission.request.params.text;
-  return startsThread(submission.request) ? `/thread ${text}` : text;
-}
-
-/** The place of a thread not yet started on the message `itemId`: its draft and first send. */
-export function replyPlace(itemId: string): string {
-  return `reply:${itemId}`;
+  return submission.typed ?? submission.request.params.text;
 }
 
 export type SubmissionStatus =
@@ -108,7 +90,7 @@ export type Submission = {
   /** A forward's card (Forward message…), shown with it while it is on its way. */
   forwarded?: ForwardedMessage;
   /**
-   * Refused or never sent, and the member sent again in its chat since: it waits above the input
+   * Not delivered, and the member sent again in its chat since: it waits above the input
    * field, Not sent, with Put back and Remove, instead of in the transcript.
    */
   behind?: true;
@@ -169,14 +151,43 @@ export function createSends(
   function changeSubmission(id: string, change: Partial<Submission>): void {
     const submission = get().submissions[id];
     if (!submission) return;
-    setSubmissions({
+    const { request } = submission;
+    const { status } = change;
+    const submissions = {
       ...get().submissions,
       [id]: { ...submission, ...change },
-    });
+    };
+    if (
+      request.method === "thread/start" &&
+      status?.state === "accepted" &&
+      submission.status.state !== "accepted"
+    ) {
+      const { chatId, draftId } = request;
+      bindEarlierSends(submissions, draftId, status.threadId);
+      update({
+        started: {
+          ...get().started,
+          [draftId]: { chatId, threadId: status.threadId },
+        },
+      });
+    }
+    setSubmissions(submissions);
   }
 
   function setStatus(id: string, status: SubmissionStatus): void {
     changeSubmission(id, { status });
+  }
+
+  // Deletion and chat reset also discard the local sends that no longer have a composer.
+  function forget(gone: Set<string>): void {
+    const submissions = Object.entries(get().submissions);
+    const kept = submissions.filter(
+      ([, { request }]) =>
+        !gone.has(placeOf(request)) &&
+        !(request.method === "thread/start" && gone.has(request.chatId)),
+    );
+    if (kept.length !== submissions.length)
+      setSubmissions(Object.fromEntries(kept));
   }
 
   // A follow-up's send is accepted by its item in a snapshot, waiting or long settled: in a loaded
@@ -235,7 +246,7 @@ export function createSends(
   }
 
   // A send is accepted once its turn shows up in the thread, whether its answer is still on the
-  // way (the event can come first) or was lost; Start a thread's, once the chat shows its message.
+  // way (the event can come first) or was lost.
   function settleSends(threadId: string, turns: Turn[]): void {
     for (const turn of turns) {
       const status = get().submissions[turn.submissionId]?.status;
@@ -244,30 +255,20 @@ export function createSends(
         status?.state === "uncertain" ||
         (status?.state === "accepted" && status.starting)
       ) {
+        // A start saved by an earlier app also put its opening message in the chat. The
+        // chat's turn carries the same submission ID, but the reply belongs to the branch.
         const [top] = turn.items;
-        if (top?.type === "userMessage" && top.startedThread !== undefined)
-          started(turn.submissionId, threadId, top.startedThread);
         setStatus(turn.submissionId, {
           state: "accepted",
-          threadId,
+          threadId:
+            top?.type === "userMessage"
+              ? (top.startedThread ?? threadId)
+              : threadId,
           turnId: turn.id,
           starting: false,
         });
       }
     }
-  }
-
-  // Start a thread's answer names its thread, once: the chat's record of the message may have
-  // settled the send first.
-  function startedByAnswer(id: string, threadId: string): void {
-    const current = get().submissions[id];
-    if (current?.status.state === "sending" && startsThread(current.request))
-      started(id, current.request.params.chat, threadId);
-  }
-
-  // Start a thread's send was accepted: the window opens its thread once, by this record.
-  function started(id: string, chatId: string, threadId: string): void {
-    update({ started: { ...get().started, [id]: { chatId, threadId } } });
   }
 
   // After a snapshot of the thread, none of its accepted sends is starting.
@@ -290,32 +291,16 @@ export function createSends(
     forwarded?: ForwardedMessage,
   ): string {
     const id = request.params.submissionId;
-    const chat = placeOf(request);
-    // A new send in a chat moves its sends the runner refused or never received out of the
-    // transcript, to wait above the input field until the member puts them back and removes them
-    // or they are accepted; one Stop withdrew gave its text back to the draft already and goes.
-    const kept = Object.values(get().submissions).flatMap(
-      (other): Submission[] => {
-        if (placeOf(other.request) !== chat) return [other];
-        if (other.status.state === "withdrawn") return [];
-        return other.status.state === "rejected" ||
-          other.status.state === "notSent"
-          ? [{ ...other, behind: true }]
-          : [other];
-      },
-    );
-    const submissions: Record<string, Submission> = {
-      ...Object.fromEntries(kept.map((other) => [other.id, other])),
-      [id]: {
-        id,
-        request,
-        status: { state: "sending" },
-        sentAt: Date.now(),
-        stopping: false,
-        ...(followUp && { followUp: true }),
-        ...(files.length > 0 && { files }),
-        ...(forwarded !== undefined && { forwarded }),
-      },
+    const submissions = previousSends(get().submissions, placeOf(request));
+    submissions[id] = {
+      id,
+      request,
+      status: { state: "sending" },
+      sentAt: Date.now(),
+      stopping: false,
+      ...(followUp && { followUp: true }),
+      ...(files.length > 0 && { files }),
+      ...(forwarded !== undefined && { forwarded }),
     };
     saveJournal(submissions);
     update({ submissions });
@@ -348,7 +333,6 @@ export function createSends(
       return;
     switch (reply.outcome) {
       case "result":
-        startedByAnswer(id, reply.result.threadId);
         accept(id, reply.result.threadId, reply.result.turnId);
         break;
       case "error":
@@ -438,6 +422,7 @@ export function createSends(
 
   return {
     savedSubmissions,
+    forget,
     resendStops: stops.resendStops,
     settleEvent,
     settleSnapshot,
@@ -467,27 +452,25 @@ export function createSends(
           forwarded,
         );
       },
-      /**
-       * Reply in thread's first message, which starts the thread on its message (`parent`): kept
-       * and retried as any send, shown at the message's place (`replyPlace`) until the thread
-       * shows its turn. With `chat`, Start a thread: shown in the chat until the runner
-       * accepts it, as the answer says or the chat's message carrying its submission ID shows.
-       * Returns its submission ID; throws as `sendMessage`.
-       */
+      /** The first send belongs only to its own draft, including a retry after a restart. */
       startThread(
+        chatId: string,
+        draftId: string,
         params: Omit<ClientParams<"thread/start">, "submissionId">,
         files: Submission["files"] = [],
       ): string {
         return submit(
           {
             method: "thread/start",
+            draftId,
+            chatId,
             params: { submissionId: newId(), ...params },
           },
           false,
           files,
         );
       },
-      /** The window opened the thread Start a thread's send `id` started, or will not: it goes. */
+      /** Its draft now belongs to the confirmed thread. */
       takeStarted(id: string): void {
         const { [id]: _, ...rest } = get().started;
         update({ started: rest });
@@ -507,13 +490,53 @@ export function createSends(
   };
 }
 
+// Earlier failures wait above the composer. A cancelled first send still in the
+// journal could not go back into the draft, so it stays recoverable there too.
+function previousSends(submissions: RunnerState["submissions"], place: string) {
+  const kept = { ...submissions };
+  for (const send of Object.values(submissions)) {
+    if (placeOf(send.request) !== place || send.behind) continue;
+    const state = send.status.state;
+    if (state === "withdrawn" && send.request.method !== "thread/start")
+      delete kept[send.id];
+    else if (
+      state === "rejected" ||
+      state === "notSent" ||
+      state === "withdrawn"
+    )
+      kept[send.id] = { ...send, behind: true };
+  }
+  return kept;
+}
+
+// Earlier failed attempts now belong above the thread's composer. Move only their
+// local address, leaving the frozen host parameters, text and files untouched.
+function bindEarlierSends(
+  submissions: RunnerState["submissions"],
+  draftId: string,
+  threadId: string,
+) {
+  for (const send of Object.values(submissions)) {
+    const { request } = send;
+    if (
+      send.behind &&
+      request.method === "thread/start" &&
+      request.draftId === draftId
+    )
+      submissions[send.id] = {
+        ...send,
+        request: { ...request, draftId: threadId },
+      };
+  }
+}
+
 /**
  * What a message sent as a file says (`sendAsFile`): that it is in the file; for Start a thread,
  * whose thread takes its title from it, after the member's first line, so the title is theirs.
  */
 function fileText(request: SubmissionRequest, typed: string): string {
   const asFile = t("send.asFile", { name: LONG_MESSAGE_FILE });
-  if (!startsThread(request)) return asFile;
+  if (request.method !== "thread/start") return asFile;
   const first = typed.trim().split("\n", 1)[0] ?? "";
   return `${first.slice(0, 200)}\n\n${asFile}`;
 }
@@ -545,15 +568,10 @@ export type PendingSend = {
   stoppable: boolean;
   /** The accepted turn, which Stop can reach before the transcript shows it. */
   turnId: string | null;
-  /** The runner's error code when it refused the send. */
-  errorCode: number | null;
+  /** Why the send was refused, from the error and the exact message that went out. */
+  reason: MessageKey | null;
   /** When the member sent it (`Submission.sentAt`). */
   sentAt?: number;
-  /**
-   * It starts a thread with its message (Start a thread): no turn of the chat's, so the chat
-   * neither works nor stops for it.
-   */
-  startsThread: boolean;
   /** Its text as the message box takes it back (`draftOf`). */
   draft: string;
   /** The files it sends, shown with it while it is on its way. */
@@ -563,8 +581,8 @@ export type PendingSend = {
 };
 
 /**
- * The latest send of the conversation `threadId` (a thread not started yet by its message's place,
- * `replyPlace`), until the transcript shows its turn; null when there is none, or when Stop
+ * The latest send of the conversation or draft `threadId` until the transcript shows its turn,
+ * null when there is none, or when Stop
  * withdrew it. A message sent during a reply shows above the input field instead while it is on
  * its way or accepted, so an earlier send that did not get through still shows here.
  */
@@ -579,11 +597,10 @@ export function pendingSend(
     submissionId: id,
     text: submission.typed ?? request.params.text,
     turnId: null,
-    errorCode: null,
+    reason: null,
     stopping,
     stoppable: status.state === "sending" || status.state === "uncertain",
     sentAt: submission.sentAt,
-    startsThread: startsThread(submission.request),
     draft: draftOf(submission),
     files: submission.files ?? [],
     forwarded: submission.forwarded ?? null,
@@ -609,7 +626,11 @@ export function pendingSend(
     case "notSent":
       return { ...send, state: "notSent" };
     case "rejected":
-      return { ...send, state: "notSent", errorCode: status.error.code };
+      return {
+        ...send,
+        state: "notSent",
+        reason: requestErrorKey(status.error.code, request.params),
+      };
     case "withdrawn":
       return null;
   }
@@ -625,10 +646,10 @@ export function unsentSends(
 ): Submission[] {
   const shown = pendingSend(state, threadId)?.submissionId;
   return Object.values(state.submissions).filter(
-    ({ id, request, status }) =>
+    ({ id, request, status, behind }) =>
       id !== shown &&
       placeOf(request) === threadId &&
-      (status.state === "rejected" || status.state === "notSent"),
+      (behind || status.state === "rejected" || status.state === "notSent"),
   );
 }
 
@@ -654,7 +675,8 @@ export function latestSend(
 ): Submission | undefined {
   return Object.values(state.submissions).findLast(
     (submission) =>
-      !(shown && (waitsAsFollowUp(submission) || submission.behind)) &&
+      !submission.behind &&
+      !(shown && waitsAsFollowUp(submission)) &&
       placeOf(submission.request) === threadId,
   );
 }

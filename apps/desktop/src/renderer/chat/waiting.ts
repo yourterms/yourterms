@@ -1,9 +1,6 @@
-// What waits on the member in a chat's threads, which the Threads tab's Waiting for you chip
-// shows. Only a request waits on the member: a thread waits while it has an open card (a
-// question or a connection); a failed one keeps its error mark but waits on no one, and an archived
-// thread waits on no one until its agent is restored. The threads with a card are the host's busy
-// threads (`RunnerState.threads`), so the tab's count and the agent's agree whatever page of the
-// list the window holds.
+// Agent rows count open requests. The Threads tab also includes failed work until opened,
+// except routine failures, which are reported in Activity. The host counts these failures
+// across every page of the flat list.
 import type { Thread } from "@yourterms/protocol";
 
 /**
@@ -32,12 +29,13 @@ export function waitsOnYou(thread: Thread): boolean {
   return !thread.archived && thread.openCards > 0;
 }
 
+function failedWork(thread: Thread): boolean {
+  return thread.failed && !thread.archived && thread.routineId === undefined;
+}
+
 /**
- * What waits on the member in a chat, the one count every place shows, from the thread list (`threads`, the host's busy threads with the chats): the chat's own open cards,
- * its Messages tab's badge; and its threads that wait on the member, a routine's included,
- * its Threads tab's. The agent's row and
- * strip tile show them together (`statusOf` in agents.ts), and the rail adds up the rows. An
- * archived chat waits on no one.
+ * Open requests on the chat and its threads, including routines. Agent rows and the rail
+ * use these counts even when a failed thread also appears in Waiting for you.
  */
 export function waitingIn(
   chat: Thread,
@@ -47,7 +45,7 @@ export function waitingIn(
   return {
     messages: chat.openCards,
     threads: threads.filter(
-      (thread) => thread.parent?.threadId === chat.id && waitsOnYou(thread),
+      (thread) => thread.ownerChatId === chat.id && waitsOnYou(thread),
     ).length,
   };
 }
@@ -61,15 +59,21 @@ export function busyOf(
   threads: Thread[],
   chatId: string,
 ): Pick<ThreadList, "busy" | "mark" | "failed" | "messages"> {
-  const busy = threads.filter((thread) => thread.parent?.threadId === chatId);
+  const busy = threads.filter((thread) => thread.ownerChatId === chatId);
   const chat = threads.find(({ id }) => id === chatId);
   const waiting = chat ? waitingIn(chat, threads) : { messages: 0, threads: 0 };
+  // Each busy thread counts once, even when it has both a failure and an open card.
+  const failed = chat && !chat.archived ? chat.failedThreads : 0;
+  const held = busy.filter(failedWork);
+  const failures =
+    held.filter((thread) => !waitsOnYou(thread)).length +
+    Math.max(failed - held.length, 0);
   return {
     busy,
-    failed: chat?.failedThreads ?? 0,
+    failed,
     messages: waiting.messages,
     mark: {
-      waiting: waiting.threads,
+      waiting: waiting.threads + failures,
       background: busy.some((thread) => thread.runningTasks > 0),
     },
   };
@@ -122,6 +126,9 @@ export function tabThreads(
     .sort((a, b) => b.lastActivityAt - a.lastActivityAt);
   return {
     threads,
-    waiting: mark.waiting > 0 ? threads.filter(waitsOnYou) : null,
+    waiting:
+      mark.waiting > 0
+        ? threads.filter((thread) => waitsOnYou(thread) || failedWork(thread))
+        : null,
   };
 }

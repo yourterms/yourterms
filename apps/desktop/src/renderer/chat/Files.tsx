@@ -243,10 +243,10 @@ export type Attachments = {
 export function AttachmentChips({ attachments, onRemove }: Attachments) {
   if (attachments.length === 0) return null;
   return (
-    // After two rows the list scrolls, so the editor and Send stay in reach.
+    // Keep at least one full row, including its Remove buttons, before the list scrolls.
     <ul
       aria-label={t("attach.list")}
-      className="flex max-h-[148px] flex-wrap gap-2 overflow-y-auto px-3 pt-3"
+      className="flex max-h-[148px] min-h-17 flex-wrap gap-2 overflow-y-auto px-3 pt-3"
     >
       {attachments.map((chip) => (
         <li key={chip.id} className="group/chip relative max-w-full">

@@ -7,6 +7,7 @@ import {
   type ClientParams,
   type ClientResult,
   errorCodes,
+  type Thread,
 } from "@yourterms/protocol";
 import type { RunnerBridge } from "../../preload/bridge.ts";
 import { failure, type MessageKey } from "../messages.ts";
@@ -18,6 +19,10 @@ export function createChanges(
   bridge: RunnerBridge,
   get: () => RunnerState,
   store: {
+    restoreReplies: (
+      thread: Thread,
+      page: ClientResult<"thread/turns">,
+    ) => void;
     setAgent: (agent: Agent) => void;
     setOpen: (open: OpenThread) => void;
     removeThreads: (gone: Set<string>) => void;
@@ -150,7 +155,10 @@ export function createChanges(
       const reply = await bridge.request("thread/turns", params);
       if (reply.outcome !== "result") return failure(reply);
       const open = get().open[params.threadId];
-      if (open?.thread) setOpen(withThreads(open, reply.result.threads));
+      if (open?.thread) {
+        store.restoreReplies(open.thread, reply.result);
+        setOpen(withThreads(open, reply.result.threads));
+      }
       return reply.result;
     },
     /** A page of the Threads list of the chat `chatId` (`thread/onChat`), or why not. */

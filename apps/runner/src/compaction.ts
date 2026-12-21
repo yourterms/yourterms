@@ -342,7 +342,9 @@ export async function summarise(run: SummaryRun): Promise<SummaryOutcome> {
     store.transaction(() => line("completed", true));
     return { outcome: "nothing" };
   }
-  const outcome = await attempts(run, start, () => line("completed"));
+  const outcome = await attempts(run, start, (empty) =>
+    line("completed", empty),
+  );
   if (outcome.outcome === "failed" && !run.signal.aborted)
     store.transaction(() => line("failed"));
   return outcome;
@@ -395,7 +397,7 @@ export function passAfterPause(
 async function attempts(
   run: SummaryRun,
   from: number,
-  end: () => void,
+  end: (nothing?: boolean) => void,
 ): Promise<SummaryOutcome> {
   let { request } = run;
   let start = from;
@@ -413,6 +415,10 @@ async function attempts(
       { request, start, summaryRequest },
       fitting,
     ));
+    if (request !== run.request && !storedBefore(request, start)) {
+      run.store.transaction(() => end(true));
+      return { outcome: "nothing" };
+    }
     const failure = await attempt(run, request, start, summaryRequest, {
       headings,
       end,
@@ -484,7 +490,7 @@ function current(
 
 /**
  * Stores the compaction an accepted summary makes, in one transaction with `end`, the line's end.
- * False when Stop came first, which stores nothing.
+ * Stop or the removal of one of the source turns invalidates the attempt.
  */
 async function keep(
   run: SummaryRun,
@@ -500,6 +506,12 @@ async function keep(
     run.state(),
   ]);
   if (run.signal.aborted) return false;
+  // A deleted source may include the cut itself. A dangling cut would read every earlier turn.
+  if (
+    request.builtAt !== run.store.deletions &&
+    [...request.dates.keys()].some((id) => !run.store.turnHeader(id))
+  )
+    return false;
   const compaction = compactionOf(
     run,
     request,

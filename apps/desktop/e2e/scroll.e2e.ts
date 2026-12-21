@@ -583,7 +583,7 @@ test("↑ and ↓ move focus through every message past the mounted rows, and a 
   }
 });
 
-test("a reply's text that the agent moved on from shows whole while the turn still runs", async ({
+test("while a reply runs past a question its earlier text shows whole and the draft stays in reach at high zoom", async ({
   profile,
 }) => {
   const host = await profile.startHost();
@@ -607,13 +607,21 @@ test("a reply's text that the agent moved on from shows whole while the turn sti
   });
   const reply = profile.model.stream();
   const window = await profile.launch({ host });
-  const { editor, transcript, stop } = parts(window);
+  const { editor, transcript, stop, send } = parts(window);
   await editor.fill("What is the answer?");
   await editor.press("Enter");
   await reply.write("Then line 1,");
   await expect(transcript.getByText("Then line 1,")).toBeVisible();
   await expect(stop).toBeVisible();
   await expect(transcript.getByText("The answer is 42.")).toBeVisible();
+
+  // An open question and a running reply leave the least room for the draft.
+  await window.setViewportSize({ width: 192, height: 192 });
+  await editor.fill("Ask about the venue next");
+  await send.scrollIntoViewIfNeeded();
+  await expect(send).toBeInViewport({ ratio: 1 });
+  await expect(stop).toBeInViewport({ ratio: 1 });
+  await expect(editor).toBeInViewport({ ratio: 1 });
   await reply.close();
 });
 
@@ -650,7 +658,7 @@ test("a new thread's reply leaves no room under it once its placeholder has give
   const window = await profile.launch({ host });
   const { chat, pane, paneEditor, paneTranscript } = parts(window);
   await chat
-    .getByRole("button", { name: "Reply in thread", exact: true })
+    .getByRole("button", { name: "Continue in thread", exact: true })
     .press("Enter");
   await paneEditor.fill("Book the movers");
   await paneEditor.press("Enter");

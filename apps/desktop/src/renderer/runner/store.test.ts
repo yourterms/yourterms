@@ -6,6 +6,7 @@ import {
   errorCodes,
   type FollowUpItem,
   type ForwardedMessage,
+  MAX_TEXT_LENGTH,
   MAX_TITLE_LENGTH,
   type RequestItem,
   type RunnerNotification,
@@ -20,14 +21,8 @@ import type {
   RunnerBridge,
   RunnerReply,
 } from "../../preload/bridge.ts";
-import { threadMessage } from "../chat/slashPicker.ts";
 import { type OpenThread, shownTurn } from "./projection.ts";
-import {
-  pendingSend,
-  replyPlace,
-  type Submission,
-  unsentSends,
-} from "./sends.ts";
+import { pendingSend, type Submission, unsentSends } from "./sends.ts";
 import { createRunnerStore, languageKey } from "./store.ts";
 
 type Sent = {
@@ -47,8 +42,8 @@ function nextFrame(): void {
 }
 
 // The window's localStorage, which outlives a store as it outlives the window.
-function memoryStorage() {
-  const items = new Map<string, string>();
+function memoryStorage(initial: Record<string, string> = {}) {
+  const items = new Map(Object.entries(initial));
   return {
     getItem: (key: string) => items.get(key) ?? null,
     setItem: (key: string, value: string) => void items.set(key, value),
@@ -612,84 +607,139 @@ test("once a chat shows a send's turn, the window lets go of it, keeps the chat'
   expect(Object.keys(runner.store.getState().submissions)).toEqual([elsewhere]);
 });
 
-// Start a thread: the chat's record of the message carries the send's ID, so it settles the send
-// whatever happens to the answer, without the thread's pane.
-test("Start a thread's message shows in its chat while on its way as no turn of the chat's, and the chat's record of it settles the send, also with the answer lost", async () => {
+test("two drafts at one message accept independently in either order and neither is a chat send", async () => {
   const runner = await openThread(idleSnapshot);
-  const id = runner.store.startThread({
+  const parent = { threadId: "t1", itemId: "i1" };
+  const first = runner.store.startThread("t1", "first", {
     agentId: "a1",
     text: "Compare the vans",
-    chat: "t1",
+    parent,
   });
-  expect(pendingSend(runner.store.getState(), "t1")).toMatchObject({
-    submissionId: id,
-    text: "Compare the vans",
-    state: "sending",
-    startsThread: true,
-  });
-
-  runner.emit(7, {
-    type: "turn/started",
-    turn: {
-      ...turn,
-      id: "u2",
-      submissionId: id,
-      items: [
-        {
-          type: "userMessage",
-          id: "i3",
-          text: "Compare the vans",
-          startedThread: "t2",
-        },
-      ],
-    },
-  });
-  runner.sent("thread/start")[0]?.answer({ outcome: "noReply" });
-  await settle();
-  expect(runner.store.getState().submissions[id]).toBeUndefined();
-  expect(pendingSend(runner.store.getState(), "t1")).toBeNull();
-  // The window opens the thread once, from whichever came first: here the chat's record.
-  expect(runner.store.getState().started).toEqual({
-    [id]: { chatId: "t1", threadId: "t2" },
-  });
-  runner.store.takeStarted(id);
-
-  // Here the answer, and the chat's record after it starts nothing again.
-  const next = runner.store.startThread({
+  runner.store.startThread("t1", "second", {
     agentId: "a1",
     text: "Compare the movers",
-    chat: "t1",
+    parent,
   });
-  runner.sent("thread/start")[1]?.answer({
-    outcome: "result",
-    result: { threadId: "t3", turnId: "u9" },
-  });
+  expect(pendingSend(runner.store.getState(), "t1")).toBeNull();
+  runner
+    .sent("thread/start")[1]
+    ?.answer({ outcome: "result", result: { threadId: "t3", turnId: "u3" } });
   await settle();
   expect(runner.store.getState().started).toEqual({
-    [next]: { chatId: "t1", threadId: "t3" },
+    second: { chatId: "t1", threadId: "t3" },
   });
-  runner.store.takeStarted(next);
-  runner.emit(8, {
-    type: "turn/started",
-    turn: {
-      ...turn,
-      id: "u3",
-      submissionId: next,
-      items: [
-        {
-          type: "userMessage",
-          id: "i4",
-          text: "Compare the movers",
-          startedThread: "t3",
-        },
-      ],
-    },
+  expect(pendingSend(runner.store.getState(), "first")?.submissionId).toBe(
+    first,
+  );
+  runner.store.takeStarted("second");
+  runner
+    .sent("thread/start")[0]
+    ?.answer({ outcome: "result", result: { threadId: "t2", turnId: "u2" } });
+  await settle();
+  expect(runner.store.getState().started).toEqual({
+    first: { chatId: "t1", threadId: "t2" },
   });
-  expect(runner.store.getState().started).toEqual({});
+  expect(pendingSend(runner.store.getState(), "first")).toBeNull();
 });
 
-// A refused thread start went back to the box without /thread, so Enter sent it to the chat.
-test("Start a thread too long for the model goes as a file led by its first line, and one refused goes back to the box with /thread", async () => {
+test.each([
+  [errorCodes.invalid_params, 16, "thread.cannotContinue"],
+  [errorCodes.not_found, 16, "thread.cannotContinue"],
+  [errorCodes.invalid_params, MAX_TEXT_LENGTH + 1, "error.messageTooLong"],
+] as const)(
+  "a rejected continuation (%i, %i characters) gives the reason %s",
+  async (code, length, reason) => {
+    const runner = await openThread(idleSnapshot);
+    runner.store.startThread("t1", "draft", {
+      agentId: "a1",
+      parent: { threadId: "t1", itemId: "i1" },
+      text: "x".repeat(length),
+    });
+    runner.sent("thread/start")[0]?.answer({
+      outcome: "error",
+      error: { code, message: "Refused." },
+    });
+    await settle();
+    expect(pendingSend(runner.store.getState(), "draft")).toMatchObject({
+      state: "notSent",
+      reason,
+    });
+  },
+);
+
+test.each([
+  {
+    state: "rejected",
+    reply: {
+      outcome: "error",
+      error: { code: errorCodes.thread_archived, message: "Archived." },
+    },
+  },
+  {
+    state: "withdrawn",
+    reply: {
+      outcome: "error",
+      error: { code: errorCodes.submission_withdrawn, message: "Withdrawn." },
+    },
+  },
+  { state: "notSent", reply: { outcome: "notSent" } },
+] as const)(
+  "a $state first send still in the journal follows the accepted thread across a restart until removed",
+  async ({ state, reply }) => {
+    const storage = memoryStorage();
+    const runner = fakeRunner(storage);
+    runner.ready();
+    const refused = runner.store.startThread("chat", "draft", {
+      agentId: "a1",
+      text: "First version",
+    });
+    runner.sent("thread/start")[0]?.answer(reply);
+    await settle();
+    runner.store.startThread("chat", "draft", {
+      agentId: "a1",
+      text: "Second version",
+    });
+    runner.sent("thread/start")[1]?.answer({
+      outcome: "result",
+      result: { threadId: "t9", turnId: "u9" },
+    });
+    await settle();
+    expect(unsentSends(runner.store.getState(), "draft")).toEqual([]);
+    expect(unsentSends(runner.store.getState(), "t9")).toMatchObject([
+      { id: refused },
+    ]);
+    const after = fakeRunner(storage);
+    after.ready();
+    expect(pendingSend(after.store.getState(), "t9")).toBeNull();
+    expect(unsentSends(after.store.getState(), "t9")).toMatchObject([
+      {
+        id: refused,
+        status: { state },
+        request: { params: { text: "First version" } },
+      },
+    ]);
+    after.store.removeSend(refused);
+    expect(storage.getItem("submissions:r1")).toBeNull();
+  },
+);
+
+test("resetting a chat drops its unconfirmed thread starts from the journal, leaving the other chats alone", async () => {
+  const storage = memoryStorage();
+  const runner = fakeRunner(storage);
+  runner.ready();
+  runner.store.startThread("t1", "first", { agentId: "a1", text: "First" });
+  runner.store.startThread("t2", "other", { agentId: "a2", text: "Other" });
+  runner.notify({
+    method: "thread/deleted",
+    params: { threadId: "t1", parent: null },
+  });
+  const after = fakeRunner(storage);
+  after.ready();
+  expect(pendingSend(after.store.getState(), "first")).toBeNull();
+  expect(pendingSend(after.store.getState(), "other")?.text).toBe("Other");
+});
+
+test("a fresh thread uses its first line for a long message sent as a file, and restores a refusal only in its own draft", async () => {
   const runner = fakeRunner();
   runner.ready("h1");
   runner.sent("thread/list")[0]?.answer({
@@ -699,10 +749,9 @@ test("Start a thread too long for the model goes as a file led by its first line
   await settle();
   const long = `    Compare the vans\n${"    Long notes.\n".repeat(20)}`;
 
-  runner.store.startThread({
+  runner.store.startThread("t1", "new", {
     agentId: "a1",
     text: long,
-    chat: "t1",
   });
   runner.sent("thread/start")[0]?.answer(tooLong);
   await settle();
@@ -731,14 +780,13 @@ test("Start a thread too long for the model goes as a file led by its first line
   });
   await settle();
 
-  const refused = pendingSend(runner.store.getState(), "t1");
+  expect(pendingSend(runner.store.getState(), "t1")).toBeNull();
+  const refused = pendingSend(runner.store.getState(), "new");
   expect(refused).toMatchObject({
     state: "notSent",
     text: long,
-    draft: `/thread ${long}`,
+    draft: long,
   });
-  // Sent again from the box, it is the same message.
-  expect(threadMessage(refused?.draft ?? "")).toBe(long);
 });
 
 // Retry delivery was offered after a reconnect, but Stop was not.
@@ -860,11 +908,173 @@ test("a forward refused as too long stays refused, uploading nothing", async () 
   expect(runner.sent("turn/start")).toHaveLength(1);
 });
 
+// A released thread pane kept its text by the message it hung on, including before its first send.
+const replyThread = {
+  ...idleSnapshot.thread,
+  id: "branch",
+  ownerChatId: "t1",
+  parent: { threadId: "t1", itemId: "i1" },
+};
+
+test("a saved thread takes the old reply box and both kinds of recovery copy, even when opened before its source", async () => {
+  const storage = memoryStorage();
+  storage.setItem("draft:r1:reply:i1", "Next message");
+  storage.setItem("recovery-copy:draft:r1:reply:i1", '"Newest"');
+  storage.setItem("recovery-copies:draft:r1:reply:i1", '["Earlier"]');
+  const runner = fakeRunner(storage);
+  runner.ready();
+  runner.store.openThread("branch");
+  runner.sent("thread/subscribe")[0]?.answer({
+    outcome: "result",
+    result: { snapshot: { ...idleSnapshot, thread: replyThread, turns: [] } },
+  });
+  await settle();
+  runner.sent("thread/headers")[0]?.answer({
+    outcome: "result",
+    result: { threads: [replyThread] },
+  });
+  await settle();
+  expect(storage.getItem("draft:r1:branch")).toBe("Next message");
+  expect(storage.getItem("recovery-copy:draft:r1:branch")).toBe('"Newest"');
+  expect(storage.getItem("recovery-copies:draft:r1:branch")).toBe(
+    '["Earlier"]',
+  );
+  expect(storage.getItem("draft:r1:reply:i1")).toBeNull();
+});
+
+test.each([
+  { reason: "no matching thread", threads: [] },
+  {
+    reason: "several matching threads",
+    threads: [replyThread, { ...replyThread, id: "second" }],
+  },
+  {
+    reason: "a newer draft",
+    threads: [replyThread],
+    initial: { "draft:r1:branch": "Keep me" },
+  },
+])(
+  "an old recovery copy stays a separate draft across reloads with $reason",
+  async ({ threads, initial }) => {
+    const storage = memoryStorage(initial);
+    const newer = storage.getItem("draft:r1:branch");
+    storage.setItem("recovery-copy:draft:r1:reply:i1", '"Earlier"');
+    await openThread({ ...idleSnapshot, threads }, storage);
+    // Another window has since left just one thread on the same message.
+    await openThread({ ...idleSnapshot, threads: [replyThread] }, storage);
+    const drafts = JSON.parse(storage.getItem("thread-drafts:r1:t1") ?? "[]");
+    expect(drafts).toMatchObject([
+      { chatId: "t1", parentRef: replyThread.parent },
+    ]);
+    expect(storage.getItem(`recovery-copy:draft:r1:${drafts[0].id}`)).toBe(
+      '"Earlier"',
+    );
+    expect(storage.getItem("draft:r1:branch")).toBe(newer);
+    expect(storage.getItem("recovery-copy:draft:r1:branch")).toBeNull();
+  },
+);
+
+test("a first send saved without a draft ID reopens with its next message and retries only on request, unchanged", async () => {
+  const storage = memoryStorage();
+  const params = {
+    submissionId: "first",
+    agentId: "a1",
+    text: "Make it shorter",
+    parent: replyThread.parent,
+    alsoToChat: true,
+  };
+  storage.setItem(
+    "submissions:r1",
+    JSON.stringify([
+      {
+        id: "first",
+        request: { method: "thread/start", params },
+        status: { state: "sending" },
+        stopping: false,
+      },
+    ]),
+  );
+  storage.setItem("draft:r1:reply:i1", "After that");
+  const runner = await openThread(
+    { ...idleSnapshot, threads: [replyThread] },
+    storage,
+  );
+  const drafts = JSON.parse(storage.getItem("thread-drafts:r1:t1") ?? "[]");
+  expect(drafts).toMatchObject([{ chatId: "t1", parentRef: params.parent }]);
+  const id = drafts[0].id;
+  expect(storage.getItem(`draft:r1:${id}`)).toBe("After that");
+  expect(pendingSend(runner.store.getState(), id)).toMatchObject({
+    submissionId: "first",
+    state: "unconfirmed",
+  });
+  expect(runner.sent("thread/start")).toHaveLength(0);
+  runner.store.retryDelivery("first");
+  expect(runner.sent("thread/start").map((send) => send.params)).toEqual([
+    params,
+  ]);
+  runner.sent("thread/start")[0]?.answer({
+    outcome: "result",
+    result: { threadId: "branch", turnId: "u2" },
+  });
+  await settle();
+  expect(runner.store.getState().started[id]).toEqual({
+    chatId: "t1",
+    threadId: "branch",
+  });
+  expect(storage.getItem("submissions:r1")).toBeNull();
+});
+
+test("an old Start a thread accepted in the chat settles its own draft into the thread the chat message names", async () => {
+  const storage = memoryStorage();
+  const params = {
+    agentId: "a1",
+    chat: "t1",
+    text: "Hello",
+    submissionId: "earlier",
+  };
+  storage.setItem(
+    "submissions:r1",
+    JSON.stringify([
+      {
+        id: "earlier",
+        request: { method: "thread/start", params },
+        status: { state: "uncertain" },
+        stopping: false,
+      },
+    ]),
+  );
+  const runner = await openThread(
+    {
+      ...idleSnapshot,
+      turns: [
+        {
+          ...turn,
+          status: "completed",
+          completedAt: 2,
+          items: [
+            {
+              type: "userMessage",
+              id: "i1",
+              text: "Hello",
+              startedThread: "branch",
+            },
+          ],
+        },
+      ],
+    },
+    storage,
+  );
+  expect(Object.values(runner.store.getState().started)).toEqual([
+    { chatId: "t1", threadId: "branch" },
+  ]);
+  expect(storage.getItem("submissions:r1")).toBeNull();
+});
+
 test("a thread's first reply without an answer comes back after a restart at its message's place", async () => {
   const storage = memoryStorage();
   const before = fakeRunner(storage);
   before.ready();
-  const id = before.store.startThread({
+  const id = before.store.startThread("chat-a1", "new", {
     agentId: "a1",
     text: "Make it shorter",
     parent: { threadId: "chat-a1", itemId: "i2" },
@@ -872,7 +1082,7 @@ test("a thread's first reply without an answer comes back after a restart at its
 
   const after = fakeRunner(storage);
   after.ready();
-  expect(pendingSend(after.store.getState(), replyPlace("i2"))).toMatchObject({
+  expect(pendingSend(after.store.getState(), "new")).toMatchObject({
     submissionId: id,
     text: "Make it shorter",
     state: "unconfirmed",
@@ -934,7 +1144,7 @@ test("a send whose later change cannot be saved still settles", async () => {
 
   expect(pendingSend(runner.store.getState(), "t1")).toMatchObject({
     state: "notSent",
-    errorCode: errorCodes.invalid_params,
+    reason: "error.sendInvalid",
   });
 });
 
@@ -1798,7 +2008,7 @@ test("a message too long for the model with 10 files is refused as it was, with 
   expect(pendingSend(runner.store.getState(), "t1")).toMatchObject({
     state: "notSent",
     text: "Long",
-    errorCode: errorCodes.text_too_long,
+    reason: "host.textTooLong",
   });
 });
 
@@ -2375,7 +2585,7 @@ test("two overlapping sends that both fail each stay recoverable, also after a l
   expect(pendingSend(runner.store.getState(), "t1")).toMatchObject({
     submissionId: second,
     state: "notSent",
-    errorCode: errorCodes.follow_ups_full,
+    reason: "error.followUpsFull",
   });
   expect(texts(unsentSends(runner.store.getState(), "t1"))).toEqual(["First"]);
 
@@ -2801,6 +3011,7 @@ const child = (id: string, change: Partial<ThreadSnapshot["thread"]> = {}) => ({
   ...idleSnapshot.thread,
   id,
   agentId: "a1",
+  ownerChatId: "t1",
   parent: { threadId: "t1", itemId: `m-${id}` },
   ...change,
 });
@@ -2873,17 +3084,59 @@ test("after a reconnect a chat that catches up takes the threads started on its 
       },
     },
   });
-  const asked = runner.sent("thread/onChat");
+  const asked = runner.sent("thread/headers");
   expect(asked.map(({ params }) => params)).toEqual([
-    { chatId: "t1", after: null },
+    { itemIds: ["i1", "i2", "m-run"] },
   ]);
   const started = child("c3", { parent: { threadId: "t1", itemId: "m-run" } });
   asked[0]?.answer({
     outcome: "result",
-    result: { threads: [started], next: null },
+    result: { threads: [started] },
   });
   await settle();
   expect(runner.store.getState().open.t1?.threads).toEqual([started]);
+});
+
+test("live branches in a nested conversation keep the three newest links per message", async () => {
+  const runner = await openThread({
+    ...idleSnapshot,
+    thread: { ...idleSnapshot.thread, ownerChatId: "main" },
+  });
+  for (const at of [1, 3, 5, 2, 4])
+    threadUpdated(
+      runner,
+      child(String(at), {
+        ownerChatId: "main",
+        parent: { threadId: "t1", itemId: "i2" },
+        lastActivityAt: at,
+      }),
+    );
+  expect(
+    runner.store
+      .getState()
+      .open.t1?.threads.map(({ id }) => id)
+      .toSorted(),
+  ).toEqual(["3", "4", "5"]);
+});
+
+test("removing a source conversation clears its quoted text and keeps the child open", async () => {
+  const runner = await openThread({
+    ...idleSnapshot,
+    thread: {
+      ...idleSnapshot.thread,
+      ownerChatId: "main",
+      parent: { threadId: "source", itemId: "m" },
+    },
+    parent: { id: "m", type: "userMessage", text: "Brief" },
+  });
+  runner.notify({
+    method: "thread/deleted",
+    params: { threadId: "source", parent: null },
+  });
+  expect(runner.store.getState().open.t1).toMatchObject({
+    parent: null,
+    thread: { id: "t1", parent: null },
+  });
 });
 
 // Review of the Threads tab: its rows took new headers only for threads whose message the chat had
@@ -2983,6 +3236,7 @@ test("a thread that is only failed leaves the thread list as thread/list leaves 
   const onMessage = (id: string, failed: boolean) => ({
     ...idleSnapshot.thread,
     id,
+    ownerChatId: "chat",
     parent: { threadId: "chat", itemId: `m-${id}` },
     failed,
   });
@@ -3335,9 +3589,9 @@ test("live, a catch-up after a reconnect and a fresh open show the same chat for
   await settle();
   for (const [seq, event] of chatEvents) away.emit(seq, event);
   away
-    .sent("thread/onChat")
+    .sent("thread/headers")
     .at(-1)
-    ?.answer({ outcome: "result", result: { threads: [replied], next: null } });
+    ?.answer({ outcome: "result", result: { threads: [replied] } });
   await settle();
   expect(shown(away.store.getState().open.t1)).toEqual(expected);
 
@@ -3351,9 +3605,9 @@ test("live, a catch-up after a reconnect and a fresh open show the same chat for
     ?.answer({ outcome: "result", result: { snapshot: null, lastSeq: 6 } });
   await settle();
   quiet
-    .sent("thread/onChat")
+    .sent("thread/headers")
     .at(-1)
-    ?.answer({ outcome: "result", result: { threads: [replied], next: null } });
+    ?.answer({ outcome: "result", result: { threads: [replied] } });
   await settle();
   expect(shown(quiet.store.getState().open.t1)).toEqual({
     ...expected,
@@ -3452,7 +3706,7 @@ test("a snapshot reaches every copy its events would have: the chat's line, Acti
 // Code review: a catch-up read only the first page of the chat's threads, so of 51 threads started
 // on its messages while the window was away the oldest showed no line; cycle 2: stopping at a thread
 // the window held missed them too after a read cut off, or a header read again before the chat
-// opened. A catch-up reads every page.
+// opened. A catch-up reads the links of every loaded message.
 const messages = Array.from({ length: 52 }, (_, i) => `m${i}`);
 const onMessage = (itemId: string, lastActivityAt: number) =>
   child(`c-${itemId}`, { parent: { threadId: "t1", itemId }, lastActivityAt });
@@ -3477,7 +3731,7 @@ const chatOfMessages = {
 /** The chat's catch-up after a reconnect, with nothing to replay; `reopen` opens it again first. */
 async function catchUp(
   runner: ReturnType<typeof fakeRunner>,
-  pages: { threads: Thread[]; next: string | null }[],
+  pages: { threads: Thread[] }[],
   pageReply: (page: number) => "result" | "noReply" = () => "result",
 ) {
   runner
@@ -3490,7 +3744,7 @@ async function catchUp(
   for (const [page, result] of pages.entries()) {
     const outcome = pageReply(page);
     runner
-      .sent("thread/onChat")
+      .sent("thread/headers")
       .at(-1)
       ?.answer(
         outcome === "result" ? { outcome, result } : { outcome: "noReply" },
@@ -3500,8 +3754,8 @@ async function catchUp(
 }
 
 const fullPages = [
-  { threads: startedAway.slice(0, 50), next: "51 c-m50" },
-  { threads: [...startedAway.slice(50), heldChild], next: null },
+  { threads: [heldChild, ...startedAway.slice(0, 49)] },
+  { threads: startedAway.slice(49) },
 ];
 
 test.each([
@@ -3540,18 +3794,18 @@ test.each([
       await settle();
       runner.store.openThread("t1");
       await catchUp(runner, [
-        { threads: [newest, ...startedAway.slice(0, 49)], next: "52 c-m49" },
-        { threads: startedAway.slice(49), next: null },
+        { threads: [newest, ...startedAway.slice(0, 49)] },
+        { threads: startedAway.slice(49) },
       ]);
     },
   },
 ])(
-  "a catch-up reads every page of the chat's threads, $away",
+  "a catch-up reads recent branches for all loaded messages, $away",
   async ({ run }) => {
     const runner = await openThread(chatOfMessages);
     await run(runner);
-    expect(runner.sent("thread/onChat").at(-1)?.params).toMatchObject({
-      after: expect.any(String),
+    expect(runner.sent("thread/headers").at(-1)?.params).toEqual({
+      itemIds: ["m50", "m51"],
     });
     expect(
       runner.store
@@ -3674,16 +3928,19 @@ test.each([100, 1000])(
     });
     runner.lose();
     runner.ready();
-    // The same threads again, a full page with a cursor, the last page without.
-    const pages = Array.from({ length: count / 50 + 1 }, (_, page) => ({
+    // The same threads again, one header request per page of messages.
+    const pages = Array.from({ length: count / 50 }, (_, page) => ({
       threads: held.slice(page * 50, page * 50 + 50),
-      next: page < count / 50 ? `${page}` : null,
     }));
     let changes = 0;
     runner.store.subscribe(() => changes++);
     await catchUp(runner, pages);
 
-    expect(runner.sent("thread/onChat")).toHaveLength(pages.length);
+    expect(
+      runner
+        .sent("thread/headers")
+        .filter(({ params }) => "itemIds" in (params as object)),
+    ).toHaveLength(pages.length);
     expect(changes).toBeLessThanOrEqual(pages.length + 1);
     expect(runner.store.getState().open.t1?.threads).toEqual(held);
   },

@@ -2853,7 +2853,7 @@ describe("host", () => {
     ).toEqual([first.id]);
   });
 
-  test("a host refuses a method it does not have, and a thread that hangs on no message of its agent's chat", async () => {
+  test("a host refuses an unknown method and sharing a fresh thread’s first message to the chat", async () => {
     const { model } = scriptedModel();
     const runner = await startHost(model);
     const client = await Client.connect(runner.socketPath);
@@ -2876,7 +2876,10 @@ describe("host", () => {
     });
     const [agent] = (await client.request("agent/list", {})).agents;
     await expect(
-      client.request("thread/start", agentMessage(agent?.id ?? "", "Hi")),
+      client.request("thread/start", {
+        ...agentMessage(agent?.id ?? "", "Hi"),
+        alsoToChat: true,
+      }),
     ).rejects.toMatchObject({ code: errorCodes.invalid_params });
   });
 

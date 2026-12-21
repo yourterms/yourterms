@@ -73,6 +73,7 @@ test("an agent's statuses come apart from its threads and its failed mark", () =
       id: "other",
       runningTasks: 2,
       openCards: 1,
+      ownerChatId: "chat-a1",
       parent: { threadId: "chat-a1", itemId: "m1" },
     }),
     chat("a1", { id: "old", archived: true, openCards: 5, openQuestions: 5 }),
@@ -318,21 +319,21 @@ test("a list's time is the time today, Yesterday, the weekday this week, else th
   expect(timeOf(at(2025, 9, 1), now, "en-GB")).toBe("1 Oct 2025");
 });
 
-// One count of what waits on the member, from one source (`waitingIn`), only requests waiting. With a question in the chat, a thread with two cards and a
-// failed one, the Messages tab says 1, the Threads tab 1 and the row 2; a row's badge adds the
-// chat's unread messages, and the rail adds up the badges; an archived agent's chat counts nothing.
-test("the row, the tabs and the rail count what waits on the member alike, failures not, and the badge adds the unread messages", () => {
+// The Threads filter also counts failed work. The row and rail keep the request and unread counts.
+test("ordinary failures join the Threads filter while the agent row counts open requests and unread messages", () => {
   const threads = [
     chat("a", { openCards: 1, openQuestions: 1, failedThreads: 1 }),
     chat("a", {
       id: "asks",
       openCards: 2,
       openQuestions: 1,
+      ownerChatId: "chat-a",
       parent: { threadId: "chat-a", itemId: "m1" },
     }),
     chat("a", {
       id: "failed",
       failed: true,
+      ownerChatId: "chat-a",
       parent: { threadId: "chat-a", itemId: "m2" },
     }),
     chat("b", { openCards: 1 }),
@@ -344,7 +345,7 @@ test("the row, the tabs and the rail count what waits on the member alike, failu
     messages: 1,
     threads: 1,
   });
-  expect(busyOf(threads, "chat-a").mark.waiting).toBe(1);
+  expect(busyOf(threads, "chat-a").mark.waiting).toBe(2);
   const rows = arrange(
     [agent("a"), agent("b", { unread: 3 }), agent("c", { archived: true })],
     threads,

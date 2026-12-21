@@ -2644,10 +2644,11 @@ export function finishTurn(
   });
 }
 
-/** A thread on a message whose turn failed waits on the member until opened. */
+/** A failed thread waits on the member until opened. */
 function failedAfter(thread: Thread, ending: TurnEnding): boolean {
   return (
-    thread.failed || (thread.parent !== null && ending.status === "failed")
+    thread.failed ||
+    (thread.ownerChatId !== undefined && ending.status === "failed")
   );
 }
 

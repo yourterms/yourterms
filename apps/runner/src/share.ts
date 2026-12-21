@@ -78,10 +78,11 @@ export function chatSharing({
     });
   }
 
-  /** The chat a thread on a message hangs in. */
+  /** Results shared explicitly go to the agent's main chat at every depth. */
   function chatOf(thread: Thread): string {
-    if (thread.parent === null) throw new Error(`${thread.id} has no chat`);
-    return thread.parent.threadId;
+    if (thread.ownerChatId === undefined)
+      throw new Error(`${thread.id} has no chat`);
+    return thread.ownerChatId;
   }
 
   /**

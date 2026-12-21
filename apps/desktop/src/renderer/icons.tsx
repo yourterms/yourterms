@@ -22,7 +22,7 @@ export function NewChatIcon() {
   );
 }
 
-// Reply in thread: one speech bubble with lines of text, the metaphor of Slack's thread icon,
+// Continue in thread: one speech bubble with lines of text, the metaphor of Slack's thread icon,
 // drawn in this set.
 export function ThreadIcon() {
   return (

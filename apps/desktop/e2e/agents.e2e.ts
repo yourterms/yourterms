@@ -4,6 +4,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import {
   agentRow,
+  deliver,
   expect,
   expectBusyIcon,
   parts,
@@ -316,7 +317,7 @@ test("New message holds Send while a recipient is typed, Backspace removes the c
   await sendFrom(client, agent.chatId, "First for Researcher");
   await client.close();
   const window = await profile.launch({ host });
-  const { editor, send, transcript } = parts(window);
+  const { chat, editor, send, transcript, pane } = parts(window);
   const to = window.getByRole("group", { name: "To:" });
   const find = window.getByRole("combobox", { name: "Find an agent" });
 
@@ -324,12 +325,18 @@ test("New message holds Send while a recipient is typed, Backspace removes the c
   await expect(to).toContainText("Assistant");
   await expect(editor).toBeFocused();
   await editor.fill("A draft for Assistant");
+  // Reopening on the same agent must clear the typed name before Send is available again.
+  await find.fill("Res");
+  await window.keyboard.press("Control+n");
+  await expect(find).toHaveValue("");
+  await expect(editor).toBeFocused();
   await find.fill("Res");
   await expect(send).toHaveAttribute("aria-disabled", "true");
   // Forced, since Playwright waits for a button marked aria-disabled; the mouse still presses it.
   await send.click({ force: true });
   await find.press("Enter");
   await expect(to).toContainText("Researcher");
+  await expect(editor).toBeFocused();
   await expect(transcript).toContainText("First for Researcher");
   await expect(transcript).not.toContainText("A draft for Assistant");
 
@@ -340,10 +347,94 @@ test("New message holds Send while a recipient is typed, Backspace removes the c
     to.getByRole("button", { name: "Remove Researcher" }),
   ).toHaveCount(0);
   await expect(transcript).not.toContainText("First for Researcher");
+  await editor.press("Control+f");
+  await expect(chat.getByRole("searchbox")).toBeHidden();
+  await editor.fill("/memory");
+  await editor.press("Enter");
+  await expect(editor).toHaveValue("/memory");
   await editor.fill("For whoever");
+  await editor.press("Control+Alt+Enter");
+  await expect(pane).toBeHidden();
   await find.fill("Res");
   await find.press("Enter");
   await expect(transcript).toContainText("First for Researcher");
+  await expect(editor).toHaveValue("For whoever");
+});
+
+test("a file send that finishes after To is cleared leaves the unaddressed draft open", async ({
+  profile,
+}) => {
+  const host = await profile.startHost();
+  const window = await profile.launch({ host });
+  const { chat, editor, send, sidebar } = parts(window);
+  const upload = await profile.holdReplies(["file/upload"]);
+  profile.model.replies.push({ text: "Received the memo." });
+  await sidebar.getByRole("button", { name: "New message" }).click();
+  const remove = chat.getByRole("button", { name: "Remove Assistant" });
+  await expect(remove).toBeVisible();
+  await deliver(editor, "drop", [
+    { name: "memo.txt", mimeType: "text/plain", bytes: [65] },
+  ]);
+  await editor.press("Enter");
+  await expect.poll(upload.held).toBe(1);
+  await remove.click();
+  await editor.fill("For whoever");
+  await upload.release();
+  await expect(sidebar).toContainText("Received the memo.");
+  await expect(editor).toHaveValue("For whoever");
+  await expect(send).toBeDisabled();
+});
+
+test("removing the recipient leaves the queue in its chat and a new question unread until the chat shows again", async ({
+  profile,
+}) => {
+  const host = await profile.startHost();
+  const window = await profile.launch({ host });
+  const { chat, editor, stop } = parts(window);
+  const waiting = chat.getByRole("list", { name: "Messages waiting to send" });
+  const question = chat.getByRole("region", {
+    name: "Question from the agent",
+  });
+  const activity = window.getByRole("button", { name: /^Activity/ });
+  const reply = profile.model.stream();
+  await editor.fill("Plan the move");
+  await editor.press("Enter");
+  await reply.write("The truck is available.");
+  await expect(chat).toContainText("The truck is available.");
+  await editor.fill("Ask me the day");
+  await editor.press("Control+Enter");
+  await expect(waiting).toContainText("Sends after this reply");
+
+  await window.keyboard.press("Control+n");
+  await chat.getByRole("button", { name: "Remove Assistant" }).click();
+  // Edit here would copy the previous agent's message into the unaddressed draft.
+  await expect(waiting).toBeHidden();
+  await expect(stop).toBeHidden();
+  await editor.fill("For whoever");
+  profile.model.replies.push({
+    toolCalls: [
+      {
+        name: "ask_user",
+        arguments: {
+          questions: [
+            {
+              header: "Question",
+              question: "Which day?",
+              options: ["Friday", "Monday"],
+            },
+          ],
+        },
+      },
+    ],
+  });
+  await reply.close();
+  await expect(activity).toHaveAccessibleName("Activity 1 unread");
+  await expect(question).toBeHidden();
+  const find = chat.getByRole("combobox", { name: "Find an agent" });
+  await find.fill("Assistant");
+  await find.press("Enter");
+  await expect(question).toContainText("Which day?");
+  await expect(activity).toHaveAccessibleName("Activity");
   await expect(editor).toHaveValue("For whoever");
 });
 

@@ -1943,6 +1943,17 @@ describe("routines", () => {
       threadId: chatId,
       afterSeq: null,
     });
+    // Failed runs have their own Activity entries. They never enter the
+    // count or page of ordinary thread failures under Waiting for you.
+    if (last.status === "failed") {
+      expect(snapshot?.thread.failedThreads).toBe(0);
+      const page = await client.request("thread/onChat", {
+        chatId,
+        after: null,
+        failed: true,
+      });
+      expect(page.threads).toEqual([]);
+    }
     expect(
       (snapshot?.turns ?? [])
         .flatMap(({ items }) => items)

@@ -45,12 +45,10 @@ export function composerState(props: ChatPaneProps) {
   const active = runningTurn(props) !== undefined;
   // Stop stays offered as long as it can reach the send by its submission, also once the
   // runner's answer to it was lost.
-  // A message on its way to start a thread is no turn of the chat's: nothing to stop or wait for.
   const sending =
-    pending?.startsThread !== true &&
-    (pending?.state === "sending" ||
-      pending?.state === "starting" ||
-      pending?.stoppable === true);
+    pending?.state === "sending" ||
+    pending?.state === "starting" ||
+    pending?.stoppable === true;
   const action: ComposerAction = stopping
     ? "stopping"
     : active || sending
@@ -71,9 +69,7 @@ function statusLabel(
 ): MessageKey | null {
   if (stopping)
     return connection === "ready" ? "turn.stopping" : "turn.stopPending";
-  const sending =
-    pending?.startsThread !== true &&
-    (pending?.state === "sending" || pending?.state === "starting");
+  const sending = pending?.state === "sending" || pending?.state === "starting";
   if (active || sending) return "turn.agentWorking";
   return pending?.state === "checking" ? "send.checking" : null;
 }
@@ -87,13 +83,15 @@ function blockedReason({
   pending,
   agent,
   newMessage,
+  pane,
 }: ChatPaneProps): MessageKey | null {
   if (connection !== "ready") return connectionLabel[connection];
   if (newMessage?.choosing) return "newMessage.choosing";
-  if (newMessage && !newMessage.selected) return "newMessage.noRecipient";
+  if (newMessage?.selected === null) return "newMessage.noRecipient";
   if (agent.sendingFiles) return "attach.waiting";
   if (agent.attachments.some((chip) => chip.state === "failed"))
     return "attach.removeFailed";
+  if (pane?.sourceIssue) return pane.sourceIssue.reason;
   if (!modelReady)
     return models === null ? "model.loading" : "runner.modelNotReady";
   if (syncing) return turns === null ? "chat.loading" : "chat.restoring";

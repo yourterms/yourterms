@@ -35,6 +35,7 @@ import {
   MAX_LAST_MESSAGE_LENGTH,
   MAX_ROUTINE_RUNS,
   MAX_SIGN_INS,
+  MAX_THREAD_LINKS,
   MAX_TITLE_LENGTH,
   MAX_UNREAD_ACTIVITY,
   MAX_UNREAD_MESSAGES,
@@ -127,7 +128,13 @@ export function withReplier(
 export function newThread(
   fields: Pick<
     Thread,
-    "id" | "title" | "agentId" | "modelId" | "archived" | "parent"
+    | "id"
+    | "title"
+    | "agentId"
+    | "modelId"
+    | "archived"
+    | "parent"
+    | "ownerChatId"
   >,
   at: number,
 ): Thread {
@@ -227,35 +234,54 @@ const CHANGE_TYPES = "'memoryChanged', 'skillChanged', 'skillNotCleared'";
 const UNINDEXED_TOOLS = new Set(["search_chats", "read_chat_item"]);
 
 /**
- * The IDs of the turns a thread's requests read, from the turn `$from` on, or all of them when it
- * is null, and up to the turn `$through`, or to the newest when it is null: the thread's own, and
- * for a fork its chat's up to the turn of the message it hangs on, which all started before the
- * thread's, without the chat's turn that ran when a thread was started with its own message
- * (`fork_unfinished`), so nothing that turn adds later reaches the thread. Each part is one range of `turns_by_thread`, so neither walks turns it leaves out.
- * Every read a request to the model is built from takes its turns from here, with the named
- * parameters `$thread`, `$from` and `$through`; a read of items also bounds the chat's to those up
- * to that message (`FORK_CUT`).
+ * Each conversation in the request, starting here and following only its source links.
+ * Every link has its own last turn, last item, and possibly a turn still running when
+ * the branch started. Stop as soon as the preceding source is before the checkpoint.
+ * A branch never visits its siblings or the newer turns in any source.
  */
-const TURNS_FROM = `SELECT turns.id FROM turns
-  WHERE turns.thread_id = $thread
-    AND turns.rowid >= coalesce((SELECT rowid FROM turns WHERE id = $from), 0)
-    AND turns.rowid <= coalesce((SELECT rowid FROM turns WHERE id = $through), ${Number.MAX_SAFE_INTEGER})
+const SOURCES = `WITH RECURSIVE sources(source_id, last_turn, cut, unfinished, inherit, through_item, depth) AS (
+  SELECT $thread, ${Number.MAX_SAFE_INTEGER}, NULL, NULL, 1, ${Number.MAX_SAFE_INTEGER}, 0
   UNION ALL
-  SELECT turns.id FROM turns
-  WHERE turns.thread_id = (SELECT chat_id FROM forks WHERE thread_id = $thread)
-    AND turns.id IS NOT (SELECT turn_id FROM fork_unfinished WHERE thread_id = $thread)
+  SELECT forks.chat_id, point.rowid, items.n, fork_unfinished.turn_id,
+    sources.inherit AND forks.inherit, forks.through_item, sources.depth + 1
+  FROM sources JOIN forks ON forks.thread_id = sources.source_id
+    JOIN items ON items.id = forks.item_id JOIN turns AS point ON point.id = items.turn_id
+    LEFT JOIN fork_unfinished ON fork_unfinished.thread_id = forks.thread_id
+  WHERE point.rowid >= coalesce((SELECT rowid FROM turns WHERE id = $from), 0)
+)`;
+
+/** The nearest pointer for this output, as each source had it when the branch split off. */
+const POINTER = `(SELECT p.rowid FROM sources AS holder CROSS JOIN fork_pointers AS p
+  WHERE p.thread_id = holder.source_id AND p.item_id = tool_results.item_id
+    AND p.n <= holder.through_item
+  ORDER BY holder.depth LIMIT 1)`;
+
+/** Only the inherited portion of a source counts as the conversation's own history. */
+const SOURCE_ITEM = `source_id = items.thread_id AND items.turn_id IS NOT unfinished
+  AND (sources.cut IS NULL OR items.n <= sources.cut AND turns.rowid <= last_turn)`;
+
+/** One range of turns_by_thread per source. Only read the turns the request needs. */
+const HISTORY = `${SOURCES}, history AS (
+  SELECT turns.id AS history_id, sources.* FROM sources CROSS JOIN turns
+  WHERE turns.thread_id = source_id AND turns.id IS NOT unfinished
     AND turns.rowid >= coalesce((SELECT rowid FROM turns WHERE id = $from), 0)
-    AND turns.rowid <= (
-      SELECT cut.rowid FROM forks JOIN items ON items.id = forks.item_id
-        JOIN turns AS cut ON cut.id = items.turn_id
-      WHERE forks.thread_id = $thread)`;
+    AND turns.rowid <= min(last_turn,
+      coalesce((SELECT rowid FROM turns WHERE id = $through), ${Number.MAX_SAFE_INTEGER}))
+)`;
 
 /**
- * The order of the message the fork `$thread` hangs on, its chat's items up to which its requests
- * hold; null for a thread that is no fork.
+ * The branches affected by deleting a source (?1). For a single message, start only
+ * with the branches whose cutoff includes it (?2). Deletion has to reach their copies
+ * of a checkpoint and any continuation data bound to the removed history.
  */
-const FORK_CUT = `(SELECT items.n FROM forks JOIN items ON items.id = forks.item_id
-  WHERE forks.thread_id = $thread)`;
+function descendants(ofMessage: boolean): string {
+  return `WITH RECURSIVE children(id) AS (
+    SELECT thread_id FROM forks WHERE chat_id = ?1
+      ${ofMessage ? "AND (SELECT n FROM items WHERE items.id = forks.item_id) >= ?2" : ""}
+    UNION ALL
+    SELECT forks.thread_id FROM children JOIN forks ON forks.chat_id = children.id
+  ) SELECT id FROM children`;
+}
 
 /**
  * The bound on the order of what the chat `$chat` stored (a compaction's or a prefix revision's
@@ -271,6 +297,10 @@ const SENT_BEFORE = `SELECT CASE
   WHEN message.type = 'agentMessage' AND NOT EXISTS (
     SELECT 1 FROM events WHERE events.thread_id = message.thread_id AND events.seq = message.seq
       AND events.event ->> '$.item.fromThread' IS NOT NULL)
+  THEN message.n
+  WHEN message.type = 'userMessage' AND EXISTS (
+    SELECT 1 FROM events WHERE events.thread_id = message.thread_id AND events.seq = message.start_seq
+      AND events.event ->> '$.turn.items[0].startedThread' = $thread)
   THEN message.n
   WHEN message.type IN (${CHANGE_TYPES}) THEN coalesce(
     (SELECT min(later.n) FROM items AS later
@@ -310,6 +340,8 @@ function everyWordStart(
 
 /** The most a page of turns holds, in bytes of JSON, unless its one turn is larger. */
 const PAGE_BYTES = 4 * 1024 * 1024;
+/** Leave room under the line limit for MAX_THREAD_LINKS branch headers per message. */
+const PAGE_ITEMS = 128;
 
 /**
  * An accepted submission's receipt: the digest of its payload (`digestOf`), which a repeat must
@@ -464,7 +496,7 @@ export type ChatItem = {
   threadId: string;
   /** The chat's title. */
   title: string;
-  /** Whether its thread hangs on a message of the agent's chat, rather than being a chat. */
+  /** Whether the conversation is a thread of the agent’s main chat. */
   onMessage: boolean;
   /** When the item's turn started. */
   startedAt: number;
@@ -574,7 +606,10 @@ export type TurnInContext<T extends Omit<Turn, "items"> = Turn> = {
   notices: string[] | null;
   /** The notice of a changed connector list sent at its start (bridge.ts); null for none. */
   connectors: string | null;
-  /** A turn of the chat a fork reads up to its message, not one of the thread's own. */
+  /** Where this turn belongs and how far into its source the branch reads. */
+  sourceId: string;
+  cut: number | null;
+  final: boolean;
   inherited: boolean;
 };
 
@@ -766,7 +801,7 @@ function deletedForm(item: Copy["item"]): Copy["item"] {
 const UNTITLED_THREAD = "Thread";
 
 /**
- * A thread on a message of its agent's chat: the chat, the message's item ID (the fork's cut) and
+ * The source of a branch, the message’s item ID (the fork’s cut) and
  * turn, the message's place in the order items started (`n`), and whether the thread's requests
  * still send the chat's continuation data.
  */
@@ -843,6 +878,8 @@ export class Store {
   #undo: (() => void)[] = [];
   /** How many deletions of a member's message the database holds, the latest's number. */
   #deletions = 0;
+  /** A removed source leaves no item row to check when an earlier request finishes. */
+  #sourceRemoved = 0;
   /** The items the next change of a thread's title or last message comes from (`textsFrom`). */
   #texts: Texts = {};
 
@@ -1201,12 +1238,12 @@ export class Store {
   }
 
   /**
-   * Marks a thread on a message failed, as its background task failed on its own, until the member
+   * Marks a thread failed, as its background task failed on its own, until the member
    * opens it (`thread/open`). Call inside `transaction`.
    */
   failThread(threadId: string): void {
     const thread = this.thread(threadId);
-    if (thread === undefined || thread.parent === null || thread.failed) return;
+    if (thread?.ownerChatId === undefined || thread.failed) return;
     this.append(threadId, {
       type: "thread/updated",
       thread: { ...thread, failed: true },
@@ -1329,10 +1366,13 @@ export class Store {
     return row !== undefined && row.status !== "inProgress";
   }
 
-  /** Whether the thread counts in its chat's `failedThreads`: on a message, failed, not archived. */
+  /** Routine failures belong to Activity. Only unopened failures in ordinary threads count here. */
   #failedOnChat(thread: Thread | undefined): string | null {
-    return thread?.parent && thread.failed && !thread.archived
-      ? thread.parent.threadId
+    return thread?.ownerChatId &&
+      thread.routineId === undefined &&
+      thread.failed &&
+      !thread.archived
+      ? thread.ownerChatId
       : null;
   }
 
@@ -1369,7 +1409,7 @@ export class Store {
 
   /**
    * Adds the Activity row `event` makes, if any: what the member would otherwise miss in
-   * an agent's threads. A turn of a thread on a message that ends with a reply, unless the member
+   * an agent's threads. A turn of a thread that ends with a reply, unless the member
    * stopped it; a card the agent opens, in the chat or a thread; and background work that ends on
    * its own, which the agent hears of, not stopped by the member or the agent. The chat's own
    * replies are not rows: the agent's unread mark is theirs, as a Slack DM's unread is its own and
@@ -1440,14 +1480,15 @@ export class Store {
   }
 
   /**
-   * A turn of a thread on a message that ended with a reply, unless the member stopped it: its
+   * A turn of a thread that ended with a reply, unless the member stopped it: its
    * reply, else a result it posted to the chat without one, which a silent wake's row is:
    * silence covers only the reply's text.
    */
   #replyRow(threadId: string, turn: EndedTurn): ActivityRow | null {
     const stopped =
       turn.status === "interrupted" && turn.reason === "user_cancelled";
-    if (stopped || this.thread(threadId)?.parent == null) return null;
+    if (stopped || this.thread(threadId)?.ownerChatId === undefined)
+      return null;
     const said = this.#lastReplyItem(turn.id) ?? this.#postedIn(turn.id);
     return said === undefined
       ? null
@@ -1693,7 +1734,7 @@ export class Store {
           )
           .run(threadId, JSON.stringify(event.thread));
         // The title's one row in each index, rewritten only when the title changed: `titles` for
-        // every thread, `thread_titles` for a thread on a message alone (`searchTitles`).
+        // every thread, `thread_titles` for every thread outside the main chat (`searchTitles`).
         if (before?.title !== event.thread.title) {
           this.#deleteTitle(threadId);
           this.#db
@@ -1707,8 +1748,7 @@ export class Store {
             .prepare(
               `INSERT INTO thread_titles (rowid, agent, title)
                SELECT rowid, replace(thread ->> '$.agentId', '-', ''), thread ->> '$.title'
-               FROM threads WHERE id = ?
-                 AND (thread ->> '$.parent' IS NOT NULL OR thread ->> '$.routineId' IS NOT NULL)`,
+               FROM threads WHERE id = ? AND thread ->> '$.ownerChatId' IS NOT NULL`,
             )
             .run(threadId);
         }
@@ -2073,24 +2113,20 @@ export class Store {
   }
 
   /**
-   * Archived or not-archived threads, most recent activity first, ties by ID: the chats, and of the
-   * threads of chats (`isThread`: on messages, or routines') those working, with an open card
-   * or running background work, whose statuses are their agents'; a thread that is only failed is
-   * left out, as its chat's `failedThreads` counts it. Each part is one index's range, so the idle
-   * threads of chats are never read.
+   * Main chats and busy threads, most recent activity first, ties by ID. The chat counts
+   * failures, so idle threads can stay out of both index ranges.
    */
   threads(archived: boolean): Thread[] {
     const rows = this.#db
       .prepare(
         `SELECT thread, lastActivityAt, id FROM (
            SELECT thread, thread ->> '$.lastActivityAt' AS lastActivityAt, id
-           FROM threads INDEXED BY threads_not_on_messages
-           WHERE thread ->> '$.archived' = ?1 AND thread ->> '$.parent' IS NULL
-             AND thread ->> '$.routineId' IS NULL
+           FROM threads INDEXED BY threads_main
+           WHERE thread ->> '$.archived' = ?1 AND thread ->> '$.ownerChatId' IS NULL
            UNION ALL
            SELECT thread, thread ->> '$.lastActivityAt', id FROM threads INDEXED BY threads_busy
            WHERE thread ->> '$.archived' = ?1
-             AND (thread ->> '$.parent' IS NOT NULL OR thread ->> '$.routineId' IS NOT NULL)
+             AND thread ->> '$.ownerChatId' IS NOT NULL
              AND (thread ->> '$.activeTurnId' IS NOT NULL OR thread ->> '$.openCards' > 0
                OR thread ->> '$.runningTasks' > 0))
          ORDER BY lastActivityAt DESC, id`,
@@ -2179,12 +2215,14 @@ export class Store {
       .iterate(threadId, belowRowid) as Iterable<{ id: string; turn: string }>;
     const newestFirst: Turn[] = [];
     let bytes = 0;
+    let items = 0;
     for (const row of rows) {
       const turn = this.#turnOf(row.turn, row.id);
+      items += turn.items.length;
       bytes += Buffer.byteLength(JSON.stringify(turn));
       const oldest = newestFirst.at(-1);
       // The cursor is the oldest turn on the page: the next page ends just before it.
-      if (oldest !== undefined && bytes > PAGE_BYTES)
+      if (oldest !== undefined && (bytes > PAGE_BYTES || items > PAGE_ITEMS))
         return { turns: newestFirst.reverse(), earlier: oldest.id };
       newestFirst.push(turn);
     }
@@ -2202,23 +2240,17 @@ export class Store {
     model?: string,
     through?: string,
   ): TurnInContext[] {
-    const fork = this.fork(threadId);
     return this.turnHeadersInContext(threadId, from, through).map(
       (context) => ({
         ...context,
         turn: {
           ...context.turn,
           // The turn a fork cuts at its message ends there: how it went on is not the thread's.
-          ...(context.inherited &&
-            context.turn.id === fork?.turnId && {
-              silent: undefined,
-              reacted: undefined,
-            }),
-          items: this.#modelItems(
-            context.turn.id,
-            model ?? null,
-            context.inherited ? (fork?.n ?? null) : null,
-          ),
+          ...(context.final && {
+            silent: undefined,
+            reacted: undefined,
+          }),
+          items: this.#modelItems(context.turn.id, model ?? null, context.cut),
         } as Turn,
       }),
     );
@@ -2232,11 +2264,12 @@ export class Store {
   ): TurnInContext<Omit<Turn, "items">>[] {
     const rows = this.#db
       .prepare(
-        `SELECT turns.thread_id, turns.turn, turn_contexts.notices,
-           turn_connectors.notice AS connectors
-         FROM turns JOIN turn_contexts ON turn_contexts.turn_id = turns.id
+        `${HISTORY}
+         SELECT turns.thread_id, turns.turn, turn_contexts.notices, cut,
+           turns.rowid = last_turn AS final, turn_connectors.notice AS connectors
+         FROM history JOIN turns ON turns.id = history_id
+           JOIN turn_contexts ON turn_contexts.turn_id = turns.id
            LEFT JOIN turn_connectors ON turn_connectors.turn_id = turns.id
-         WHERE turns.id IN (${TURNS_FROM})
          ORDER BY turns.rowid`,
       )
       .all({
@@ -2246,6 +2279,8 @@ export class Store {
       }) as {
       thread_id: string;
       turn: string;
+      cut: number | null;
+      final: number;
       notices: string | null;
       connectors: string | null;
     }[];
@@ -2253,6 +2288,9 @@ export class Store {
       turn: JSON.parse(row.turn),
       notices: row.notices === null ? null : JSON.parse(row.notices),
       connectors: row.connectors,
+      sourceId: row.thread_id,
+      cut: row.cut,
+      final: row.final === 1,
       inherited: row.thread_id !== threadId,
     }));
   }
@@ -2326,7 +2364,7 @@ export class Store {
 
   /**
    * The open cards of the threads `threadIds` not archived, in the order asked, `limit` of them
-   * after the cursor `after`, with each thread's title for a thread on a message (null for a chat):
+   * after the cursor `after`, with each thread’s title (null for a chat):
    * `request/list`. It reads those threads' live items (`items_live`), never a thread's history,
    * and `next` is the cursor of the page after, null on the last.
    */
@@ -2630,8 +2668,6 @@ export class Store {
       )
       .join(" OR ");
     const agent = `agent : ${quoted(agentId)}`;
-    // A fork's request holds its chat's items up to its message too.
-    const fork = this.fork(shown.threadId);
     // Ranked and limited first; only the items kept are read (`#chatItem`). A thread started with
     // its own message is that message, which gave the title, also before a reply, unless it
     // was deleted; then, as any thread, its first message that stays.
@@ -2639,7 +2675,7 @@ export class Store {
       .prepare(
         `SELECT items.id, items.thread_id, items.turn_id, items.seq,
            threads.thread ->> '$.title' AS title,
-           (threads.thread ->> '$.parent' IS NOT NULL OR threads.thread ->> '$.routineId' IS NOT NULL) AS on_message, turns.turn ->> '$.startedAt' AS started_at
+           threads.thread ->> '$.ownerChatId' IS NOT NULL AS on_message, turns.turn ->> '$.startedAt' AS started_at
          FROM titles JOIN threads ON threads.rowid = titles.rowid
            JOIN items ON items.n = coalesce(
              (SELECT items.n FROM forks JOIN items ON items.id = forks.item_id
@@ -2662,33 +2698,31 @@ export class Store {
     // leaves nothing out.
     const items = this.#db
       .prepare(
-        `SELECT items.id, items.thread_id, items.turn_id, items.seq,
+        `${SOURCES}
+         SELECT items.id, items.thread_id, items.turn_id, items.seq,
            threads.thread ->> '$.title' AS title,
-           (threads.thread ->> '$.parent' IS NOT NULL OR threads.thread ->> '$.routineId' IS NOT NULL) AS on_message, turns.turn ->> '$.startedAt' AS started_at
+           threads.thread ->> '$.ownerChatId' IS NOT NULL AS on_message, turns.turn ->> '$.startedAt' AS started_at
          FROM search JOIN items ON items.n = search.rowid
            JOIN threads ON threads.id = items.thread_id JOIN turns ON turns.id = items.turn_id
            LEFT JOIN tool_results ON tool_results.item_id = items.id
-         WHERE search MATCH ?1 AND NOT ifnull(
-           (items.thread_id = ?2
-             OR items.thread_id = ?6 AND items.n <= ?7 AND items.turn_id IS NOT ?8) AND (
-             (items.n >= (SELECT n FROM items WHERE id = ?3)
+           LEFT JOIN sources ON ${SOURCE_ITEM}
+         WHERE search MATCH $query AND NOT ifnull(
+           source_id IS NOT NULL AND (
+             (items.n >= (SELECT n FROM items WHERE id = $first)
                AND (items.type NOT IN ('toolCall', 'task') OR tool_results.form IS 'whole'
-                 AND NOT EXISTS (SELECT 1 FROM fork_pointers
-                   WHERE fork_pointers.thread_id = ?2 AND fork_pointers.item_id = items.id)))
-             OR items.id IS ?4),
+                 AND ${POINTER} IS NULL))
+             OR items.id IS $latest),
            0)
-         ORDER BY bm25(search, 0, 4, 1) LIMIT ?5`,
+         ORDER BY bm25(search, 0, 4, 1) LIMIT $limit`,
       )
-      .all(
-        `${agent} AND {message output} : (${any})`,
-        shown.threadId,
-        shown.from ?? null,
-        shown.latest ?? null,
+      .all({
+        query: `${agent} AND {message output} : (${any})`,
+        thread: shown.threadId,
+        from: null,
+        first: shown.from ?? null,
+        latest: shown.latest ?? null,
         limit,
-        fork?.chatId ?? null,
-        fork?.n ?? null,
-        fork?.unfinished ?? null,
-      ) as ChatItemRow[];
+      }) as ChatItemRow[];
     return [
       ...titles.map((row) => ({
         ...this.#chatItem(row, true),
@@ -2735,7 +2769,7 @@ export class Store {
       .prepare(
         `SELECT items.n, items.id, items.thread_id, items.turn_id, items.seq, items.at,
            threads.thread ->> '$.title' AS title, threads.thread ->> '$.agentId' AS agent_id,
-           (threads.thread ->> '$.parent' IS NOT NULL OR threads.thread ->> '$.routineId' IS NOT NULL) AS on_message,
+           threads.thread ->> '$.ownerChatId' IS NOT NULL AS on_message,
            turns.turn ->> '$.startedAt' AS started_at
          FROM messages JOIN items ON items.n = messages.rowid
            JOIN threads ON threads.id = items.thread_id JOIN turns ON turns.id = items.turn_id
@@ -2759,11 +2793,11 @@ export class Store {
   }
 
   /**
-   * The threads on a message whose title holds every one of `words` as a word or the start of one,
+   * The threads whose title holds every one of `words` as a word or the start of one,
    * ignoring case and accents (`thread/search`): of the agent `agentId`, or of every agent for
    * null. Newest thread first, by the row number of `thread_titles` (the thread's), which is also
    * the cursor: `limit` of those before the row `before`, or the newest. That index holds the
-   * threads on a message alone, with prefix indexes and each agent as one token, and is walked in
+   * threads outside the main chat, with prefix indexes and each agent as one token, and is walked in
    * that order down from the cursor and stops at the limit, so a page reads `limit` headers however
    * many titles match, in one agent or across them, and however deep its cursor.
    */
@@ -2788,7 +2822,10 @@ export class Store {
     return rows.map((row) => ({ thread: JSON.parse(row.thread), n: row.n }));
   }
 
-  /** An item of the agent's chats by its ID, or undefined when it is none of theirs. */
+  /**
+   * With cross-conversation search off, an inherited item must also be in the history
+   * the branch read. A card answered after the cutoff would give away that later answer.
+   */
   chatItem(
     agentId: string,
     itemId: string,
@@ -2796,16 +2833,26 @@ export class Store {
   ): ChatItem | undefined {
     const row = this.#db
       .prepare(
-        `SELECT items.id, items.thread_id, items.turn_id, items.seq,
+        `${SOURCES}
+         SELECT items.id, items.thread_id, items.turn_id, items.seq,
            threads.thread ->> '$.title' AS title,
-           (threads.thread ->> '$.parent' IS NOT NULL OR threads.thread ->> '$.routineId' IS NOT NULL) AS on_message, turns.turn ->> '$.startedAt' AS started_at
+           threads.thread ->> '$.ownerChatId' IS NOT NULL AS on_message, turns.turn ->> '$.startedAt' AS started_at
          FROM items JOIN threads ON threads.id = items.thread_id JOIN turns ON turns.id = items.turn_id
-         WHERE items.id = ? AND threads.thread ->> '$.agentId' = ?`,
+         WHERE items.id = $item AND threads.thread ->> '$.agentId' = $agent
+           AND ($thread IS NULL OR EXISTS (SELECT 1 FROM sources WHERE ${SOURCE_ITEM} AND
+             (cut IS NULL OR items.type IN ('userMessage', 'agentMessage')
+               OR items.type IN ('toolCall', 'request')
+                 AND items.seq < (SELECT start_seq FROM items WHERE n = sources.cut))))`,
       )
-      .get(itemId, agentId) as ChatItemRow | undefined;
-    if (row === undefined || (within !== undefined && row.thread_id !== within))
-      return undefined;
-    return this.#chatItem(row, within === undefined);
+      .get({
+        item: itemId,
+        agent: agentId,
+        thread: within ?? null,
+        from: null,
+      }) as ChatItemRow | undefined;
+    return row === undefined
+      ? undefined
+      : this.#chatItem(row, within === undefined);
   }
 
   /**
@@ -2820,7 +2867,18 @@ export class Store {
     count: number,
     within?: string,
   ): { before: Item[]; after: Item[] } {
-    if (within !== undefined && threadId !== within)
+    // Limit both index walks at the same point as the item itself. Avoid walking
+    // all subsequent messages when an old source item is read.
+    const source =
+      within !== undefined && within !== threadId
+        ? (this.#db
+            .prepare(`${SOURCES}
+          SELECT cut, unfinished, last_turn FROM sources WHERE source_id = $source`)
+            .get({ thread: within, source: threadId, from: null }) as
+            | { cut: number; unfinished: string | null; last_turn: number }
+            | undefined)
+        : undefined;
+    if (within !== undefined && within !== threadId && source === undefined)
       return { before: [], after: [] };
     const side = (comparison: "<" | ">", order: "DESC" | "ASC") => {
       const rows = this.#db
@@ -2830,9 +2888,17 @@ export class Store {
            WHERE items.thread_id = ?
              AND items.type IN ('userMessage', 'agentMessage', 'toolCall') AND items.deleted = 0
              AND items.n ${comparison} (SELECT n FROM items WHERE id = ?)
+             AND items.n <= ? AND items.turn_id IS NOT ?
+             AND (SELECT rowid FROM turns WHERE id = items.turn_id) <= ?
            ORDER BY items.n ${order}`,
         )
-        .iterate(threadId, itemId) as Iterable<Carrier>;
+        .iterate(
+          threadId,
+          itemId,
+          source?.cut ?? Number.MAX_SAFE_INTEGER,
+          source?.unfinished ?? null,
+          source?.last_turn ?? Number.MAX_SAFE_INTEGER,
+        ) as Iterable<Carrier>;
       const found: Item[] = [];
       for (const row of rows) {
         if (found.length === count) break;
@@ -3120,6 +3186,107 @@ export class Store {
   }
 
   /**
+   * A branch starts with its source's checkpoint, if any, before it stores any of its own.
+   * Keep that exact copy (prefix included) when removing the branch, even if its source has
+   * since moved on. Replace only a descendant's first, lost checkpoint at its original order.
+   * Later forks on its early replies must still find it. Independent summaries stay in place.
+   */
+  #detachCheckpoints(id: string): void {
+    const inherited = this.#db
+      .prepare(
+        `SELECT compaction FROM (
+           SELECT compaction FROM compactions WHERE thread_id = ?1 ORDER BY rowid LIMIT 1
+         ) JOIN turns ON turns.id = compaction ->> '$.turnId' WHERE turns.thread_id != ?1`,
+      )
+      .get(id) as { compaction: string } | undefined;
+    const branches = descendants(false);
+    const removed = `(compaction ->> '$.cut.turnId' IN (SELECT id FROM turns WHERE thread_id = ?1)
+      OR compaction ->> '$.turnId' IN (SELECT id FROM turns WHERE thread_id = ?1))`;
+    if (inherited)
+      this.#db
+        .prepare(
+          `UPDATE compactions SET compaction = ?2 WHERE rowid IN (
+             SELECT (SELECT rowid FROM compactions WHERE thread_id = child.id ORDER BY rowid LIMIT 1)
+             FROM (${branches}) AS child
+           ) AND ${removed}`,
+        )
+        .run(id, inherited.compaction);
+    this.#db
+      .prepare(
+        `DELETE FROM compactions WHERE thread_id IN (${branches}) AND ${removed}`,
+      )
+      .run(id);
+  }
+
+  /**
+   * Deleting one conversation leaves its branches intact. Remove links to it and any
+   * retained inputs from it. Splice its own source into the history so earlier work
+   * survives too. The UI links only to an actual source message, never a substitute.
+   * Skip this for a reset or deleting an agent, where all its conversations go.
+   */
+  detachBranches(id: string): void {
+    const children = this.#db
+      .prepare("SELECT thread_id, item_id FROM forks WHERE chat_id = ?")
+      .all(id) as { thread_id: string; item_id: string }[];
+    if (children.length === 0) return;
+    this.#sourceRemoved = ++this.#deletions;
+    this.#detachCheckpoints(id);
+    const branches = descendants(false);
+    for (const statement of [
+      `DELETE FROM continuations WHERE thread_id IN (${branches}) AND rule = 'bound'`,
+      `DELETE FROM fork_pointers WHERE thread_id IN (${branches})
+         AND item_id IN (SELECT id FROM items WHERE thread_id = ?1)`,
+      `UPDATE compactions SET compaction = json_remove(compaction, '$.latest', '$.latestId')
+         WHERE thread_id IN (${branches})
+           AND compaction ->> '$.latestId' IN (SELECT id FROM items WHERE thread_id = ?1)`,
+    ])
+      this.#db.prepare(statement).run(id);
+    const previous = this.fork(id);
+    // Keep only this branch's visible pointers to surviving outputs. The next generation
+    // will continue to read them through the child's link.
+    if (previous)
+      this.#db
+        .prepare(
+          `INSERT INTO fork_pointers (thread_id, item_id, content, n)
+           SELECT forks.thread_id, p.item_id, p.content, p.n
+           FROM forks JOIN fork_pointers AS p ON p.thread_id = forks.chat_id
+             JOIN items ON items.id = p.item_id
+           WHERE forks.chat_id = ? AND p.n <= forks.through_item AND items.thread_id != forks.chat_id
+           ON CONFLICT DO NOTHING`,
+        )
+        .run(id);
+    for (const { thread_id: child, item_id: item } of children) {
+      this.#untitle(child, item);
+      const thread = this.thread(child);
+      if (thread?.parent?.threadId === id)
+        this.append(child, {
+          type: "thread/updated",
+          thread: { ...thread, parent: null },
+        });
+      this.#db
+        .prepare("DELETE FROM fork_unfinished WHERE thread_id = ?")
+        .run(child);
+      if (previous === undefined) {
+        this.#db.prepare("DELETE FROM forks WHERE thread_id = ?").run(child);
+      } else {
+        this.#db
+          .prepare(
+            `UPDATE forks SET chat_id = ?, item_id = ?, inherit = 0,
+               through_item = (SELECT through_item FROM forks WHERE thread_id = ?)
+             WHERE thread_id = ?`,
+          )
+          .run(previous.chatId, previous.itemId, id, child);
+        if (previous.unfinished !== null)
+          this.#db
+            .prepare(
+              "INSERT INTO fork_unfinished (thread_id, turn_id) VALUES (?, ?)",
+            )
+            .run(child, previous.unfinished);
+      }
+    }
+  }
+
+  /**
    * Deletes the thread with its events, its search entries, its files and everything kept for its
    * requests. Call inside a transaction.
    */
@@ -3370,8 +3537,8 @@ export class Store {
 
   /**
    * The fingerprint of the thread's latest connector notice its requests send, after the turn
-   * `after` (a compaction's, whose prefix stands for the notices up to it): its own, else, for a
-   * thread on a message, its chat's up to the message; undefined for none. Two indexed reads at most.
+   * `after` (a compaction's, whose prefix stands for the notices up to it): its own, then the
+   * latest inherited notice through the branch points. Reads one indexed range per source.
    */
   lastConnectorNotice(threadId: string, after?: string): string | undefined {
     const from = after === undefined ? 0 : this.#turnRow(after);
@@ -3382,15 +3549,14 @@ export class Store {
       )
       .get(threadId, from) as { fingerprint: string } | undefined;
     if (own !== undefined) return own.fingerprint;
-    const fork = this.fork(threadId);
-    if (fork === undefined) return undefined;
     const inherited = this.#db
       .prepare(
-        `SELECT fingerprint FROM turn_connectors
-         WHERE thread_id = ? AND n > ? AND n <= ? AND turn_id IS NOT ?
+        `${SOURCES}
+         SELECT fingerprint FROM sources JOIN turn_connectors ON thread_id = source_id
+         WHERE cut IS NOT NULL AND n > $start AND n <= last_turn AND turn_id IS NOT unfinished
          ORDER BY n DESC LIMIT 1`,
       )
-      .get(fork.chatId, from, this.#turnRow(fork.turnId), fork.unfinished) as
+      .get({ thread: threadId, from: after ?? null, start: from }) as
       | { fingerprint: string }
       | undefined;
     return inherited?.fingerprint;
@@ -3782,9 +3948,11 @@ export class Store {
   claimedDeliveries(threadId: string, from?: string): Map<string, Claimed[]> {
     const rows = this.#db
       .prepare(
-        `SELECT turn_id, item_id, text, words, after_item FROM deliveries
-         WHERE turn_id IN (${TURNS_FROM}) AND (thread_id = $thread OR after_item IS NULL
-           OR (SELECT n FROM items WHERE id = after_item) < ${FORK_CUT})
+        `${HISTORY}
+         SELECT turn_id, item_id, text, words, after_item FROM history
+           JOIN deliveries ON deliveries.turn_id = history_id
+         WHERE cut IS NULL OR after_item IS NULL
+           OR (SELECT n FROM items WHERE id = after_item) < cut
          ORDER BY n`,
       )
       .all({
@@ -3819,14 +3987,13 @@ export class Store {
   toolResults(threadId: string, from?: string): Map<string, ToolResult> {
     const rows = this.#db
       .prepare(
-        `SELECT tool_results.item_id, coalesce(fork_pointers.content, tool_results.content) AS content,
+        `${HISTORY}
+         SELECT tool_results.item_id, coalesce(fork_pointers.content, tool_results.content) AS content,
            step, iif(fork_pointers.content IS NULL, form, 'pointer') AS form, size, call_id, call,
            image, image_type
-         FROM tool_results LEFT JOIN fork_pointers ON fork_pointers.thread_id = $thread
-           AND fork_pointers.item_id = tool_results.item_id
-         WHERE tool_results.thread_id IN ($thread, (SELECT chat_id FROM forks WHERE thread_id = $thread))
-           AND tool_results.turn_id IN (${TURNS_FROM}) AND (tool_results.thread_id = $thread
-             OR (SELECT n FROM items WHERE id = tool_results.item_id) <= ${FORK_CUT})`,
+         FROM history CROSS JOIN tool_results ON tool_results.thread_id = source_id AND tool_results.turn_id = history_id
+           LEFT JOIN fork_pointers ON fork_pointers.rowid = ${POINTER}
+         WHERE history.cut IS NULL OR (SELECT n FROM items WHERE id = tool_results.item_id) <= history.cut`,
       )
       .all({
         thread: threadId,
@@ -3969,21 +4136,20 @@ export class Store {
   toolOutputs(threadId: string, from?: string): ToolOutput[] {
     const rows = this.#db
       .prepare(
-        `SELECT tool_results.item_id, tool_results.turn_id, tool_results.step,
-           iif(fork_pointers.content IS NULL, form, 'pointer') AS form, size, cut,
+        `${HISTORY}
+         SELECT tool_results.item_id, tool_results.turn_id, tool_results.step,
+           iif(fork_pointers.content IS NULL, form, 'pointer') AS form, size, tool_results.cut,
            tool_results.note, started.type AS started_type, started.event AS started,
            current.type AS current_type, current.event AS current
-         FROM tool_results JOIN items ON items.id = tool_results.item_id
+         FROM history CROSS JOIN tool_results ON tool_results.thread_id = source_id AND tool_results.turn_id = history_id
+           JOIN items ON items.id = tool_results.item_id
            JOIN events AS started ON started.thread_id = items.thread_id
              AND started.seq = items.start_seq
            JOIN events AS current ON current.thread_id = items.thread_id
              AND current.seq = items.seq
-           LEFT JOIN fork_pointers ON fork_pointers.thread_id = $thread
-             AND fork_pointers.item_id = tool_results.item_id
+           LEFT JOIN fork_pointers ON fork_pointers.rowid = ${POINTER}
          WHERE form IS NOT NULL
-           AND tool_results.thread_id IN ($thread, (SELECT chat_id FROM forks WHERE thread_id = $thread))
-           AND tool_results.turn_id IN (${TURNS_FROM})
-           AND (tool_results.thread_id = $thread OR items.n <= ${FORK_CUT})
+           AND (history.cut IS NULL OR items.n <= history.cut)
          ORDER BY items.n`,
       )
       .all({
@@ -4029,24 +4195,14 @@ export class Store {
     });
   }
 
-  /**
-   * Sends a tool output as `pointer` in the thread's requests from now on, in place of how it was
-   * sent: the thread's own output in its record, and a fork's chat's output in a row of the
-   * thread's own, so the chat's requests stay as they are.
-   */
+  /** A pass changes only this conversation. The original bytes stay available to earlier forks. */
   savePointer(threadId: string, itemId: string, pointer: string): void {
-    const own = this.#db
+    this.#db
       .prepare(
-        "UPDATE tool_results SET content = ?, form = 'pointer' WHERE item_id = ? AND thread_id = ?",
+        `INSERT INTO fork_pointers (thread_id, item_id, content, n)
+         VALUES (?, ?, ?, (SELECT seq FROM sqlite_sequence WHERE name = 'items'))`,
       )
-      .run(pointer, itemId, threadId);
-    if (own.changes === 0)
-      this.#db
-        .prepare(
-          `INSERT INTO fork_pointers (thread_id, item_id, content) VALUES (?, ?, ?)
-           ON CONFLICT DO UPDATE SET content = excluded.content`,
-        )
-        .run(threadId, itemId, pointer);
+      .run(threadId, itemId, pointer);
   }
 
   /** The skills and documents the agent used in the chat, for its checkpoint (state.ts). */
@@ -4086,7 +4242,7 @@ export class Store {
     // A summary that ran while the member deleted the message it repeats does not repeat it.
     const { latest: _, latestId, ...rest } = compaction;
     const kept =
-      latestId !== undefined && this.#deleted(latestId) ? rest : compaction;
+      latestId !== undefined && !this.standing([latestId]) ? rest : compaction;
     this.#db
       .prepare(
         `INSERT INTO compactions (thread_id, compaction, n)
@@ -4172,6 +4328,7 @@ export class Store {
   #heldGone(threadId: string, row: Continuation): boolean {
     const { from, latest, builtAt } = row.held;
     if (builtAt >= this.#deletions) return false;
+    if (builtAt < this.#sourceRemoved) return true;
     const repeated =
       latest !== null &&
       this.#db
@@ -4181,15 +4338,19 @@ export class Store {
       repeated ||
       this.#db
         .prepare(
-          `SELECT 1 FROM items WHERE type = 'userMessage' AND deleted > $built AND n >= $from AND (
-             thread_id = $thread AND n < (SELECT n FROM items WHERE id = $item)
-             OR thread_id = (SELECT chat_id FROM forks WHERE thread_id = $thread) AND n <= (
-               SELECT cut.n FROM forks JOIN items AS cut ON cut.id = forks.item_id
-               WHERE forks.thread_id = $thread))
+          `${SOURCES}
+           SELECT 1 FROM sources JOIN items ON thread_id = source_id
+           WHERE type = 'userMessage' AND deleted > $built AND n >= $start AND
+             n <= coalesce(cut, (SELECT n FROM items WHERE id = $item))
            LIMIT 1`,
         )
-        .get({ built: builtAt, from, thread: threadId, item: row.itemId }) !==
-        undefined
+        .get({
+          built: builtAt,
+          from: null,
+          start: from,
+          thread: threadId,
+          item: row.itemId,
+        }) !== undefined
     );
   }
 
@@ -4212,10 +4373,10 @@ export class Store {
   ): Map<string, ContinuationData[]> {
     const rows = this.#db
       .prepare(
-        `SELECT item_id, data FROM continuations
-         WHERE model = $model AND turn_id IN (${TURNS_FROM}) AND (thread_id = $thread
-           OR (SELECT inherit FROM forks WHERE thread_id = $thread)
-             AND (SELECT n FROM items WHERE id = continuations.item_id) <= ${FORK_CUT})
+        `${HISTORY}
+         SELECT item_id, data FROM history JOIN continuations ON turn_id = history_id
+         WHERE model = $model AND inherit AND
+           (cut IS NULL OR (SELECT n FROM items WHERE id = continuations.item_id) <= cut)
          ORDER BY step, part`,
       )
       .all({
@@ -4281,12 +4442,13 @@ export class Store {
     // A fork stops sending the rows it inherits once one of them is another model's.
     this.#db
       .prepare(
-        `UPDATE forks SET inherit = 0 WHERE thread_id = ?1 AND inherit = 1 AND EXISTS (
-           SELECT 1 FROM continuations JOIN items ON items.id = continuations.item_id
-           WHERE continuations.thread_id = forks.chat_id AND continuations.model != ?2
-             AND items.n <= (SELECT n FROM items WHERE id = forks.item_id))`,
+        `${SOURCES}
+         UPDATE forks SET inherit = 0 WHERE thread_id = $thread AND inherit = 1 AND EXISTS (
+           SELECT 1 FROM sources JOIN continuations ON continuations.thread_id = source_id
+             JOIN items ON items.id = continuations.item_id
+           WHERE sources.inherit AND cut IS NOT NULL AND items.n <= cut AND continuations.model != $model)`,
       )
-      .run(threadId, model);
+      .run({ thread: threadId, from: null, model });
     // Two index ranges, so a chat that holds only this model's rows costs no scan of them.
     this.#db
       .prepare("DELETE FROM continuations WHERE thread_id = ? AND model < ?")
@@ -4306,14 +4468,17 @@ export class Store {
     // checked once for each digest, against the rows up to its message alone.
     const stale = this.#db
       .prepare(
-        `SELECT EXISTS (
-           SELECT 1 FROM continuations JOIN items ON items.id = continuations.item_id
-           WHERE continuations.thread_id = forks.chat_id AND continuations.rule = 'bound'
-             AND continuations.prefix != ?2
-             AND items.n <= (SELECT n FROM items WHERE id = forks.item_id)) AS stale
-         FROM forks WHERE thread_id = ?1 AND inherit = 1 AND checked IS NOT ?2`,
+        `${SOURCES}
+         SELECT EXISTS (
+           SELECT 1 FROM sources JOIN continuations ON continuations.thread_id = source_id
+             JOIN items ON items.id = continuations.item_id
+           WHERE sources.inherit AND cut IS NOT NULL AND items.n <= cut
+             AND continuations.rule = 'bound' AND continuations.prefix != $prefix) AS stale
+         FROM forks WHERE thread_id = $thread AND inherit = 1 AND checked IS NOT $prefix`,
       )
-      .get(threadId, prefix) as { stale: number } | undefined;
+      .get({ thread: threadId, from: null, prefix }) as
+      | { stale: number }
+      | undefined;
     if (stale !== undefined)
       this.#db
         .prepare(
@@ -4458,7 +4623,7 @@ export class Store {
         .run(copy.item.id);
       this.#forgetFiles(copy);
       // The thread, and a chat's threads that hold the chat up to their message, by their own copy.
-      const holders = `SELECT ?1 UNION ALL SELECT thread_id FROM forks WHERE chat_id = ?1`;
+      const holders = `SELECT ?1 UNION ALL SELECT * FROM (${descendants(false)})`;
       this.#db
         .prepare(
           `UPDATE compactions SET compaction = json_remove(compaction, '$.latest', '$.latestId')
@@ -4476,9 +4641,7 @@ export class Store {
         .run(copy.threadId, copy.n);
       this.#db
         .prepare(
-          `DELETE FROM continuations WHERE rule = 'bound' AND held_from <= ?2 AND thread_id IN (
-             SELECT forks.thread_id FROM forks JOIN items ON items.id = forks.item_id
-             WHERE forks.chat_id = ?1 AND items.n >= ?2)`,
+          `DELETE FROM continuations WHERE rule = 'bound' AND held_from <= ?2 AND thread_id IN (${descendants(true)})`,
         )
         .run(copy.threadId, copy.n);
       this.#db
@@ -4731,15 +4894,6 @@ export class Store {
     return itemIds.every((itemId) => found.get(itemId) !== undefined);
   }
 
-  /** Whether the item is a member's message they deleted. */
-  #deleted(itemId: string): boolean {
-    return (
-      this.#db
-        .prepare("SELECT 1 FROM items WHERE id = ? AND deleted > 0")
-        .get(itemId) !== undefined
-    );
-  }
-
   // ---- Threads on messages ----
 
   /** The thread's fork, when it hangs on a message of its agent's chat. */
@@ -4777,7 +4931,7 @@ export class Store {
   /**
    * A page of the threads on the chat's messages, most recent activity first, ties by ID, the
    * first `limit` after `after` (the last of the page before), from one range of
-   * `threads_on_messages` read in order (`pageAfter`), so a later page reads no more than the
+   * `threads_on_chat` read in order (`pageAfter`), so a later page reads no more than the
    * first.
    */
   threadsOnChat(
@@ -4789,11 +4943,12 @@ export class Store {
     const onChat = failed
       ? `SELECT thread, thread ->> '$.lastActivityAt' AS at, id
       FROM threads INDEXED BY threads_failed
-      WHERE thread ->> '$.parent' IS NOT NULL AND thread ->> '$.failed'
-        AND NOT (thread ->> '$.archived') AND thread ->> '$.parent.threadId' = $chat`
+      WHERE thread ->> '$.ownerChatId' IS NOT NULL AND thread ->> '$.failed'
+        AND thread ->> '$.routineId' IS NULL
+        AND NOT (thread ->> '$.archived') AND thread ->> '$.ownerChatId' = $chat`
       : `SELECT thread, thread ->> '$.lastActivityAt' AS at, id
-      FROM threads INDEXED BY threads_on_messages
-      WHERE thread ->> '$.parent' IS NOT NULL AND thread ->> '$.parent.threadId' = $chat`;
+      FROM threads INDEXED BY threads_on_chat
+      WHERE thread ->> '$.ownerChatId' IS NOT NULL AND thread ->> '$.ownerChatId' = $chat`;
     const rows = this.#db.prepare(pageAfter(onChat, after)).all({
       chat: chatId,
       limit,
@@ -4810,9 +4965,11 @@ export class Store {
     if (itemIds.length === 0 && threadIds.length === 0) return [];
     const rows = this.#db
       .prepare(
-        `SELECT thread FROM threads INDEXED BY threads_by_message
-         WHERE thread ->> '$.parent' IS NOT NULL
-           AND thread ->> '$.parent.itemId' IN (SELECT value FROM json_each(?1))
+        `SELECT thread FROM json_each(?1) AS messages CROSS JOIN threads
+         WHERE threads.id IN (
+           SELECT id FROM threads INDEXED BY threads_by_message
+           WHERE thread ->> '$.parent' IS NOT NULL AND thread ->> '$.parent.itemId' = messages.value
+           ORDER BY thread ->> '$.lastActivityAt' DESC, id LIMIT ${MAX_THREAD_LINKS})
          UNION
          SELECT thread FROM threads WHERE id IN (SELECT value FROM json_each(?2))`,
       )
@@ -4827,14 +4984,6 @@ export class Store {
     this.#db
       .prepare("UPDATE files SET thread_id = NULL WHERE thread_id = ?")
       .run(threadId);
-  }
-
-  /** The thread on the chat's message `itemId`, if it has one. */
-  threadOn(chatId: string, itemId: string): string | undefined {
-    const row = this.#db
-      .prepare("SELECT thread_id FROM forks WHERE chat_id = ? AND item_id = ?")
-      .get(chatId, itemId) as { thread_id: string } | undefined;
-    return row?.thread_id;
   }
 
   /**
@@ -4864,7 +5013,8 @@ export class Store {
    * Makes `threadId` a fork of the chat at its message `itemId`. The thread starts from the request
    * that carried the message, by reference: the prefix that request had (`SENT_BEFORE`) and the
    * skills and documents used are copied, and so is the compaction it was built from, its checkpoint
-   * and what was live then with it, so the fork's first request repeats the chat's bytes up to it.
+   * and what was live then with it. A branch from a routine replaces its instructions with
+   * a history label, so it cannot reuse continuation data bound to the original request.
    * `unfinishedTurn`, the chat's turn running as a thread is started with its own message, is
    * left out of every read, and the prefix and compaction are those stored before it began. Call
    * inside a transaction.
@@ -4875,32 +5025,39 @@ export class Store {
     itemId: string,
     unfinishedTurn: string | null = null,
   ): void {
+    // Stamp the split once. Even when the next reply has yet to arrive, later pointer passes
+    // and prefix changes in the source stay out of this branch.
+    const { through } = this.#db
+      .prepare(
+        `SELECT coalesce(min((SELECT seq FROM sqlite_sequence WHERE name = 'items'),
+           coalesce((SELECT min(n) FROM items WHERE turn_id = $unfinished), (${SENT_BEFORE})) - 1), 0) AS through`,
+      )
+      .get({
+        thread: threadId,
+        chat: chatId,
+        item: itemId,
+        unfinished: unfinishedTurn,
+      }) as { through: number };
     this.#db
       .prepare(
-        "INSERT INTO forks (thread_id, chat_id, item_id) VALUES (?, ?, ?)",
+        `INSERT INTO forks (thread_id, chat_id, item_id, through_item, inherit)
+         VALUES (?1, ?2, ?3, ?4, (SELECT thread ->> '$.routineId' FROM threads WHERE id = ?2) IS NULL)`,
       )
-      .run(threadId, chatId, itemId);
+      .run(threadId, chatId, itemId, through);
     if (unfinishedTurn !== null)
       this.#db
         .prepare(
           "INSERT INTO fork_unfinished (thread_id, turn_id) VALUES (?, ?)",
         )
         .run(threadId, unfinishedTurn);
-    // A fork that leaves out its chat's running turn starts from what was stored before that turn.
-    const bound = `coalesce((SELECT min(n) FROM items WHERE turn_id = $unfinished), (${SENT_BEFORE}))`;
-    const values = {
-      thread: threadId,
-      chat: chatId,
-      item: itemId,
-      unfinished: unfinishedTurn,
-    };
+    const values = { thread: threadId, chat: chatId, through };
     this.#db
       .prepare(
         `INSERT INTO prefixes (thread_id, instructions, used, model)
          SELECT $thread, coalesce(revision ->> 0, instructions), used,
            iif(revision IS NULL, model, revision ->> 1)
          FROM prefixes, (SELECT (SELECT json_array(instructions, model) FROM prefix_revisions
-             WHERE thread_id = $chat AND n < ${bound}
+             WHERE thread_id = $chat AND n <= $through
              ORDER BY n DESC, rowid DESC LIMIT 1) AS revision)
          WHERE thread_id = $chat`,
       )
@@ -4910,18 +5067,16 @@ export class Store {
       .prepare(
         `INSERT INTO prefix_connectors (thread_id, n, fingerprint)
          SELECT $thread, -1, fingerprint FROM prefix_connectors
-         WHERE thread_id = $chat AND n < ${bound}
+         WHERE thread_id = $chat AND n <= $through
          ORDER BY n DESC, rowid DESC LIMIT 1`,
       )
       .run(values);
     const row = this.#db
       .prepare(
-        `SELECT compaction FROM compactions WHERE thread_id = $chat AND n < ${bound}
+        `SELECT compaction FROM compactions WHERE thread_id = $chat AND n <= $through
          ORDER BY rowid DESC LIMIT 1`,
       )
-      .get({ chat: chatId, item: itemId, unfinished: unfinishedTurn }) as
-      | { compaction: string }
-      | undefined;
+      .get({ chat: chatId, through }) as { compaction: string } | undefined;
     if (row !== undefined)
       this.saveCompaction(threadId, JSON.parse(row.compaction));
   }

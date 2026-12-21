@@ -22,6 +22,7 @@ const thread = (id: string, change: Partial<Thread> = {}): Thread => ({
   lastMessage: null,
   createdAt: 1,
   lastActivityAt: 1,
+  ownerChatId: change.parent === null ? undefined : "chat-a1",
   parent: { threadId: "chat-a1", itemId: `m-${id}` },
   replies: 1,
   repliers: ["member"],
@@ -63,12 +64,12 @@ test("the Threads tab lists the busy threads and the pages newest activity first
     thread("idle-old", { lastActivityAt: 1 }),
     thread("idle-new", { lastActivityAt: 6 }),
     thread("asking", { openCards: 1, openQuestions: 1, lastActivityAt: 5 }),
-    // A failed thread Show more threads brought: listed, waiting on no one.
+    // An older failure also waits until opened.
     thread("older-failed", { failed: true, lastActivityAt: 0 }),
   ];
   const { threads, waiting } = tabThreads(listed, {
     busy,
-    mark: { waiting: 2, background: true },
+    mark: { waiting: 4, background: true },
   });
   expect(ids(threads)).toEqual([
     "exporting",
@@ -82,7 +83,12 @@ test("the Threads tab lists the busy threads and the pages newest activity first
     "older-failed",
   ]);
   expect(threads.find(({ id }) => id === "asking")?.openCards).toBe(1);
-  expect(ids(waiting ?? [])).toEqual(["asking", "asking-busy"]);
+  expect(ids(waiting ?? [])).toEqual([
+    "failed",
+    "asking",
+    "asking-busy",
+    "older-failed",
+  ]);
 });
 
 // Review of the Threads tab: a row whose message the chat had not loaded kept its page's title and
@@ -124,44 +130,47 @@ test("a thread the Threads tab shows only from the busy threads stays, idle, onc
   ]);
 });
 
-// A failed thread without a card shows no Waiting for you, whatever the chat counts failed.
-test("failed threads alone make nothing wait, and Waiting for you does not show", () => {
+test("ordinary failures stay in the Threads filter until opened, while routine failures and agent row counts stay separate", () => {
   const chat = thread("chat-a1", { parent: null, failedThreads: 1 });
-  const failed = [thread("t1", { failed: true })];
-  const mark = busyOf([chat, ...failed], "chat-a1");
-  expect(mark.mark.waiting).toBe(0);
-  expect(tabThreads([], mark, failed)).toEqual({
-    threads: failed,
-    waiting: null,
-  });
+  const routine = thread("r", { failed: true, routineId: "routine" });
+  const ordinary = thread("t1", { failed: true });
+  const mark = busyOf([chat], "chat-a1");
+  expect(mark.mark.waiting).toBe(1);
+  expect(tabThreads([routine], mark, [ordinary]).waiting).toEqual([ordinary]);
+  expect(waitingIn(chat, [chat, routine, ordinary]).threads).toBe(0);
+  expect(
+    busyOf([{ ...chat, failedThreads: 0 }, routine], "chat-a1").mark.waiting,
+  ).toBe(0);
 });
 
-// The tab's count is the threads with a card the host lists as busy; Waiting for you
-// lists them, the failed pages read only joining the list, so the two agree.
 test("the Threads tab counts the chat's threads with a card, as Waiting for you lists them, and marks background work", () => {
   const elsewhere = thread("other", {
     openCards: 1,
+    ownerChatId: "chat-a2",
     parent: { threadId: "chat-a2", itemId: "m" },
   });
   const chat = thread("chat-a1", { parent: null, failedThreads: 2 });
   const all = [
     chat,
     thread("t1", { openCards: 3, openQuestions: 2, failed: true }),
-    thread("t2", { runningTasks: 1 }),
+    thread("t2", { parent: null, ownerChatId: "chat-a1", runningTasks: 1 }),
     thread("t3", { activeTurnId: "u1" }),
     thread("t5", { openCards: 1, archived: true }),
-    thread("t6", { openCards: 1 }),
+    thread("t6", {
+      parent: { threadId: "t1", itemId: "nested" },
+      openCards: 1,
+    }),
     elsewhere,
   ];
   const { busy, mark } = busyOf(all, "chat-a1");
-  expect(mark).toEqual({ waiting: 2, background: true });
+  expect(mark).toEqual({ waiting: 3, background: true });
   // The failed pages: t1 again, which the busy list holds, and t4, which only fails.
   const failed = [
     thread("t1", { openCards: 3, failed: true }),
     thread("t4", { failed: true }),
   ];
   const { waiting } = tabThreads([], { busy, mark }, failed);
-  expect(ids(waiting ?? []).toSorted()).toEqual(["t1", "t6"]);
+  expect(ids(waiting ?? []).toSorted()).toEqual(["t1", "t4", "t6"]);
   expect(waiting).toHaveLength(mark.waiting);
   expect(busyOf([], "chat-a1").mark).toEqual({ waiting: 0, background: false });
 });

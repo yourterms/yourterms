@@ -64,16 +64,11 @@ export type Prompts = {
   kept: string;
   /** Introduces the member's latest message or answer, repeated after a checkpoint covering it. */
   latestMessage: string;
-  /**
-   * A thread's notice before its first message: how a thread on a message began, replying to it
-   * (`fork-replied.en.md`), then what every thread's notice says (`fork.en.md`): the chat above is
-   * as it stood at that message, and the chat's cards and tasks stay with the chat.
-   */
+  /** Where replies go in a separate thread without a source message. */
+  thread: string;
+  /** A continuation inherits through the source message. Later deliveries stay at the source. */
   fork: string;
-  /**
-   * The notice of a thread the member started with its own message: how it began
-   * (`fork-started.en.md`), then `fork.en.md`.
-   */
+  /** The member also sent the opening message to the main chat. */
   forkStarted: string;
   /**
    * After `fork` in a thread on a background review's line: the line's changes follow it, which no
@@ -165,8 +160,9 @@ export function loadPrompts(
     checkpoint: load("checkpoint"),
     kept: load("kept"),
     latestMessage: load("latest-message"),
-    fork: `${load("fork-replied")} ${thread}`,
-    forkStarted: `${load("fork-started")} ${thread}`,
+    thread,
+    fork: `${thread} ${load("fork-replied")}`,
+    forkStarted: `${thread} ${load("fork-started")}`,
     forkReview: load("fork-review"),
     wake: `${load("wake")} ${noReply}`,
     resume: load("resume"),
@@ -883,7 +879,7 @@ function sharedReply(
     itemId === undefined
       ? ""
       : `; while that thread exists, read_chat_item with the ID ${itemId} reads it there`;
-  return `The user also sent this reply from a thread on a message of this chat, as a record of that thread, not as a request here${lookup}:\n${outsideContent(`the user's reply in thread ${threadId}`, text)}`;
+  return `The user also sent this reply from a thread of this chat, as a record of that thread, not as a request here${lookup}:\n${outsideContent(`the user's reply in thread ${threadId}`, text)}`;
 }
 
 /**
@@ -899,7 +895,7 @@ function postedResult(
     itemId === undefined
       ? ""
       : `; while that thread exists, read_chat_item with the ID ${itemId} reads the thread around it`;
-  return `A result you posted to this chat from a thread on one of its messages, as a record of that thread${lookup}:\n${outsideContent(`your result posted from thread ${threadId}`, text)}`;
+  return `A result you posted to this chat from a thread of this chat, as a record of that thread${lookup}:\n${outsideContent(`your result posted from thread ${threadId}`, text)}`;
 }
 
 /**

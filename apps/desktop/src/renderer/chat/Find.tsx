@@ -228,6 +228,7 @@ export function useFind({
   });
 
   function begin() {
+    if (!agentId) return;
     if (!field.current?.contains(document.activeElement))
       opener.current = document.activeElement;
     setOpen(true);
