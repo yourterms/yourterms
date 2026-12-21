@@ -343,6 +343,15 @@ export function createRunnerStore(
       case "activity/updated":
         activity.onActivity(notification.params);
         break;
+      case "routine/updated":
+        activity.onRoutine(
+          notification.params.routine.id,
+          notification.params.routine,
+        );
+        break;
+      case "routine/deleted":
+        activity.onRoutine(notification.params.routineId);
+        break;
       case "message/deleted":
         onDeleted(notification.params.messages.map(({ itemId }) => itemId));
         break;

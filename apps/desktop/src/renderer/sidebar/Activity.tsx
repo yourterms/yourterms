@@ -1,8 +1,17 @@
-import type { Activity, Agent } from "@yourterms/protocol";
-import { type ReactNode, useState } from "react";
+import {
+  type Activity,
+  type Agent,
+  PAUSE_AFTER_FAILURES,
+} from "@yourterms/protocol";
+import { type ReactNode, useRef, useState } from "react";
 import { AgentLabel, Avatar } from "../Avatar.tsx";
 import { timeOf } from "../agents.ts";
 import { settledBy } from "../chat/RequestCard.tsx";
+import {
+  keepFocusedInView,
+  useHandOnFocus,
+  useShowMoreFocus,
+} from "../focus.ts";
 import {
   BackgroundIcon,
   ConnectionIcon,
@@ -49,12 +58,19 @@ export type RowAction = "reconnect" | "pause";
  */
 export function actionOf(row: Activity): RowAction | null {
   if (row.kind === "signIn" && row.status === null) return "reconnect";
-  if (row.kind === "run" && (row.routine?.inRow ?? 0) >= 3) return "pause";
+  if (
+    row.routine &&
+    row.routine.inRow >= PAUSE_AFTER_FAILURES &&
+    !row.routine.inactive
+  )
+    return "pause";
   return null;
 }
 
-/** How a card was settled, on a line of its own under it, in the transcript's words. */
+/** A routine's current state or how a card was settled, on a line of its own. */
 function settledOf(row: Activity): MessageKey | null {
+  if (row.routine?.inactive === "deleted") return "activity.routineDeleted";
+  if (row.routine?.inactive === "paused") return "activity.paused";
   switch (row.status) {
     case "answered":
       return row.kind === "signIn" ? "request.connected" : "request.answered";
@@ -136,6 +152,34 @@ const icons: Record<Activity["kind"], () => ReactNode> = {
   run: RoutineIcon,
 };
 
+// A change in another window can remove this action too. Remember its row
+// while the button is still in the list and move focus only as it leaves.
+function ActivityAction({
+  action,
+  onClick,
+}: {
+  action: RowAction;
+  onClick: () => void;
+}) {
+  const row = useRef<HTMLButtonElement>(null);
+  const handOn = useHandOnFocus(() => row.current);
+  return (
+    <button
+      type="button"
+      {...handOn}
+      onFocus={(event) => {
+        handOn.onFocus(event);
+        row.current =
+          event.currentTarget.closest("li")?.querySelector("button") ?? null;
+      }}
+      onClick={onClick}
+      className="control mb-2 ms-12 rounded-lg border border-line-strong px-2 py-0.5 font-medium text-small hover:bg-hover"
+    >
+      {t(action === "reconnect" ? "activity.reconnect" : "activity.pause")}
+    </button>
+  );
+}
+
 // The Activity tab, as Slack's Activity: what happened in the agents' threads that the member
 // would otherwise miss, newest first, unread (in bold, with a dot) until its conversation is
 // opened or its card settled; a row is a record and stays once its card is handled, adding how. A
@@ -151,47 +195,60 @@ export function ActivityList({
   openedRow,
 }: ActivityProps & { openedRow: number | null }) {
   const { rows, loaded, error, next, loadingMore } = activity;
-  // Why the latest Reconnect or Pause did not happen, under its row until another is tried.
+  const list = useRef<HTMLUListElement>(null);
+  const empty = useRef<HTMLParagraphElement>(null);
+  const moreFocus = useShowMoreFocus(list, empty);
+  // An error belongs to the action that failed. A change to the row can retire it.
   const [failed, setFailed] = useState<{
-    id: number;
+    row: Activity;
     error: MessageKey;
   } | null>(null);
-  // The rows show by their agents, so the list loads until both have come.
-  if (!loaded || agents === null)
-    return error ? (
-      <Failed error={error} onRetry={onMore} />
-    ) : (
-      <p className="px-2 py-3 text-fg-2">{t("activity.loading")}</p>
-    );
-  const byId = new Map(agents.map((agent) => [agent.id, agent]));
-  const shown = rows.filter((row) => byId.has(row.agentId));
   // Earlier rows stay a page away while the cursor has more, also when none of those held shows.
-  const more = error ? (
-    <Failed error={error} onRetry={onMore} />
-  ) : (
-    next !== null && (
+  // Try again keeps the same button and focus until the page arrives.
+  const more = (error || next !== null) && (
+    <p
+      ref={error ? keepFocusedInView : undefined}
+      role={error ? "alert" : undefined}
+      className={error ? "grid gap-1 px-2 py-3 text-fg-2" : undefined}
+    >
+      {error && t(error)}
       <button
+        key={next}
+        {...moreFocus}
         type="button"
         aria-disabled={loadingMore}
         onClick={onMore}
-        className="control mt-1 h-8 w-full rounded-row px-2 text-start font-medium text-fg-2 text-ui hover:bg-hover hover:text-fg focus-visible:-outline-offset-2"
+        className={
+          error
+            ? "link justify-self-start"
+            : "control mt-1 h-8 w-full rounded-row px-2 text-start font-medium text-fg-2 text-ui hover:bg-hover hover:text-fg focus-visible:-outline-offset-2"
+        }
       >
-        {t("activity.more")}
+        {t(error ? "runner.tryAgain" : "activity.more")}
       </button>
-    )
+    </p>
   );
+  // The rows show by their agents, so the list loads until both have come.
+  if (!loaded || agents === null) {
+    if (error) return more;
+    return <p className="px-2 py-3 text-fg-2">{t("activity.loading")}</p>;
+  }
+  const byId = new Map(agents.map((agent) => [agent.id, agent]));
+  const shown = rows.filter((row) => byId.has(row.agentId));
   if (shown.length === 0)
     return (
       <>
         {next === null && (
-          <p className="px-2 py-3 text-fg-2">{t("activity.empty")}</p>
+          <p ref={empty} tabIndex={-1} className="px-2 py-3 text-fg-2">
+            {t("activity.empty")}
+          </p>
         )}
         {more}
       </>
     );
   return (
     <>
-      <ul className="grid grid-cols-1">
+      <ul ref={list} tabIndex={-1} className="grid grid-cols-1">
         {shown.map((row) => {
           const agent = byId.get(row.agentId) as Agent;
           const lines = activityLines(row);
@@ -261,23 +318,16 @@ export function ActivityList({
                 />
               </button>
               {action !== null && (
-                <button
-                  type="button"
+                <ActivityAction
+                  action={action}
                   onClick={async () => {
                     setFailed(null);
                     const why = await onAction(row, action);
-                    if (why !== null) setFailed({ id: row.id, error: why });
+                    if (why !== null) setFailed({ row, error: why });
                   }}
-                  className="control mb-2 ms-12 rounded-lg border border-line-strong px-2 py-0.5 font-medium text-small hover:bg-hover"
-                >
-                  {t(
-                    action === "reconnect"
-                      ? "activity.reconnect"
-                      : "activity.pause",
-                  )}
-                </button>
+                />
               )}
-              {failed?.id === row.id && (
+              {failed?.row === row && (
                 <p role="alert" className="mb-2 ms-12 text-fg-2 text-small">
                   {t(failed.error)}
                 </p>
@@ -288,26 +338,5 @@ export function ActivityList({
       </ul>
       {more}
     </>
-  );
-}
-
-function Failed({
-  error,
-  onRetry,
-}: {
-  error: MessageKey;
-  onRetry: () => void;
-}) {
-  return (
-    <p role="alert" className="grid gap-1 px-2 py-3 text-fg-2">
-      {t(error)}
-      <button
-        type="button"
-        onClick={onRetry}
-        className="link justify-self-start"
-      >
-        {t("runner.tryAgain")}
-      </button>
-    </p>
   );
 }

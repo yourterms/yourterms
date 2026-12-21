@@ -2485,6 +2485,85 @@ describe("routines", () => {
     expect(routines[0]).toMatchObject({ capped: true, failing: 3 });
   });
 
+  test("Activity keeps the failure count but offers Pause only for the current streak", async () => {
+    const { client, agentId, clock, nextCall } = await start({
+      routineCaps: { perRoutine: 1, all: 300 },
+    });
+    const { id: routineId } = await saveRoutine(client, agentId, nextCall, {
+      ...invoices,
+      schedule: "*/5 * * * *",
+    });
+    const failures = async () =>
+      (await client.request("activity/list", { limit: 10 })).activities.map(
+        ({ routine }) => [routine?.inRow, routine?.inactive],
+      );
+    // Test uses up the hour's allowance, so the next three scheduled runs fail.
+    await client.request("routine/run", { routineId });
+    await answer(nextCall, "Nothing is overdue.");
+    await ended(client, routineId);
+    stepThrough(clock, 5 * MINUTE, 3);
+    await client.request("routine/update", { routineId, paused: true });
+    expect(await failures()).toEqual([
+      [3, "paused"],
+      [2, undefined],
+      [1, undefined],
+    ]);
+    clock.advance(60 * MINUTE);
+    await client.request("routine/update", { routineId, paused: false });
+    expect((await failures())[0]).toEqual([3, undefined]);
+
+    // A successful Test ends that streak. Three more failures start another.
+    await client.request("routine/run", { routineId });
+    await answer(nextCall, "Nothing is overdue.");
+    await ended(client, routineId, 5);
+    stepThrough(clock, 5 * MINUTE, 3);
+    expect((await failures()).filter(([n]) => n === 3)).toEqual([
+      [3, undefined],
+      [3, "past"],
+    ]);
+    await client.request("routine/delete", { routineId });
+    expect((await failures()).slice(0, 3)).toEqual([
+      [3, "deleted"],
+      [2, "deleted"],
+      [1, "deleted"],
+    ]);
+  });
+
+  test("the Activity notice for a last scheduled failure already knows the schedule ended", async () => {
+    const { client, agentId, clock, nextCall } = await start({
+      routineCaps: { perRoutine: 1, all: 300 },
+    });
+    const { id } = await saveRoutine(client, agentId, nextCall, {
+      ...invoices,
+      schedule: "*/5 * * * *",
+    });
+    clock.advance(5 * MINUTE);
+    await answer(nextCall, "Nothing is overdue.");
+    await ended(client, id);
+    stepThrough(clock, 5 * MINUTE, 2);
+    await saveRoutine(client, agentId, nextCall, {
+      ...invoices,
+      id,
+      schedule: "once 2026-11-26 11:20",
+    });
+    clock.advance(5 * MINUTE);
+    await ended(client, id, 4);
+    expect(client.activity.at(-1)?.added?.routine).toMatchObject({
+      inRow: 3,
+      inactive: "ended",
+    });
+    const latest = async () =>
+      (await client.request("activity/list", { limit: 1 })).activities[0]
+        ?.routine;
+    expect((await latest())?.inactive).toBe("ended");
+    await saveRoutine(client, agentId, nextCall, {
+      ...invoices,
+      id,
+      schedule: "*/5 * * * *",
+    });
+    expect(await latest()).toEqual({ id, name: invoices.name, inRow: 3 });
+  });
+
   // A run that could not do its job says so with the failure marker; it fails with the
   // agent's reason, posts nothing, and is a failure row for the routine's owner.
   test("a run whose reply starts with the failure marker fails with the agent's reason, posts nothing and makes a failure row", async () => {

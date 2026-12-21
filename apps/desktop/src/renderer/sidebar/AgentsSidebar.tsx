@@ -117,6 +117,9 @@ export const AgentsSidebar = memo(function AgentsSidebar(
   const { agents, connection, groups } = props;
   const { view, activityScroll } = props;
   const panel = useRef<HTMLDivElement>(null);
+  const afterReadAll = useHandOnFocus(() =>
+    panel.current?.querySelector("button"),
+  );
   // The Activity list opens where the member left it.
   useLayoutEffect(() => {
     if (view === "activity" && panel.current)
@@ -167,11 +170,8 @@ export const AgentsSidebar = memo(function AgentsSidebar(
             <button
               type="button"
               title={t("activity.markAllRead")}
-              onClick={() => {
-                // The button goes once nothing is unread: focus moves to the first row first.
-                panel.current?.querySelector<HTMLElement>("li button")?.focus();
-                props.onReadAllActivity();
-              }}
+              {...afterReadAll}
+              onClick={props.onReadAllActivity}
               className="control grid h-8 flex-none place-items-center rounded-lg px-2 font-semibold text-fg-2 text-ui hover:bg-hover hover:text-fg"
             >
               <span className="@max-[212px]:sr-only">

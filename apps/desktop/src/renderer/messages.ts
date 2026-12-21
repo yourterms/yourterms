@@ -79,7 +79,6 @@ const en = {
   "search.agents": "Agents",
   "search.threads": "Threads",
   "search.messages": "Messages",
-  "search.searching": "Searching messages…",
   "search.none": "No agents, threads or messages match.",
   "search.noMessages": "No messages match.",
   "search.more": "Show more messages",
@@ -87,8 +86,9 @@ const en = {
   "search.threadLabel": "Thread {title}, in {agent}, {time}",
   "search.matchLabel": "{sender}, in {where}, {time}: {excerpt}",
   "search.failed": "Couldn’t search messages.",
+  "search.threadsFailed": "Couldn’t search threads.",
   "search.short":
-    "To search messages, type a word of 2 or more letters or digits.",
+    "To search threads and messages, type a word of 2 or more letters or digits.",
 
   "find.open": isMac
     ? "Search chat and threads (⌘F)"
@@ -250,6 +250,8 @@ const en = {
   "activity.run": "Routine failed",
   "activity.reconnect": "Reconnect",
   "activity.pause": "Pause routine",
+  "activity.paused": "Routine paused",
+  "activity.routineDeleted": "Routine deleted",
   "activity.connectionRemoved": "Connection removed",
   "activity.inThread": "in thread: {title}",
   "activity.taskFailed": "Failed",
@@ -1146,15 +1148,19 @@ const en = {
   "learning.skill": "Skill · {name}",
   "learning.automatic": "Automatic learning · {when}",
   "learning.requested": "Saved on request · {when}",
-  "learning.before": "Before",
-  "learning.after": "After",
+  "learning.before": "Before this change",
+  "learning.after": "After this change",
   "learning.absent": "No file",
   "learning.emptyFile": "Empty file",
   "learning.show": "Show changes",
   "learning.undo": "Undo change…",
   "learning.title": "Undo the change from {when}?",
+  "learning.restore": "Undo restores the previous version of each file.",
+  "learning.remove": "Undo removes only what this change added.",
+  "learning.mixed":
+    "Undo removes what this change added and restores the previous version of any file that was already there.",
   "learning.effect":
-    "This restores the previous versions and removes any skills or files this change added. Earlier messages stay in place. Until the agent summarises a chat or thread, it may still use the change you undo.",
+    "{action} Earlier messages stay in place. Until the agent summarises a chat or thread, it may still use the change you undo.",
   "learning.keep": "Keep change",
   "learning.confirm": "Undo change",
   "learning.working": "Undoing…",

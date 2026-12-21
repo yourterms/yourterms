@@ -217,6 +217,18 @@ test("a sign-in's and a run's row say their cause, carry the action that settles
   });
   expect(actionOf(run(2))).toBeNull();
   expect(actionOf(run(3))).toBe("pause");
+  const paused: Activity = {
+    ...run(3),
+    routine: { id: "r1", name: "Open invoices", inRow: 3, inactive: "paused" },
+  };
+  expect(actionOf(paused)).toBeNull();
+  expect(activityLines(paused).settled).toBe("Routine paused");
+  const deleted: Activity = {
+    ...run(3),
+    routine: { id: "r1", name: "Open invoices", inRow: 3, inactive: "deleted" },
+  };
+  expect(actionOf(deleted)).toBeNull();
+  expect(activityLines(deleted).settled).toBe("Routine deleted");
   expect(actionOf(base)).toBeNull();
 
   expect(

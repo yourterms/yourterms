@@ -17,6 +17,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { Avatar } from "../Avatar.tsx";
+import { keepFocusedInView, useShowMoreFocus } from "../focus.ts";
 import { IconButton } from "../IconButton.tsx";
 import {
   ChevronDownIcon,
@@ -660,10 +661,13 @@ function SkillsTab({
   const load = useLoad(() => menu.loadSkills(agent.id), agent.id);
   const [loadingMore, setLoadingMore] = useState(false);
   const { skills, next } = page ?? {};
-  const [error, setError] = useState<Failure | null>(null);
+  const [error, setError] = useState<MessageKey | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const removeButton = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLParagraphElement>(null);
+  const rows = useRef<HTMLUListElement>(null);
+  const empty = useRef<HTMLParagraphElement>(null);
+  const moreFocus = useShowMoreFocus(rows, empty);
 
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-3 wrap-anywhere">
@@ -686,13 +690,18 @@ function SkillsTab({
           <span className="text-fg-2 text-small">{t("skills.newHint")}</span>
         </div>
       )}
-      {error && <Problem title={error.title} reason={error.reason} />}
       {skills === undefined ? (
         <LoadState load={load} label="skills.loading" />
       ) : skills.length === 0 && !next ? (
-        <p className="text-fg-2">{t("skills.empty")}</p>
+        <p ref={empty} tabIndex={-1} className="text-fg-2">
+          {t("skills.empty")}
+        </p>
       ) : (
-        <ul className="grid grid-cols-[minmax(0,1fr)] divide-y divide-line border-line border-y">
+        <ul
+          ref={rows}
+          tabIndex={-1}
+          className="grid grid-cols-[minmax(0,1fr)] divide-y divide-line border-line border-y"
+        >
           {skills.map((skill) => (
             <li key={skill.name}>
               <KnowledgeRow
@@ -720,23 +729,29 @@ function SkillsTab({
         </ul>
       )}
       {next && (
-        <button
-          type="button"
-          className={`${secondaryButton} justify-self-start`}
-          aria-disabled={!ready || loadingMore}
-          onClick={async () => {
-            if (!ready || loadingMore) return;
-            setLoadingMore(true);
-            setError(null);
-            const failed = await menu.loadSkills(agent.id, next);
-            setLoadingMore(false);
-            if (failed)
-              setError({ title: "agentMenu.loadFailed", reason: failed });
-          }}
+        <div
+          ref={error ? keepFocusedInView : undefined}
+          className="grid justify-items-start gap-3"
         >
-          {loadingMore && <Spinner />}
-          {t("skills.more")}
-        </button>
+          {error && <Problem title="agentMenu.loadFailed" reason={error} />}
+          <button
+            key={next}
+            {...moreFocus}
+            type="button"
+            className={secondaryButton}
+            aria-disabled={!ready || loadingMore}
+            onClick={async () => {
+              if (!ready || loadingMore) return;
+              setLoadingMore(true);
+              setError(null);
+              setError(await menu.loadSkills(agent.id, next));
+              setLoadingMore(false);
+            }}
+          >
+            {loadingMore && <Spinner />}
+            {t("skills.more")}
+          </button>
+        </div>
       )}
       <ConfirmDialog
         open={removing !== null}

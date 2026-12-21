@@ -27,6 +27,7 @@ import {
 import { Avatar } from "../Avatar.tsx";
 import { clockOf, timeOf } from "../agents.ts";
 import type { ThreadDraft } from "../drafts.ts";
+import { keepFocusedInView, useHandOnFocus } from "../focus.ts";
 import { IconButton } from "../IconButton.tsx";
 import {
   ArrowLeftIcon,
@@ -389,23 +390,43 @@ function usePages(
   const [state, setState] = useState<PagerState<Thread>>({
     rows: null,
     next: null,
+    loading: false,
     error: null,
   });
+  const requested = useRef<{
+    shown: () => Thread[];
+    added: Set<string>;
+  } | null>(null);
   const [pager] = useState(() =>
     createPager<Thread>(async (after) => {
+      const more = requested.current;
       const page = await onLoad(after, failed);
-      return typeof page === "string"
-        ? page
-        : { rows: page.threads, next: page.next };
+      if (typeof page === "string") return page;
+      // Only this page can hand on focus. Busy and failed threads can already
+      // show, and live headers can add or move rows while the page loads.
+      if (more) {
+        for (const { id } of page.threads) more.added.add(id);
+        for (const { id } of more.shown()) more.added.delete(id);
+      }
+      return { rows: page.threads, next: page.next };
     }, setState),
   );
   // biome-ignore lint/correctness/useExhaustiveDependencies: reads the first page again as `again` changes, with each Ready
   useEffect(() => {
-    if (ready) void pager.refresh();
+    if (!ready) return;
+    requested.current = null;
+    void pager.refresh();
   }, [pager, ready, again]);
   return {
     ...state,
-    more: pager.more,
+    // A failed next page reports its error beside Show more in the list that requested it.
+    firstError: state.next === null ? state.error : null,
+    requested,
+    more: (shown: () => Thread[]) => {
+      if (state.loading) return;
+      requested.current = { shown, added: new Set() };
+      void pager.more();
+    },
     patch: pager.patch,
     moreLabel: t(failed ? "threads.moreWaiting" : "threads.more"),
   };
@@ -525,7 +546,7 @@ export const ThreadsPage = memo(function ThreadsPage({
   const [waitingOnly, setWaitingOnly] = useState(false);
   const [failure, setFailure] = useState<MessageKey | null>(null);
   const { rows: threads } = pages;
-  const error = failure ?? pages.error ?? failedPages.error;
+  const error = failure ?? pages.firstError ?? failedPages.firstError;
   // Each header the host sends of the chat's threads, to the rows read.
   const take = useStable((thread: Thread) => {
     pages.patch((rows) => withHeader(rows, thread, list.busy));
@@ -554,18 +575,53 @@ export const ThreadsPage = memo(function ThreadsPage({
     focused.current = null;
     if (document.activeElement === document.body) tab.current?.focus();
   });
+  const rows = useRef<HTMLUListElement>(null);
+  function rowOrTab(thread: Thread | undefined) {
+    return (
+      (thread &&
+        rows.current?.querySelector<HTMLElement>(
+          `[data-thread="${CSS.escape(thread.id)}"]`,
+        )) ||
+      tab.current
+    );
+  }
+  const getShown = useStable(() => shown);
+  // Each cursor has its own Show more button. Take the first new row in display order.
+  const more = useHandOnFocus((replacement) => {
+    const added = current.requested.current?.added;
+    const first = added && shown.find(({ id }) => added.has(id));
+    return first ? rowOrTab(first) : (replacement ?? tab.current);
+  });
+  function moreButton() {
+    if (current.next === null) return null;
+    return (
+      <div
+        ref={current.error ? keepFocusedInView : undefined}
+        className="mt-2 grid justify-items-start gap-2"
+      >
+        {current.error && (
+          <p role="alert" className="text-error-fg">
+            {t(current.error)}
+          </p>
+        )}
+        <button
+          key={current.next}
+          {...more}
+          type="button"
+          aria-disabled={current.loading}
+          onClick={() => current.more(getShown)}
+          className="control h-8 rounded-lg px-3 font-semibold text-ui hover:bg-hover"
+        >
+          {current.moreLabel}
+        </button>
+      </div>
+    );
+  }
   // Where focus goes once a row is deleted: the row after it, else the one before, else the tab;
   // found as it is confirmed, as the row can go on the host's event before the answer.
-  const rows = useRef<HTMLUListElement>(null);
   const afterDelete = useRef<HTMLElement | null>(null);
   function remove(threadId: string, index: number): Promise<MessageKey | null> {
-    const next = shown[index + 1] ?? shown[index - 1];
-    afterDelete.current =
-      (next &&
-        rows.current?.querySelector<HTMLElement>(
-          `[data-thread="${next.id}"]`,
-        )) ||
-      tab.current;
+    afterDelete.current = rowOrTab(shown[index + 1] ?? shown[index - 1]);
     return actions.onDelete(threadId);
   }
   return (
@@ -657,15 +713,7 @@ export const ThreadsPage = memo(function ThreadsPage({
             ];
           })}
         </ul>
-        {current.next !== null && (
-          <button
-            type="button"
-            onClick={() => void current.more()}
-            className="control mt-2 h-8 justify-self-start rounded-lg px-3 font-semibold text-ui hover:bg-hover"
-          >
-            {current.moreLabel}
-          </button>
-        )}
+        {moreButton()}
       </div>
     </section>
   );

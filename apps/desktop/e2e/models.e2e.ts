@@ -120,7 +120,8 @@ test("sharing to a busy chat keeps its pending switch visible and the upgrade re
   await expect(useModel).toBeInViewport({ ratio: 1 });
   await useModel.click();
   await window.setViewportSize({ width: 1280, height: 820 });
-  await edit.getByRole("button", { name: "Review changes" }).click();
+  const check = edit.getByRole("button", { name: "Review changes" });
+  await check.click();
   const review = window.getByRole("dialog", { name: "Review changes" });
   await expect(
     review.getByRole("heading", { name: "Review changes" }),
@@ -129,6 +130,28 @@ test("sharing to a busy chat keeps its pending switch visible and the upgrade re
   await expect(
     review.getByRole("row", { name: `Agents ${MAX_ALIAS_IMPACT + 1} 0` }),
   ).toBeVisible();
+  const details = review.getByRole("button", { name: "View details" });
+  const work = window.getByRole("dialog", { name: "Work using this alias" });
+  const next = work.getByRole("button", { name: "Next page" });
+  const back = work.getByRole("button", { name: "Back to summary" });
+  await details.click();
+  const page = await profile.holdReplies(["model/previewAlias"]);
+  await next.press("Enter");
+  await window.keyboard.press("Shift+Tab");
+  await expect(back).toBeFocused();
+  await page.release();
+  await expect(next).toHaveCount(0);
+  await expect(back).toBeFocused();
+  await back.click();
+  await details.click();
+  await next.press("Enter");
+  await expect(next).toHaveCount(0);
+  await expect(work.getByRole("heading")).toBeFocused();
+  await back.click();
+
+  // Apply a fresh review without visiting its second page.
+  await review.getByRole("button", { name: "Back to editing" }).click();
+  await check.click();
   const include = review.getByRole("checkbox", {
     name: "Include existing threads",
   });

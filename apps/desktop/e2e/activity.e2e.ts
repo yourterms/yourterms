@@ -2,17 +2,26 @@
 // and shows with a count on the tab, newest first and unread until opened; opening it shows the
 // thread in its pane beside the chat; what the member is looking at as it happens is never counted;
 // and the read state holds across a host restart.
+import { join } from "node:path";
 import type { Page } from "@playwright/test";
+import {
+  MAX_ACTIVITY_PAGE,
+  MAX_LISTED_TASKS,
+  type TaskItem,
+} from "@yourterms/protocol";
 import { startMcpServer } from "../../runner/src/fixtures/mcp-server.ts";
+import { Store } from "../../runner/src/store.ts";
 import {
   agentRow,
   connected,
   deliver,
   expect,
+  type Profile,
   parts,
   pressEscapeOnOpen,
   settled,
   test,
+  withPageFailure,
 } from "./app.ts";
 
 /** The window's parts, with the rail's Agents and Activity and the Activity list. */
@@ -26,16 +35,183 @@ function withActivity(window: Page) {
   };
 }
 
-test("Escape as Connections takes focus leaves the sign-in row in the Activity drawer", async ({
+// Failed tasks appear in both lists, successful ones only in Background work.
+// Give each list two full pages and two tasks on the last page.
+async function taskHistory(profile: Profile) {
+  await profile.startHost();
+  await profile.stopHost();
+  const store = new Store(
+    join(profile.root, "host", "runner.db"),
+    () => {},
+    () => {},
+  );
+  try {
+    const [agent] = store.agents();
+    if (!agent) throw new Error("no first agent");
+    const chat = agent.chatId;
+    const turn = {
+      id: "exports",
+      submissionId: "submit-exports",
+      modelId: "scripted",
+      startedAt: Date.now(),
+    };
+    store.transaction(() => {
+      store.append(chat, {
+        type: "turn/started",
+        turn: {
+          ...turn,
+          status: "inProgress",
+          items: [{ type: "userMessage", id: "request", text: "Export all." }],
+        },
+      });
+      for (let n = 1; n <= 2 * MAX_LISTED_TASKS + 2; n++) {
+        const item: TaskItem = {
+          type: "task",
+          id: `export-${n}`,
+          kind: "serverCall",
+          title: `Export ${n}`,
+          log: null,
+          status: "running",
+          stoppedBy: null,
+          exitCode: null,
+          startedAt: turn.startedAt,
+          endedAt: null,
+        };
+        store.append(chat, { type: "item/started", turnId: turn.id, item });
+        store.append(chat, {
+          type: "item/updated",
+          turnId: turn.id,
+          item: {
+            ...item,
+            status: n <= 2 * MAX_ACTIVITY_PAGE + 2 ? "failed" : "completed",
+            endedAt: turn.startedAt,
+          },
+        });
+      }
+      store.append(chat, {
+        type: "turn/completed",
+        turn: { ...turn, status: "completed", completedAt: turn.startedAt },
+      });
+    });
+  } finally {
+    store.close();
+  }
+  return profile.launch({ host: await profile.startHost() });
+}
+
+test("each page of Activity and Background work gives focus to the first newly shown task", async ({
   profile,
 }) => {
-  const host = await profile.startHost();
+  const window = await taskHistory(profile);
+  const { activity, activityTab, agentsTab, chat } = withActivity(window);
+  async function earlierActivity() {
+    await activityTab.click();
+    const earlier = activity.getByRole("button", {
+      name: "Show earlier activity",
+    });
+    await earlier.press("Enter");
+    const next = activity
+      .getByRole("listitem")
+      .nth(MAX_ACTIVITY_PAGE)
+      .getByRole("button");
+    await expect(next).toBeFocused();
+    await expect(next).toBeInViewport();
+    await earlier.press("Enter");
+    await expect(
+      activity.getByRole("button", { name: /Export 2\b/ }),
+    ).toBeFocused();
+    await agentsTab.click();
+  }
+  await earlierActivity();
+  const background = chat.getByRole("tab", { name: /^Background work/ });
+  await background.click();
+  const tasks = chat.getByRole("region", { name: "Background work" });
+  const more = tasks.getByRole("button", { name: "Show more" });
+  const next = tasks
+    .getByRole("button", { name: /^Export / })
+    .nth(MAX_LISTED_TASKS);
+  await more.press("Enter");
+  await expect(next).toBeFocused();
+  await expect(next).toBeInViewport();
+  await more.press("Enter");
+  await expect(tasks.getByRole("button", { name: /Export 2\b/ })).toBeFocused();
+
+  // The same reply must leave a member who has moved on where they are.
+  await chat.getByRole("tab", { name: "Messages" }).click();
+  await background.click();
+  await expect(more).toBeVisible();
+  const answer = await profile.holdReplies(["task/list"]);
+  await more.press("Enter");
+  await expect.poll(answer.held).toBe(1);
+  await expect(more).toBeDisabled();
+  await expect(more).toBeFocused();
+  await window.keyboard.press("Shift+Tab");
+  const previous = tasks
+    .getByRole("button", { name: "Show in chat" })
+    .nth(MAX_LISTED_TASKS - 1);
+  await expect(previous).toBeFocused();
+  await answer.release();
+  await expect(next).toBeVisible();
+  await expect(previous).toBeFocused();
+
+  await window.setViewportSize({ width: 480, height: 480 });
+  await window.getByRole("button", { name: /^Open sidebar/ }).click();
+  await earlierActivity();
+});
+
+test("a failed page in Activity or Background work leaves focus on Try again and the retry moves it only once", async ({
+  profile,
+}) => {
+  const window = await taskHistory(profile);
+  const { activity, activityTab, chat } = withActivity(window);
+  await activityTab.click();
+  const earlier = activity.getByRole("button", {
+    name: "Show earlier activity",
+  });
+  await expect(earlier).toBeVisible();
+  await chat.getByRole("tab", { name: /^Background work/ }).click();
+  const tasks = chat.getByRole("region", { name: "Background work" });
+  const more = tasks.getByRole("button", { name: "Show more" });
+  await expect(more).toBeVisible();
+  const retryActivity = activity.getByRole("button", { name: "Try again" });
+  const retryTasks = tasks.getByRole("button", { name: "Try again" });
+  await withPageFailure("activities", async () => {
+    await earlier.press("Enter");
+    await expect(retryActivity).toBeFocused();
+    await expect(retryActivity).toBeInViewport({ ratio: 1 });
+  });
+  await withPageFailure("tasksInChat", async () => {
+    await more.press("Enter");
+    await expect(retryTasks).toBeFocused();
+    await expect(retryTasks).toBeInViewport({ ratio: 1 });
+  });
+  await retryTasks.press("Enter");
+  await expect(
+    tasks.getByRole("button", { name: /^Export / }).nth(MAX_LISTED_TASKS),
+  ).toBeFocused();
+  await retryActivity.press("Enter");
+  const rows = activity.getByRole("listitem");
+  const next = rows.nth(MAX_ACTIVITY_PAGE).getByRole("button");
+  await expect(next).toBeFocused();
+
+  // A new row moves the page boundary. It must not pull the member back to Show earlier.
+  await next.blur();
+  await rows.first().scrollIntoViewIfNeeded();
+  const { client } = await askForSignIn(profile);
+  await client.close();
+  const signIn = activity.getByRole("button", { name: /Asked you to sign in/ });
+  await expect(signIn).toBeVisible();
+  await expect(earlier).not.toBeFocused();
+  await expect(signIn).toBeInViewport();
+});
+
+async function askForSignIn(profile: Profile) {
   const client = await profile.hostClient();
   const [agent] = (await client.request("agent/list", {})).agents;
   if (!agent) throw new Error("no first agent");
   const server = await startMcpServer({ auth: { type: "oauth" } });
   try {
-    await client.request("mcpServer/add", {
+    const { server: connection } = await client.request("mcpServer/add", {
       agentId: agent.id,
       name: "notes",
       transport: {
@@ -45,10 +221,17 @@ test("Escape as Connections takes focus leaves the sign-in row in the Activity d
         oauthClient: null,
       },
     });
+    return { client, serverId: connection.id };
   } finally {
     await server.close();
-    await client.close();
   }
+}
+
+test("Escape as Connections takes focus leaves the sign-in row in the Activity drawer", async ({
+  profile,
+}) => {
+  const host = await profile.startHost();
+  const { client, serverId } = await askForSignIn(profile);
   const window = await profile.launch({ host });
   await window.setViewportSize({ width: 480, height: 480 });
   await window.getByRole("button", { name: /^Open sidebar/ }).click();
@@ -57,6 +240,15 @@ test("Escape as Connections takes focus leaves the sign-in row in the Activity d
   const row = activity.getByRole("button", { name: /Asked you to sign in/ });
   await pressEscapeOnOpen(row, "Assistant");
   await expect(row).toHaveAttribute("aria-current", "true");
+
+  // Another app removes the connection while Reconnect has focus.
+  const reconnect = activity.getByRole("button", { name: "Reconnect" });
+  await reconnect.focus();
+  await expect(reconnect).toBeFocused();
+  await client.request("mcpServer/remove", { serverId });
+  await client.close();
+  await expect(reconnect).toHaveCount(0);
+  await expect(row).toBeFocused();
 });
 
 test("a thread's reply that arrives while the member is elsewhere shows in Activity with a count, opens its thread in place, and stays read across a host restart", async ({
@@ -329,4 +521,89 @@ test("in a narrow window, New message again over a thread closes the thread and 
   await window.keyboard.press("Control+n");
   await expect(p.pane).toBeHidden();
   await expect(p.editor).toBeFocused();
+});
+
+// Only scheduled failures count. Seed four so that two different rows offer Pause.
+function failedRuns(root: string) {
+  const store = new Store(
+    join(root, "host", "runner.db"),
+    () => {},
+    () => {},
+  );
+  try {
+    const [agent] = store.agents();
+    if (!agent) throw new Error("no first agent");
+    const day = 24 * 60 * 60 * 1000;
+    const next = new Date();
+    next.setUTCHours(next.getUTCHours() + 12, 0, 0, 0);
+    const routineId = "stock";
+    store.saveRoutine({
+      id: routineId,
+      agentId: agent.id,
+      threadId: null,
+      name: "Stock",
+      instruction: "Check stock.",
+      when: `Every day at ${next.getUTCHours()}:00`,
+      schedule: `0 ${next.getUTCHours()} * * *`,
+      timeZone: "UTC",
+      report: "every",
+      paused: false,
+      createdAt: next.getTime() - 5 * day,
+      nextRunAt: next.getTime(),
+      lastRun: null,
+    });
+    for (let n = 1; n <= 4; n++)
+      store.saveRun({
+        id: `run-${n}`,
+        routineId,
+        at: next.getTime() - (5 - n) * day,
+        status: "failed",
+        result: `Check ${n} could not start.`,
+        threadId: null,
+        turnId: null,
+        message: null,
+      });
+    return routineId;
+  } finally {
+    store.close();
+  }
+}
+
+test("when another app pauses a routine or reads all activity, focus moves from Pause to its row or from Mark all as read to the first row", async ({
+  profile,
+}) => {
+  await profile.startHost();
+  await profile.stopHost();
+  const routineId = failedRuns(profile.root);
+  const host = await profile.startHost();
+  const other = await profile.hostClient();
+  const window = await profile.launch({ host });
+  const { activity, activityTab } = withActivity(window);
+  await activityTab.click();
+  const pause = activity.getByRole("button", { name: "Pause routine" });
+  const markAll = activity.getByRole("button", { name: "Mark all as read" });
+  await pause.nth(1).focus();
+  await expect(pause.nth(1)).toBeFocused();
+  await other.request("routine/update", { routineId, paused: true });
+  await expect(pause).toHaveCount(0);
+  await expect(activity.getByRole("button", { name: /Check 3/ })).toBeFocused();
+
+  // The member can move on before the update reaches the window.
+  await other.request("routine/update", { routineId, paused: false });
+  await pause.nth(1).focus();
+  const release = await profile.holdEvents();
+  await other.request("routine/update", { routineId, paused: true });
+  await markAll.focus();
+  await expect(markAll).toBeFocused();
+  await release();
+  await expect(pause).toHaveCount(0);
+  await expect(markAll).toBeFocused();
+
+  const [latest] = (await other.request("activity/list", { limit: 1 }))
+    .activities;
+  if (!latest) throw new Error("no activity");
+  await other.request("activity/read", { threadId: null, through: latest.id });
+  await other.close();
+  await expect(markAll).toHaveCount(0);
+  await expect(activity.getByRole("button", { name: /Check 4/ })).toBeFocused();
 });
