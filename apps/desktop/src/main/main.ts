@@ -1,12 +1,12 @@
 import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
-import originalFs from "node:original-fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import buildStamp from "virtual:build-stamp";
 import {
   app,
+  autoUpdater,
   BrowserWindow,
   type ContextMenuParams,
   type IpcMainInvokeEvent,
@@ -42,10 +42,10 @@ import { createRunnerLink } from "./runner-link.ts";
 import { isRelease } from "./update-core.ts";
 import { updateStandIn } from "./update-stand-in.ts";
 import {
+  type BuiltIn,
   createUpdater,
   RELEASES,
-  removeReplaced,
-  runInstaller,
+  windows,
 } from "./updates.ts";
 import { fitInto } from "./window-place.ts";
 
@@ -108,8 +108,8 @@ function isAppPage(url: string | undefined): boolean {
 app.enableSandbox();
 
 /**
- * Whether this app updates itself (updates.ts): an installed release on Windows, the one platform
- * with an installer; a checkout's version is 0.0.0, which no release carries.
+ * Whether this app updates itself (updates.ts): a release on Windows, installed by its Setup; a
+ * checkout's version is 0.0.0, which no release carries.
  */
 const updatesSupported =
   process.platform === "win32" && isRelease(app.getVersion());
@@ -641,7 +641,7 @@ function stampBuild(): void {
 // (update-stand-in.ts) in a build that is not packaged. The window shows its state and takes the
 // member's choices and clicks on the `updates` IPC channels.
 function updateApp(): void {
-  const standIn = updateStandIn(app.isPackaged);
+  const standIn = updateStandIn(app.isPackaged, () => app.quit());
   const updater = createUpdater({
     version: standIn?.version ?? app.getVersion(),
     supported: standIn !== null || updatesSupported,
@@ -651,15 +651,8 @@ function updateApp(): void {
     keys: standIn?.keys,
     fetch: (url, init) => net.fetch(url, init),
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
-    install: standIn?.install ?? runInstaller,
-    quit: () => app.quit(),
-    // Electron's own fs reads app.asar as a folder, which rm cannot remove; original-fs does not.
-    removeEarlier: () =>
-      removeReplaced(
-        process.execPath,
-        path.join(process.env.LOCALAPPDATA ?? "", "Programs", "YourTerms"),
-        originalFs,
-      ),
+    platform: windows,
+    builtIn: standIn?.builtIn ?? builtInUpdater(),
     onChange: (updates) => {
       for (const window of BrowserWindow.getAllWindows())
         if (!window.webContents.isDestroyed())
@@ -691,6 +684,46 @@ function updateApp(): void {
   void updater.start();
   // A computer that slept may have missed releases; checking at once on waking, as VS Code does.
   powerMonitor.on("resume", () => updater.check());
+}
+
+// Electron's autoUpdater, one feed at a time (updates.ts): getting an update ready ends with its
+// `update-downloaded`, or with its `error`, or with `update-not-available` when the feed offers
+// nothing newer than what it installed; restarting into it is `quitAndInstall`, which tells of
+// having nothing to restart into only by an `error` event, at once.
+function builtInUpdater(): BuiltIn {
+  return {
+    prepare: (url) =>
+      new Promise((resolve, reject) => {
+        const settle = (error?: Error) => {
+          autoUpdater.off("update-downloaded", ready);
+          autoUpdater.off("update-not-available", none);
+          autoUpdater.off("error", settle);
+          if (error) reject(error);
+          else resolve();
+        };
+        const ready = () => settle();
+        const none = () => settle(new Error("the feed offers no update"));
+        autoUpdater.on("update-downloaded", ready);
+        autoUpdater.on("update-not-available", none);
+        autoUpdater.on("error", settle);
+        try {
+          autoUpdater.setFeedURL({ url });
+          void autoUpdater.checkForUpdates();
+        } catch (error) {
+          settle(error as Error);
+        }
+      }),
+    restart: () => {
+      let refused: Error | undefined;
+      const refuse = (error: Error) => {
+        refused = error;
+      };
+      autoUpdater.once("error", refuse);
+      autoUpdater.quitAndInstall();
+      autoUpdater.off("error", refuse);
+      if (refused) throw refused;
+    },
+  };
 }
 
 app.on("window-all-closed", () => {
