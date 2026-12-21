@@ -157,7 +157,7 @@ export function UpdateIcon() {
             <DownloadIcon />
           </span>
         ) : updates.checking ? (
-          <Spinner />
+          <Spinner standalone />
         ) : (
           <ErrorIcon />
         )}
@@ -170,7 +170,7 @@ export function UpdateIcon() {
         aria-label={words}
         className={`control ${box} text-fg-2`}
       >
-        <Spinner />
+        <Spinner standalone />
       </span>
     );
   return (

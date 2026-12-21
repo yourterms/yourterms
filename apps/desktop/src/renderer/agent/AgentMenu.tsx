@@ -669,7 +669,7 @@ function SkillsTab({
         danger
         onConfirm={() => menu.removeSkill(agent.id, removing ?? "")}
         returnFocus={removeButton}
-        afterConfirm={list}
+        afterConfirm={() => list.current}
       />
     </div>
   );
@@ -877,7 +877,7 @@ function ServerRow({
           danger
           onConfirm={() => menu.removeServer(server.agentId, server.id)}
           returnFocus={actions}
-          afterConfirm={afterRemove}
+          afterConfirm={() => afterRemove.current}
         />
         {error && <Problem title={error.title} reason={error.reason} />}
         {toolsOpen && (

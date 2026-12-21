@@ -264,11 +264,11 @@ export function usePane(
       setPane(null);
     },
     openThread,
-    paneOf(onClosed: () => void): PaneOf | undefined {
+    paneOf(chatFocus: () => HTMLElement | null): PaneOf | undefined {
       if (shownPane === null) return undefined;
       const close = () => {
         // In a narrow window the chat is still hidden until the pane unmounts.
-        focusAfterChange.current = onClosed;
+        focusAfterChange.current = () => chatFocus()?.focus();
         setPane(null);
       };
       const { threadId, draft } = shownPane;
@@ -298,14 +298,11 @@ export function usePane(
             ? store.deleteMessage(parentRef.threadId, itemId)
             : Promise.resolve(null),
         onClose: close,
-        onDelete:
-          threadId === null
-            ? null
-            : async () => {
-                const failed = await store.deleteThread(threadId);
-                if (failed === null) onClosed();
-                return failed;
-              },
+        // The thread's deletion closes its pane, and the dialog with it, as it reaches the window
+        // (`gone`), on its event or the answer, whichever comes first; the answer touches no pane
+        // the member opened since. Focus in the dialog goes back to the chat as it goes.
+        onDelete: threadId === null ? null : () => store.deleteThread(threadId),
+        afterDelete: chatFocus,
         onRename:
           threadId === null
             ? null

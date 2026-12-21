@@ -170,7 +170,7 @@ function Change({
               return failed;
             }}
             returnFocus={undo}
-            afterConfirm={row}
+            afterConfirm={() => row.current}
           />
         </div>
       )}

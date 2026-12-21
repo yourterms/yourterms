@@ -494,21 +494,13 @@ export function Conversation({
           // The header's More menu: the agent's row items.
           onUpdateAgent: (change: AgentChange) =>
             store.updateAgent(agent.id, change),
-          onResetChat: async () => {
-            const failed = await store.resetChat(agent.id);
-            // The emptied chat shows in a conversation of its own: focus goes to its message box.
-            if (failed === null)
-              requestAnimationFrame(() => editorRef.current?.focus());
-            return failed;
-          },
-          onDeleteAgent: async () => {
-            const failed = await store.deleteAgent(agent.id);
-            // The chat that replaces it shows in a conversation of its own: focus goes to its
-            // heading, as More went with the deleted one (Cancel still gives focus back to More).
-            if (failed === null)
-              requestAnimationFrame(() => headingRef.current?.focus());
-            return failed;
-          },
+          onResetChat: () => store.resetChat(agent.id),
+          onDeleteAgent: () => store.deleteAgent(agent.id),
+          // The chat that follows shows in a conversation of its own, which takes the dialog with
+          // it: focus goes to its message box after a reset, and to its heading after the agent
+          // is deleted, as More went with the deleted one (Cancel still gives focus back to More).
+          afterReset: () => editorRef.current,
+          afterDelete: () => headingRef.current,
           onRestore: async () => {
             const restored = await store.updateAgent(agent.id, {
               archived: false,

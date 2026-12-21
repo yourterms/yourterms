@@ -2,9 +2,9 @@
 
 YourTerms has two parts. The **agent host** runs your agents on a Linux machine that stays on, at home or in the office; one person, the owner, installs it once. The **app** is what everyone uses to talk to the agents; each person installs it on their own Windows PC or Mac and connects it to the agent host.
 
-Both are on the [YourTerms releases page](https://github.com/yourterms/yourterms/releases). An app and an agent host from different releases work together; if one is too old for the other, the app says which one to update.
+The agent host installs with one command, which downloads it from the [YourTerms releases page](https://github.com/yourterms/yourterms/releases); the app's installers are on that page, the newest release at the top. An app and an agent host from different releases work together; if one is too old for the other, the app says which one to update.
 
-The commands below write `<version>` where the release's version goes. Put the version from the file name you downloaded in its place, without the angle brackets: for `yourterms-host-2027.1.3-linux-x64.tar.gz` that is `2027.1.3`.
+The file names below write `<version>` where the release's version goes: on the releases page they carry it, such as `YourTerms-Setup-2027.1.3-x64.exe`. In a command, put the version from the file name you downloaded in its place, without the angle brackets: for `yourterms-host-2027.1.3-linux-x64.tar.gz` that is `2027.1.3`.
 
 ## The agent host
 
@@ -29,36 +29,65 @@ The agent host needs Linux on x64 with systemd and Python 3, and two things set 
 
 ### Install it
 
-1. Download `yourterms-host-<version>-linux-x64.tar.gz` from the release.
-2. In the folder you downloaded it to, unpack it and run its installer:
+To install the agent host for the first time, run this on the machine, as the user you log in with rather than as root:
 
-   ```sh
-   tar xzf yourterms-host-<version>-linux-x64.tar.gz
-   cd yourterms-host-<version>-linux-x64
-   sudo ./install.sh
-   ```
+```sh
+curl -fsSL https://raw.githubusercontent.com/yourterms/yourterms/main/apps/runner/release/bootstrap.sh | sh
+```
 
-   It needs `sudo` because the agent host runs as a system service under a user of its own, sets the firewall rules that keep the agents' computers off the machine and your network, and keeps its key where only it can read it. That one command is all: it leaves Docker's settings alone and restarts neither Docker nor any other container on the machine.
+That installs from the **Stable** channel, the releases the maintainer has promoted, and saves it as the agent host's channel. To install from **Latest** instead, which gets every release as soon as it is published, put `YOURTERMS_CHANNEL=latest` before `sh` ([channels](updating.md#with-the-update-command)):
 
-   It checks its own work and ends by printing what you need next:
+```sh
+curl -fsSL https://raw.githubusercontent.com/yourterms/yourterms/main/apps/runner/release/bootstrap.sh | YOURTERMS_CHANNEL=latest sh
+```
 
-   ```text
-   The YourTerms agent host <version> runs as yourterms-host.service, behind the firewall that keeps the agents' computers off this machine and its network.
+If no release has been promoted to Stable, the first command installs nothing: it prints `No release is on the Stable channel yet` and shows the second.
 
-   In the app, enter this agent host's address: 100.101.102.103:4711
+On a machine that has the agent host already, either command does not install: it updates, without asking, to the newest release of the agent host's saved channel, Stable when none is saved. With `YOURTERMS_CHANNEL`, it saves that channel first, also when no newer release is there to install ([running it again](updating.md#with-the-update-command)).
 
-   Keep a copy of the vault's key, /etc/yourterms/vault.key, apart from the data in /var/lib/yourterms and its backups, such as in your password manager (sudo cat /etc/yourterms/vault.key shows it). Without it, the saved model keys and connections cannot be read back from a backup.
-   ```
+The command first checks that the commands the agent host needs are installed, such as Docker, gVisor's `runsc` and nftables; whether they work, the installer checks later. If any is missing, it prints `Missing on this machine:` with the commands that install them, and downloads nothing. Then it finds the newest release of your channel, checks that YourTerms signed its list of files and that the download is the file the list gives, and stops before anything is installed if either check fails. Only then does it ask for your password for `sudo` and run the release's own installer.
 
-   Give that address to everyone who installs the app. If an address was set for the agent host before, by an earlier install or by hand (with `sudo systemctl edit yourterms-host`, or in the service's file itself), the installer keeps it and prints that one, so check that it is this machine's Tailscale address (`tailscale ip -4`) before you share it. Keep the key's copy as it says: the agent host encrypts saved model keys and connections with it, so a backup of the data cannot bring them back without that copy, and a backup that holds the key gives them away to whoever gets it.
+The installer needs `sudo` because the agent host runs as a system service under a user of its own, sets the firewall rules that keep the agents' computers off the machine and your network, and keeps its key where only it can read it. It leaves Docker's settings alone and restarts neither Docker nor any other container on the machine.
 
-   If something is missing, such as Docker, gVisor or nftables, the installer stops and says what to do ([below](#if-the-installer-stops)). With no address set before and no Tailscale on the machine, the agent host answers on the machine only, and the installer says so: set up Tailscale, then run the installer again. From then on the agent host starts by itself whenever the machine starts.
+It checks its own work and prints what you need next:
 
-To run the installer again later, such as after setting up Tailscale, run it from the unpacked folder or as `sudo /opt/yourterms/current/install.sh`. It keeps the address, the key and your data.
+```text
+The YourTerms agent host <version> runs as yourterms-host.service, behind the firewall that keeps the agents' computers off this machine and its network.
+
+In the app, enter this agent host's address: 100.101.102.103:4711
+
+Keep a copy of the vault's key, /etc/yourterms/vault.key, apart from the data in /var/lib/yourterms and its backups, such as in your password manager (sudo cat /etc/yourterms/vault.key shows it). Without it, the saved model keys and connections cannot be read back from a backup.
+```
+
+Give that address to everyone who installs the app. If an address was set for the agent host before, by an earlier install or by hand (with `sudo systemctl edit yourterms-host`, or in the service's file itself), the installer keeps it and prints that one, so check that it is this machine's Tailscale address (`tailscale ip -4`) before you share it. Keep the key's copy as it says: the agent host encrypts saved model keys and connections with it, so a backup of the data cannot bring them back without that copy, and a backup that holds the key gives them away to whoever gets it.
+
+With no address set before and no Tailscale on the machine, the agent host answers on the machine only, and the installer says so: set up Tailscale, then run the installer again. From then on the agent host starts by itself whenever the machine starts.
+
+Last, the command prints the one line that turns nightly updates on, `sudo systemctl enable --now yourterms-host-update.timer`. They stay off until you run it: whether the agent host updates itself, without asking, is your choice ([updating](updating.md#the-agent-host)). Running the command again updates the agent host at once.
+
+To run the installer again, such as after setting up Tailscale, run `sudo /opt/yourterms/current/install.sh`. It keeps the address, the key and your data.
+
+#### By hand
+
+To install a release without the command, such as an older one, download `yourterms-host-<version>-linux-x64.tar.gz` from the release. If the agent host is installed already, first turn nightly updates off and wait for one that is running, as step 1 of [going back after the update command](updating.md#going-back-after-the-update-command) shows, so none replaces the version you install. Then, in the folder you downloaded it to, unpack it and run its installer:
+
+```sh
+tar xzf yourterms-host-<version>-linux-x64.tar.gz
+cd yourterms-host-<version>-linux-x64
+sudo ./install.sh
+```
+
+Unlike the command, this checks no signature, and it writes no channel: the update command keeps the channel saved before, or takes Stable when none is saved ([channels](updating.md#with-the-update-command)). The installer ends as above, and leaves nightly updates as they were. If you had them on and the version you installed is the newest of your channel, turn them on again with `sudo systemctl enable --now yourterms-host-update.timer`; if it is an older one, leave them off, because the next nightly update would install the newer release again.
 
 ### If the installer stops
 
-It prints `install:` and the reason. What to do for each:
+What stopped tells you what to do:
+
+- `Missing on this machine:` comes from the command, before it downloads anything: install what it lists with the commands it prints, then run the command again.
+- `Stopped:` and a reason comes from the command before the installer runs: the release failed a check, a download failed, `sudo` refused, or the machine is not one the agent host runs on. Nothing was installed; fix the reason and run the command again.
+- `Not finished:` comes from the command after the installer stopped, with the installer's own `install:` line and its reason above it. (On a machine that has the agent host, it comes after the update instead, whose `update:` lines above say what happened, as [updating](updating.md#with-the-update-command) explains.) The release may already be in `/opt/yourterms` and the agent host not started. Fix the reason as below, then run `sudo /opt/yourterms/current/install.sh` if `/opt/yourterms/current` exists, or the command again if it does not. Running the command again on a machine where the release is in place hands over to the update, which installs only a newer release.
+
+What to do for each of the installer's reasons:
 
 - **Docker does not answer:** start it with `sudo systemctl start docker`, check that `sudo docker info` answers, and run the installer again.
 - **No gVisor runtime, nftables or `ip` missing:** do the Docker with gVisor step [above](#what-the-machine-needs-first), then run the installer again.
@@ -87,10 +116,36 @@ The agent host gives each agent's computer a small network of its own, from the 
 
 3. Run `sudo systemctl restart yourterms-host`. If you had no agent yet, the agent host makes your first agent, Assistant, as it starts, and it appears in the app: do not make another. If you already had agents and only a new one failed, make it again with **New agent**.
 
+### Removing the agent host
+
+First turn nightly updates off and wait for one that is running, as step 1 of [going back after the update command](updating.md#going-back-after-the-update-command) shows, so no update puts the agent host back meanwhile. Then stop the agent host and its agents' computers, and remove it and its settings, the address and the channel included, with the block below. It always stops the agent host and its computers first; the firewall comes off only after them, so no agent's computer runs without it. If another YourTerms on this machine, such as a developer's, still uses the firewall, leave out the one line `sudo python3 /opt/yourterms/current/host-firewall.py remove`.
+
+```sh
+sudo systemctl disable --now yourterms-host
+sudo docker ps -q --filter label=yourterms.stack=yourterms | xargs -r sudo docker stop
+sudo python3 /opt/yourterms/current/host-firewall.py remove
+sudo rm -rf /etc/systemd/system/yourterms-host.service /etc/systemd/system/yourterms-host.service.d /etc/systemd/system/yourterms-host-update.service /etc/systemd/system/yourterms-host-update.timer /usr/local/sbin/yourterms-host-update /etc/yourterms/channel
+sudo systemctl daemon-reload
+sudo rm -rf /opt/yourterms
+```
+
+Your agents, their chats and the rest of the agent host's data stay in `/var/lib/yourterms`, an update's backup of them in `/var/lib/yourterms-backups`, the agents' computers in Docker, stopped, and the vault's key in `/etc/yourterms/vault.key`, so installing again brings them all back. Delete the key only together with the data, never before: an install over that data needs it. To delete them all, which cannot be undone:
+
+```sh
+label=label=yourterms.stack=yourterms
+sudo docker ps -aq --filter "$label" | xargs -r sudo docker rm -f
+sudo docker network ls -q --filter "$label" | xargs -r sudo docker network rm
+sudo docker volume ls -q --filter "$label" | xargs -r sudo docker volume rm -f
+sudo docker image ls -q --filter "$label" | sort -u | xargs -r sudo docker image rm -f
+sudo rm -rf /var/lib/yourterms /var/lib/yourterms-backups /etc/yourterms/vault.key
+sudo userdel yourterms
+sudo rmdir --ignore-fail-on-non-empty /etc/yourterms
+```
+
 ## The app on Windows
 
 1. Join the owner's Tailscale network on your PC: install Tailscale and sign in as the owner's invitation says. Everyone on that network can reach the agents, so the owner adds only people who use YourTerms together. Ask the owner for the agent host's address, such as `100.101.102.103:4711`.
-2. Close YourTerms if it is open, download `YourTerms-Setup-<version>-x64.exe` from the release and run it. It needs no administrator.
+2. Close YourTerms if it is open, download `YourTerms-Setup-<version>-x64.exe` from the newest release on the [releases page](https://github.com/yourterms/yourterms/releases) and run it. It needs no administrator.
 3. If Windows says "Windows protected your PC", choose **More info**, then **Run anyway**. Windows warns because this release is not signed yet. Where Smart App Control is on, it can block the installer: it lets an app run that Microsoft's service trusts, and otherwise blocks one that is not signed. Once it blocks an app there is no way to allow just that app, so this release does not run on that PC until YourTerms is signed. On a work PC, a policy can block it too; ask whoever manages the PC.
 4. The installer adds YourTerms to the Start menu and the desktop, and opens it.
 5. The app asks for the address of your agent host. Enter the address the owner gave you and choose **Connect**. The app remembers it; to change it later, open Settings and choose **Agent host**, then **Change address**.
@@ -106,7 +161,7 @@ The app runs on a Mac with Apple silicon and macOS 13 or later. To check, choose
 Already have YourTerms on your Mac? [Update it](updating.md#the-app-on-a-mac) instead.
 
 1. Join the owner's Tailscale network on your Mac and get the agent host's address, as in step 1 [for Windows](#the-app-on-windows).
-2. Download `YourTerms-<version>-arm64.dmg` from the release and open it.
+2. Download `YourTerms-<version>-arm64.dmg` from the newest release on the [releases page](https://github.com/yourterms/yourterms/releases) and open it.
 3. In the window that opens, drag YourTerms onto the Applications folder. Close the window and eject YourTerms in the Finder's sidebar.
 4. Open YourTerms from the Applications folder. macOS does not open it and says that Apple cannot check it for malicious software. Close the message without moving YourTerms to the Trash: on macOS 15 and later, choose **Done**.
 5. Open System Settings › Privacy & Security and scroll down to Security, where it says YourTerms was blocked. Choose **Open** or **Open Anyway**, whichever is there. When macOS asks again, choose **Open Anyway** or **Open**, and enter your Mac's login password if asked.

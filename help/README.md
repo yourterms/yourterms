@@ -11,3 +11,4 @@ These pages come with each release of the agent host and describe the version it
 - [Routines](routines.md) explains how to schedule work, find reports and get a routine running again.
 - [An agent’s computer](agents-computer.md) describes what an agent can do on its computer and what it can reach.
 - [Updating YourTerms](updating.md) explains how to update the agent host and choose how the app updates itself.
+- [Removing the agent host](installing.md#removing-the-agent-host) explains how to uninstall it and keep or delete your data.

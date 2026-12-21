@@ -330,7 +330,7 @@ def install(script: Path, root: Path, clock: Clock, sleep: Sleep) -> None:
     key = "/etc/yourterms/vault.key"
     print(f"\nThe YourTerms agent host {version} runs as {SERVICE}, behind the firewall that keeps the agents' computers off this machine and its network.\n")
     if where[0] == "127.0.0.1":
-        print(f"It answers on this machine only ({address}), so the app cannot reach it from another device yet. Put this machine on Tailscale (https://tailscale.com/download), sign in, and run this installer again.")
+        print(f"It answers on this machine only ({address}), so the app cannot reach it from another device yet. Put this machine on Tailscale (https://tailscale.com/download), sign in, and run the installer again: sudo /opt/yourterms/current/install.sh")
     else:
         print(f"In the app, enter this agent host's address: {address}")
     print(f"\nKeep a copy of the vault's key, {key}, apart from the data in /var/lib/yourterms and its backups, such as in your password manager (sudo cat {key} shows it). Without it, the saved model keys and connections cannot be read back from a backup.")

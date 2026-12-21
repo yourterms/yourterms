@@ -2146,6 +2146,14 @@ describe("routines", () => {
     expect(runs.find(({ id }) => id === missed?.id)).toMatchObject({
       rerun: run.id,
     });
+    // The run reaches clients before its time's line names it, so the app can give the run's line
+    // the focus that line's Run now held as it goes.
+    const named = client.routineRuns.findIndex(
+      ({ id, rerun }) => id === missed?.id && rerun === run.id,
+    );
+    expect(
+      client.routineRuns.findIndex(({ id }) => id === run.id),
+    ).toBeLessThan(named);
     const { threads } = await client.request("thread/headers", {
       threadIds: [run.threadId ?? ""],
     });
