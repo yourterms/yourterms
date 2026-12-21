@@ -13,7 +13,8 @@
 // 3. A downloads C, which another certificate signed: the click fails with Squirrel.Mac's code
 //    signature error, A stays, and quit and opened again, it is still A.
 // 4. A gets B ready, but a file attached meanwhile stops the restart; ShipIt's request is then
-//    removed, so Squirrel.Mac refuses the restart on a later turn: the update fails, A stays.
+//    removed, so Squirrel.Mac refuses the restart on a later turn: the app hears that refusal, and
+//    A, whose windows Electron closed for the restart, shows the failure once opened again.
 //
 // `just desktop-mac-update` runs it, on an Apple silicon Mac in CI only, where CI is "true",
 // because it adds a keychain to the user's search list and replaces the user's own app profile;
@@ -742,13 +743,28 @@ try {
     })()`,
   );
   if (!confirmed) throw new Error("no Restart in the question");
-  const lateFailure = await settledStatus(window, ["failed"]);
-  expect([lateFailure.state, lateFailure.version], ["failed", B]);
+  // Squirrel.Mac's own refusal, heard after quitAndInstall returned; not the app's own limit on
+  // a restart that does not quit, which would say so instead.
+  const said = await until(
+    "the app hearing the late refusal",
+    60,
+    () =>
+      appErrors
+        .slice(errorsAt)
+        .match(
+          /did not restart \[Error: ([^\]]*)\][^\n]*\n\s*code: -?\d+,\n\s*domain: 'SQRLShipItRequestErrorDomain'/,
+        )?.[1],
+  );
   expect(late.app.exitCode, null);
   expect(info(late.bundle, "CFBundleShortVersionString"), A);
-  const said = appErrors.slice(errorsAt).match(/did not restart[^\n]*/)?.[0];
-  if (!said) throw new Error("the app logged no refused restart");
-  log(`A heard Squirrel.Mac's late refusal (${said}) and stays A`);
+  // Electron closed the windows before Squirrel.Mac refused; opening the app shows one again.
+  run("open", [late.bundle]);
+  const lateFailure = await settledStatus(await windowOf(A), ["failed"]);
+  expect([lateFailure.state, lateFailure.version], ["failed", B]);
+  expect(running(late.bundle).length > 0, true);
+  log(
+    `A heard Squirrel.Mac's late refusal (${said}), stays A, and opened again shows ${JSON.stringify(lateFailure)}`,
+  );
 } finally {
   for (const [file, bytes] of saved)
     writeFileSync(path.join(root, file), bytes);
