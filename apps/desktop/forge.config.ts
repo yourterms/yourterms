@@ -1,7 +1,9 @@
 import { FuseV1Options, FuseVersion } from "@electron/fuses";
+import { MakerSquirrel } from "@electron-forge/maker-squirrel";
 import { FusesPlugin } from "@electron-forge/plugin-fuses";
 import VitePlugin from "@electron-forge/plugin-vite";
 import electronChecksums from "electron/checksums.json" with { type: "json" };
+import desktop from "./package.json" with { type: "json" };
 
 // A debug build (`just desktop-debug`, which sets YOURTERMS_DEBUG_BUILD) is a release under
 // another name, so it installs and keeps its user data beside one; the main process allows it
@@ -27,6 +29,21 @@ export default {
     // (docs/releasing.md#the-supply-chain-rule).
     download: { checksums: electronChecksums },
   },
+  // The Windows installer and update package (docs/releasing.md#the-windows-app), with the names
+  // release.py gives them. `name` is Squirrel's id: the install folder under %LOCALAPPDATA% and the
+  // package's name, so it never changes. The icon at `iconUrl` is what Settings › Apps shows, which
+  // Squirrel downloads once when it installs.
+  makers: [
+    new MakerSquirrel({
+      name: "YourTerms",
+      authors: "YourTerms",
+      description: "YourTerms",
+      setupExe: `YourTerms-Setup-${desktop.version}-x64.exe`,
+      setupIcon: "icon/icon.ico",
+      iconUrl:
+        "https://raw.githubusercontent.com/yourterms/yourterms/main/apps/desktop/icon/icon.ico",
+    }),
+  ],
   plugins: [
     new VitePlugin({
       build: [

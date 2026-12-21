@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import originalFs from "node:original-fs";
@@ -54,6 +55,28 @@ declare const MAIN_WINDOW_VITE_NAME: string;
 /** Set by vite.node.config.ts: `<branch> @ <commit>` in a debug build (`just desktop-debug`), else null. */
 declare const YOURTERMS_DEBUG_BUILD: string | null;
 
+/**
+ * The switch with which Squirrel's install, update or uninstall runs this version once on Windows
+ * and waits for it (docs/releasing.md#the-windows-app), or null for any other start. That run makes
+ * or removes the Start menu and desktop shortcuts, as Electron Forge's electron-squirrel-startup
+ * does, and quits: it opens no window and takes no profile, so a running app is left alone.
+ */
+const squirrelEvent =
+  process.platform === "win32" &&
+  /^--squirrel-(install|updated|uninstall|obsolete)$/.test(process.argv[1] ?? "")
+    ? process.argv[1]
+    : null;
+if (squirrelEvent === "--squirrel-obsolete") app.exit();
+else if (squirrelEvent) {
+  const shortcut =
+    squirrelEvent === "--squirrel-uninstall" ? "--removeShortcut" : "--createShortcut";
+  spawn(
+    path.resolve(path.dirname(process.execPath), "..", "Update.exe"),
+    [`${shortcut}=${path.basename(process.execPath)}`],
+    { detached: true },
+  ).on("close", () => app.exit());
+}
+
 // A debug build keeps its user data beside a release's, under its own name, unless a
 // --user-data-dir says where.
 if (
@@ -93,7 +116,10 @@ const updatesSupported =
 
 // An installed release runs once per profile, as Slack's does: starting it again brings the open
 // window forward. So one process owns the profile, and with it the updater's download folder.
-if (updatesSupported && !app.requestSingleInstanceLock()) app.exit();
+if (!squirrelEvent && updatesSupported && !app.requestSingleInstanceLock())
+  app.exit();
+// The taskbar groups the window with the shortcuts Squirrel made, which carry this id.
+if (updatesSupported) app.setAppUserModelId("com.squirrel.YourTerms.YourTerms");
 app.on("second-instance", () => {
   const [window] = BrowserWindow.getAllWindows();
   if (window?.isMinimized()) window.restore();
@@ -573,6 +599,7 @@ function fileName(
 }
 
 void app.whenReady().then(() => {
+  if (squirrelEvent) return;
   session.defaultSession.setPermissionRequestHandler(
     (_contents, permission, callback, details) =>
       callback(permitted(permission, details.requestingUrl)),

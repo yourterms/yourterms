@@ -120,10 +120,12 @@ desktop-debug:
     if [ -s .local/stack/runner/port ]; then set -- "--host=127.0.0.1:$(cat .local/stack/runner/port)"; fi
     exec "$app" "$@"
 
-# Build the desktop app's Windows installer on Linux, apps/desktop/out/YourTerms-Setup-<version>-x64.exe, with the version in its package.json (docs/releasing.md#the-windows-app).
+# Build the desktop app's Windows installer and update package on Windows, with the version in its package.json, into apps/desktop/out/make/squirrel.windows/x64/: YourTerms-Setup-<version>-x64.exe and YourTerms-<version>-full.nupkg (docs/releasing.md#the-windows-app).
+[windows]
 desktop-installer:
-    pnpm --filter @yourterms/desktop exec electron-forge package --platform=win32 --arch=x64
-    makensis -V2 -WX -DVERSION="$(node -p 'require("./apps/desktop/package.json").version')" apps/desktop/installer.nsi
+    # Squirrel packs with the 7-Zip electron-winstaller vendors, under the name its blocked install script would copy it to.
+    for vendor in node_modules/.pnpm/electron-winstaller@*/node_modules/electron-winstaller/vendor; do cp "$vendor/7z-x64.exe" "$vendor/7z.exe"; cp "$vendor/7z-x64.dll" "$vendor/7z.dll"; done
+    pnpm --filter @yourterms/desktop exec electron-forge make --platform=win32 --arch=x64
 
 # Build the desktop app for macOS on an Apple silicon Mac, with the version in its package.json: its disk image, apps/desktop/out/YourTerms-<version>-arm64.dmg, and the zip its updates take, YourTerms-<version>-mac-arm64.zip; then start the app from the image once to check that it opens its window and reports that version (docs/releasing.md#the-macos-app).
 [macos]
