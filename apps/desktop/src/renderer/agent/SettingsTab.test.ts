@@ -1,6 +1,6 @@
 import { type Agent, DEFAULT_AGENT_FEATURES } from "@yourterms/protocol";
 import { expect, test } from "vitest";
-import { afterSave, changeOf } from "./SettingsTab.tsx";
+import { afterSave, changeOf, draftOf } from "./SettingsTab.tsx";
 
 const agent = {
   name: "Researcher",
@@ -69,6 +69,42 @@ test("clearing instructions and disabling one feature leave the other switches a
   expect(
     changeOf(updated, { instructions: "", features: { skills: false } }, ""),
   ).toBeNull();
+});
+
+test("reverted edits follow changes elsewhere when another field is saved", () => {
+  const draft = draftOf(
+    agent,
+    {
+      name: agent.name,
+      color: agent.color,
+      compactAt: null,
+      selection: { modelId: agent.modelId },
+      instructions: "Original",
+      features: { skills: true, memory: false },
+    },
+    "Original",
+  );
+  expect(draft).toEqual({ features: { memory: false } });
+  expect(draftOf(agent, { name: "Researcher " })).toEqual({
+    name: "Researcher ",
+  });
+});
+
+test("returning a pending setting to its old value is still an edit", () => {
+  const saving = { instructions: "New", features: { skills: false } };
+  const draft = draftOf(
+    agent,
+    {
+      instructions: "Original",
+      features: { skills: true, memory: true },
+    },
+    "Original",
+    saving,
+  );
+  expect(afterSave(draft, saving)).toEqual({
+    instructions: "Original",
+    features: { skills: true },
+  });
 });
 
 test("a late save keeps newer instructions and only the switches still changed", () => {

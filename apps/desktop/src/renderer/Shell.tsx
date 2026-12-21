@@ -253,6 +253,15 @@ export function Shell({
           <Dialog.Content
             data-drawer=""
             aria-describedby={undefined}
+            // Radix parks focus on the drawer when a focused row goes away.
+            // From the selected rail button both Tab directions stay inside, even
+            // while the closing dialog still has the drawer's focus trap paused.
+            onFocus={(event) => {
+              if (event.target === event.currentTarget)
+                event.currentTarget
+                  .querySelector<HTMLElement>('[aria-current="page"]')
+                  ?.focus();
+            }}
             onCloseAutoFocus={(event) => {
               // After a selection focus goes into the chat; otherwise back to the toggle, which
               // Radix does not do itself as the toggle is not a Dialog.Trigger.

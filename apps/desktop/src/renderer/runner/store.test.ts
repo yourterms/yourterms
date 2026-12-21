@@ -23,7 +23,7 @@ import type {
 } from "../../preload/bridge.ts";
 import { type OpenThread, shownTurn } from "./projection.ts";
 import { pendingSend, type Submission, unsentSends } from "./sends.ts";
-import { createRunnerStore, languageKey } from "./store.ts";
+import { createRunnerStore, languageKey, type RunnerStore } from "./store.ts";
 
 type Sent = {
   method: ClientMethod;
@@ -645,6 +645,7 @@ test("two drafts at one message accept independently in either order and neither
 test.each([
   [errorCodes.invalid_params, 16, "thread.cannotContinue"],
   [errorCodes.not_found, 16, "thread.cannotContinue"],
+  [errorCodes.thread_archived, 16, "error.threadArchived"],
   [errorCodes.invalid_params, MAX_TEXT_LENGTH + 1, "error.messageTooLong"],
 ] as const)(
   "a rejected continuation (%i, %i characters) gives the reason %s",
@@ -2096,11 +2097,16 @@ test.each([
 );
 
 test.each([
-  [errorCodes.model_unavailable, "alias.unavailable"],
-  [errorCodes.text_too_long, "settings.modelReadsLess"],
+  [errorCodes.model_unavailable, "alias.unavailable", "alias.unavailable"],
+  [
+    errorCodes.text_too_long,
+    "settings.modelReadsLess",
+    "settings.modelReadsLess",
+  ],
+  [errorCodes.thread_archived, "error.modelArchived", "error.changeArchived"],
 ] as const)(
   "a new model the host refuses with %i says why",
-  async (code, key) => {
+  async (code, key, threadKey) => {
     const host = fakeRunner();
     host.ready("h1");
     const changing = host.store.updateAgent("a1", {
@@ -2116,7 +2122,7 @@ test.each([
       outcome: "error",
       error: { code, message: "refused" },
     });
-    expect(await switchThread).toBe(key);
+    expect(await switchThread).toBe(threadKey);
   },
 );
 
@@ -2204,6 +2210,64 @@ test("an agent is created with its looks and changed with what changes, and the 
   expect(runner.store.getState().agents).toEqual([
     { ...agent("a1"), pinned: true },
   ]);
+});
+
+test.each([
+  [
+    "agent/create",
+    (store: RunnerStore) => store.createAgent({ name: "Analyst" }),
+  ],
+  [
+    "agent/update",
+    (store: RunnerStore) =>
+      store.updateAgent("a1", { instructions: "New job" }),
+  ],
+  ["agent/open", (store: RunnerStore) => store.openAgent("a1")],
+  ["agent/resetChat", (store: RunnerStore) => store.resetChat("a1")],
+] as const)(
+  "a late %s reply leaves newer settings in place",
+  async (method, send) => {
+    const runner = fakeRunner();
+    runner.ready();
+    const initial = agent("a1");
+    runner.sent("agent/list")[0]?.answer({
+      outcome: "result",
+      result: { agents: method === "agent/create" ? [] : [initial] },
+    });
+    await settle();
+    const pending = send(runner.store);
+    const latest = {
+      ...initial,
+      features: { ...initial.features, memory: false },
+    };
+    runner.notify({ method: "agent/updated", params: { agent: latest } });
+    runner.sent(method)[0]?.answer({
+      outcome: "result",
+      result: { agent: initial },
+    });
+    await pending;
+    expect(runner.store.getState().agents).toEqual([latest]);
+  },
+);
+
+test("a late creation reply leaves an agent deleted from another client out of the list", async () => {
+  const runner = fakeRunner();
+  runner.ready();
+  runner.sent("agent/list")[0]?.answer({
+    outcome: "result",
+    result: { agents: [] },
+  });
+  await settle();
+  const created = agent("a1");
+  const pending = runner.store.createAgent({ name: created.name });
+  runner.notify({ method: "agent/updated", params: { agent: created } });
+  runner.notify({ method: "agent/deleted", params: { agentId: created.id } });
+  runner.sent("agent/create")[0]?.answer({
+    outcome: "result",
+    result: { agent: created },
+  });
+  await pending;
+  expect(runner.store.getState().agents).toEqual([]);
 });
 
 test("the Background work tab's reads pass task/list and task/output through", async () => {

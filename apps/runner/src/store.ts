@@ -2217,7 +2217,7 @@ export class Store {
   }
 
   /**
-   * The page that ends with the turn that holds the item `itemId`, for Show in chat, or undefined
+   * The page that ends with the turn that holds the item `itemId`, or undefined
    * when the thread holds no such item.
    */
   turnsHolding(threadId: string, itemId: string): TurnPage | undefined {

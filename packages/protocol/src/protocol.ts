@@ -1884,7 +1884,7 @@ export const clientRequests = {
     params: z.union([
       z.object({ threadId: id, before: z.string().min(1).max(128) }),
       z.object({ threadId: id, through: id }),
-      /** The page that ends with the turn holding the item `holding`, as Show in chat needs. */
+      /** The page that ends with the turn holding the item `holding`, used to open a branch's original message. */
       z.object({ threadId: id, holding: id }),
     ]),
     /** `threads` as a snapshot's, for these turns. */
@@ -2295,7 +2295,7 @@ export const clientRequests = {
     result: z.object({ routine }),
   },
   /**
-   * Test, and Run now on a run that did not run: a real run now, posted to the chat.
+   * Test and Run now each start a real turn in the routine's thread.
    * Fails with `thread_busy` while a run of the routine runs; a run past the hourly caps is
    * recorded failed and returned so.
    */
@@ -2308,8 +2308,8 @@ export const clientRequests = {
     result: z.object({ run: routineRun }),
   },
   /**
-   * Deletes the routine and its history, with its runs' threads; runs' messages already
-   * posted stay in the chat. Fails with `thread_busy` while a run of it runs.
+   * Deletes the routine, its history and its thread. Quotes already in chat stay there.
+   * Fails with `thread_busy` while a run is in progress.
    */
   "routine/delete": {
     params: z.object({ routineId: id }),
@@ -2498,7 +2498,7 @@ export const runnerNotifications = {
     /** The run that started, ended or was recorded with this change, for an open history. */
     run: routineRun.optional(),
   }),
-  /** A routine was deleted, by the member, the agent or with its agent; sent to every connection. */
+  /** A member or the agent deleted a routine. Agent deletion sends only `agent/deleted`. */
   "routine/deleted": z.object({ agentId: id, routineId: id }),
   /**
    * A thread was deleted (`thread/delete`, or with its agent's chat by `agent/resetChat`); sent to

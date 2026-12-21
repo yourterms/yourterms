@@ -55,6 +55,7 @@ import { type ChatActions, RoutinesTab } from "./RoutinesTab.tsx";
 import {
   afterSave,
   changeOf,
+  draftOf,
   type SettingsDraft,
   SettingsTab,
 } from "./SettingsTab.tsx";
@@ -280,15 +281,13 @@ export function AgentMenu({
   actions: ChatActions;
 }) {
   const id = useId();
-  const { editing, setDraft, unsaved, onSaved } = useSettingsDraft(
-    agent,
-    state,
-  );
+  const { fields, edit, clear, unsaved, pending, error, save } =
+    useSettingsDraft(agent, state, onUpdateAgent);
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
   const editingFrom = useRef<HTMLElement | null>(null);
   function close(leave = onClose) {
     if (!unsaved) {
-      setDraft(null);
+      clear();
       return leave();
     }
     editingFrom.current =
@@ -379,12 +378,11 @@ export function AgentMenu({
                       ready={ready}
                       menu={menu}
                       instructions={state.instructions[agent.id]}
-                      draft={editing}
-                      onDraft={(next) =>
-                        setDraft({ ...next, agentId: agent.id })
-                      }
-                      onSaved={onSaved}
-                      onSave={(change) => onUpdateAgent(agent.id, change)}
+                      draft={fields}
+                      pending={pending}
+                      error={error}
+                      onDraft={(next) => edit(agent, next)}
+                      onSave={(change) => save(agent, change)}
                       models={models}
                       aliases={aliases}
                       modelsVerified={modelsVerified}
@@ -457,7 +455,7 @@ export function AgentMenu({
                 confirm="discard.confirm"
                 danger
                 onConfirm={async () => {
-                  setDraft(null);
+                  clear();
                   leaving?.();
                   return null;
                 }}
@@ -471,24 +469,72 @@ export function AgentMenu({
   );
 }
 
-function useSettingsDraft(agent: Agent | null, state: AgentMenuState) {
-  // Keep the settings draft across tab switches.
-  const [draft, setDraft] = useState<
-    (SettingsDraft & { agentId: string }) | null
-  >(null);
+// A return to Settings can edit again while an earlier save is still on its way.
+// Wait for its result before comparing the edits with the saved values, especially
+// when the member has changed a field back to what it was before that save.
+function useSettingsDraft(
+  agent: Agent | null,
+  state: AgentMenuState,
+  update: (agentId: string, change: AgentChange) => Promise<Agent | MessageKey>,
+) {
+  const [draft, setDraft] = useState<{
+    agentId: string;
+    fields: SettingsDraft;
+    pending?: AgentChange;
+    error?: MessageKey;
+  } | null>(null);
   const editing = draft?.agentId === agent?.id ? draft : null;
   const unsaved =
     agent !== null &&
     editing !== null &&
-    changeOf(agent, editing, state.instructions[agent.id]) !== null;
-  function onSaved(saved: AgentChange) {
-    setDraft((current) => {
-      if (!current || current.agentId !== agent?.id) return current;
-      const left = afterSave(current, saved);
-      return left && { ...left, agentId: agent.id };
-    });
+    (changeOf(agent, editing.fields, state.instructions[agent.id]) !== null ||
+      (editing.pending && afterSave(editing.fields, editing.pending) !== null));
+
+  function edit(current: Agent, next: SettingsDraft) {
+    const fields = draftOf(
+      current,
+      next,
+      state.instructions[current.id],
+      editing?.pending,
+    );
+    setDraft(
+      fields && { agentId: current.id, fields, pending: editing?.pending },
+    );
   }
-  return { editing, setDraft, unsaved, onSaved };
+
+  async function save(before: Agent, change: AgentChange) {
+    const agentId = before.id;
+    setDraft(
+      (current) =>
+        current && { agentId, fields: current.fields, pending: change },
+    );
+    const result = await update(agentId, change);
+    setDraft((current) => {
+      if (current?.pending !== change) return current;
+      if (typeof result === "string") {
+        // The host refused the whole change. A field put back while waiting
+        // follows the host again, even if a different tab is open.
+        const fields = draftOf(
+          before,
+          current.fields,
+          state.instructions[agentId],
+        );
+        return fields && { agentId, fields, error: result };
+      }
+      const fields = afterSave(current.fields, change);
+      return fields && { agentId, fields };
+    });
+    return result;
+  }
+  return {
+    fields: editing?.fields ?? null,
+    pending: !!editing?.pending,
+    error: editing?.error,
+    edit,
+    clear: () => setDraft(null),
+    unsaved,
+    save,
+  };
 }
 
 type KnowledgeProps = {

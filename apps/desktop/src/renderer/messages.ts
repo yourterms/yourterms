@@ -341,6 +341,12 @@ const en = {
 
   // Why the runner refused a request (protocol README, "Errors").
   "error.threadBusy": "This chat already has a reply in progress.",
+  "error.changeArchived":
+    "This conversation is archived. If the agent is archived too, choose Restore agent in its chat.",
+  "error.modelArchived":
+    "This agent is archived. Nothing was saved. Choose the current model again to save your other edits.",
+  "error.routineModelArchived":
+    "The agent is archived. Choose Restore agent in its chat before changing the routine’s model.",
   "error.threadArchived":
     "This chat is archived. Restore it to send a message.",
   "error.modelUnavailable":
@@ -1455,10 +1461,13 @@ export function modelChangeFailure(
   reply: Exclude<RunnerReply<ClientMethod>, { outcome: "result" }>,
   selection: ModelSelection | undefined,
   { models, aliases }: Pick<RunnerState, "models" | "aliases">,
+  archived: MessageKey = "error.changeArchived",
 ): MessageKey {
   if (reply.outcome === "error") {
     if (reply.error.code === errorCodes.model_unavailable)
       return selectionIssue(selection, models, aliases) ?? "alias.unavailable";
+    // A thread can be archived on its own. An agent and its routines share one archive.
+    if (reply.error.code === errorCodes.thread_archived) return archived;
     // Card answers can travel by reference. A queued message must fit the chosen model.
     if (reply.error.code === errorCodes.text_too_long)
       return "settings.modelReadsLess";
@@ -1491,7 +1500,9 @@ export function requestErrorKey(
     case errorCodes.thread_busy:
       return "error.threadBusy";
     case errorCodes.thread_archived:
-      return "error.threadArchived";
+      return request === "change"
+        ? "error.changeArchived"
+        : "error.threadArchived";
     case errorCodes.model_unavailable:
       return "error.modelUnavailable";
     // Longer than the model reads at once: on a host the long part can go in a file.

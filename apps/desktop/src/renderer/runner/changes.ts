@@ -33,12 +33,17 @@ export function createChanges(
   /** The threads whose empty Send (`turn/resume`) is on its way. */
   const resuming = new Set<string>();
 
-  // Agents are announced with `agent/updated` too; the reply brings the agent at once. Each
-  // resolves the catalogue key of the reason when the host did not do it.
+  // Every creation and change also arrives as agent/updated. If the list moved on,
+  // a late reply could overwrite a later edit or bring a deleted agent back.
+  function applyAgent(before: RunnerState["agents"], agent: Agent) {
+    if (before === get().agents) setAgent(agent);
+  }
+
   async function changeAgent<M extends "agent/create" | "agent/update">(
     method: M,
     params: ClientParams<M>,
   ): Promise<Agent | MessageKey> {
+    const before = get().agents;
     const reply = await bridge.request(method, params);
     // New agent names no model, so the host has none an agent can be given: none at all, or none
     // switched on.
@@ -53,8 +58,13 @@ export function createChanges(
         : "newAgent.modelOff";
     }
     if (reply.outcome !== "result")
-      return modelChangeFailure(reply, params.selection, get());
-    setAgent(reply.result.agent);
+      return modelChangeFailure(
+        reply,
+        params.selection,
+        get(),
+        "error.modelArchived",
+      );
+    applyAgent(before, reply.result.agent);
     return reply.result.agent;
   }
 
@@ -117,13 +127,14 @@ export function createChanges(
 
   // The old chat and its threads go as `thread/deleted`; the agent comes with its new chat.
   async function resetChat(agentId: string): Promise<MessageKey | null> {
+    const before = get().agents;
     const reply = await bridge.request("agent/resetChat", { agentId });
     if (reply.outcome !== "result")
       return reply.outcome === "error" &&
         reply.error.code === errorCodes.thread_busy
         ? "agent.resetBusy"
         : failure(reply);
-    setAgent(reply.result.agent);
+    applyAgent(before, reply.result.agent);
     return null;
   }
 
@@ -353,8 +364,9 @@ export function createChanges(
     resetChat,
     /** Tells the host the member opened the agent, which is then no longer unread. */
     openAgent(agentId: string): void {
+      const before = get().agents;
       void bridge.request("agent/open", { agentId }).then((reply) => {
-        if (reply.outcome === "result") setAgent(reply.result.agent);
+        if (reply.outcome === "result") applyAgent(before, reply.result.agent);
       });
     },
     /** Keeps a file on the host for the next message to `agentId`. */
