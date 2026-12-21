@@ -84,7 +84,6 @@ export function Shell({
   address,
   onSearch,
   waiting,
-  update,
   rail,
   list,
   collapsible,
@@ -100,8 +99,6 @@ export function Shell({
   onSearch: (nav: Nav) => void;
   /** Open requests across agents, for the toggle when the rail is hidden. */
   waiting: number;
-  /** The top bar's update button. */
-  update?: ReactNode;
   rail: (nav: Nav) => ReactNode;
   /** The list of the rail's choice. */
   list: (nav: Nav) => ReactNode;
@@ -222,7 +219,6 @@ export function Shell({
         toggle={toggle}
         address={address}
         onSearch={() => onSearch(nav)}
-        update={update}
       />
       <div className="flex min-h-0 pe-1 pb-1 max-[759.98px]:ps-1">
         {!narrow && railPart}
