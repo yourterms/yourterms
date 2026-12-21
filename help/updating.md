@@ -144,7 +144,7 @@ If YourTerms closed to install an update and its window doesn't come back within
 
 A release of YourTerms signed by its developer updates itself on a Mac as it does on Windows: it downloads a new version in the background, and installs it when you select **Restart to update** on the icon at the bottom of the bar on the left, or, with **Automatic updates** on, once you have been away from the computer for 10 minutes. YourTerms closes and opens again on the new version by itself, usually within seconds. A version YourTerms installs itself opens straight away, without the Privacy & Security steps a downloaded version needs, and keeps what macOS allowed the version before.
 
-YourTerms updates itself only where your Mac account can change both the app and the folder it is in. If it can't, Settings › Updates says so, and you update by hand, below:
+YourTerms updates itself only where your Mac account can change both the app and the folder it is in, and only a release signed for updates does. Otherwise Settings › Updates says this copy doesn't update itself, and you update by hand, below:
 
 - **Not in the Applications folder,** such as when it runs straight from the disk image: quit YourTerms, drag it to the Applications folder, and open it from there.
 - **Somewhere your account can't change,** such as the Applications folder on a Mac account that isn't an administrator: update it by hand, or ask whoever manages the Mac.

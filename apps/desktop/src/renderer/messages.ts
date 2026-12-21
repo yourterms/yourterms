@@ -663,7 +663,7 @@ const en = {
   "appSettings.updates": "Updates",
   "update.version": "YourTerms {version}",
   "update.unsupported":
-    "This copy of YourTerms doesn’t update itself. The app installed on Windows from a release does.",
+    "This copy of YourTerms doesn’t update itself. A release installed from its Windows Setup, or a signed release in a Mac’s Applications folder, does.",
   "update.checking": "Checking for updates…",
   "update.current": "No update available on this channel.",
   "update.check": "Check for updates",
