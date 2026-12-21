@@ -37,16 +37,18 @@ import {
   saveHostAddress,
 } from "./host.ts";
 import { isWebLink } from "./links.ts";
+import {
+  bundleOf,
+  type MacSupport,
+  mac,
+  macSupport,
+  signatureOf,
+} from "./mac-update.ts";
 import { mcpSignIn } from "./mcp-sign-in.ts";
 import { createRunnerLink } from "./runner-link.ts";
 import { isRelease } from "./update-core.ts";
 import { updateStandIn } from "./update-stand-in.ts";
-import {
-  type BuiltIn,
-  createUpdater,
-  RELEASES,
-  windows,
-} from "./updates.ts";
+import { type BuiltIn, createUpdater, RELEASES, windows } from "./updates.ts";
 import { fitInto } from "./window-place.ts";
 
 // Set by Forge's Vite plugin: the dev server URL under `electron-forge start`, undefined when packaged.
@@ -64,7 +66,9 @@ declare const YOURTERMS_DEBUG_BUILD: string | null;
  */
 const squirrelEvent =
   process.platform === "win32" &&
-  /^--squirrel-(install|updated|uninstall|obsolete)$/.test(process.argv[1] ?? "")
+  /^--squirrel-(install|updated|uninstall|obsolete)$/.test(
+    process.argv[1] ?? "",
+  )
     ? process.argv[1]
     : null;
 if (squirrelEvent === "--squirrel-obsolete") app.exit();
@@ -125,18 +129,30 @@ function isAppPage(url: string | undefined): boolean {
 app.enableSandbox();
 
 /**
- * Whether this app updates itself (updates.ts): a release on Windows, installed by its Setup; a
+ * Whether this app updates itself (updates.ts): a release on Windows, installed by its Setup, or on
+ * macOS, signed with a certificate and where it can replace itself, else why not (mac-update.ts); a
  * checkout's version is 0.0.0, which no release carries.
  */
-const updatesSupported =
-  process.platform === "win32" && isRelease(app.getVersion());
+function updatesSupport(): boolean | Exclude<MacSupport, true> {
+  if (!isRelease(app.getVersion())) return false;
+  if (process.platform === "win32") return true;
+  if (process.platform !== "darwin") return false;
+  const bundle = bundleOf(process.execPath);
+  return macSupport(bundle, app.getPath("home"), signatureOf(bundle));
+}
+const updatesSupported = updatesSupport();
 
 // An installed release runs once per profile, as Slack's does: starting it again brings the open
 // window forward. So one process owns the profile, and with it the updater's download folder.
-if (!squirrelEvent && updatesSupported && !app.requestSingleInstanceLock())
+if (
+  !squirrelEvent &&
+  updatesSupported === true &&
+  !app.requestSingleInstanceLock()
+)
   app.exit();
 // The taskbar groups the window with the shortcuts Squirrel made, which carry this id.
-if (updatesSupported) app.setAppUserModelId("com.squirrel.YourTerms.YourTerms");
+if (updatesSupported === true && process.platform === "win32")
+  app.setAppUserModelId("com.squirrel.YourTerms.YourTerms");
 app.on("second-instance", () => {
   const [window] = BrowserWindow.getAllWindows();
   if (window?.isMinimized()) window.restore();
@@ -661,14 +677,14 @@ function updateApp(): void {
   const standIn = updateStandIn(app.isPackaged, () => app.quit());
   const updater = createUpdater({
     version: standIn?.version ?? app.getVersion(),
-    supported: standIn !== null || updatesSupported,
+    supported: standIn !== null || updatesSupported === true,
     settingsFile: path.join(app.getPath("userData"), "updates.json"),
     folder: path.join(app.getPath("userData"), "Updates"),
     releases: standIn?.releases ?? RELEASES,
     keys: standIn?.keys,
     fetch: (url, init) => net.fetch(url, init),
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
-    platform: windows,
+    platform: process.platform === "darwin" ? mac : windows,
     builtIn: standIn?.builtIn ?? builtInUpdater(),
     onChange: (updates) => {
       for (const window of BrowserWindow.getAllWindows())

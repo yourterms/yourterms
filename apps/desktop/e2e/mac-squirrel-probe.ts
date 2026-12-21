@@ -64,7 +64,7 @@ app.whenReady().then(() => {
     for (const name of ["error", "checking-for-update", "update-available", "update-not-available", "update-downloaded", "before-quit-for-update"])
       autoUpdater.on(name, (...args) => {
         say("event " + name + " " + (name === "error" ? String(args[0] && args[0].message) : JSON.stringify(args.slice(1).map(String))) + " requests " + JSON.stringify(requests));
-        if (name === "update-downloaded") { server.close(); if (config.install !== false) setTimeout(() => autoUpdater.quitAndInstall(), 500); }
+        if (name === "update-downloaded") { server.close(); setTimeout(() => (config.install === false ? app.quit() : autoUpdater.quitAndInstall()), 500); }
         if (name === "error") setTimeout(() => app.exit(3), 500);
       });
     try { autoUpdater.setFeedURL({ url: "http://127.0.0.1:" + server.address().port + "/feed" }); autoUpdater.checkForUpdates(); }
@@ -259,7 +259,7 @@ async function updateCase(
     const timer = setTimeout(() => {
       app.kill();
       resolve(null);
-    }, 120_000);
+    }, 60_000);
     app.once("exit", (code) => {
       clearTimeout(timer);
       resolve(code);
@@ -269,7 +269,7 @@ async function updateCase(
     const file = path.join(logs, `probe-${version}.log`);
     return existsSync(file) ? readFileSync(file, "utf8").trim() : "";
   };
-  for (let i = 0; waitForB && i < 60 && !logOf(B); i++) await sleep(1000);
+  for (let i = 0; waitForB && i < 30 && !logOf(B); i++) await sleep(1000);
   const installed = run("plutil", [
     "-extract",
     "CFBundleShortVersionString",
@@ -394,6 +394,16 @@ try {
           `${each}: ${readFileSync(path.join(reopen.logs, each), "utf8").trim().replace(/\n/g, " / ")}`,
       )
       .join("\n  ")}`,
+  );
+  // 8. A gets B ready (update-downloaded) and then quits normally, with no quitAndInstall: does
+  // the ordinary quit install B?
+  const plain = await updateCase("ordinary-quit", aOne, bOne, {
+    waitForB: false,
+    config: { install: false },
+  });
+  await sleep(15_000);
+  log(
+    `case ordinary-quit, 15 s after: installed ${run("plutil", ["-extract", "CFBundleShortVersionString", "raw", "-o", "-", path.join(plain.folder, "Probe.app/Contents/Info.plist")]).trim()}`,
   );
 } catch (error) {
   failed = true;
