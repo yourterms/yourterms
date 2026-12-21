@@ -64,7 +64,9 @@ def release_files(version: str) -> dict[str, Path]:
     """The one definition of a release's files besides its two lists: each name, and the folder,
     relative to the checkout, where the build writes it."""
     return {
-        f"YourTerms-Setup-{version}-x64.exe": Path("apps/desktop/out"),
+        f"YourTerms-Setup-{version}-x64.exe": Path("apps/desktop/out/make/squirrel.windows/x64"),
+        f"YourTerms-{version}-full.nupkg": Path("apps/desktop/out/make/squirrel.windows/x64"),
+        f"YourTerms-{version}-x64-RELEASES": Path("apps/desktop/out/make/squirrel.windows/x64"),
         f"YourTerms-{version}-arm64.dmg": Path("apps/desktop/out"),
         f"YourTerms-{version}-mac-arm64.zip": Path("apps/desktop/out"),
         f"yourterms-host-{version}-linux-x64.tar.gz": Path("apps/runner/out"),

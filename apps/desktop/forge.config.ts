@@ -1,4 +1,4 @@
-import { copyFileSync } from "node:fs";
+import { copyFileSync, renameSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,6 +51,22 @@ export default {
     }),
   ],
   hooks: {
+    // The list of packages, Squirrel's RELEASES, goes out under a name with the version, as every
+    // file of a release does (docs/releasing.md#the-signed-list); the app hands it back to Squirrel
+    // under its own name (updates.ts).
+    postMake: async (_config, results) => {
+      for (const result of results)
+        result.artifacts = result.artifacts.map((artifact) => {
+          if (path.basename(artifact) !== "RELEASES") return artifact;
+          const named = path.join(
+            path.dirname(artifact),
+            `YourTerms-${desktop.version}-x64-RELEASES`,
+          );
+          renameSync(artifact, named);
+          return named;
+        });
+      return results;
+    },
     // Squirrel packs with the 7-Zip that electron-winstaller vendors, under the name its install
     // script would copy it to; that script stays blocked (pnpm-workspace.yaml), so this copies it.
     preMake: async () => {

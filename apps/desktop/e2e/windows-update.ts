@@ -127,7 +127,7 @@ function build(): void {
       for (const [from, to] of [
         [setupOf(version), setupOf(version)],
         [packageOf(version), packageOf(version)],
-        ["RELEASES", listOf(version)],
+        [listOf(version), listOf(version)],
       ] as const)
         copyFileSync(path.join(out, from), path.join(folder, to));
     }
