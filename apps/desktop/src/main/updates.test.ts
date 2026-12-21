@@ -377,12 +377,15 @@ function startUpdater(
   };
 }
 
-/** The files under the download folder, by name, in every offer's folder. */
+/**
+ * The files under the download folder, by name, in every offer's folder, without `ready.json`,
+ * which only names the folder of the last download that ended ready.
+ */
 function downloaded(): string[] {
   const folder = join(home, "Updates");
   if (!existsSync(folder)) return [];
   return readdirSync(folder, { recursive: true, withFileTypes: true })
-    .filter((each) => each.isFile())
+    .filter((each) => each.isFile() && each.name !== "ready.json")
     .map((each) => each.name)
     .sort();
 }
@@ -820,30 +823,55 @@ test.each([
   },
 );
 
-test("a start keeps only the newest ready download newer than the app, and a download of another version removes it", async () => {
+// A start finds the ready download where it noted it, so leftovers, however many and whatever
+// their names, neither hide it nor cost it reads: they are removed unread.
+test("a start keeps the ready download it noted, whatever else the folder holds, and a download of another version removes it", async () => {
+  const github = gitHub([stable], stable);
+  expect(await startUpdater(github).settled()).toMatchObject({
+    state: "ready",
+  });
   const folder = join(home, "Updates");
-  for (const [id, version] of [
-    ["a", "2027.1.2"],
-    ["b", "2027.2.1"],
-    ["c", "2027.1.1"],
-  ]) {
-    mkdirSync(join(folder, String(id)), { recursive: true });
-    writeFileSync(join(folder, String(id), installerOf(String(version))), "");
+  // Leftovers whose names sort before the ready download's folder, partial and whole.
+  for (const id of ["0", "1", "2", "3", "4"]) {
+    mkdirSync(join(folder, id));
+    writeFileSync(join(folder, id, `${installerOf("2027.1.2")}.part`), "");
   }
-  mkdirSync(join(folder, "d"));
-  writeFileSync(join(folder, "d", `${installerOf("2027.3.1")}.part`), "");
-  const github = gitHub([], null);
-  // The first start's check gets no answer, so it withdraws nothing.
-  github.hold("latest");
-  startUpdater(github);
-  await expect.poll(() => github.requests).toEqual(["latest"]);
-  expect(downloaded()).toEqual([installerOf("2027.2.1")]);
-  github.held.delete("latest");
-  github.releases = [stable];
-  github.latest = stable;
-  const { settled: next } = startUpdater(github);
-  await next();
-  await expect.poll(downloaded).toEqual([installerOf("2027.1.2")]);
+  mkdirSync(join(folder, "5"));
+  writeFileSync(join(folder, "5", installerOf("2027.3.1")), "");
+  // The installer cannot be downloaded again: only the kept one can make this start ready.
+  github.broken.set(installerOf("2027.1.2"), "503");
+  expect(await startUpdater(github).settled()).toEqual({
+    state: "ready",
+    version: "2027.1.2",
+  });
+  expect(downloaded()).toEqual([installerOf("2027.1.2")]);
+  expect(
+    github.downloads.filter((each) => each === installerOf("2027.1.2")),
+  ).toHaveLength(1);
+
+  github.broken.delete(installerOf("2027.1.2"));
+  github.releases = [pre, stable];
+  github.latest = pre;
+  choose({ channel: "latest" });
+  await startUpdater(github).settled();
+  await expect.poll(downloaded).toEqual([installerOf("2027.2.1")]);
+});
+
+// Another channel withdraws the old one's offer, its kept download included, at the switch,
+// whatever the network then does.
+test("a switch of channel removes the old channel's kept download, also while the release lists cannot be read", async () => {
+  const github = gitHub([stable], stable);
+  expect(await startUpdater(github).settled()).toMatchObject({
+    state: "ready",
+  });
+  github.broken.set("latest", "503");
+  github.broken.set("list", "503");
+  const { updater, settled } = startUpdater(github);
+  await settled();
+  expect(downloaded()).toEqual([installerOf("2027.1.2")]);
+  updater.setChannel("latest");
+  await settled();
+  await expect.poll(downloaded).toEqual([]);
 });
 
 // Once the installer is handed over, it waits for the app to quit and then installs:
@@ -1318,6 +1346,30 @@ test("an installer handed over outlives the app opening again, until the app run
 });
 
 // The installer takes a moment to start before it takes over; the member may come back meanwhile.
+// A plain Restart to update accepts no loss of files: one attached while its installer starts
+// stops that installer at take-over, and the updater asks, as the click would have; only Restart on
+// the question closes the app with files held.
+test("a file attached while a click's installer starts stops it and asks, and the question's Restart closes the app", async () => {
+  const github = gitHub([stable], stable);
+  const { updater, installed, quits, stops, takeOver, status, consent } =
+    startUpdater(github, { starts: ["waits", "waits"] });
+  await expect.poll(status).toEqual({ state: "ready", version: "2027.1.2" });
+  consent("2027.1.2");
+  await expect.poll(() => installed).toHaveLength(1);
+  updater.setFilesHeld(true);
+  takeOver();
+  await expect.poll(() => stops).toHaveLength(1);
+  expect(quits).toEqual([]);
+  expect(status()).toEqual({ state: "asking", version: "2027.1.2" });
+  expect(
+    JSON.parse(readFileSync(join(home, "updates.json"), "utf8")).unresolved,
+  ).toEqual([]);
+  consent("2027.1.2");
+  await expect.poll(() => installed).toHaveLength(2);
+  takeOver();
+  await expect.poll(() => quits).toEqual(["quit"]);
+});
+
 test("an automatic install whose member came back while its installer started stops that installer and waits again, the app left open", async () => {
   choose({ channel: "stable", automatic: true });
   const idle = { seconds: 10 * 60 };

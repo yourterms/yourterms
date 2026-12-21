@@ -6,7 +6,7 @@
 // the app has quit; it writes the new version where the app reads it at its next start, or fails.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -120,6 +120,14 @@ export async function startReleases(root: string, { installs = true } = {}) {
   return {
     /** How many times the installer was asked for so far. */
     downloads: () => downloads,
+    /**
+     * Holds the hand-off before it takes over, as an installer slow to start, until the returned
+     * function lets it go.
+     */
+    holdTakeOver(): () => void {
+      writeFileSync(join(folder, "hold"), "");
+      return () => rmSync(join(folder, "hold"), { force: true });
+    },
     /** Makes NEWER the release the list names, from the next check on. */
     publish(): void {
       latest = release(NEWER);

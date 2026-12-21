@@ -225,6 +225,60 @@ test("a click before the window has heard of an attached file asks first, and re
   ).toBeVisible();
 });
 
+// A plain Restart to update accepts no loss of files: one attached while the installer starts
+// stops it at take-over, and the updater asks.
+test("a file attached while the installer starts stops the restart and asks, with the restarting spinner shown meanwhile", async ({
+  profile,
+  update,
+}) => {
+  const { releases, port, launch } = await update();
+  const window = await launch();
+  const letGo = releases.holdTakeOver();
+  await icon(window).ready.click();
+  await expect(
+    window
+      .getByRole("navigation", { name: "Main" })
+      .getByRole("img", { name: "Restarting to update…" }),
+  ).toBeVisible();
+  await pick(window, [
+    { name: "plan.txt", mimeType: "text/plain", buffer: Buffer.from("Plan") },
+  ]);
+  await expect(parts(window).chat).toContainText("plan.txt");
+  letGo();
+  const ask = window.getByRole("dialog", { name: "Restart to update?" });
+  await expect(ask).toBeVisible();
+  await ask.getByRole("button", { name: "Restart", exact: true }).click();
+  await profile.reopened(port);
+});
+
+// Focus comes back to the Restart to update that is on screen once the question closes.
+test("Cancel or Escape on the question asked from Settings gives focus back to its Restart to update", async ({
+  update,
+}) => {
+  const { launch } = await update();
+  const window = await launch();
+  await expect(icon(window).ready).toBeVisible();
+  await pick(window, [
+    { name: "plan.txt", mimeType: "text/plain", buffer: Buffer.from("Plan") },
+  ]);
+  await expect(parts(window).chat).toContainText("plan.txt");
+  await window.keyboard.press("Control+,");
+  const settings = window.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("tab", { name: "Updates" }).click();
+  const restart = settings.getByRole("button", { name: "Restart to update" });
+  const ask = window.getByRole("dialog", { name: "Restart to update?" });
+  await restart.focus();
+  await window.keyboard.press("Enter");
+  // The question takes focus, on the action that keeps things as they are.
+  await expect(ask.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await window.keyboard.press("Escape");
+  await expect(ask).toBeHidden();
+  await expect(restart).toBeFocused();
+  await window.keyboard.press("Enter");
+  await ask.getByRole("button", { name: "Cancel" }).click();
+  await expect(restart).toBeFocused();
+});
+
 // Below 760 px the rail is in the drawer; what the update does is still said with it closed.
 test("in a narrow window with its drawer closed, the update's change is announced", async ({
   profile,
@@ -262,7 +316,7 @@ test("with Automatic updates on, a ready update restarts the app once the member
   const settings = window.getByRole("dialog", { name: "Settings" });
   await settings.getByRole("tab", { name: "Updates" }).click();
   await expect(settings.getByRole("status")).toContainText(
-    "It installs once you’ve been away from the computer for 10 minutes",
+    "it installs once you’ve been away from the computer for 10 minutes",
   );
   const automatic = settings.getByRole("switch", { name: "Automatic updates" });
   await automatic.click();
@@ -298,7 +352,7 @@ test("Settings › Updates says each state of the update with the icon's action"
   );
   letGo();
   await expect(status).toHaveText(
-    `YourTerms ${RELEASED} is ready. Restarting installs it; your agents keep working on the agent host meanwhile.`,
+    `YourTerms ${RELEASED} is ready. Select Restart to update to install it; your agents keep working on the agent host meanwhile.`,
   );
   await expect(
     settings.getByRole("button", { name: "Restart to update" }),

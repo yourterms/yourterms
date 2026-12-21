@@ -671,9 +671,9 @@ const en = {
   "update.downloadingPercent":
     "Downloading YourTerms {version} and checking it… {percent}%",
   "update.ready":
-    "YourTerms {version} is ready. Restarting installs it; your agents keep working on the agent host meanwhile.",
+    "YourTerms {version} is ready. Select Restart to update to install it; your agents keep working on the agent host meanwhile.",
   "update.readyAway":
-    "YourTerms {version} is ready. It installs once you’ve been away from the computer for 10 minutes and no message you haven’t sent has files attached, or when you restart now.",
+    "YourTerms {version} is ready. Select Restart to update to install it now; otherwise it installs once you’ve been away from the computer for 10 minutes and no message you haven’t sent has files attached.",
   "update.restart": "Restart to update",
   "update.installing": "Restarting to install YourTerms {version}…",
   "update.checkFailed":

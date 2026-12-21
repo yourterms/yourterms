@@ -5,7 +5,7 @@
 // that folder gives. A packaged app ignores it (main.ts), so an installed app only ever takes
 // GitHub's releases, signed with release-key.json's keys.
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import type { Channel } from "@yourterms/protocol/release";
 
@@ -40,17 +40,30 @@ export function updateStandIn(
     version,
     releases,
     keys,
-    install: (installer) => runStandIn(installer, reopen),
+    install: (installer) => runStandIn(installer, reopen, folder),
   };
 }
 
-// As the installer does on Windows: a detached shell takes over, waits for this process to end,
-// runs the installer, a shell script here, and opens the app again with `reopen`, the new version
-// or, when the script failed, the one that was there. It resolves with what stops it once it has
-// started, and rejects when it cannot start, so the app stays open.
-function runStandIn(installer: string, reopen: string[]): Promise<() => void> {
-  const script =
-    'while kill -0 "$YOURTERMS_PID" 2>/dev/null; do sleep 0.1; done; sh "$YOURTERMS_INSTALLER"; exec "$@"';
+// As the installer does on Windows: a detached shell takes over, saying so with a file beside the
+// installer that this app waits for, then waits for this process to end, runs the installer, a
+// shell script here, and opens the app again with `reopen`, the new version or, when the script
+// failed, the one that was there. While the stand-in's folder holds `hold`, the shell waits before
+// it takes over, as an installer slow to start does, so a flow can act meanwhile. It resolves with
+// what stops it once it has taken over, and rejects when it ends first, so the app stays open.
+function runStandIn(
+  installer: string,
+  reopen: string[],
+  folder: string,
+): Promise<() => void> {
+  const taken = `${installer}.taken`;
+  rmSync(taken, { force: true });
+  const script = [
+    'while [ -e "$YOURTERMS_HOLD" ]; do sleep 0.1; done',
+    ': > "$YOURTERMS_TAKEN"',
+    'while kill -0 "$YOURTERMS_PID" 2>/dev/null; do sleep 0.1; done',
+    'sh "$YOURTERMS_INSTALLER"',
+    'exec "$@"',
+  ].join("; ");
   const shell = spawn("sh", ["-c", script, "sh", ...reopen], {
     detached: true,
     stdio: "ignore",
@@ -58,13 +71,23 @@ function runStandIn(installer: string, reopen: string[]): Promise<() => void> {
       ...process.env,
       YOURTERMS_PID: String(process.pid),
       YOURTERMS_INSTALLER: installer,
+      YOURTERMS_TAKEN: taken,
+      YOURTERMS_HOLD: path.join(folder, "hold"),
     },
   });
   return new Promise((resolve, reject) => {
-    shell.once("error", reject);
-    shell.once("spawn", () => {
+    const look = setInterval(() => {
+      if (!existsSync(taken)) return;
+      clearInterval(look);
+      shell.removeAllListeners("exit");
       shell.unref();
       resolve(() => shell.kill());
-    });
+    }, 100);
+    const fail = (error: Error) => {
+      clearInterval(look);
+      reject(error);
+    };
+    shell.once("error", fail);
+    shell.once("exit", () => fail(new Error("the stand-in ended first")));
   });
 }

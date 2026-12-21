@@ -85,14 +85,23 @@ type Ghost = {
   handing: number | null;
   done: boolean;
   /** How the handover under way began: the member's click, and the version it recorded. */
-  handed: { clicked: boolean; added: string | null } | null;
+  handed: Handed | null;
   /** An installer that just took over, until the app closes for it or stops it. */
-  takeover: { clicked: boolean; added: string | null } | null;
+  takeover: Handed | null;
   /** The version an automatic install that was stopped recorded, until its take-back is written. */
   takingBack: string | null;
   /** The versions this profile handed over and has not seen running. */
   blocked: string[];
   maxG: number;
+};
+
+/**
+ * What started a handover: the member's plain Restart to update, their Restart on the question,
+ * which accepts losing attached files, or Automatic updates; and the version it recorded.
+ */
+type Handed = {
+  by: "click" | "confirmation" | "away";
+  added: string | null;
 };
 
 type Shown = { version: string; action: number; label: string };
@@ -379,6 +388,35 @@ function named(
     broken(`I1 ${what} of ${version} that the live check has not verified`);
 }
 
+/** An install without the member's click needs Automatic updates, the member away and no files. */
+function installsAlone(
+  g: Ghost,
+  version: string,
+  away: boolean,
+  broken: Broke,
+): void {
+  if (!g.automatic)
+    broken(
+      `I4 ${version} installed without Restart to update while Automatic updates were off`,
+    );
+  if (g.blocked.includes(version))
+    broken(`I6 ${version} installed again by itself after its install failed`);
+  if (!away)
+    broken(
+      `I4 ${version} installed by itself while the member was at the computer`,
+    );
+  if (g.filesHeld)
+    broken(`I4 ${version} installed by itself while unsent files were held`);
+  reached.add("an automatic install");
+}
+
+/** Whether the app may close for an installer that took over, as what started it allows. */
+function mayClose(g: Ghost, takeover: Handed, away: boolean): boolean {
+  if (takeover.by === "confirmation") return true;
+  if (g.filesHeld) return false;
+  return takeover.by === "click" || (g.automatic && away);
+}
+
 /** A click's restart that drops attached files answered the question asked for that offer. */
 function confirmedIfFilesHeld(g: Ghost, version: string, broken: Broke) {
   if (g.filesHeld && !g.grant?.confirmed)
@@ -472,33 +510,20 @@ const performers: {
     named(g, "handover", version, sum, broken);
     const clicked = consented(g, version, sum, job);
     if (clicked) confirmedIfFilesHeld(g, version, broken);
+    const by = !clicked
+      ? "away"
+      : g.grant?.confirmed
+        ? "confirmation"
+        : "click";
     if (clicked) g.grant = null;
-    else {
-      if (!g.automatic)
-        broken(
-          `I4 ${version} installed without Restart to update while Automatic updates were off`,
-        );
-      if (g.blocked.includes(version))
-        broken(
-          `I6 ${version} installed again by itself after its install failed`,
-        );
-      if (!next.away)
-        broken(
-          `I4 ${version} installed by itself while the member was at the computer`,
-        );
-      if (g.filesHeld)
-        broken(
-          `I4 ${version} installed by itself while unsent files were held`,
-        );
-      reached.add("an automatic install");
-    }
+    else installsAlone(g, version, next.away, broken);
     if (!saved.unresolved.includes(version))
       broken("I6 a handover that does not record its version first");
     if (g.blocked.some((each) => !saved.unresolved.includes(each)))
       broken("I6 a handover's record dropped an unresolved version");
     const added = g.blocked.includes(version) ? null : version;
     next.pending.push({ kind: "handedOver", job, before: next.saved, added });
-    g.handed = { clicked, added };
+    g.handed = { by, added };
     next.saved = saved;
     g.blocked = [...new Set([...g.blocked, version])];
     g.handing = job;
@@ -509,9 +534,13 @@ const performers: {
     const g = next.ghost;
     const takeover = g.takeover;
     if (!takeover) return broken("I8 the app closed for no installer");
-    if (!takeover.clicked && !(g.automatic && next.away && !g.filesHeld))
+    if (g.filesHeld && takeover.by !== "confirmation")
       broken(
-        "I4 an automatic install closed the app after the member came back, held files or turned Automatic updates off",
+        "I4 the app closed for an installer while attached files were held, without a confirmation of that offer",
+      );
+    if (takeover.by === "away" && !(g.automatic && next.away))
+      broken(
+        "I4 an automatic install closed the app after the member came back or turned Automatic updates off",
       );
     g.takeover = null;
     g.done = true;
@@ -521,11 +550,19 @@ const performers: {
     const takeover = g.takeover;
     if (!takeover)
       return broken("I8 an installer stopped that had not taken over");
-    if (takeover.clicked || (g.automatic && next.away && !g.filesHeld))
+    if (mayClose(g, takeover, next.away))
       broken(
         "I4 an installer that took over was stopped, though the app could close",
       );
-    reached.add("an automatic install taken back");
+    reached.add(
+      takeover.by === "click"
+        ? "a click's install taken back as files came"
+        : "an automatic install taken back",
+    );
+    // The click's restart asks, as the click would have with these files.
+    const file = g.file;
+    if (takeover.by === "click" && file)
+      g.asking = { version: file.version, sum: file.sum, job: file.job };
     g.takeover = null;
     g.takingBack = takeover.added;
   },
@@ -1197,6 +1234,7 @@ const found = (saved: Saved) => last(replay(saved, FOUND));
 
 const REACHED = [
   "Restart to update while a check runs",
+  "a click's install taken back as files came",
   "a question cancelled",
   "a restart confirmed while files were held",
   "Try again's check verified the failed version",
@@ -1466,6 +1504,50 @@ test("a Cancel sent for an earlier question leaves the newer one open", () => {
     action: "action" in earlier ? earlier.action : 0,
   });
   expect(view(late.state).status).toMatchObject({ state: "asking" });
+});
+
+// The walk keeps the last two actions the window showed, so it never sends Ready's action from
+// before a question once the question has ended: a Ready action is never given back.
+test("a Restart to update from before a question, sent once the question has ended, does nothing", () => {
+  const ready = replay(OFF, [...FOUND, "files attached", "download: ready"]);
+  const first = status(ready);
+  const nodes = replay(last(ready), [
+    `Restart to update on ${A}`,
+    "files sent",
+  ]);
+  expect(status(nodes)).toMatchObject({ state: "ready", version: A });
+  const late = apply(last(nodes), "first Restart to update, late", {
+    type: "click",
+    version: A,
+    action: "action" in first ? first.action : 0,
+  });
+  expect(late.effects).toEqual([]);
+  expect(view(late.state).status).toEqual(status(nodes));
+});
+
+// A file attached after a plain Restart to update, while the installer starts, is not dropped:
+// at take-over the installer stops and the updater asks, for the same offer.
+test("a file attached while a click's installer starts stops it and asks, and only the question's Restart closes the app", () => {
+  const handed = replay(OFF, [
+    ...FOUND,
+    "download: ready",
+    `Restart to update on ${A}`,
+  ]);
+  const nodes = replay(last(handed), [
+    "files attached",
+    "installer started, its take-back written",
+  ]);
+  // The take-back's own move ends with its written report, after the stop and the write.
+  expect(last(nodes).parent?.effects.map((each) => each.type)).toEqual([
+    "stop",
+    "takeBack",
+  ]);
+  expect(status(nodes)).toMatchObject({ state: "asking", version: A });
+  const confirmed = replay(last(nodes), [
+    `Restart on ${A}`,
+    "installer started",
+  ]);
+  expect(last(confirmed).effects.map((each) => each.type)).toEqual(["quit"]);
 });
 
 test("Restart to update clicked while a check runs installs at once, and that check's answer changes nothing", () => {

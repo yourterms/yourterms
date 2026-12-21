@@ -85,14 +85,16 @@ type Phase =
   | { kind: "asking"; id: number; job: number }
   /**
    * `added`: this handover added the version to `unresolved`, which taking it back undoes.
-   * `clicked`: the member's click started it, so the app closes once the installer takes over.
+   * `by`: what started it, which decides at take-over whether the app may close: the member's
+   * Restart to update (`click`), their Restart on the question, which accepts losing attached
+   * files (`confirmation`), or Automatic updates while they were away (`away`).
    */
   | {
       kind: "handingOver";
       id: number;
       job: number;
       added: boolean;
-      clicked: boolean;
+      by: HandedBy;
     }
   | { kind: "failed"; id: number; reason: Failure };
 
@@ -299,15 +301,17 @@ function download(d: Draft, offer: Offer): void {
   d.effects.push({ type: "download", job, version, url, sum, size });
 }
 
+type HandedBy = "click" | "confirmation" | "away";
+
 // The last step before the installer runs: the check on its way is dropped, so nothing it finds
 // can touch the installer, and the version is recorded before anything starts it.
-function handOver(d: Draft, offer: Offer, job: number, clicked: boolean): void {
+function handOver(d: Draft, offer: Offer, job: number, by: HandedBy): void {
   const { s } = d;
   s.check = null;
   const added = !offer.held;
   if (added) s.unresolved = [...s.unresolved, offer.version];
   offer.held = true;
-  offer.phase = { kind: "handingOver", id: fresh(d), job, added, clicked };
+  offer.phase = { kind: "handingOver", id: fresh(d), job, added, by };
   d.effects.push({ type: "handOver", job, saved: record(s) });
 }
 
@@ -369,7 +373,7 @@ function autoInstall(d: Draft): void {
     automaticMay(s, offer) &&
     mayRestartAlone(d)
   )
-    handOver(d, offer, offer.phase.job, false);
+    handOver(d, offer, offer.phase.job, "away");
 }
 
 type Handlers = {
@@ -502,8 +506,9 @@ const on: Handlers = {
     // confirms it.
     if (phase.kind === "ready" && d.s.filesHeld)
       offer.phase = { kind: "asking", id: fresh(d), job: phase.job };
-    else if (phase.kind === "ready" || phase.kind === "asking")
-      handOver(d, offer, phase.job, true);
+    else if (phase.kind === "ready") handOver(d, offer, phase.job, "click");
+    else if (phase.kind === "asking")
+      handOver(d, offer, phase.job, "confirmation");
     // Try again checks the release again first.
     else if (phase.kind === "failed")
       startCheck(d, { offer: offer.id, failure: phase.id });
@@ -530,7 +535,9 @@ const on: Handlers = {
   takenBack(d, { job }) {
     const { s } = d;
     const offer = s.offer;
-    if (offer?.phase.kind !== "ready" || offer.phase.job !== job) return;
+    const phase = offer?.phase;
+    if (phase?.kind !== "ready" && phase?.kind !== "asking") return;
+    if (phase.job !== job || !offer) return;
     s.unresolved = s.unresolved.filter((each) => each !== offer.version);
     offer.held = false;
   },
@@ -539,12 +546,17 @@ const on: Handlers = {
     const offer = s.offer;
     if (offer?.phase.kind !== "handingOver" || offer.phase.job !== job) return;
     const phase = offer.phase;
-    // Taken over, the installer waits for this app to close, which it does on the member's click,
-    // or by itself while the member is still away with no files held. Otherwise the member came
-    // back or attached files while the installer started: it stops, having changed nothing, the
-    // version it recorded is taken back, and the download waits as before.
+    // Taken over, the installer waits for this app to close, which it does once the files held
+    // now allow it: on the member's confirmation that attached files go; on their plain click while
+    // no unsent message holds files; by itself while the member is still away with no files held.
+    // Otherwise files came, or the member came back, while the installer started: it stops, having
+    // changed nothing, the version it recorded is taken back, and the click's restart asks, as
+    // the click would have, while an automatic one waits as before.
     if (result === "started") {
-      if (phase.clicked || mayRestartAlone(d)) {
+      const closes =
+        phase.by === "confirmation" ||
+        (phase.by === "click" ? !s.filesHeld : mayRestartAlone(d));
+      if (closes) {
         d.effects.push({ type: "quit" });
         return;
       }
@@ -560,7 +572,11 @@ const on: Handlers = {
             unresolved: s.unresolved.filter((each) => each !== offer.version),
           },
         });
-      offer.phase = { kind: "ready", id: fresh(d), job };
+      offer.phase = {
+        kind: phase.by === "click" ? "asking" : "ready",
+        id: fresh(d),
+        job,
+      };
       return;
     }
     // Not started once recorded, the version waits for the member's Try again; not recorded,

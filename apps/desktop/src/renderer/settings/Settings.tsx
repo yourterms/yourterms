@@ -1481,7 +1481,7 @@ const failedWords = {
 
 /**
  * A ready update and its Restart to update; the updater decides whether to ask first, and while it
- * asks, its dialog answers.
+ * asks, its dialog answers. The button stays while it asks, so focus can come back to it.
  */
 function readyLine(
   status: Extract<Updates["status"], { state: "ready" | "asking" }>,
@@ -1492,13 +1492,13 @@ function readyLine(
     words: t(away ? "update.readyAway" : "update.ready", {
       version: status.version,
     }),
-    action:
-      status.state === "ready"
-        ? {
-            label: "update.restart",
-            run: () => window.updates.install(status.version, status.action),
-          }
-        : null,
+    action: {
+      label: "update.restart",
+      run: () => {
+        if (status.state === "ready")
+          window.updates.install(status.version, status.action);
+      },
+    },
   };
 }
 

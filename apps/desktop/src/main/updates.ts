@@ -505,17 +505,11 @@ function keptDownload(
 ) {
   let kept: { version: string; folder: string } | null = null;
   return {
-    /** Keeps `folder` if it holds a checked installer newer than the app and the one kept. */
-    async consider(folder: string): Promise<void> {
-      const version = await checkedVersion(folder);
-      if (
-        version === undefined ||
-        !isNewer(version, running) ||
-        (kept && !isNewer(version, kept.version))
-      )
-        return remove(folder);
-      if (kept) await remove(kept.folder);
+    /** Keeps the download in `folder` of `version`, if it is newer than the app. */
+    keep(version: string, folder: string): boolean {
+      if (!isNewer(version, running)) return false;
       kept = { version, folder };
+      return true;
     },
     /** Removes it unless it is of `version`, which the check goes on to verify. */
     withdraw(version: string | null): void {
@@ -533,12 +527,27 @@ function keptDownload(
   };
 }
 
-/** The version of the checked installer in a download's `folder`, if it holds one. */
-async function checkedVersion(folder: string): Promise<string | undefined> {
-  const name = (await readdir(folder).catch(() => [])).find((each) =>
-    /^YourTerms-Setup-.*-x64\.exe$/.test(each),
-  );
-  return name?.slice("YourTerms-Setup-".length, -"-x64.exe".length);
+/**
+ * Where the last download that ended ready is, in the updater's folder: `{ version, folder }`, the
+ * folder's name beside it. A start reads only this to find the installer it keeps, whatever else
+ * the folder holds; its SHA-256 is checked again before it is used.
+ */
+const READY = "ready.json";
+
+/** The download `READY` names, or null when there is none or the file is not the updater's. */
+function readReady(folder: string): { version: string; folder: string } | null {
+  try {
+    const { version, folder: name } = JSON.parse(
+      readFileSync(path.join(folder, READY), "utf8"),
+    );
+    if (typeof version !== "string" || !isRelease(version)) return null;
+    if (typeof name !== "string" || path.basename(name) !== name) return null;
+    if (!existsSync(path.join(folder, name, installerName(version))))
+      return null;
+    return { version, folder: name };
+  } catch {
+    return null;
+  }
 }
 
 /** Whether the file at `file` has the SHA-256 `sum`. */
@@ -552,12 +561,6 @@ async function hasSum(file: string, sum: string): Promise<boolean> {
   }
   return hash.digest("hex") === sum;
 }
-
-/**
- * How many download folders a start looks into for a ready download to keep: one survives a normal
- * run, and a few more only when removals failed.
- */
-const LOOKS = 4;
 
 /** How often a download waiting for the member to be away looks whether they are. */
 const POLL_MS = 30_000;
@@ -693,8 +696,11 @@ export function createUpdater(options: {
         dispatch({ type: "loaded", saved: readSaved(options.settingsFile) });
         break;
       case "save":
-        if (writeSaved(options.settingsFile, effect.saved))
-          dispatch({ type: "saved", choices: effect.saved });
+        if (!writeSaved(options.settingsFile, effect.saved)) break;
+        // Another channel withdraws the old one's offer, a kept download included (rule 1),
+        // whatever its first check then gets.
+        if (effect.saved.channel !== state.channel) stored.withdraw(null);
+        dispatch({ type: "saved", choices: effect.saved });
         break;
       case "cleanUp":
         void cleanUp(effect.keep)
@@ -745,11 +751,11 @@ export function createUpdater(options: {
     dispatch({ type: "release", g, result });
   }
 
-  // Of an earlier start's downloads, only the newest checked installer newer than this version
-  // stays, for the next download of its version, so a ready update is not downloaded twice. An
-  // installer it handed over stays while its version is recorded and newer than this one, as it may
-  // still be waiting for the app to close when the app is opened again. The record of attempts
-  // stays. What cannot be listed is not removed.
+  // Of an earlier start's downloads, only the one `READY` names stays, if it is newer than this
+  // version, for the next download of its version, so a ready update is not downloaded twice; the
+  // others go unread. An installer it handed over stays while its version is recorded and newer
+  // than this one, as it may still be waiting for the app to close when the app is opened again.
+  // The record of attempts stays. What cannot be listed is not removed.
   async function cleanUp(keep: string[]): Promise<void> {
     const removed = await options
       .removeEarlier()
@@ -765,14 +771,15 @@ export function createUpdater(options: {
       );
     }
     const kept = new Set(keep.map(installerName));
-    let looks = 0;
+    const ready = readReady(options.folder);
+    const readyFolder =
+      ready &&
+      stored.keep(ready.version, path.join(options.folder, ready.folder))
+        ? ready.folder
+        : null;
     for (const entry of await readdir(options.folder).catch(() => [])) {
-      if (entry === "handover" || entry === RECORD) continue;
-      const folder = path.join(options.folder, entry);
-      // Only the first few download folders are looked into; the rest, left by removals that
-      // failed, go unread, so a start's work does not grow with them.
-      if (looks++ < LOOKS) await stored.consider(folder);
-      else await remove(folder);
+      if (["handover", RECORD, READY, readyFolder].includes(entry)) continue;
+      await remove(path.join(options.folder, entry));
     }
     for (const file of await readdir(handover).catch(() => [...kept])) {
       if (!kept.has(file)) await remove(path.join(handover, file));
@@ -846,6 +853,7 @@ export function createUpdater(options: {
       .then((result) => {
         job.ended = true;
         if (job.discarded) void forget(effect.job);
+        else if (result === "ready") noteReady(effect.version, job.folder);
         dispatch({ type: "transfer", job: effect.job, result });
       });
   }
@@ -919,6 +927,16 @@ export function createUpdater(options: {
     job.stop?.();
     job.stop = undefined;
     job.file = job.handed.file;
+  }
+
+  /** Writes `READY` for the download that just ended ready; a write that fails stops nothing. */
+  function noteReady(version: string, folder: string): void {
+    const ready = { version, folder: path.basename(folder) };
+    try {
+      writeFileSync(path.join(options.folder, READY), JSON.stringify(ready));
+    } catch (error) {
+      console.error("updates: could not note the ready download", error);
+    }
   }
 
   async function remove(folder: string): Promise<void> {
