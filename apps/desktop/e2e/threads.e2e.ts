@@ -9,6 +9,7 @@ import {
   expect,
   parts,
   sendFrom,
+  settled,
   test,
   threadFrom,
 } from "./app.ts";
@@ -261,7 +262,10 @@ test("sibling branches and a nested question share one list, with focus and draf
     pane.getByRole("button", { name: "Send", exact: true }),
   ).toBeInViewport({ ratio: 1 });
   await expect(paneTranscript).toBeVisible();
-  await pane.getByRole("button", { name: "Show original message" }).click();
+  const original = pane.getByRole("button", { name: "Show original message" });
+  await original.scrollIntoViewIfNeeded();
+  await settled(paneTranscript);
+  await original.click();
   await expect(pane.getByRole("heading", { level: 1 })).toHaveText(
     "Second option",
   );
