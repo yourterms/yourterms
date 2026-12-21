@@ -26,6 +26,7 @@ import {
   measure,
 } from "./counting.ts";
 import { oneAtATime, readIfAny } from "./home.ts";
+import type { ReviewTool } from "./inspection.ts";
 import { memoryTool } from "./memory.ts";
 import { failureOf } from "./model-call.ts";
 import { cut } from "./output.ts";
@@ -122,6 +123,8 @@ export async function runReview(review: {
   computer: Computer;
   /** A change since the initial snapshot invalidates this review, even before its first tool. */
   current?: () => boolean;
+  /** The attempts that issued tool calls have no ordinary chat items. */
+  onTools?: (tools: ReviewTool[]) => void;
   /** Aborted by a new member message in the chat. */
   signal: AbortSignal;
 }): Promise<Change[] | null> {
@@ -195,6 +198,7 @@ export async function runReview(review: {
       tools,
       stopWhen: isStepCount(REVIEW_STEPS),
       toolCallConcurrency: 1,
+      onStepEnd: ({ toolResults }) => review.onTools?.(toolResults),
       // Each call's request, to stop at the limit and log its estimate.
       prepareStep: ({ instructions, messages }) => {
         const step = measured({

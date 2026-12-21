@@ -161,6 +161,8 @@ export function createChanges(
             return "alias.inUse";
           case errorCodes.alias_limit:
             return "alias.limit";
+          case errorCodes.alias_busy:
+            return "alias.busy";
           case errorCodes.submission_conflict:
             return "alias.reviewAgain";
         }
@@ -244,6 +246,12 @@ export function createChanges(
       params: ClientParams<"thread/search">,
     ): Promise<ClientResult<"thread/search"> | MessageKey> {
       const reply = await bridge.request("thread/search", params);
+      return reply.outcome === "result" ? reply.result : failure(reply);
+    },
+    async retirements(): Promise<
+      ClientResult<"model/retirements"> | MessageKey
+    > {
+      const reply = await bridge.request("model/retirements", {});
       return reply.outcome === "result" ? reply.result : failure(reply);
     },
     /**

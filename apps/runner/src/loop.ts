@@ -231,7 +231,7 @@ type TurnRun = {
   /** The thread's agent and how to reach its computer. */
   host: {
     agentId: string;
-    features?: AgentFeatures;
+    features: AgentFeatures;
     computer: () => Promise<Computer>;
     searchUrl: string;
     /** The tools enabled for this turn. */
@@ -2251,7 +2251,7 @@ function chatsOf(
   base: ChatRequest,
 ): Chats {
   const { agentId, features } = host;
-  const within = features?.conversationSearch === false ? threadId : undefined;
+  const within = features.conversationSearch ? undefined : threadId;
   return {
     threadId,
     search: (terms, limit) =>
@@ -2547,7 +2547,7 @@ function calledTool(
 
 /** A routine call through the bridge still goes through its native Zod schema. */
 function resolveTool(host: Host, id: unknown, input: Record<string, unknown>) {
-  if (host.features?.routines !== false && typeof id === "string") {
+  if (host.features.routines && typeof id === "string") {
     const routine = routineTools.get(id);
     if (routine) {
       const tool = { id, tool: routine };

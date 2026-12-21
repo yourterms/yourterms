@@ -148,6 +148,93 @@ test("an earlier call retains its settings, prefix and tool results, but no copy
   }
 });
 
+test("a review shows its memory action and result in both calls until memory is cleared", async () => {
+  const { model, nextCall } = scriptedModel();
+  const { client, agentId } = await startHost(model);
+  const sent = await send(client, agentId, "Use the blue ledger.");
+  await toolSteps(nextCall, 10);
+  await reply(nextCall);
+  await client.endedTurn(sent.turnId);
+  await callTool(nextCall, "memory", {
+    operations: [{ op: "add", line: "Uses the blue ledger." }],
+  });
+  const { prompt } = await reply(nextCall);
+  await client.event(
+    ({ event }) =>
+      event.type === "item/completed" && event.item.type === "memoryChanged",
+  );
+  const action = prompt.findLast((m) => m.role === "assistant")?.content[0];
+  const result = prompt.findLast((m) => m.role === "tool")?.content[0];
+  if (
+    action?.type !== "tool-call" ||
+    result?.type !== "tool-result" ||
+    result.output.type !== "text"
+  )
+    throw new Error("Missing review tool call or result");
+
+  const { calls } = await client.request("thread/calls", sent);
+  const [followUp, first] = calls.filter((call) => call.kind === "review");
+  if (!first || !followUp) throw new Error("Missing review call");
+  const memoryParts = async (callId: number) => {
+    const { parts } = await client.request("thread/call", {
+      threadId: sent.threadId,
+      callId,
+    });
+    return parts.filter(
+      (p) =>
+        (p.kind === "action" || p.kind === "result") &&
+        p.source.endsWith("memory"),
+    );
+  };
+  const input = { kind: "action", text: JSON.stringify(action.input) };
+  const output = { kind: "result", text: result.output.value };
+  expect(await memoryParts(first.id)).toMatchObject([
+    { ...input, source: "Called memory" },
+    { ...output, source: "Returned by memory" },
+  ]);
+  expect(await memoryParts(followUp.id)).toMatchObject([input, output]);
+
+  const { changes } = await client.request("learning/list", { agentId });
+  const save = changes[0];
+  if (!save) throw new Error("Missing automatic save");
+  await client.request("learning/undo", { agentId, id: save.id });
+  const erased = [
+    { kind: "action", text: null },
+    { kind: "result", text: null },
+  ];
+  expect(await memoryParts(first.id)).toMatchObject(erased);
+  expect(await memoryParts(followUp.id)).toMatchObject(erased);
+});
+
+test("the review includes fresh knowledge missing from the chat snapshot", async () => {
+  const { model, nextCall } = scriptedModel();
+  const { client, agentId } = await startHost(model);
+  const first = await send(client, agentId, "Remember that I prefer charts.");
+  await callTool(nextCall, "memory", {
+    operations: [{ op: "add", line: "Prefers charts." }],
+  });
+  await reply(nextCall);
+  await client.endedTurn(first.turnId);
+  const sent = await send(client, agentId, "Prepare a report.");
+  await toolSteps(nextCall, 9);
+  await reply(nextCall);
+  await client.endedTurn(sent.turnId);
+  const { prompt } = await reply(nextCall, "NO_CHANGE");
+  const { calls } = await client.request("thread/calls", sent);
+  const review = calls.find((call) => call.kind === "review");
+  if (!review) throw new Error("Missing review");
+  const { parts } = await client.request("thread/call", {
+    threadId: sent.threadId,
+    callId: review.id,
+  });
+  const knowledge = parts.find((part) => part.kind === "memory")?.text;
+  expect(knowledge).toContain("Prefers charts.");
+  const last = prompt.at(-1)?.content[0];
+  if (typeof last === "string" || last?.type !== "text")
+    throw new Error("Missing review instructions");
+  expect(last.text).toContain(knowledge);
+});
+
 test("a review after a settings change links repeated messages and tools only to the new evidence", async () => {
   const { model, nextCall } = scriptedModel();
   const { client, agentId, clock } = await startHost(model);

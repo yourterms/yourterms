@@ -2,6 +2,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import {
   type Agent,
+  type ClientResult,
   type Language,
   language as languageSchema,
   MAX_API_KEY_LENGTH,
@@ -63,7 +64,7 @@ import {
   Spinner,
 } from "../icons.tsx";
 import { dialogOverlay, primaryButton, secondaryButton } from "../look.ts";
-import { menuItem, selectContent } from "../menu.ts";
+import { menuItem, menuPadding, selectContent } from "../menu.ts";
 import { type MessageKey, t } from "../messages.ts";
 import { type Profile, saveProfile, useProfile } from "../profile.ts";
 import type { RunnerStore } from "../runner/store.ts";
@@ -103,6 +104,7 @@ export type SettingsProps = {
   models: Model[];
   aliases: ModelAlias[];
   onAlias: RunnerStore["alias"];
+  onRetirements: RunnerStore["retirements"];
   modelsVerified: boolean;
   onUpdateAgent: (
     agentId: string,
@@ -255,7 +257,7 @@ export const Settings = memo(function Settings(props: SettingsProps) {
             event.preventDefault();
             opener.focus();
           }}
-          className="fixed inset-x-3 top-12 bottom-3 z-50 m-auto flex max-h-[692px] max-w-[964px] overflow-hidden rounded-xl bg-window text-fg shadow-xl max-[760px]:inset-2"
+          className="fixed inset-x-3 top-12 bottom-3 z-50 m-auto flex max-h-[692px] max-w-[964px] overflow-hidden rounded-xl bg-window text-fg shadow-xl max-[760px]:inset-x-2 max-[760px]:bottom-2"
         >
           {showList && (
             <div
@@ -322,7 +324,9 @@ export const Settings = memo(function Settings(props: SettingsProps) {
                     className="control ms-2 mt-3 inline-flex h-8 flex-none items-center gap-2 self-start rounded-lg px-2 font-semibold text-fg-2 text-ui hover:bg-hover hover:text-fg"
                   >
                     <ArrowLeftIcon />
-                    {t("appSettings.back")}
+                    <span className="max-[224px]:sr-only">
+                      {t("appSettings.back")}
+                    </span>
                   </button>
                 </>
               )}
@@ -525,7 +529,7 @@ function SelectMenu<Value extends string>({
           <Menu.Content
             align="start"
             sideOffset={4}
-            collisionPadding={16}
+            collisionPadding={menuPadding}
             className={selectContent}
           >
             <Menu.RadioGroup
@@ -581,14 +585,15 @@ function agentsWaiting(
 // several it asks first, naming the model, its provider and how many agents, and holds with
 // Changing models… until the host answered for each (`bulkTargets`). While a change is on its way
 // its row waits with a spinner, and one the host refuses says why under its row with Try again. The
-// agents it changed leave the selection; any selected meanwhile stay. A model the host marks
-// retiring that agents run on shows a notice whose Select them selects those agents. While the host
+// agents it changed leave the selection; any selected meanwhile stay. Retirement notices cover
+// saved choices too, but Select them selects only agents using the model by default. While the host
 // is not connected, or has not confirmed its models since it connected, Change model… waits, saying
 // why.
 function AgentsSection({
   agents,
   models,
   aliases,
+  onRetirements,
   modelsVerified,
   connection,
   changes,
@@ -621,6 +626,22 @@ function AgentsSection({
   const hint = useId();
   const ready = connection.state === "ready";
   const waiting = agentsWaiting(ready, agents, modelsVerified);
+  const [snapshot, setSnapshot] = useState<{
+    models: Model[];
+    result: ClientResult<"model/retirements"> | MessageKey;
+  }>();
+  const saved = snapshot?.models === models ? snapshot.result : undefined;
+  useEffect(() => {
+    if (!ready || !modelsVerified || !models.some((model) => model.retiresOn))
+      return;
+    let active = true;
+    void onRetirements().then((result) => {
+      if (active) setSnapshot({ models, result });
+    });
+    return () => {
+      active = false;
+    };
+  }, [ready, modelsVerified, models, onRetirements]);
   const ofSelected = listed.filter(({ id }) => selected.has(id));
   // The picker marks the selected agents' model when they share one.
   const first = ofSelected[0];
@@ -678,30 +699,43 @@ function AgentsSection({
   return (
     <>
       {head}
-      {retiring(models, listed).map(({ model, retiresOn, agentIds }) => (
+      {typeof saved === "string" && <p role="alert">{t(saved)}</p>}
+      {retiring(
+        models,
+        listed,
+        typeof saved === "string" ? undefined : saved,
+      ).map(({ model, retiresOn, agentIds, threads, routines }) => (
         <div
           key={model.id}
           className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-line-strong bg-window p-4"
         >
-          <p className="min-w-0 flex-1">
-            {t(
-              agentIds.length === 1
-                ? "appSettings.retiringOne"
-                : "appSettings.retiring",
-              {
+          <div className="min-w-0 flex-1">
+            <p>
+              {t("appSettings.retiring", {
                 model: model.displayName,
+                provider: model.provider.name,
                 day: retirementDay(retiresOn),
-                count: String(agentIds.length),
-              },
-            )}
-          </p>
-          <button
-            type="button"
-            onClick={() => setPicked(new Set(agentIds))}
-            className={secondaryButton}
-          >
-            {t("appSettings.selectThem")}
-          </button>
+              })}
+              {agentIds.length > 0 &&
+                ` ${t(
+                  agentIds.length === 1
+                    ? "appSettings.retiringOne"
+                    : "appSettings.retiringAgents",
+                  { count: String(agentIds.length) },
+                )}`}
+            </p>
+            {threads && <p>{t("appSettings.retiringThreads")}</p>}
+            {routines && <p>{t("appSettings.retiringRoutines")}</p>}
+          </div>
+          {agentIds.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setPicked(new Set(agentIds))}
+              className={secondaryButton}
+            >
+              {t("appSettings.selectThem")}
+            </button>
+          )}
         </div>
       ))}
       <div className="flex flex-wrap items-center gap-2 border-line border-b pb-3">

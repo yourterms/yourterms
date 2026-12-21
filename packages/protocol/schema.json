@@ -84,6 +84,14 @@
         "$ref": "#/$defs/ModelListResult"
       }
     },
+    "model/retirements": {
+      "params": {
+        "$ref": "#/$defs/Empty"
+      },
+      "result": {
+        "$ref": "#/$defs/ModelRetirementsResult"
+      }
+    },
     "provider/setKey": {
       "params": {
         "$ref": "#/$defs/ProviderSetKeyParams"
@@ -969,6 +977,7 @@
         "chatId",
         "modelId",
         "compactAt",
+        "features",
         "primary",
         "pinned",
         "hidden",
@@ -6144,7 +6153,34 @@
       "required": [
         "models",
         "defaultModelId",
-        "providers"
+        "providers",
+        "aliases"
+      ],
+      "additionalProperties": false
+    },
+    "ModelRetirementsResult": {
+      "type": "object",
+      "properties": {
+        "threads": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "routines": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        }
+      },
+      "required": [
+        "threads",
+        "routines"
       ],
       "additionalProperties": false
     },
@@ -7937,11 +7973,6 @@
             "orchid"
           ]
         },
-        "modelId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
-        },
         "selection": {
           "type": "object",
           "properties": {
@@ -8044,11 +8075,6 @@
             "stone",
             "orchid"
           ]
-        },
-        "modelId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
         },
         "selection": {
           "type": "object",
@@ -10890,6 +10916,7 @@
         "models",
         "defaultModelId",
         "providers",
+        "aliases",
         "modelReady"
       ],
       "additionalProperties": false

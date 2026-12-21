@@ -68,9 +68,9 @@ export function useInspection(
               event.preventDefault();
               target.opener?.focus({ preventScroll: true });
             }}
-            className="fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100vh-48px)] w-[min(680px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-line-strong bg-card text-fg shadow-xl"
+            className="dialog-panel flex h-fit max-w-[680px] flex-col"
           >
-            <div className="border-line border-b px-5 pt-4 pb-3">
+            <div className="border-line border-b px-5 pt-4 pb-3 max-[320px]:px-2">
               <div className="flex items-center justify-between gap-2">
                 <Dialog.Title className="title">
                   {t("inspect.title")}
@@ -85,7 +85,7 @@ export function useInspection(
                 {t("inspect.description")}
               </Dialog.Description>
             </div>
-            <div className="min-h-0 overflow-y-auto p-4 text-body tabular-nums">
+            <div className="min-h-0 overflow-y-auto p-4 text-body tabular-nums max-[320px]:px-2 short:flex-none">
               {/* Refresh a reply opened in progress once it ends. Other turns leave its pages alone. */}
               <Page<ContextCall>
                 key={
@@ -172,7 +172,7 @@ function Page<T>({
         children(page.rows)
       )}
       {page && (cursors.length > 0 || next !== null) && (
-        <div className="mt-3 flex justify-between gap-2">
+        <div className="mt-3 flex flex-wrap justify-between gap-2">
           {cursors.length > 0 && (
             <button
               type="button"
@@ -222,12 +222,12 @@ function Calls({
           <li key={call.id} className="min-w-0">
             <button
               type="button"
-              className="control flex w-full items-center gap-2 rounded-row p-2 text-start hover:bg-hover aria-expanded:bg-selected [&>svg]:size-4 [&>svg]:flex-none aria-expanded:[&>svg]:rotate-0 [&>svg]:-rotate-90"
+              className="control flex w-full flex-wrap items-center gap-2 rounded-row p-2 text-start hover:bg-hover aria-expanded:bg-selected [&>svg]:size-4 [&>svg]:flex-none aria-expanded:[&>svg]:rotate-0 [&>svg]:-rotate-90"
               aria-expanded={open}
               onClick={() => setSelected(open ? null : call.id)}
             >
               <ChevronDownIcon />
-              <span className="grid min-w-0 flex-1">
+              <span className="grid min-w-0 flex-1 max-[320px]:basis-2/3">
                 <span className="truncate font-medium">
                   {t(`inspect.call.${call.kind}`)} · {call.requested.model}
                 </span>
@@ -282,27 +282,29 @@ function CallDetails({ call }: { call: ContextCall }) {
   const unknown = t("inspect.unknown");
   return (
     <>
-      <table className="w-full table-fixed text-start text-ui [overflow-wrap:anywhere] [&_td]:pe-2 [&_td]:py-1 [&_th]:pe-2 [&_th]:text-start [&_th]:font-medium">
-        <thead>
-          <tr className="border-line border-b text-fg-2">
-            <th scope="col" />
-            <th scope="col">{t("inspect.requested")}</th>
-            <th scope="col">{t("inspect.confirmed")}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {(["provider", "model", "effort"] as const).map((field) => (
-            <tr key={field}>
-              <th scope="row">{t(`inspect.${field}`)}</th>
-              <td>{call.requested[field] ?? t("inspect.default")}</td>
-              <td>{call.confirmed[field] ?? unknown}</td>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-64 table-fixed text-start text-ui [overflow-wrap:anywhere] [&_td]:pe-2 [&_td]:py-1 [&_th]:pe-2 [&_th]:text-start [&_th]:font-medium">
+          <thead>
+            <tr className="border-line border-b text-fg-2">
+              <th scope="col" />
+              <th scope="col">{t("inspect.requested")}</th>
+              <th scope="col">{t("inspect.confirmed")}</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {(["provider", "model", "effort"] as const).map((field) => (
+              <tr key={field}>
+                <th scope="row">{t(`inspect.${field}`)}</th>
+                <td>{call.requested[field] ?? t("inspect.default")}</td>
+                <td>{call.confirmed[field] ?? unknown}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
       <div>
         <h3 className="font-semibold">{t("inspect.tokens")}</h3>
-        <dl className="mt-1 grid grid-cols-[repeat(auto-fit,minmax(96px,1fr))] gap-2 text-ui">
+        <dl className="mt-1 grid grid-cols-[repeat(auto-fit,minmax(min(96px,100%),1fr))] gap-2 text-ui">
           {(
             [
               "inputTokens",
@@ -329,7 +331,7 @@ function Source({ part }: { part: ContextPart }) {
   const row = (
     <>
       <span
-        className={`min-w-0 flex-1 ${part.kind === "history" ? "truncate" : "[overflow-wrap:anywhere]"}`}
+        className={`min-w-0 flex-1 max-[320px]:basis-2/3 ${part.kind === "history" ? "truncate" : "[overflow-wrap:anywhere]"}`}
       >
         <span className="font-medium">{t(`inspect.part.${part.kind}`)}</span> ·{" "}
         {part.source}
@@ -348,14 +350,14 @@ function Source({ part }: { part: ContextPart }) {
   );
   if (part.text === null)
     return (
-      <div className="flex min-h-8 items-center gap-2 px-2 py-1 text-ui">
+      <div className="flex min-h-8 flex-wrap items-center gap-2 px-2 py-1 text-ui">
         {row}
         <span className="text-fg-3 text-small">{t("inspect.unavailable")}</span>
       </div>
     );
   return (
     <details className="group">
-      <summary className="control flex min-h-8 items-center gap-2 rounded-row px-2 py-1 text-ui hover:bg-hover [&>svg]:size-4 [&>svg]:flex-none [&>svg]:-rotate-90 group-open:[&>svg]:rotate-0">
+      <summary className="control flex min-h-8 flex-wrap items-center gap-2 rounded-row px-2 py-1 text-ui hover:bg-hover [&>svg]:size-4 [&>svg]:flex-none [&>svg]:-rotate-90 group-open:[&>svg]:rotate-0">
         <ChevronDownIcon />
         {row}
       </summary>

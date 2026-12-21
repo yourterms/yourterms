@@ -12,13 +12,13 @@
 // as a message the user forwarded;
 // an image a tool returned, which cannot be wrapped, comes labelled as such (`imageMessage`).
 import { existsSync, readFileSync } from "node:fs";
-import {
-  type AgentFile,
-  DEFAULT_AGENT_FEATURES,
-  type ForwardedMessage,
-  type Language,
-  type Routine,
-  type Turn,
+import type {
+  AgentFeatures,
+  AgentFile,
+  ForwardedMessage,
+  Language,
+  Routine,
+  Turn,
 } from "@yourterms/protocol";
 import type {
   AssistantModelMessage,
@@ -40,7 +40,7 @@ import type {
 export function reportsInChat(report: Routine["report"]): string {
   return report === "every"
     ? "every result, even when unchanged"
-    : "only what is new or needs the user’s attention, excluding questions sent on their own";
+    : "only new findings or new reasons to act since the last result shown in chat";
 }
 
 /** The prompt texts a chat's requests are built from, in English only (prompts/README.md). */
@@ -291,6 +291,8 @@ export function resultsInOrder(
 
 /** A chat's request as assembled from what is stored, with where each message came from. */
 export type ChatRequest = Request & {
+  /** The learning revision when its private system blocks were read, if known. */
+  learningRevision?: number;
   /** Each message's position, in order; null for a checkpoint, a repeated message or a notice. */
   positions: (Position | null)[];
   /** Each tool result it sends, in the order sent (`resultsInOrder` finds a part's). */
@@ -381,9 +383,9 @@ export function assembleRequest(
   deliveries: Map<string, Claimed[]>,
   wholeText: (file: AgentFile) => string,
   runnerNotices: Pick<Prompts, "wake" | "resume" | "continued">,
+  features: AgentFeatures,
   compaction?: Compaction,
   continuations: Map<string, ContinuationData[]> = new Map(),
-  features = DEFAULT_AGENT_FEATURES,
 ): Omit<ChatRequest, "builtAt"> {
   const request: Omit<ChatRequest, "builtAt"> = {
     instructions: compaction?.prefix ?? prefix,

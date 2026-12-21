@@ -7,6 +7,7 @@ const agent = {
   color: "iris",
   modelId: "large",
   compactAt: null,
+  features: DEFAULT_AGENT_FEATURES,
 } as Agent;
 
 // Save changes sends what the member edited and changed, the name without its outer spaces.

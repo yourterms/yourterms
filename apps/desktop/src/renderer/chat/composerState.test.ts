@@ -21,6 +21,7 @@ const assistant = { id: "a1", name: "Assistant", color: "teal" } as const;
 // Send was enabled and the draft went to the agent shown before.
 test("New message holds Send while a recipient is still being typed, though an agent's chip shows", () => {
   const newMessage = {
+    opened: 1,
     agents: [assistant],
     selected: assistant,
     onChoosing: () => {},

@@ -24,6 +24,7 @@ import {
   Spinner,
 } from "../icons.tsx";
 import { primaryButton, searchField, selectTrigger } from "../look.ts";
+import { menuPadding } from "../menu.ts";
 import { type MessageKey, t } from "../messages.ts";
 import { matchesAll, searchWords } from "../search.ts";
 import {
@@ -118,7 +119,7 @@ export function retirementDay(day: string): string {
 // field first that spans every provider, then one section per provider in one scrolling list,
 // each with its first models and the rest under "N more models" (50 at a time up to 200, past
 // which the search narrows them, so a long list stays quick, and Show fewer folds it again), and
-// beside the list a details pane, always open, for the highlighted model. It lists the models
+// a details pane beside the list (below it in narrow windows) for the highlighted model. It lists the models
 // switched on on the Models page and the agent's saved model `kept` (`pickable`); a search
 // replaces the sections with matches, each naming its provider, 50 at a time. A model that cannot
 // run an agent shows, but cannot be picked, and its details say why. The field keeps focus: typing
@@ -409,13 +410,13 @@ function PickerContent({
   // If neither side has room for both panes, overlap the trigger by the shortfall.
   // The stacked panes need more height. Settings adds an 8px inset on each side.
   const stackedHeight = boundary
-    ? "max-[512px]:min-h-[min(432px,100vh-48px)]"
-    : "max-[512px]:min-h-[min(432px,100vh-32px)]";
+    ? "max-[512px]:min-h-[min(432px,100vh-88px)]"
+    : "max-[512px]:min-h-[min(432px,100vh-56px)]";
   return (
     <Popover.Content
       align="start"
       sideOffset={4}
-      collisionPadding={16}
+      collisionPadding={boundary ? 16 : menuPadding}
       collisionBoundary={boundary}
       aria-label={t("modelPicker.title")}
       onEscapeKeyDown={(event) => saving && event.preventDefault()}
@@ -429,14 +430,17 @@ function PickerContent({
         if (managing.current || document.activeElement !== document.body)
           event.preventDefault();
       }}
-      className={`z-50 flex h-[min(512px,var(--radix-popover-content-available-height))] min-h-[min(288px,100vh-96px)] w-[min(648px,var(--radix-popover-content-available-width))] flex-col overflow-hidden rounded-xl border border-line-strong bg-card text-fg shadow-lg outline-none data-[side=bottom]:translate-y-[min(0px,var(--radix-popover-content-available-height)-100%)] data-[side=top]:translate-y-[max(0px,100%-var(--radix-popover-content-available-height))] data-[state=open]:animate-fade-in ${stackedHeight}`}
+      className={`z-50 flex h-[min(512px,var(--radix-popover-content-available-height))] min-h-[min(288px,100vh-96px)] w-[min(648px,var(--radix-popover-content-available-width))] flex-col overflow-auto rounded-xl border border-line-strong bg-card text-fg shadow-lg outline-none data-[side=bottom]:translate-y-[min(0px,var(--radix-popover-content-available-height)-100%)] data-[side=top]:translate-y-[max(0px,100%-var(--radix-popover-content-available-height))] data-[state=open]:animate-fade-in ${stackedHeight}`}
     >
       {note && (
         <div className="flex-none border-line border-b bg-sunk px-3 py-2 text-fg-2 text-small">
           {note}
         </div>
       )}
-      <div className="flex min-h-0 flex-1 max-[512px]:flex-col" inert={saving}>
+      <div
+        className="flex min-h-0 flex-1 max-[512px]:flex-col short:min-h-32 short:max-[512px]:min-h-64"
+        inert={saving}
+      >
         <div className="grid w-1/2 min-h-0 min-w-0 flex-none grid-rows-[auto_1fr_auto] border-line border-e max-[512px]:h-2/5 max-[512px]:min-h-28 max-[512px]:w-full max-[512px]:grid-cols-[1fr_auto] max-[512px]:border-e-0 max-[512px]:border-b">
           <div className="relative mx-2 mt-2 min-w-0">
             <span className="pointer-events-none absolute inset-y-0 start-3 grid place-items-center text-fg-2">

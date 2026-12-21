@@ -135,6 +135,88 @@ test("the menu button and F10 pop up the application menu, whose New agent… op
   await expect(actions).toHaveCount(1);
 });
 
+test("the narrow drawer scrolls to the profile and Settings keeps Back and Close clear of the window controls", async ({
+  profile,
+}) => {
+  const host = await profile.startHost();
+  const window = await profile.launch({ host });
+  // The 480 × 480 window at 250% zoom, in CSS pixels.
+  await window.setViewportSize({ width: 192, height: 192 });
+  await window.getByRole("button", { name: "Open sidebar" }).click();
+  const rail = window.getByRole("navigation", { name: "Main" });
+  const activity = rail.getByRole("button", { name: "Activity" });
+  await activity.focus();
+  await expect(activity).toBeInViewport({ ratio: 1 });
+  await window.keyboard.press("Tab");
+  const member = rail.getByRole("button", { name: /profile and settings/ });
+  await expect(member).toBeFocused();
+  await expect(member).toBeInViewport({ ratio: 1 });
+  await window.keyboard.press("Enter");
+  const settings = window.getByRole("menuitem", { name: "Settings…" });
+  await expect(settings).toBeInViewport({ ratio: 1 });
+  await settings.click();
+
+  // Playwright's click bypasses Electron's native hit test. The draggable 40 px
+  // title bar and its system buttons would swallow these clicks.
+  await window.setViewportSize({ width: 480, height: 480 });
+  const back = window.getByRole("button", { name: "Back to settings" });
+  const close = window.getByRole("button", { name: "Close settings" });
+  await expect(back).toBeFocused();
+  expect((await back.boundingBox())?.y).toBeGreaterThanOrEqual(40);
+  expect((await close.boundingBox())?.y).toBeGreaterThanOrEqual(40);
+  await back.click();
+  await expect(window.getByRole("tab", { name: "Profile" })).toBeFocused();
+  await close.click();
+  await expect(member).toBeFocused();
+});
+
+test("zoomed menus, popovers and agent forms stay in reach below the title bar", async ({
+  profile,
+}) => {
+  const host = await profile.startHost();
+  const window = await profile.launch({ host });
+  await window.setViewportSize({ width: 192, height: 192 });
+  await window.getByRole("button", { name: /Search agents/ }).click();
+  const query = window.getByRole("combobox", { name: /Search agents/ });
+  await expect(query).toBeFocused();
+  expect((await query.boundingBox())?.y).toBeGreaterThanOrEqual(40);
+  await window.keyboard.press("Escape");
+
+  await window.setViewportSize({ width: 274, height: 274 });
+  await window.getByRole("button", { name: /^Context,/ }).click();
+  const context = window.getByRole("dialog", { name: "Context" });
+  await expect(context).toBeInViewport({ ratio: 1 });
+  await window.setViewportSize({ width: 192, height: 192 });
+  await expect(context).toBeInViewport({ ratio: 1 });
+  await window.keyboard.press("Escape");
+  await window.setViewportSize({ width: 274, height: 274 });
+  await window.getByRole("button", { name: "Open sidebar" }).click();
+  await window
+    .getByRole("button", { name: "Actions for Assistant" })
+    .press("Enter");
+  const menu = window.getByRole("menu");
+  await expect(menu).toBeInViewport({ ratio: 1 });
+  expect((await menu.boundingBox())?.y).toBeGreaterThanOrEqual(40);
+  await window.keyboard.press("End");
+  await expect(
+    menu.getByRole("menuitem", { name: "Delete agent…" }),
+  ).toBeInViewport({ ratio: 1 });
+  await window.keyboard.press("Home");
+  await menu.getByRole("menuitem", { name: "Agent settings…" }).click();
+  await window.getByRole("button", { name: "Model", exact: true }).click();
+  const search = window.getByRole("combobox", { name: "Search models" });
+  await expect(search).toBeInViewport({ ratio: 1 });
+  expect((await search.boundingBox())?.y).toBeGreaterThanOrEqual(40);
+  await window.keyboard.press("Escape");
+  await window.keyboard.press("Escape");
+  await window.getByRole("button", { name: "New agent" }).click();
+  const dialog = window.getByRole("dialog", { name: "New agent" });
+  await expect(dialog).toBeInViewport({ ratio: 1 });
+  expect((await dialog.boundingBox())?.y).toBeGreaterThanOrEqual(40);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toBeHidden();
+});
+
 test("the thread pane widens until the chat keeps 300 px, and as the window narrows the pane gives way first, then the agents list", async ({
   profile,
 }) => {

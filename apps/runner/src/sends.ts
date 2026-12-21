@@ -32,7 +32,7 @@ import {
   type Waiting,
 } from "./follow-ups.ts";
 import { type Forward, forwardOf, quotedLength } from "./forward.ts";
-import type { ModelRules } from "./model-rules.ts";
+import { inheritedSelection, type ModelRules } from "./model-rules.ts";
 import { RequestError } from "./request-error.ts";
 import { claimDeliveries } from "./requests.ts";
 import type { Core, Lookups, Parts } from "./runner.ts";
@@ -222,7 +222,8 @@ export function threadStartMethod({
       requireSelection(selection);
       return selection;
     }
-    return selectionOf(
+    return inheritedSelection(
+      store,
       parent === undefined ? agent : requireThread(parent.threadId),
     );
   }

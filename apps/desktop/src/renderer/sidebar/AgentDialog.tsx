@@ -25,7 +25,6 @@ export type AgentLooks = Required<
 // the host, and the dialog stays open with the reason when it refuses.
 export function AgentDialog({
   open,
-  supportsInstructions,
   onOpenChange,
   color: firstColor,
   onSave,
@@ -33,7 +32,6 @@ export function AgentDialog({
   afterCreate,
 }: {
   open: boolean;
-  supportsInstructions: boolean;
   onOpenChange: (open: boolean) => void;
   /** The colour it starts on: the one after the newest agent's. */
   color: AgentLooks["color"];
@@ -88,7 +86,7 @@ export function AgentDialog({
             if (!created.current) return returnFocus.current?.focus();
             requestAnimationFrame(() => afterCreate.current?.focus());
           }}
-          className="fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100vh-32px)] w-[min(460px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-line-strong bg-window pt-5 text-fg shadow-xl"
+          className="dialog-panel flex h-fit max-w-[460px] flex-col bg-window pt-5"
         >
           <Dialog.Title className="title ps-6 pe-14">
             {t("agent.newTitle")}
@@ -97,7 +95,7 @@ export function AgentDialog({
             {t("agent.dialogDescription")}
           </Dialog.Description>
           <form
-            className="flex min-h-0 flex-col"
+            className="flex min-h-0 flex-col short:flex-none"
             onSubmit={async (event) => {
               event.preventDefault();
               if (!valid || saving) return;
@@ -105,8 +103,7 @@ export function AgentDialog({
               const failed = await onSave({
                 name: trimmed,
                 color,
-                ...(instructions.trim() &&
-                  supportsInstructions && { instructions }),
+                ...(instructions.trim() && { instructions }),
               });
               setSaving(false);
               setError(failed);
@@ -144,9 +141,7 @@ export function AgentDialog({
                 </NameHint>
               </div>
               <ColorChoice value={color} onChange={setColor} kind="agent" />
-              {supportsInstructions && (
-                <Instructions text={instructions} onChange={setInstructions} />
-              )}
+              <Instructions text={instructions} onChange={setInstructions} />
             </div>
             <div className="grid gap-3 border-line border-t px-6 py-4">
               {error && (
@@ -155,7 +150,7 @@ export function AgentDialog({
                   {t(error)}
                 </p>
               )}
-              <div className="flex justify-end gap-2">
+              <div className="flex flex-wrap justify-end gap-2">
                 <Dialog.Close asChild>
                   <button type="button" className={secondaryButton}>
                     {t("dialog.cancel")}

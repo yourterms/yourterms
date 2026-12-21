@@ -4,6 +4,7 @@
 import {
   type Agent,
   agentColor,
+  DEFAULT_AGENT_FEATURES,
   type Item,
   type McpServer,
   type Model,
@@ -79,6 +80,7 @@ export function agentsOf(chats: Thread[]): Agent[] {
     chatId: chat.id,
     modelId: chat.modelId,
     compactAt: chat.id === "t-pinned" ? 400_000 : null,
+    features: DEFAULT_AGENT_FEATURES,
     primary: index === 0,
     pinned: chat.pinned,
     hidden: false,

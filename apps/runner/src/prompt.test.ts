@@ -1,4 +1,4 @@
-import type { RequestItem } from "@yourterms/protocol";
+import { DEFAULT_AGENT_FEATURES, type RequestItem } from "@yourterms/protocol";
 import type { ModelMessage } from "ai";
 import { describe, expect, test } from "vitest";
 import { config } from "./config.ts";
@@ -130,6 +130,7 @@ test("an empty Send's turn that claimed a typed answer before its first call sta
     ]),
     () => "",
     prompts,
+    DEFAULT_AGENT_FEATURES,
   );
   expect(messages.map(({ content }) => content)).toEqual([
     prompts.continued,
@@ -197,6 +198,7 @@ test.each([
       new Map(),
       () => "",
       prompts,
+      DEFAULT_AGENT_FEATURES,
       {
         cut: { turnId: "thanked", index: 1, itemId: "react" },
         checkpoint: "Checkpoint.",

@@ -274,11 +274,7 @@ export function createRunnerStore(
     });
     void bridge.request("model/list", {}).then((reply) => {
       if (reply.outcome === "result")
-        update({
-          ...reply.result,
-          aliases: reply.result.aliases ?? [],
-          modelsVerified: true,
-        });
+        update({ ...reply.result, modelsVerified: true });
     });
     void activity.loadActivity(null);
   }
@@ -323,7 +319,6 @@ export function createRunnerStore(
         const { connection } = state;
         update({
           ...lists,
-          aliases: lists.aliases ?? [],
           ...(connection.state === "ready" && {
             connection: {
               ...connection,

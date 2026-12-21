@@ -23,6 +23,14 @@ import {
 import { RequestError } from "./request-error.ts";
 import type { Store } from "./store.ts";
 
+export type ReviewTool = { toolName: string; input: unknown; output: unknown };
+type Review = {
+  instruction: string;
+  revision: number;
+  staged: Map<string, string>;
+  step?: (tools: ReviewTool[]) => void;
+};
+
 type Site = {
   threadId: string;
   turnId: string | undefined;
@@ -32,7 +40,7 @@ type Site = {
   request?: ChatRequest;
   /** A summary substitutes a note. A review also shortens the system prefix. */
   omit?: { indices: Set<number>; note?: string; instructionCount?: number };
-  review?: string;
+  review?: Review;
   title?: { messageId: string; repliedTo?: string };
 };
 
@@ -45,7 +53,11 @@ type Origin =
   | { prefix: number; index: number; from: number; to: number; label?: string }
   | "saved";
 
-type Source = Omit<ContextPart, "text"> & { digest: string; origin?: Origin };
+type Source = Omit<ContextPart, "text"> & {
+  digest: string;
+  origin?: Origin | "review";
+  learningRevision?: number;
+};
 type Params = Parameters<Inspect>[0];
 const PAGE = 64;
 const PAGE_BYTES = 256 * 1024;
@@ -144,18 +156,19 @@ type Add = (
   kind: ContextPart["kind"],
   source: string,
   text: string,
-  origin?: Origin,
+  origin?: Source["origin"],
+  learningRevision?: number,
 ) => void;
 
 // A review appends freshly read memory and skills. Reuse an exact copy in the
-// prefix when it exists. Private review-only data stays unavailable.
+// prefix when it exists. A changed block needs its own version.
 function blockOrigin(
   prefix: number | undefined,
   index: number,
   from: number,
   text: string,
   review?: ChatRequest,
-): Origin | undefined {
+): Origin {
   if (prefix === undefined) return "saved";
   if (review) {
     if (from === 0) return "saved";
@@ -168,7 +181,7 @@ function blockOrigin(
       if (start >= 0)
         return { prefix, index, from: start, to: start + body.length, label };
     }
-    return;
+    return "saved";
   }
   return { prefix, index, from, to: from + text.length };
 }
@@ -178,6 +191,7 @@ function systemParts(
   content: string,
   index: number,
   prefix: number | undefined,
+  learningRevision: number | undefined,
   review?: ChatRequest,
 ) {
   let from = 0;
@@ -186,11 +200,11 @@ function systemParts(
   )) {
     const origin = blockOrigin(prefix, index, from, text, review);
     if (/^[^\n]+\n<outside_content source="memory">/.test(text))
-      add("memory", "MEMORY.md", text, origin);
+      add("memory", "MEMORY.md", text, origin, learningRevision);
     else if (/^[^\n]+\n<outside_content source="skills">/.test(text))
-      add("skills", "Skill directory", text, origin);
+      add("skills", "Skill directory", text, origin, learningRevision);
     else if (text.startsWith("Files of your skills"))
-      add("skills", "Skill files", text, origin);
+      add("skills", "Skill files", text, origin, learningRevision);
     else if (text.startsWith("Current connector tools"))
       add("tools", "Connector directory", text, origin);
     else if (review) add("instructions", "Review instructions", text, origin);
@@ -229,8 +243,15 @@ function textPart(
       : add("summary", "Checkpoint", text, origin);
   if (origin)
     return add("history", role === "user" ? "User" : "Assistant", text, origin);
-  if (text === site.review)
-    return systemParts(add, text, 0, prefix, site.request);
+  if (text === site.review?.instruction)
+    return systemParts(
+      add,
+      text,
+      0,
+      prefix,
+      site.review.revision,
+      site.request,
+    );
   if (text === site.omit?.note)
     return add("cut", "Earlier messages", text, "saved");
   add("other", "Notice", text);
@@ -249,25 +270,42 @@ function toolPart(
   add: Add,
   part: ToolPart,
   sent: ChatRequest["results"][number] | undefined,
-  summary: boolean,
+  site: Site,
 ) {
-  const origin =
-    sent?.callId === part.toolCallId ? { item: sent.itemId } : undefined;
+  // Review tools follow all the chat results in the SDK's prompt.
+  const review = sent === undefined ? site.review : undefined;
+  const origin = review
+    ? "review"
+    : sent?.callId === part.toolCallId
+      ? { item: sent.itemId }
+      : undefined;
   if (part.type === "tool-call")
-    return add("action", part.toolName, JSON.stringify(part.input), origin);
+    return add(
+      "action",
+      part.toolName,
+      JSON.stringify(part.input),
+      origin,
+      review?.revision,
+    );
   const text =
     part.output.type === "text"
       ? part.output.value
       : JSON.stringify(part.output);
   const leftOut =
-    summary &&
+    site.kind === "summary" &&
     sent?.output !== undefined &&
     text === leftOutOutput(part.toolName, sent.output.size, sent.itemId);
   const cut =
     leftOut ||
     sent?.output?.form === "pointer" ||
     sent?.output?.form === "preview";
-  add(cut ? "cut" : "result", part.toolName, text, leftOut ? "saved" : origin);
+  add(
+    cut ? "cut" : "result",
+    part.toolName,
+    text,
+    leftOut ? "saved" : origin,
+    review?.revision,
+  );
 }
 
 export class Inspections {
@@ -282,13 +320,92 @@ export class Inspections {
       WHERE header ->> '$.status' = 'running'`);
   }
 
-  /** A removed directory or cleared memory is unavailable in older calls in every thread,
-   * including an inherited prefix. One indexed write, independent of the number of calls. */
+  /** A call made after an erasure can still send an older or inherited snapshot. */
   erase(agentId: string, kind: "memory" | "skills") {
     this.#db
-      .prepare(`UPDATE agents SET ${kind}_erased_through =
-      (SELECT coalesce(max(id), 0) FROM model_calls) WHERE id = ?`)
+      .prepare(`UPDATE agents SET ${kind}_erased_at =
+      (SELECT revision FROM learning_boundary WHERE agent_id = ?1) WHERE id = ?1`)
       .run(agentId);
+  }
+
+  // A review uses the SDK's own tool loop. Its actions have no chat item or
+  // tool_results row. Keep their text private until the review publishes.
+  review(
+    threadId: string,
+    turnId: string,
+    instruction: string,
+    revision: number,
+  ) {
+    const site: Review = { instruction, revision, staged: new Map() };
+    return {
+      site,
+      step: (tools: ReviewTool[]) => site.step?.(tools),
+      publish: () => {
+        if (site.staged.size === 0) return;
+        this.#store.transaction(() => {
+          for (const [digest, text] of site.staged)
+            this.#save(threadId, text, `${turnId}:${digest}`);
+        });
+      },
+    };
+  }
+
+  #pages(threadId: string, sources: Source[]) {
+    const pages = [];
+    for (let i = 0; i < sources.length; i += PAGE) {
+      const page = sources.slice(i, i + PAGE);
+      // A full page needs one lookup. While the last page grows, reuse
+      // groups of eight instead of saving the whole page at every step.
+      const size = page.length === PAGE ? PAGE : 8;
+      const groups = [];
+      for (let j = 0; j < page.length; j += size)
+        groups.push(
+          this.#save(threadId, JSON.stringify(page.slice(j, j + size))),
+        );
+      pages.push(groups);
+    }
+    return pages;
+  }
+
+  // The SDK finishes each step before starting the next attempt. Include the
+  // last step even when no further request sends its results back to the model.
+  #reviewStep(
+    review: Review,
+    threadId: string,
+    id: number | bigint,
+    pages: string[][],
+    sources: Source[],
+  ) {
+    const start = sources.length - (sources.length % PAGE);
+    const tail = sources.slice(start);
+    review.step = (tools) => {
+      if (!tools.length) return;
+      const add = (kind: "action" | "result", source: string, text: string) => {
+        const digest = hash(text);
+        review.staged.set(digest, text);
+        tail.push({
+          kind,
+          source,
+          bytes: Buffer.byteLength(text),
+          digest,
+          origin: "review",
+          learningRevision: review.revision,
+        });
+      };
+      for (const tool of tools) {
+        const name = tool.toolName.slice(0, 220);
+        add("action", `Called ${name}`, JSON.stringify(tool.input));
+        add("result", `Returned by ${name}`, String(tool.output));
+      }
+      this.#store.transaction(() => {
+        const updated = pages
+          .slice(0, start / PAGE)
+          .concat(this.#pages(threadId, tail));
+        this.#db
+          .prepare("UPDATE model_calls SET pages = ? WHERE id = ?")
+          .run(JSON.stringify(updated), id);
+      });
+    };
   }
 
   /** The call starts only once the freshness check passed, once per attempt. */
@@ -319,25 +436,20 @@ export class Inspections {
     };
     const id = this.#store.transaction(() => {
       const sources = this.#sources(site, params);
-      const pages = [];
-      for (let i = 0; i < sources.length; i += PAGE) {
-        const page = sources.slice(i, i + PAGE);
-        // A full page needs one lookup. While the last page grows, reuse
-        // groups of eight instead of saving the whole page at every step.
-        const size = page.length === PAGE ? PAGE : 8;
-        const groups = [];
-        for (let j = 0; j < page.length; j += size)
-          groups.push(
-            this.#save(threadId, JSON.stringify(page.slice(j, j + size))),
-          );
-        pages.push(groups);
-      }
+      const pages = this.#pages(threadId, sources);
       for (const part of sources) header.bytes += part.bytes;
-      return this.#db
+      const callId = this.#db
         .prepare(`INSERT INTO model_calls (thread_id, turn_id, header, pages)
         VALUES (?, ?, ?, ?)`)
-        .run(threadId, turnId, JSON.stringify(header), JSON.stringify(pages))
-        .lastInsertRowid;
+        .run(
+          threadId,
+          turnId,
+          JSON.stringify(header),
+          JSON.stringify(pages),
+        ).lastInsertRowid;
+      if (site.review)
+        this.#reviewStep(site.review, threadId, callId, pages, sources);
+      return callId;
     });
     let step: number | null = null;
     return (part) => {
@@ -358,8 +470,7 @@ export class Inspections {
     };
   }
 
-  #save(threadId: string, body: string): string {
-    const digest = hash(body);
+  #save(threadId: string, body: string, digest = hash(body)): string {
     this.#db
       .prepare(
         "INSERT OR IGNORE INTO call_versions (thread_id, digest, body) VALUES (?, ?, ?)",
@@ -391,12 +502,7 @@ export class Inspections {
     const originOf = origins(site, versions.checkpoint);
     const sent = results(site);
     const sources: Source[] = [];
-    const add = (
-      kind: ContextPart["kind"],
-      source: string,
-      text: string,
-      origin?: Origin,
-    ) => {
+    const add: Add = (kind, source, text, origin, learningRevision) => {
       const digest =
         origin === "saved" ? this.#save(threadId, text) : hash(text);
       sources.push({
@@ -405,6 +511,7 @@ export class Inspections {
         bytes: Buffer.byteLength(text),
         digest,
         origin,
+        learningRevision,
       });
     };
     if (params.tools?.length)
@@ -418,7 +525,14 @@ export class Inspections {
       if (message.role === "system") {
         if (index >= instructionCount)
           add("instructions", "Date notice", message.content, "saved");
-        else systemParts(add, message.content, index, prefix);
+        else
+          systemParts(
+            add,
+            message.content,
+            index,
+            prefix,
+            request?.learningRevision,
+          );
         continue;
       }
       for (const part of message.content) {
@@ -436,12 +550,7 @@ export class Inspections {
             break;
           case "tool-call":
           case "tool-result":
-            toolPart(
-              add,
-              part,
-              sent[next[part.type]++],
-              site.kind === "summary",
-            );
+            toolPart(add, part, sent[next[part.type]++], site);
             break;
           default:
             // No private reasoning or image contents go into the inspection.
@@ -500,7 +609,7 @@ export class Inspections {
     after = 0,
   }: ClientParams<"thread/call">): ClientResult<"thread/call"> {
     const row = this.#db
-      .prepare(`SELECT pages, turn_id, step, memory_erased_through AS memory, skills_erased_through AS skills
+      .prepare(`SELECT pages, turn_id, step, memory_erased_at AS memory, skills_erased_at AS skills
         FROM model_calls JOIN threads ON threads.id = model_calls.thread_id
         JOIN agents ON agents.id = (threads.thread ->> '$.agentId')
         WHERE model_calls.thread_id = ? AND model_calls.id = ?`)
@@ -536,7 +645,7 @@ export class Inspections {
           kind,
           source: name,
           bytes,
-          text: this.#verified(threadId, source, callId, row),
+          text: this.#verified(threadId, source, row),
         });
         size += bytes;
       }
@@ -601,15 +710,22 @@ export class Inspections {
   #verified(
     threadId: string,
     source: Source,
-    callId: number,
-    erased: { memory: number; skills: number },
+    erased: { memory: number; skills: number; turn_id: string },
   ): string | null {
     if (
       (source.kind === "memory" || source.kind === "skills") &&
-      callId <= erased[source.kind]
+      (source.learningRevision === undefined ||
+        source.learningRevision < erased[source.kind])
     )
       return null;
-    const text = this.#resolve(threadId, source);
+    // A review can copy information between stores. Erasing either hides its older actions.
+    if (
+      source.origin === "review" &&
+      (source.learningRevision === undefined ||
+        source.learningRevision < Math.max(erased.memory, erased.skills))
+    )
+      return null;
+    const text = this.#resolve(threadId, source, erased.turn_id);
     return text !== undefined && hash(text) === source.digest ? text : null;
   }
 
@@ -623,8 +739,11 @@ export class Inspections {
   #resolve(
     threadId: string,
     { kind, origin, digest }: Source,
+    turnId: string,
   ): string | undefined {
     if (!origin) return;
+    if (origin === "review")
+      return this.#version(threadId, `${turnId}:${digest}`);
     if (typeof origin === "string") return this.#version(threadId, digest);
     if ("delivery" in origin)
       return this.#db

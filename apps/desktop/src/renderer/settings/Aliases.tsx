@@ -2,7 +2,7 @@
 // so a rename or a new description saves directly and a model or effort change goes to review.
 import * as Dialog from "@radix-ui/react-dialog";
 import {
-  type ClientResult,
+  type AliasImpact,
   MAX_ALIAS_DESCRIPTION,
   MAX_ALIAS_NAME,
   MAX_MODEL_ALIASES,
@@ -29,6 +29,16 @@ import { ChevronDownIcon, Spinner, TrashIcon } from "../icons.tsx";
 import { dialogOverlay, primaryButton, secondaryButton } from "../look.ts";
 import { type MessageKey, t } from "../messages.ts";
 import { ConfirmDialog } from "../sidebar/ConfirmDialog.tsx";
+import {
+  type Details,
+  firstDetails,
+  kinds,
+  nextDetails,
+  type ReadPage,
+  reviewAlias,
+  type Summary,
+  totals,
+} from "./aliasReview.ts";
 import type { SettingsProps } from "./Settings.tsx";
 
 type AliasProps = Pick<SettingsProps, "aliases" | "models" | "onAlias">;
@@ -130,13 +140,10 @@ export function Aliases(props: SettingsProps) {
   );
 }
 
-type Preview = ClientResult<"model/previewAlias">;
 type Review = {
   original: ModelAlias;
   alias: ModelAlias;
-  preview: Preview;
-  page: number;
-  hasThreads: boolean;
+  summary: Summary;
 };
 
 function aliasChanged(original: ModelAlias | null, aliases: ModelAlias[]) {
@@ -154,16 +161,22 @@ function labelsFor(
   original: ModelAlias | null,
   changedModel: boolean,
   review: Review | null,
-): { title: MessageKey; action: MessageKey } {
+  reading: boolean,
+): { title: MessageKey; action: MessageKey; back: MessageKey } {
   if (review)
+    return { title: "alias.review", action: "alias.apply", back: "alias.back" };
+  if (reading)
+    return { title: "alias.edit", action: "alias.loading", back: "alias.back" };
+  if (!original)
     return {
-      title: "alias.review",
-      action: review.preview.next ? "alias.next" : "alias.apply",
+      title: "alias.add",
+      action: "alias.create",
+      back: "dialog.cancel",
     };
-  if (!original) return { title: "alias.add", action: "alias.create" };
   return {
     title: "alias.edit",
     action: changedModel ? "alias.review" : "settings.save",
+    back: "dialog.cancel",
   };
 }
 
@@ -213,16 +226,20 @@ function AliasEditor({
   });
   const { pick } = draft;
   const [review, setReview] = useState<Review | null>(null);
+  const [details, setDetails] = useState<Details | null>(null);
+  const [reading, setReading] = useState(false);
+  const generation = useRef(0);
   const [includeThreads, setIncludeThreads] = useState(true);
   const [confirm, setConfirm] = useState<"discard" | "delete" | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<MessageKey | null>(null);
   const returnFocus = useRef<HTMLElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
+  const shown = details ?? review;
   // A second Enter must not apply a change before the member has seen its consequences.
   useLayoutEffect(() => {
-    if (review) titleRef.current?.focus();
-  }, [review]);
+    if (shown) titleRef.current?.focus();
+  }, [shown]);
   const model = models.find(({ id }) => id === pick?.modelId);
   const stale = aliasChanged(original, aliases);
   const { metadata, changedModel, dirty, warning } = draftChange(
@@ -233,8 +250,27 @@ function AliasEditor({
     stale,
   );
 
+  // A disconnect or changed choice invalidates the whole review, even after reconnecting.
+  useLayoutEffect(() => {
+    if (warning) {
+      setReading(false);
+      setDetails(null);
+      setReview(null);
+    }
+    return () => {
+      generation.current++;
+    };
+  }, [warning]);
+
   function close() {
     if (busy) return;
+    if (reading || review) {
+      generation.current++;
+      setReading(false);
+      if (details) setDetails(null);
+      else setReview(null);
+      return;
+    }
     if (!dirty) return onClose();
     returnFocus.current =
       document.activeElement instanceof HTMLElement
@@ -243,11 +279,51 @@ function AliasEditor({
     setConfirm("discard");
   }
 
-  const disabled = busy || !!warning || !dirty || !metadata.name || !pick;
-  const { title, action } = labelsFor(original, changedModel, review);
+  const pending = busy || reading;
+  const disabled = pending || !!warning || !dirty || !metadata.name || !pick;
+  const { title, action, back } = labelsFor(
+    original,
+    changedModel,
+    review,
+    reading,
+  );
+
+  async function preview() {
+    if (disabled || !original || !pick) return;
+    const alias = {
+      id: original.id,
+      ...metadata,
+      modelId: pick.modelId,
+      effort: pick.effort,
+    };
+    const mine = ++generation.current;
+    setReading(true);
+    setError(null);
+    const read: ReadPage = async (after) => {
+      const result = await onAlias("model/previewAlias", {
+        alias,
+        after: after ?? undefined,
+      });
+      return mine === generation.current ? result : null;
+    };
+    const result =
+      review && details
+        ? await nextDetails(read, review.summary, details, includeThreads)
+        : await reviewAlias(read);
+    if (!result || mine !== generation.current) return;
+    setReading(false);
+    if (typeof result === "string") {
+      setDetails(null);
+      setReview(null);
+      setError(result);
+    } else if ("counts" in result)
+      setReview({ original, alias, summary: result });
+    else setDetails(result);
+  }
 
   async function submit() {
     if (disabled || !pick) return;
+    if (original && changedModel && !review) return preview();
     setBusy(true);
     setError(null);
     const result = await save(pick);
@@ -255,37 +331,19 @@ function AliasEditor({
     if (typeof result === "string") {
       setError(result);
       setReview(null);
-    } else if (result) onClose();
+    } else onClose();
   }
 
   async function save({ modelId, effort }: ModelSelection) {
     if (!original)
       return onAlias("model/createAlias", { ...metadata, modelId, effort });
-    if (!changedModel)
+    if (!review)
       return onAlias("model/updateAlias", { id: original.id, ...metadata });
-    // Each cursor carries the previous page's revision. Only the final revision can be applied.
-    if (review?.preview.next === null)
-      return onAlias("model/upgradeAlias", {
-        alias: review.alias,
-        revision: review.preview.revision,
-        includeThreads,
-      });
-    const alias = { id: original.id, ...metadata, modelId, effort };
-    const preview = await onAlias("model/previewAlias", {
-      alias,
-      after: review?.preview.next ?? undefined,
+    return onAlias("model/upgradeAlias", {
+      alias: review.alias,
+      revision: review.summary.revision,
+      includeThreads,
     });
-    if (typeof preview === "string") return preview;
-    setReview({
-      original,
-      alias,
-      preview,
-      page: (review?.page ?? 0) + 1,
-      hasThreads:
-        review?.hasThreads ||
-        preview.items.some(({ kind }) => kind === "thread"),
-    });
-    return null;
   }
 
   const deleting = confirm === "delete" ? original : null;
@@ -300,6 +358,89 @@ function AliasEditor({
   }
   const issue = warning ?? error;
 
+  const editor = (
+    <>
+      <div
+        className="min-h-0 overflow-y-auto rounded-t-xl p-5 max-[320px]:px-2 short:flex-none"
+        key={title}
+      >
+        <Dialog.Title
+          ref={titleRef}
+          tabIndex={-1}
+          className="mb-5 title outline-none max-[480px]:mb-3"
+        >
+          {t(title)}
+        </Dialog.Title>
+        {review ? (
+          <Impact
+            review={review}
+            models={models}
+            includeThreads={includeThreads}
+            onInclude={setIncludeThreads}
+            onDetails={(exceptions) =>
+              setDetails(
+                firstDetails(review.summary, includeThreads, exceptions),
+              )
+            }
+            busy={busy}
+          />
+        ) : (
+          <AliasFields
+            draft={draft}
+            models={models}
+            model={model}
+            kept={original?.modelId ?? null}
+            busy={pending}
+            onChange={(next) => {
+              setDraft(next);
+              setError(null);
+            }}
+          />
+        )}
+      </div>
+      {issue && (
+        <p role="alert" className="px-5 pb-3 text-ui">
+          {t(issue)}
+        </p>
+      )}
+      <div
+        className="flex flex-wrap items-center justify-end gap-2 px-5 pb-5 max-[320px]:px-2 data-[review=true]:border-line data-[review=true]:border-t data-[review=true]:pt-4"
+        data-review={!!review}
+      >
+        {original && !review && (
+          <IconButton
+            label={t("alias.remove")}
+            className="me-auto"
+            disabled={pending || !ready || stale}
+            onClick={(event) => {
+              returnFocus.current = event.currentTarget;
+              setConfirm("delete");
+            }}
+          >
+            <TrashIcon />
+          </IconButton>
+        )}
+        <button
+          type="button"
+          className={secondaryButton}
+          aria-disabled={busy}
+          onClick={close}
+        >
+          {t(back)}
+        </button>
+        <button
+          type="button"
+          className={primaryButton}
+          aria-disabled={disabled}
+          onClick={submit}
+        >
+          {pending && <Spinner />}
+          {t(action)}
+        </button>
+      </div>
+    </>
+  );
+
   return (
     <Dialog.Root open onOpenChange={close}>
       <Dialog.Portal>
@@ -310,82 +451,20 @@ function AliasEditor({
             event.preventDefault();
             opener.current?.focus();
           }}
-          className="fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100vh-64px)] w-[min(520px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl bg-window text-fg shadow-xl"
+          className="dialog-panel flex h-fit max-w-[520px] flex-col bg-window"
         >
-          <Dialog.Title
-            ref={titleRef}
-            tabIndex={-1}
-            className="mx-5 mt-5 title outline-none"
-          >
-            {t(title)}
-          </Dialog.Title>
-          <div className="min-h-0 overflow-y-auto p-5" key={review?.page ?? 0}>
-            {review ? (
-              <Impact
-                review={review}
-                models={models}
-                includeThreads={includeThreads}
-                onInclude={setIncludeThreads}
-                busy={busy}
-              />
-            ) : (
-              <AliasFields
-                draft={draft}
-                models={models}
-                model={model}
-                kept={original?.modelId ?? null}
-                busy={busy}
-                onChange={(next) => {
-                  setDraft(next);
-                  setError(null);
-                }}
-              />
-            )}
-          </div>
-          {issue && (
-            <p role="alert" className="px-5 pb-3 text-ui">
-              {t(issue)}
-            </p>
+          {details ? (
+            <ReviewDetails
+              titleRef={titleRef}
+              details={details}
+              includeThreads={includeThreads}
+              reading={reading}
+              onBack={close}
+              onNext={preview}
+            />
+          ) : (
+            editor
           )}
-          <div
-            className="flex items-center justify-end gap-2 px-5 pb-5 data-review:border-line data-review:border-t data-review:pt-4"
-            data-review={review ? "" : undefined}
-          >
-            {original && !review && (
-              <IconButton
-                label={t("alias.remove")}
-                className="me-auto"
-                disabled={busy || !ready || !!stale}
-                onClick={(event) => {
-                  returnFocus.current = event.currentTarget;
-                  setConfirm("delete");
-                }}
-              >
-                <TrashIcon />
-              </IconButton>
-            )}
-            <button
-              type="button"
-              className={secondaryButton}
-              aria-disabled={busy}
-              onClick={() => {
-                if (busy) return;
-                if (review) setReview(null);
-                else close();
-              }}
-            >
-              {t(review ? "alias.back" : "dialog.cancel")}
-            </button>
-            <button
-              type="button"
-              className={primaryButton}
-              aria-disabled={disabled}
-              onClick={submit}
-            >
-              {busy && <Spinner />}
-              {t(action)}
-            </button>
-          </div>
           <ConfirmDialog
             open={confirm !== null}
             onOpenChange={() => setConfirm(null)}
@@ -409,6 +488,66 @@ function AliasEditor({
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
+  );
+}
+
+function ReviewDetails({
+  titleRef,
+  details,
+  includeThreads,
+  reading,
+  onBack,
+  onNext,
+}: {
+  titleRef: RefObject<HTMLHeadingElement | null>;
+  details: Details;
+  includeThreads: boolean;
+  reading: boolean;
+  onBack: () => void;
+  onNext: () => void;
+}) {
+  const end = details.offset + details.items.length;
+  return (
+    <>
+      <div
+        className="min-h-0 overflow-y-auto rounded-t-xl p-5 max-[320px]:px-2 short:flex-none"
+        key={details.offset}
+      >
+        <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+          <Dialog.Title
+            ref={titleRef}
+            tabIndex={-1}
+            className="title outline-none"
+          >
+            {t(details.exceptions ? "alias.exceptions" : "alias.work")}
+          </Dialog.Title>
+          <span className="text-fg-2 text-ui tabular-nums" role="status">
+            {t(details.items.length === 1 ? "alias.position" : "alias.range", {
+              start: (details.offset + 1).toLocaleString("en"),
+              end: end.toLocaleString("en"),
+              total: details.total.toLocaleString("en"),
+            })}
+          </span>
+        </div>
+        <ImpactList items={details.items} includeThreads={includeThreads} />
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-line border-t px-5 py-4 max-[320px]:px-2">
+        <button type="button" className={secondaryButton} onClick={onBack}>
+          {t("alias.summary")}
+        </button>
+        {end < details.total && (
+          <button
+            type="button"
+            className={secondaryButton}
+            aria-disabled={reading}
+            onClick={onNext}
+          >
+            {reading && <Spinner />}
+            {t("alias.next")}
+          </button>
+        )}
+      </div>
+    </>
   );
 }
 
@@ -490,21 +629,25 @@ function AliasFields({
 }
 
 function Impact({
-  review: { original, alias: destinationAlias, preview, page, hasThreads },
+  review: { original, alias: destinationAlias, summary },
   models,
   includeThreads,
   onInclude,
+  onDetails,
   busy,
 }: {
   review: Review;
   models: Model[];
   includeThreads: boolean;
   onInclude: (include: boolean) => void;
+  onDetails: (exceptions: boolean) => void;
   busy: boolean;
 }) {
   const model = models.find(({ id }) => id === destinationAlias.modelId);
+  const { first: preview, counts } = summary;
+  const { total, blocked, adapted } = totals(summary, includeThreads);
   return (
-    <div className="grid gap-4 wrap-anywhere">
+    <div className="grid gap-4 wrap-anywhere max-[480px]:gap-2">
       <div className="grid gap-1">
         <p className="font-semibold">{destinationAlias.name}</p>
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
@@ -514,7 +657,7 @@ function Impact({
           <dd>{destination(destinationAlias, models)}</dd>
         </dl>
       </div>
-      {hasThreads && (
+      {counts.thread.total > 0 && (
         <div className="grid gap-1">
           <label className="flex items-center gap-2 font-medium">
             <input
@@ -531,6 +674,87 @@ function Impact({
           )}
         </div>
       )}
+      {total === 0 ? (
+        <p className="text-fg-2">{t("alias.empty")}</p>
+      ) : total <= SHORTLIST ? (
+        <ImpactList items={preview.items} includeThreads={includeThreads} />
+      ) : (
+        <div className="grid gap-2">
+          <div className="overflow-x-auto">
+            <table
+              aria-label={t("alias.work")}
+              className="w-full wrap-normal text-end tabular-nums max-[320px]:text-small"
+            >
+              <thead className="text-fg-2 text-ui">
+                <tr>
+                  <th scope="col" className="text-start font-medium">
+                    {t("alias.work")}
+                  </th>
+                  <th scope="col" className="ps-3 font-medium max-[320px]:ps-1">
+                    {t("alias.switch")}
+                  </th>
+                  <th scope="col" className="ps-3 font-medium max-[320px]:ps-1">
+                    {t("alias.stay")}
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {kinds.map((kind) => {
+                  const row = counts[kind];
+                  if (!row.total) return null;
+                  const stay =
+                    kind === "thread" && !includeThreads
+                      ? row.total
+                      : row.blocked;
+                  return (
+                    <tr key={kind} className="border-line border-t">
+                      <th scope="row" className="py-1 text-start font-normal">
+                        {t(`alias.${kind}sCount`)}
+                      </th>
+                      <td>{(row.total - stay).toLocaleString("en")}</td>
+                      <td>{stay.toLocaleString("en")}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {blocked > 0 && (
+            <p className="text-waiting text-ui">
+              {t(blocked === 1 ? "alias.blockedOne" : "alias.blockedMany", {
+                count: blocked.toLocaleString("en"),
+              })}
+            </p>
+          )}
+          {adapted > 0 && (
+            <p className="text-waiting text-ui">
+              {t(adapted === 1 ? "alias.adaptedOne" : "alias.adaptedMany", {
+                count: adapted.toLocaleString("en"),
+              })}
+            </p>
+          )}
+          <div className="flex flex-wrap gap-4 text-ui">
+            <button
+              type="button"
+              className="link"
+              disabled={busy}
+              onClick={() => onDetails(false)}
+            >
+              {t("alias.details")}
+            </button>
+            {blocked + adapted > 0 && (
+              <button
+                type="button"
+                className="link"
+                disabled={busy}
+                onClick={() => onDetails(true)}
+              >
+                {t("alias.viewExceptions")}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       <div className="grid gap-2 text-fg-2 text-ui">
         <p>{t("alias.timing")}</p>
         <ModelWarnings
@@ -539,47 +763,51 @@ function Impact({
           losesImages={preview.losesImages}
         />
       </div>
-      <div>
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="font-semibold">{t("alias.work")}</h3>
-          {(page > 1 || preview.next) && (
-            <span className="text-fg-3 text-ui">
-              {t("alias.page", { page })}
-            </span>
-          )}
-        </div>
-        {preview.items.length === 0 && (
-          <p className="mt-1 text-fg-2">{t("alias.empty")}</p>
-        )}
-        <ul className="divide-y divide-line">
-          {preview.items.map((item) => {
-            const excluded = item.kind === "thread" && !includeThreads;
-            return (
-              <li key={`${item.kind}:${item.id}`} className="grid gap-1 py-2">
-                <div className="text-fg-3 text-ui">
-                  {[
-                    t(`alias.${item.kind}`),
-                    item.kind !== "agent" && item.agentName,
-                    item.inherited && t("alias.inherited"),
-                    item.archived && t("alias.archived"),
-                    excluded && t("alias.excluded"),
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </div>
-                <span className={excluded ? "text-fg-3" : undefined}>
-                  {item.name}
-                </span>
-                {!excluded && (item.blocked || item.adaptAnswer) && (
-                  <p className="text-ui text-waiting">
-                    {t(item.blocked ? "alias.blocked" : "alias.reference")}
-                  </p>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      </div>
     </div>
+  );
+}
+
+function ImpactList({
+  items,
+  includeThreads,
+}: {
+  items: AliasImpact[];
+  includeThreads: boolean;
+}) {
+  return (
+    <ul className="divide-y divide-line wrap-anywhere">
+      {items.map((item) => {
+        const excluded = item.kind === "thread" && !includeThreads;
+        return (
+          <li key={`${item.kind}:${item.id}`} className="grid gap-1 py-2">
+            <div className="text-fg-3 text-ui">
+              {[
+                t(`alias.${item.kind}`),
+                item.kind !== "agent" && item.agentName,
+                item.inherited && t("alias.inherited"),
+                item.archived && t("alias.archived"),
+                excluded && t("alias.excluded"),
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </div>
+            <span className={excluded ? "text-fg-3" : undefined}>
+              {item.name}
+            </span>
+            {!excluded && (item.blocked || item.adaptAnswer) && (
+              <p className="text-ui text-waiting">
+                {t(
+                  item.blocked
+                    ? item.inherited
+                      ? "alias.blockedInherited"
+                      : "alias.blocked"
+                    : "alias.reference",
+                )}
+              </p>
+            )}
+          </li>
+        );
+      })}
+    </ul>
   );
 }

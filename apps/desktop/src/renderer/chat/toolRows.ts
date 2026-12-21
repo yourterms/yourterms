@@ -196,6 +196,12 @@ const displays: Record<string, Display> = {
     done: "tool.searchChats.done",
     failed: "tool.searchChats.failed",
   },
+  search_skills: {
+    icon: SkillIcon,
+    running: "tool.searchSkills.running",
+    done: "tool.searchSkills.done",
+    failed: "tool.searchSkills.failed",
+  },
   read_chat_item: {
     icon: ThreadIcon,
     running: "tool.readChatItem.running",

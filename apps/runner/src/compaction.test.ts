@@ -22,7 +22,14 @@ import {
 import { config } from "./config.ts";
 import type { ConfiguredModel } from "./counting.ts";
 import { Client, manualClock, NOW } from "./fixtures/client.ts";
-import { home, sendInThread, setModel, useHost } from "./fixtures/host.ts";
+import {
+  callTool,
+  home,
+  inspectKnowledge,
+  sendInThread,
+  setModel,
+  useHost,
+} from "./fixtures/host.ts";
 import {
   messages,
   type ScriptedCall,
@@ -1371,7 +1378,7 @@ describe("the summary after a pause", () => {
     const summary = await nextCall();
     await client.request("agent/update", {
       agentId: String(agentId),
-      modelId: "large",
+      selection: { modelId: "large" },
     });
     expect(summary.aborted()).toBe(true);
   });
@@ -1423,7 +1430,7 @@ describe("the summary after a pause", () => {
     const summary = await nextCall();
     await client.request("agent/update", {
       agentId: String(agentId),
-      modelId: "twin",
+      selection: { modelId: "twin" },
     });
     expect(summary.aborted()).toBe(true);
     await vi.waitFor(() => expect(clock.pending()).toContain(0));
@@ -2624,20 +2631,6 @@ describe("on a host", () => {
     await reply(nextCall, "A chart.");
   });
 
-  test("only document tools read the lists of files kept for a checkpoint", async () => {
-    const { model, nextCall } = scriptedModel();
-    const { send, ended, agentId } = await start(model, { budget: HOST });
-    workspaceFile(agentId, "report.txt", "Q3 report.");
-    const used = vi.spyOn(Store.prototype, "used");
-    const id = await send("Read the report");
-    await read(nextCall, "report.txt", undefined, "shell");
-    await read(nextCall, "report.txt");
-    await reply(nextCall, "Read.");
-    await ended(id);
-    expect(used).toHaveBeenCalledTimes(1);
-    used.mockRestore();
-  });
-
   // The model gets no note when what the chat used changes, a file call writes
   // no thread update, and a checkpoint lists what was live when it was written.
   test("a file call adds no thread update and no note, and a checkpoint lists the open card, the skills used and the documents", async () => {
@@ -2902,14 +2895,20 @@ describe("on a host", () => {
 
   test("the rebuilt prefix holds the current memory and today's date, and the notices it covers are no longer sent", async () => {
     const { model, nextCall } = scriptedModel();
-    const { client, send, ended, agentId, clock } = await start(model, {
-      budget: HOST,
-    });
+    const { client, send, ended, agentId, clock, threadId } = await start(
+      model,
+      {
+        budget: HOST,
+      },
+    );
     await client.request("memory/write", {
       agentId: String(agentId),
       text: "Old fact.",
     });
     await send(big("1", 4000));
+    await callTool(nextCall, "memory", {
+      operations: [{ op: "remove", text: "Old fact." }],
+    });
     const first = await reply(nextCall, "One.");
     expect(prefix(first).join("\n")).toContain("Old fact.");
     await client.request("memory/write", {
@@ -2931,7 +2930,7 @@ describe("on a host", () => {
     clock.advance(24 * 60 * 60 * 1000);
     // The pause starts a summary in the background, which the message drops.
     expect(isSummaryRequest(await nextCall())).toBe(true);
-    await send(big("3", 4000));
+    const third = await send(big("3", 4000));
     const summary = await nextCall();
     expect(isSummaryRequest(summary)).toBe(true);
     summary.text(headed("Two long messages."));
@@ -2946,6 +2945,12 @@ describe("on a host", () => {
       ["assistant", "Two."],
       ["user", big("3", 4000)],
     ]);
+    await ended(third);
+    const sent = { threadId: threadId(), turnId: third };
+    const beforeRefresh = await inspectKnowledge(client, sent, "summary");
+    const refreshed = await inspectKnowledge(client, sent);
+    expect(await beforeRefresh("memory")).toBeNull();
+    expect(await refreshed("memory")).toContain("New fact.");
   });
 
   // On a shared host, the language is the sending member's, taken when the turn is accepted.

@@ -282,14 +282,13 @@ describe("runner", () => {
       () => {},
       () => {},
     );
-    const [, ...rest] = store.prefix(sent.threadId) ?? [];
+    const [, ...rest] = store.prefix(sent.threadId)?.prefix ?? [];
     store.transaction(() =>
-      store.replacePrefix(
-        sent.threadId,
-        [{ role: "system", content: "An older base prompt." }, ...rest],
-        "scripted",
-        store.prefixConnectors(sent.threadId) ?? "",
-      ),
+      store.replacePrefix(sent.threadId, "scripted", {
+        prefix: [{ role: "system", content: "An older base prompt." }, ...rest],
+        connectors: store.prefixConnectors(sent.threadId) ?? "",
+        learningRevision: 0,
+      }),
     );
     store.close();
 
@@ -1006,9 +1005,15 @@ describe("runner", () => {
 
     const [agent] = (await client.request("agent/list", {})).agents;
     const agentId = agent?.id ?? "";
-    await client.request("agent/update", { agentId, modelId: "other" });
+    await client.request("agent/update", {
+      agentId,
+      selection: { modelId: "other" },
+    });
     await expect(
-      client.request("agent/update", { agentId, modelId: "missing" }),
+      client.request("agent/update", {
+        agentId,
+        selection: { modelId: "missing" },
+      }),
     ).rejects.toMatchObject({ code: errorCodes.model_unavailable });
     await client.close();
     await runner.close();
@@ -1432,16 +1437,16 @@ test("agent/create, also with the default, and agent/update refuse a model switc
   await client.request("model/setShown", { modelIds: ["other"], shown: false });
   for (const modelId of ["other", "toolless"]) {
     await expect(
-      client.request("agent/update", { agentId, modelId }),
+      client.request("agent/update", { agentId, selection: { modelId } }),
     ).rejects.toMatchObject({ code: errorCodes.model_unavailable });
     await expect(
-      client.request("agent/create", { name: "New", modelId }),
+      client.request("agent/create", { name: "New", selection: { modelId } }),
     ).rejects.toMatchObject({ code: errorCodes.model_unavailable });
   }
   await client.request("model/setShown", { modelIds: ["own"], shown: false });
   const { agent } = await client.request("agent/update", {
     agentId,
-    modelId: "own",
+    selection: { modelId: "own" },
     name: "Renamed",
   });
   expect([agent.modelId, agent.name]).toEqual(["own", "Renamed"]);
@@ -1452,12 +1457,15 @@ test("agent/create, also with the default, and agent/update refuse a model switc
   await client.request("model/setShown", { modelIds: ["other"], shown: true });
   const { agent: other } = await client.request("agent/create", {
     name: "Other",
-    modelId: "other",
+    selection: { modelId: "other" },
   });
   await client.request("agent/update", { agentId: other.id, archived: true });
   await client.request("model/setShown", { modelIds: ["own"], shown: true });
   await expect(
-    client.request("agent/update", { agentId: other.id, modelId: "own" }),
+    client.request("agent/update", {
+      agentId: other.id,
+      selection: { modelId: "own" },
+    }),
   ).rejects.toMatchObject({ code: errorCodes.thread_archived });
 });
 

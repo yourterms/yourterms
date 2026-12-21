@@ -1,12 +1,12 @@
 // Review and change one workspace alias. Each reference keeps its resolved choice, so a
 // running turn, an excluded thread or a direct choice never starts following the new target.
 import { createHash } from "node:crypto";
+import { setImmediate } from "node:timers/promises";
 import {
   type AliasImpact,
   type ClientParams,
   type ClientResult,
   MAX_ALIAS_IMPACT,
-  type ModelAlias,
   selectionOf,
 } from "@yourterms/protocol";
 import { checkAliasName, notifyModelList } from "./agent-methods.ts";
@@ -17,9 +17,10 @@ import {
   contextLimit,
   stepAllowance,
 } from "./counting.ts";
-import type { ModelRules } from "./model-rules.ts";
+import { type ModelRules, sameSelection } from "./model-rules.ts";
 import { RequestError } from "./request-error.ts";
 import type { Core, Lookups, Parts } from "./runner.ts";
+import type { AliasMove, AliasUpgrade } from "./store.ts";
 import type { TurnWakes } from "./turns.ts";
 
 type Cursor = NonNullable<ClientParams<"model/previewAlias">["after"]>;
@@ -30,18 +31,18 @@ const assignmentId = ({ main, agentId, id }: Assignment) =>
   main ? agentId : id;
 
 export function aliasUpgrades(
-  host: Pick<Core, "store" | "models"> &
+  host: Pick<Core, "store" | "models" | "closing"> &
     Pick<
       ModelRules,
       "modelOf" | "listedModels" | "requireSelection" | "queueFits"
     > &
     Pick<Meters, "withModel"> &
     Pick<TurnWakes, "wake"> &
-    Pick<Lookups, "requireAgent" | "requireThread" | "notifyAgent"> &
+    Pick<Lookups, "notifyAgent"> &
     Pick<Parts, "routines"> &
     Pick<Broadcasting, "notifyAll">,
 ) {
-  const { store, routines, requireAgent, requireThread, withModel } = host;
+  const { store, routines, withModel } = host;
 
   function impactGroup(
     row: Assignment,
@@ -59,7 +60,8 @@ export function aliasUpgrades(
       adaptAnswer:
         source === "thread" &&
         store.longestUnsentAnswer(row.id) > stepAllowance(model),
-      blocked: source === "thread" && !host.queueFits(row.id, model),
+      blocked:
+        source === "thread" && !host.queueFits(row.id, stepAllowance(model)),
     };
     const group = [impact];
     if (row.main)
@@ -75,7 +77,7 @@ export function aliasUpgrades(
     return group;
   }
 
-  /** Resume on the first untouched assignment. An upgrade can remove earlier rows from the index. */
+  /** Resume on the first untouched assignment. */
   function* assignments(id: string, after?: Cursor) {
     const sources: Cursor["source"][] =
       after?.source === "routine" ? ["routine"] : ["thread", "routine"];
@@ -135,85 +137,173 @@ export function aliasUpgrades(
     };
   }
 
-  /** Recheck every reviewed page before any switch can interrupt a background summary. */
-  function verify(
-    alias: ModelAlias,
-    revision: string,
-    includeThreads: boolean,
-  ) {
-    const excluded = new Set<string>();
-    let after: Cursor | undefined;
-    let page: Page;
-    do {
-      page = preview({ alias, after });
-      for (const item of page.items)
-        if (item.blocked || (item.kind === "thread" && !includeThreads))
-          excluded.add(item.id);
-      after = page.next ?? undefined;
-    } while (after);
-    if (page.revision !== revision)
-      throw new RequestError(
-        "submission_conflict",
-        "The alias or affected work changed. Review the change again.",
-      );
-    return excluded;
+  function conflict(): never {
+    throw new RequestError(
+      "submission_conflict",
+      "The alias or affected work changed. Review the change again.",
+    );
   }
 
-  function apply(alias: ModelAlias, revision: string, includeThreads: boolean) {
-    const agents: string[] = [];
-    const waiting: string[] = [];
-    const changedRoutines = new Set<string>();
-    const target = selectionOf({ ...alias, aliasId: alias.id });
-    const excluded = verify(alias, revision, includeThreads);
-    function moveThread(row: Assignment) {
-      const { id, agentId, main } = row;
-      const thread = requireThread(id);
-      if (thread.routineId) changedRoutines.add(thread.routineId);
-      const selection = excluded.has(assignmentId(row))
+  /** Stage only the reviewed IDs and exclusions, never a copy of a header we might overwrite. */
+  function moves(page: Page, includeThreads: boolean): AliasMove[] {
+    return page.items
+      .filter((item) => !item.inherited)
+      .map(({ kind, id, blocked }) => ({
+        kind,
+        id,
+        detach: blocked || (kind === "thread" && !includeThreads),
+      }));
+  }
+
+  async function discardUnconfirmed() {
+    while (!host.closing() && store.takeAliasPage()) await setImmediate();
+  }
+
+  function moveThread(
+    { alias, allowance, from }: AliasUpgrade,
+    { kind, id, detach }: AliasMove,
+    changedRoutines: Set<string>,
+  ) {
+    // A reset may have replaced the main chat. A direct choice or deletion wins.
+    const agent = kind === "agent" ? store.agent(id) : undefined;
+    const thread = store.thread(agent?.chatId ?? id);
+    if (!thread || !sameSelection(thread, from)) return;
+    if (thread.routineId) changedRoutines.add(thread.routineId);
+    const selection =
+      detach || !host.queueFits(thread.id, allowance)
         ? selectionOf({ ...thread, aliasId: undefined })
-        : target;
-      if (main) {
-        store.saveAgent({ ...requireAgent(agentId), ...selection });
-        agents.push(agentId);
+        : selectionOf({ ...alias, aliasId: alias.id });
+    if (agent) store.saveAgent({ ...agent, ...selection });
+    const moved = withModel(thread, selection);
+    if (moved === thread) return;
+    store.append(thread.id, { type: "thread/updated", thread: moved });
+    return { agent, thread: moved };
+  }
+
+  function movePage(upgrade: AliasUpgrade, choices: AliasMove[]) {
+    const { alias } = upgrade;
+    const threads = [];
+    const changedRoutines = new Set<string>();
+    for (const choice of choices) {
+      if (choice.kind === "routine") {
+        const routine = store.routine(choice.id);
+        if (routine?.selection?.aliasId !== alias.id) continue;
+        store.saveRoutine({
+          ...routine,
+          selection: selectionOf({ ...alias, aliasId: alias.id }),
+        });
+        changedRoutines.add(choice.id);
+      } else {
+        const moved = moveThread(upgrade, choice, changedRoutines);
+        if (moved) threads.push(moved);
       }
-      const moved = withModel(thread, selection);
-      if (moved !== thread)
-        store.append(id, { type: "thread/updated", thread: moved });
-      return moved.modelId !== thread.modelId || moved.effort !== thread.effort;
     }
-    for (const { source, row } of assignments(alias.id)) {
-      if (source === "thread") {
-        const switched = moveThread(row);
-        if (switched && store.waitingDelivery(row.id)) waiting.push(row.id);
-        continue;
-      }
-      const { id } = row;
-      store.saveRoutine({
-        ...routines.requireRoutine(id),
-        selection: target,
+    return { threads, changedRoutines };
+  }
+
+  function notify({ threads, changedRoutines }: ReturnType<typeof movePage>) {
+    for (const { agent, thread } of threads) {
+      // The old model may have been unavailable. A wake starts its own transaction.
+      if (thread.aliasId && store.waitingDelivery(thread.id))
+        host.wake(thread.id);
+      if (!agent) continue;
+      host.notifyAgent(agent.id);
+      for (const routine of store.inheritedRoutines(agent.id))
+        changedRoutines.add(routine.id);
+    }
+    for (const id of changedRoutines) routines.notify(id);
+  }
+
+  /** Each page and its removal commit together. Only the first publishes the new target. */
+  async function apply(upgrade: AliasUpgrade, first?: AliasMove[]) {
+    while (!host.closing()) {
+      const { pending, updates } = store.transaction(() => {
+        const choices = first ?? store.takeAliasPage();
+        if (!choices) throw new Error("Missing alias upgrade page");
+        const updates = movePage(upgrade, choices);
+        const pending = store.hasAliasPages();
+        if (first || !pending) {
+          const { alias, ...progress } = upgrade;
+          store.saveModelAlias(alias, pending ? progress : undefined);
+        }
+        return { updates, pending };
       });
-      changedRoutines.add(id);
+      if (first) notifyModelList(host);
+      notify(updates);
+      if (!pending) return;
+      first = undefined;
+      await setImmediate();
     }
-    store.saveModelAlias(alias);
-    return { agents, changedRoutines, waiting };
+  }
+
+  let busy = true;
+
+  async function resume() {
+    const pending = store.pendingAliasUpgrade();
+    if (pending) await apply(pending);
+    else await discardUnconfirmed();
+    busy = false;
+  }
+
+  async function verifyAndApply({
+    alias,
+    revision,
+    includeThreads = true,
+  }: ClientParams<"model/upgradeAlias">) {
+    let page = preview({ alias });
+    const allowance = stepAllowance(host.requireSelection(alias));
+    const first = moves(page, includeThreads);
+    if (page.next) {
+      const review = store.watchAlias(alias.id, allowance);
+      try {
+        while (page.next) {
+          review.watchOwners(page.items);
+          await setImmediate();
+          if (host.closing() || review.changed()) conflict();
+          page = preview({ alias, after: page.next });
+          store.stageAliasPage(moves(page, includeThreads));
+        }
+      } finally {
+        review.close();
+      }
+    }
+    if (page.revision !== revision) conflict();
+    // No await between the last check and the first commit, even for an empty alias.
+    const current = store.modelAlias(alias.id);
+    if (!current) conflict();
+    await apply(
+      {
+        alias,
+        from: selectionOf({ ...current, aliasId: alias.id }),
+        allowance,
+      },
+      first,
+    );
+  }
+
+  async function upgrade(params: ClientParams<"model/upgradeAlias">) {
+    if (busy || store.hasAliasPages())
+      throw new RequestError(
+        "alias_busy",
+        "The host is busy. Try changing the alias again in a moment.",
+      );
+    busy = true;
+    try {
+      await verifyAndApply(params);
+      return { alias: params.alias };
+    } catch (error) {
+      if (!store.pendingAliasUpgrade()) await discardUnconfirmed();
+      throw error;
+    } finally {
+      busy = false;
+    }
   }
 
   return {
-    "model/previewAlias": preview,
-    "model/upgradeAlias": ({ alias, revision, includeThreads = true }) => {
-      const { agents, changedRoutines, waiting } = store.transaction(() =>
-        apply(alias, revision, includeThreads),
-      );
-      // The old model may have been unavailable. A wake starts its own transaction.
-      for (const id of waiting) host.wake(id);
-      for (const id of agents) {
-        host.notifyAgent(id);
-        for (const routine of store.inheritedRoutines(id))
-          changedRoutines.add(routine.id);
-      }
-      for (const id of changedRoutines) routines.notify(id);
-      notifyModelList(host);
-      return { alias };
-    },
-  } satisfies Partial<Handlers>;
+    resume,
+    methods: {
+      "model/previewAlias": preview,
+      "model/upgradeAlias": upgrade,
+    } satisfies Partial<Handlers>,
+  };
 }

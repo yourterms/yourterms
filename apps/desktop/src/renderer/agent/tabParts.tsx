@@ -22,8 +22,15 @@ export function useCurrentRow(current: string | undefined) {
     const button = row.current;
     const list = button?.parentElement;
     if (!button || !list) return;
+    // Scroll the strip alone. Moving the whole dialog can pull an open
+    // model picker away from the screen as the window shrinks.
+    const withinList = {
+      block: "nearest",
+      inline: "nearest",
+      container: "nearest",
+    } as const;
     const observer = new ResizeObserver(() =>
-      button.scrollIntoView({ block: "nearest", inline: "nearest" }),
+      button.scrollIntoView(withinList),
     );
     observer.observe(list);
     return () => observer.disconnect();

@@ -60,12 +60,25 @@ test("a run waiting on its card holds its routine and its Test until the card is
   await details.getByRole("tab", { name: "Routines" }).click();
   const row = details.getByRole("button", { name: /^Reminders/ });
   await row.click();
+  // This picker is in a scrolling panel beside a scrolling list. At high zoom
+  // both become strips above it. Keeping the selection visible in either strip
+  // must leave the picker in view.
+  const choice = details.getByRole("button", { name: /^Model/ });
+  await choice.click();
+  const picker = window.getByRole("dialog", { name: "Choose a model" });
+  await expect(picker).toBeVisible();
+  await window.setViewportSize({ width: 192, height: 192 });
+  await expect(picker).toBeInViewport({ ratio: 1 });
+  await window.keyboard.press("Escape");
+  await expect(choice).toBeInViewport({ ratio: 1 });
+  await window.setViewportSize({ width: 1280, height: 820 });
   const test = details.getByRole("button", { name: "Test", exact: true });
   await test.click();
   const history = details.getByRole("region", { name: "Run history" });
   await expect(history).toContainText("Asked for your input");
-  await expect(row).toContainText(
-    "Every Monday at 9:00 · Waiting for your answer",
+  await expect(row.getByText("Waiting for you", { exact: true })).toBeVisible();
+  await expect(row).toHaveAccessibleName(
+    "Reminders Every Monday at 9:00 · Waiting for your answer",
   );
   await expect(test).toHaveAccessibleDescription(
     "Answer or close each request in the routine’s thread before another run can start.",
@@ -125,9 +138,8 @@ test("a run waiting on its card holds its routine and its Test until the card is
   await expect(history).toContainText(
     "Waiting for your answer on the reminder to Café Example.",
   );
-  await expect(
-    details.getByRole("button", { name: /^Reminders/ }),
-  ).toContainText("Every Monday at 9:00 · Next Mon");
+  await expect(row.getByText("Mon 9:00", { exact: true })).toBeVisible();
+  await expect(row).toHaveAccessibleName(/Every Monday at 9:00 · Next Mon/);
   await expect(test).toHaveAttribute("aria-disabled", "false");
 
   // Deletion keeps the report and the routine's line, without their thread actions.

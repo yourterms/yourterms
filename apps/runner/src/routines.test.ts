@@ -225,6 +225,10 @@ describe("routines", () => {
     });
     const { turnId } = await send(client, agentId, "Save this schedule.");
     const call = await nextCall();
+    const instructions = call.prompt.filter(({ role }) => role === "system");
+    expect(JSON.stringify(instructions)).not.toMatch(
+      /\broutines?\b|scheduled work/i,
+    );
     expect(call.definitions.describe_tool?.description).not.toContain(
       "routines",
     );
@@ -340,6 +344,92 @@ describe("routines", () => {
       `A run of your routine \\"${invoices.name}\\", as a record`,
     );
     expect(later).not.toContain('"query":"invoices"');
+  });
+
+  test("a missing model prevents Test, Run now and the scheduler from recreating a deleted routine thread", async () => {
+    const main = testModel("main", "Main", 400_000);
+    const first = await start({
+      models: [main, testModel("other", "Other", 400_000)],
+    });
+    const { id: routineId, threadId } = await saveRoutine(
+      first.client,
+      first.agentId,
+      first.nextCall,
+    );
+    await first.client.request("routine/setModel", {
+      routineId,
+      selection: { modelId: "other" },
+    });
+    await first.client.request("thread/delete", { threadId: threadId ?? "" });
+    await first.runner.close();
+    const { clock } = first;
+    clock.advance(MONDAY + 60 * MINUTE - clock.clock.now());
+    const { client, agentId, chatId } = await start({ clock, models: [main] });
+    await client.request("thread/subscribe", {
+      threadId: chatId,
+      afterSeq: null,
+    });
+    const [missed] = await runsOf(client, routineId);
+    await expect(
+      client.request("routine/run", { routineId }),
+    ).rejects.toMatchObject({ code: errorCodes.model_unavailable });
+    await expect(
+      client.request("routine/run", {
+        routineId,
+        missedRunId: missed?.id ?? "",
+      }),
+    ).rejects.toMatchObject({ code: errorCodes.model_unavailable });
+    expect(await runsOf(client, routineId)).toEqual([missed]);
+    const { routines } = await client.request("routine/list", { agentId });
+    expect(routines[0]?.threadId).toBeNull();
+
+    clock.advance(NEXT_MONDAY - clock.clock.now());
+    expect(await ended(client, routineId)).toMatchObject({
+      threadId: null,
+      lastRun: { status: "failed", threadId: null, turnId: null },
+    });
+    expect(client.startedTurns(chatId)).toEqual([]);
+    const { activities } = await client.request("activity/list", { limit: 10 });
+    expect(activities).toMatchObject([
+      { kind: "run", routine: { id: routineId } },
+    ]);
+  });
+
+  test("retirement notices distinguish a saved routine choice from its idle thread after the agent changes model", async () => {
+    const { client, agentId, nextCall } = await start({
+      models: [
+        { ...testModel("old", "Old", 400_000), retiresOn: "2027-01-12" },
+        testModel("new", "New", 400_000),
+      ],
+    });
+    const { id: routineId, threadId } = await saveRoutine(
+      client,
+      agentId,
+      nextCall,
+    );
+    if (!threadId) throw new Error("Missing routine thread");
+    const saved = () => client.request("model/retirements", {});
+    await client.request("agent/update", {
+      agentId,
+      selection: { modelId: "new" },
+    });
+    expect(await saved()).toEqual({ threads: ["old"], routines: [] });
+
+    await client.request("routine/setModel", {
+      routineId,
+      selection: { modelId: "old" },
+    });
+    expect(await saved()).toEqual({ threads: ["old"], routines: ["old"] });
+    await client.request("thread/setModel", {
+      threadId,
+      selection: { modelId: "new" },
+    });
+    expect(await saved()).toEqual({ threads: [], routines: ["old"] });
+
+    const { agent } = await client.request("agent/create", { name: "Other" });
+    await client.request("agent/update", { agentId: agent.id, primary: true });
+    await client.request("agent/update", { agentId, archived: true });
+    expect(await saved()).toEqual({ threads: [], routines: [] });
   });
 
   test("a routine reports an unavailable reasoning effort on manual and scheduled runs after a catalogue change", async () => {
@@ -1325,6 +1415,9 @@ describe("routines", () => {
       },
     );
     await saveRoutine(first.client, first.agentId, first.nextCall);
+    await first.client.request("thread/delete", {
+      threadId: failing.threadId ?? "",
+    });
     // Storage that fails as this routine's run starts, and only then.
     const { client, nextCall } = await relaunched(
       first,
@@ -1336,10 +1429,13 @@ describe("routines", () => {
 
     clock.advance(MONDAY - clock.clock.now());
     await answer(nextCall, "Nothing is overdue.");
-    expect((await ended(client, failing.id)).lastRun).toMatchObject({
-      at: MONDAY,
-      status: "failed",
-      result: "Not run: the disk is full",
+    expect(await ended(client, failing.id)).toMatchObject({
+      threadId: null,
+      lastRun: {
+        at: MONDAY,
+        status: "failed",
+        result: "Not run: the disk is full",
+      },
     });
     const { routines } = await client.request("routine/list", {
       agentId: first.agentId,
@@ -1740,7 +1836,7 @@ describe("routines", () => {
     const call = await nextCall();
     const notice = userTexts(call.prompt).at(-1);
     expect(notice).toContain(
-      "Reports in the chat: only what is new or needs the user’s attention, excluding questions sent on their own.",
+      "Reports in the chat: only new findings or new reasons to act since the last result shown in chat.",
     );
     expect(notice).toContain(prompts.routineRun);
     // A bare NO_REPLY still marks the run as one that needed nobody.
@@ -1814,15 +1910,14 @@ describe("routines", () => {
       () => {},
       () => {},
     );
-    const [, ...rest] = store.prefix(first.chatId) ?? [];
+    const [, ...rest] = store.prefix(first.chatId)?.prefix ?? [];
     const older = `An older base prompt.\n\n${prompts.language.nl}\n\n${prompts.computer}`;
     store.transaction(() =>
-      store.replacePrefix(
-        first.chatId,
-        [{ role: "system", content: older }, ...rest],
-        store.prefixModel(first.chatId) ?? "",
-        store.prefixConnectors(first.chatId) ?? "",
-      ),
+      store.replacePrefix(first.chatId, store.prefixModel(first.chatId) ?? "", {
+        prefix: [{ role: "system", content: older }, ...rest],
+        connectors: store.prefixConnectors(first.chatId) ?? "",
+        learningRevision: 0,
+      }),
     );
     store.close();
     const { model, nextCall } = scriptedModel();

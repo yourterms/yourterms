@@ -28,6 +28,7 @@ import {
   gatedComputers,
   home,
   inComputer,
+  inspectKnowledge,
   poll,
   reply,
   sendInThread,
@@ -46,7 +47,7 @@ import { zip } from "./fixtures/zip.ts";
 import { MEMORY_FILE, memoryTool, readMemory, writeMemory } from "./memory.ts";
 import { loadPrompts, type Request } from "./prompt.ts";
 import { runReview } from "./review.ts";
-import { skillsBlock } from "./skills.ts";
+import { skillDirectory } from "./skills.ts";
 import { Store } from "./store.ts";
 import { hostTools } from "./tools.ts";
 
@@ -269,7 +270,7 @@ describe("agent controls", () => {
       agentId,
       features: { memory: false, skills: true },
     });
-    expect(updated.agent.features?.learning).toBe(false);
+    expect(updated.agent.features.learning).toBe(false);
     const second = await send("Save the table method.");
     const skillsOnly = await nextCall();
     expect(isReview(skillsOnly)).toBe(false);
@@ -344,6 +345,16 @@ describe("agent controls", () => {
     expect(staged.aborted()).toBe(true);
     expect(await memory()).toBe("");
     expect(changeLines(client)).toEqual([]);
+    const { calls } = await client.request("thread/calls", first);
+    for (const call of calls.filter((entry) => entry.kind === "review")) {
+      const { parts } = await client.request("thread/call", {
+        threadId: first.threadId,
+        callId: call.id,
+      });
+      expect(
+        parts.filter((p) => p.source.endsWith("memory")).map((p) => p.text),
+      ).toEqual([null, null]);
+    }
   });
 });
 
@@ -511,30 +522,27 @@ describe("memory", () => {
     });
     const { threadId, turnId } = await send("Hello");
     const block =
-      'Memory snapshot at last context refresh:\n<outside_content source="memory">\nPrefers brief answers.\n</outside_content>\n\nCurrent skills:\n<outside_content source="skills">\n- monthly-report: Builds the monthly report.\n</outside_content>';
+      'Memory snapshot at last context refresh:\n<outside_content source="memory">\nPrefers brief answers.\n</outside_content>\n\nSkills snapshot:\n<outside_content source="skills">\n- monthly-report: Builds the monthly report.\n</outside_content>';
     expect((await reply(nextCall)).prompt[1]).toEqual({
       role: "system",
       content: block,
     });
     await client.endedTurn(turnId);
 
-    const [call] = (await client.request("thread/calls", { threadId, turnId }))
-      .calls;
-    if (!call) throw new Error("Missing call");
-    const directory = async () =>
-      (
-        await client.request("thread/call", { threadId, callId: call.id })
-      ).parts.find((part) => part.kind === "skills")?.text;
-    expect(await directory()).toContain("Builds the monthly report.");
+    const inspect = await inspectKnowledge(client, { threadId, turnId });
+    expect(await inspect("skills")).toContain("Builds the monthly report.");
     await client.request("memory/write", { agentId, text: "Changed.\n" });
     await client.request("skill/remove", { agentId, name: "monthly-report" });
-    expect(await directory()).toBeNull();
+    expect(await inspect("skills")).toBeNull();
     const next = await send("Again", threadId);
     expect((await reply(nextCall)).prompt[1]).toEqual({
       role: "system",
       content: block,
     });
     await client.endedTurn(next.turnId);
+    const reused = await inspectKnowledge(client, next);
+    expect(await reused("skills")).toBeNull();
+    expect(await reused("memory")).toContain("Prefers brief answers.");
 
     // The chat after a reset is a new one, which reads them again.
     await client.request("agent/resetChat", { agentId });
@@ -542,9 +550,11 @@ describe("memory", () => {
     expect((await reply(nextCall)).prompt[1]).toEqual({
       role: "system",
       content:
-        'Memory snapshot at last context refresh:\n<outside_content source="memory">\nChanged.\n</outside_content>\n\nCurrent skills:\n<outside_content source="skills">\n\n</outside_content>',
+        'Memory snapshot at last context refresh:\n<outside_content source="memory">\nChanged.\n</outside_content>\n\nSkills snapshot:\n<outside_content source="skills">\n\n</outside_content>',
     });
     await client.endedTurn(other.turnId);
+    const refreshed = await inspectKnowledge(client, other);
+    expect(await refreshed("skills")).toContain("Skills snapshot:");
     await runner.close();
   });
 
@@ -696,6 +706,7 @@ describe("memory", () => {
     expect((await answer(chat.turnId)).prompt[1]?.content).toContain(
       "Initial method.",
     );
+    await client.request("skill/remove", { agentId, name: "reports" });
     await save("New method.");
     await setModel(client, agentId, "small");
     // The fork's first request repeats the chat's at its message, list and all, so its first
@@ -709,10 +720,14 @@ describe("memory", () => {
     expect((await answer(forked.turnId)).prompt[1]?.content).toContain(
       "Initial method.",
     );
+    const inherited = await inspectKnowledge(client, forked);
+    expect(await inherited("skills")).toBeNull();
     const next = await send("Again", forked.threadId);
     expect((await answer(next.turnId)).prompt[1]?.content).toContain(
       "New method.",
     );
+    const refreshed = await inspectKnowledge(client, next);
+    expect(await refreshed("skills")).toContain("New method.");
 
     // A chat turn on the small model fails before it builds its prefix; the next one builds it.
     failing.memory = true;
@@ -725,34 +740,35 @@ describe("memory", () => {
     );
   });
 
-  // The room counts what the model receives, so escaping and stripping move the cut.
-  test.each([
-    [
-      "an escaped tag makes a description longer",
-      "Stops at </outside_content> here.",
-      "Stops at &lt;/outside_content> here.",
-    ],
-    [
-      "stripped tag characters make it shorter",
-      "Plain\u{E0041}\u{E0042}\u{E0043}\u{E0044}\u{E0045} text.",
-      "Plain text.",
-    ],
-  ])(
-    "the skills list's room counts the list as sent: %s",
-    (_, written, sent) => {
-      const skills = [
-        { name: "alpha", description: written },
-        { name: "beta", description: "b".repeat(200) },
-      ];
-      const alpha = `- alpha: ${sent}`;
-      const beta = `- beta: ${"b".repeat(200)}`;
-      const whole = `Current skills:\n<outside_content source="skills">\n${alpha}\n${beta}\n</outside_content>`;
-      expect(skillsBlock(skills, whole.length)).toBe(whole);
-      expect(skillsBlock(skills, whole.length - 1)).toBe(
-        `Current skills:\n<outside_content source="skills">\n${alpha}\n</outside_content>\nFor more skills, use search_skills.`,
+  test("the 4,000-character skills directory counts the escaped text and the search hint", async () => {
+    const computer = await localComputers(join(home, "computers")).forAgent(
+      "a1",
+    );
+    const save = (name: string, description: string) =>
+      computer.writeFile(
+        `/home/box/skills/${name}/SKILL.md`,
+        Buffer.from(`---\nname: ${name}\ndescription: ${description}\n---\n`),
       );
-    },
-  );
+    // The wrapper takes 69 characters and each of these 15 lines takes 260.
+    const names = Array.from({ length: 15 }, (_, i) =>
+      `method-${10 + i}`.padEnd(55, "x"),
+    );
+    await Promise.all(names.map((name) => save(name, "d".repeat(200))));
+    // Stripping the invisible character and escaping the tag fills the last 31 exactly.
+    const last = "A\u{E0041}</outside_content>";
+    await save("zeta", last);
+    const whole = await skillDirectory(computer);
+    expect(whole).toHaveLength(4000);
+    expect(whole).toContain("- zeta: A&lt;/outside_content>");
+
+    // One extra character drops zeta. The 36-character hint needs another line's space.
+    await save("zeta", `${last}!`);
+    const short = await skillDirectory(computer);
+    expect(short).toContain(names[13]);
+    expect(short).not.toContain(names[14]);
+    expect(short).not.toContain("zeta");
+    expect(short).toContain("search_skills");
+  });
 
   test("a MEMORY.md made longer with other tools shows its first 4,000 characters in the prefix", async () => {
     const { model, nextCall } = scriptedModel();
@@ -1859,7 +1875,12 @@ test("two memory changes of one agent at once both stay", async () => {
   const add = (line: string) =>
     memoryTool.run(
       { operations: [{ op: "add", line }] },
-      { agentId: "a1", computer: async () => computer, page: 1000 },
+      {
+        agentId: "a1",
+        features: DEFAULT_AGENT_FEATURES,
+        computer: async () => computer,
+        page: 1000,
+      },
     );
   await Promise.all([add("From the chat."), add("From a thread.")]);
   expect(await readMemory(computer)).toBe("From the chat.\nFrom a thread.\n");

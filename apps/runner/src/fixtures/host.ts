@@ -118,17 +118,25 @@ export function useHost(prefix: string, cleanup?: () => Promise<void>) {
 }
 
 /**
- * The tests' computers, each write first passing `gate.write` with its path, which a test replaces
- * to hold a write or fail it. Saving files together is the computers' own (`writeTogether`).
+ * Hold a prefix read after it gets the bytes or a file write before it publishes them.
+ * Saving files together is the computers' own (`writeTogether`).
  */
 export function gatedComputers() {
   const local = localComputers(join(home, "computers"));
-  const gate = { write: async (_path: string) => {} };
+  const gate = {
+    read: async (_path: string) => {},
+    write: async (_path: string) => {},
+  };
   const computers: Computers = {
     forAgent: async (agentId) => {
       const inner = await local.forAgent(agentId);
       const computer: Computer = {
         ...inner,
+        readPart: async (path, bytes, from) => {
+          const part = await inner.readPart(path, bytes, from);
+          await gate.read(path);
+          return part;
+        },
         writeFile: async (path, data) => {
           await gate.write(path);
           await inner.writeFile(path, data);
@@ -153,7 +161,7 @@ export async function setModel(
   if (agents.find(({ id }) => id === agentId)?.modelId === modelId) return;
   // Switched on first, as on the Models page: an OpenRouter model starts off.
   await client.request("model/setShown", { modelIds: [modelId], shown: true });
-  await client.request("agent/update", { agentId, modelId });
+  await client.request("agent/update", { agentId, selection: { modelId } });
 }
 
 /**
@@ -225,6 +233,24 @@ export async function reply(
   call.text(text);
   call.finish();
   return call;
+}
+
+/** Reopen the private sources of one call, including after an erasure. */
+export async function inspectKnowledge(
+  client: Client,
+  sent: { threadId: string; turnId: string },
+  kind: "reply" | "summary" | "review" = "reply",
+) {
+  const { calls } = await client.request("thread/calls", sent);
+  const call = calls.find((call) => call.kind === kind);
+  if (!call) throw new Error(`Missing ${kind} call`);
+  return async (source: "memory" | "skills") => {
+    const { parts } = await client.request("thread/call", {
+      threadId: sent.threadId,
+      callId: call.id,
+    });
+    return parts.find((part) => part.kind === source)?.text;
+  };
 }
 
 /** Each user message of a prompt as its text. */

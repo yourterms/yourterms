@@ -26,7 +26,11 @@ import type {
   ThreadEventParams,
   Turn,
 } from "@yourterms/protocol";
-import { MAX_ROUTINE_RUNS, MAX_SIGN_INS } from "@yourterms/protocol";
+import {
+  DEFAULT_AGENT_FEATURES,
+  MAX_ROUTINE_RUNS,
+  MAX_SIGN_INS,
+} from "@yourterms/protocol";
 import { describe, expect, test, vi } from "vitest";
 import { home, useHost } from "./fixtures/host.ts";
 import { scriptedModel } from "./fixtures/scripted-model.ts";
@@ -53,6 +57,7 @@ function agent(id: string): Agent {
     chatId: `chat-${id}`,
     modelId: "scripted",
     compactAt: null,
+    features: DEFAULT_AGENT_FEATURES,
     primary: true,
     pinned: false,
     hidden: false,
@@ -1127,8 +1132,9 @@ describe("store", () => {
         step: 0,
         callId: "c",
       });
-      store.savePrefix("t", [], "scripted", "{}");
-      store.replacePrefix("t", [], "scripted", "{}");
+      const rebuilt = { prefix: [], connectors: "{}", learningRevision: 0 };
+      store.savePrefix("t", "scripted", rebuilt);
+      store.replacePrefix("t", "scripted", rebuilt);
       store.saveUsed("t", { skills: ["invoices"], documents: [] });
       store.saveCompaction("t", {
         cut: { turnId: "u", index: 0 },
@@ -1277,6 +1283,7 @@ describe("store", () => {
       // The host's, of no chat.
       shown_models: 0,
       model_aliases: 0,
+      alias_upgrade_pages: 0,
       // The agent's routine, its run's line and its start, which the hourly cap counts.
       routines: 1,
       routine_runs: 1,
@@ -1411,6 +1418,11 @@ describe("store", () => {
     const prefix = (text: string) => [
       { role: "system" as const, content: text },
     ];
+    const rebuilt = (text: string, learningRevision: number) => ({
+      prefix: prefix(text),
+      connectors: "c",
+      learningRevision,
+    });
     const said = (threadId: string, turnId: string, id: string) =>
       store.append(threadId, {
         type: "item/completed",
@@ -1430,11 +1442,11 @@ describe("store", () => {
         thread: thread("chat", "a"),
       });
       store.append("chat", { type: "turn/started", turn: turn("c1") });
-      store.savePrefix("chat", prefix("Before"), "scripted", "c");
+      store.savePrefix("chat", "scripted", rebuilt("Before", 1));
       said("chat", "c1", "early");
       // The member's message of the next turn went out with the replaced prefix.
       store.append("chat", { type: "turn/started", turn: turn("c2") });
-      store.replacePrefix("chat", prefix("After"), "scripted", "c");
+      store.replacePrefix("chat", "scripted", rebuilt("After", 2));
       said("chat", "c2", "later");
       store.append("other", {
         type: "thread/updated",
@@ -1456,30 +1468,35 @@ describe("store", () => {
       store.saveCompaction("chat", {
         cut: { turnId: "c2", index: 0 },
         checkpoint: "Summary",
-        prefix: prefix("Summarised"),
+        ...rebuilt("Summarised", 3),
         prefixModel: "scripted",
-        connectors: "c",
         turnId: "c2",
         at: NOW,
       });
       store.deleteThread("other");
       said("chat", "c2", "newest");
       // A new prefix after the summary, which the summary's own stays before.
-      store.replacePrefix("chat", prefix("Replaced"), "scripted", "c");
+      store.replacePrefix("chat", "scripted", rebuilt("Replaced", 4));
       on("on-early", "early");
       on("on-message", "message-c2");
       on("on-newest", "newest");
       on("on-posted", "posted");
     });
     expect(store.compaction("on-posted")?.checkpoint).toBe("Summary");
-    expect(store.prefix("on-early")).toEqual(prefix("Before"));
-    expect(store.prefix("on-message")).toEqual(prefix("After"));
+    expect(store.prefix("on-early")).toEqual({
+      prefix: prefix("Before"),
+      learningRevision: 1,
+    });
+    expect(store.prefix("on-message")).toEqual({
+      prefix: prefix("After"),
+      learningRevision: 2,
+    });
     expect(store.compaction("on-message")).toBeUndefined();
     expect(store.compaction("on-newest")).toMatchObject({
       checkpoint: "Summary",
-      prefix: prefix("Summarised"),
+      ...rebuilt("Summarised", 3),
     });
-    expect(store.compaction("chat")?.prefix).toEqual(prefix("Replaced"));
+    expect(store.compaction("chat")).toMatchObject(rebuilt("Replaced", 4));
     store.close();
   });
 
@@ -1500,7 +1517,11 @@ describe("store", () => {
         });
         store.append("chat", { type: "turn/started", turn: turn("c1") });
         store.saveTurnContext("c1");
-        store.savePrefix("chat", prefix, "scripted", "c");
+        store.savePrefix("chat", "scripted", {
+          prefix,
+          connectors: "c",
+          learningRevision: 0,
+        });
         store.append("chat", {
           type: "item/completed",
           turnId: "c1",
@@ -1550,7 +1571,7 @@ describe("store", () => {
     },
   );
 
-  // Reply in thread checks a review's change against the turn's review changes alone, without
+  // Continue in thread checks a review's change against the turn's review changes alone, without
   // reading the turn's other items; a change a call made in the turn is none.
   test("a turn's review changes are those recorded after it ended, in order, read by their kind alone", () => {
     const store = open();
@@ -2242,6 +2263,17 @@ describe("store", () => {
     expect(store.turnsInContext("existing")[0]?.turn.items).toMatchObject([
       { text: "Hello." },
     ]);
+    store.close();
+  });
+
+  test("a prefix from before inspection has no known learning revision", () => {
+    databaseAt(69);
+    const store = open();
+    const assistant = store.agents().find(({ name }) => name === "Assistant");
+    expect(store.prefix(assistant?.chatId ?? "")).toMatchObject({
+      prefix: expect.any(Array),
+      learningRevision: undefined,
+    });
     store.close();
   });
 

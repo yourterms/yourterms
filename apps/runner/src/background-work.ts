@@ -147,6 +147,12 @@ export function backgroundReviews({
       ]
         .filter(Boolean)
         .join("\n\n");
+      const inspection = store.inspections.review(
+        threadId,
+        turnId,
+        instruction,
+        revision,
+      );
       const changes = await runReview({
         model: patient(
           models.languageModel(turn.modelId, cacheKeyOf(threadId)),
@@ -159,7 +165,7 @@ export function backgroundReviews({
               store.inspections.start(
                 {
                   kind: "review",
-                  review: instruction,
+                  review: inspection.site,
                   threadId,
                   turnId,
                   model,
@@ -181,6 +187,7 @@ export function backgroundReviews({
         chatId: threadId,
         toolCharacters: store.usage(threadId)?.tools ?? 0,
         request: evidence,
+        onTools: inspection.step,
         baseline:
           through === 0
             ? (store.usage(threadId)?.baseline ?? undefined)
@@ -193,7 +200,9 @@ export function backgroundReviews({
         computer: withHistory(store, agentId, computer, true),
         signal: review.controller.signal,
       });
-      if (changes !== null && changes.length > 0)
+      if (changes === null) return;
+      inspection.publish();
+      if (changes.length > 0)
         store.transaction(() => changeLines(store, threadId, turnId, changes));
     })()
       .catch((error: unknown) =>

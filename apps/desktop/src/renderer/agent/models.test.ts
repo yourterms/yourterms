@@ -228,3 +228,16 @@ test("a retiring model in use names its agents, soonest first", () => {
   ]);
   expect(retiring([kimi], [agent("b", sol.id)])).toEqual([]);
 });
+
+test("saved choices keep retirement notices visible without selecting unrelated defaults", () => {
+  const sooner = { ...luna, retiresOn: "2026-12-31" };
+  const uses = { threads: [luna.id], routines: [kimi.id] };
+  const notices = retiring([kimi, sooner], [agent("a", sol.id)], uses);
+  expect(notices).toMatchObject([
+    { model: sooner, threads: true, routines: false, agentIds: [] },
+    { model: kimi, threads: false, routines: true, agentIds: [] },
+  ]);
+  expect(retiring([kimi], [agent("b", kimi.id)], uses)).toMatchObject([
+    { routines: true, agentIds: ["b"] },
+  ]);
+});

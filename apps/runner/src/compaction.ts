@@ -79,8 +79,12 @@ export function keptTokens(model: ConfiguredModel): number {
   return Math.min(KEPT_TOKENS, Math.floor(contextLimit(model) / 4));
 }
 
-/** A prefix built from current sources, with its connector catalogue's fingerprint. */
-export type Rebuilt = { prefix: SystemModelMessage[]; connectors: string };
+/** A prefix built from current sources, with their versions at the start of the read. */
+export type Rebuilt = {
+  prefix: SystemModelMessage[];
+  connectors: string;
+  learningRevision: number;
+};
 
 /**
  * One compaction with a summary, as stored: the requests after it start with `prefix`, then
@@ -105,6 +109,8 @@ export type Compaction = {
   prefixModel: string;
   /** The fingerprint of the connector catalogue `prefix` was built from (bridge.ts). */
   connectors: string;
+  /** Absent on checkpoints written before call inspection. */
+  learningRevision?: number;
   /** The turn it happened in: notices of that turn and earlier ones are no longer sent. */
   turnId: string;
   /**
@@ -548,7 +554,7 @@ function compactionOf(
   request: ChatRequest,
   start: number,
   summary: string,
-  { prefix, connectors }: Rebuilt,
+  rebuilt: Rebuilt,
   state: string,
   leftOut: LeftOut | undefined,
 ): Compaction {
@@ -591,9 +597,8 @@ function compactionOf(
           : `${prompts.latestMessage}\n\n${repeat.text}`,
       ...(repeat.itemId !== undefined && { latestId: repeat.itemId }),
     }),
-    prefix,
+    ...rebuilt,
     prefixModel: run.model.id,
-    connectors,
     turnId: run.turnId,
     ...(noticeOf(request, start, run) ?? {}),
     at: run.now(),

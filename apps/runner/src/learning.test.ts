@@ -1,11 +1,11 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { errorCodes } from "@yourterms/protocol";
 import { assert, expect, test } from "vitest";
-import type { Client } from "./fixtures/client.ts";
 import {
   callTool,
   gatedComputers,
   inComputer,
+  inspectKnowledge,
   reply,
   send,
   toolSteps,
@@ -16,22 +16,6 @@ import { zip } from "./fixtures/zip.ts";
 import { MEMORY_FILE } from "./memory.ts";
 
 const host = useHost("learning-test");
-
-async function inspection(
-  client: Client,
-  sent: { threadId: string; turnId: string },
-) {
-  const { calls } = await client.request("thread/calls", sent);
-  const call = calls.find((call) => call.kind === "reply");
-  assert.isDefined(call);
-  return async (kind: "memory" | "skills") => {
-    const { parts } = await client.request("thread/call", {
-      threadId: sent.threadId,
-      callId: call.id,
-    });
-    return parts.find((part) => part.kind === kind)?.text;
-  };
-}
 
 test("a save survives restart and chat reset, belongs to one agent and expires", async () => {
   const { model, nextCall } = scriptedModel();
@@ -81,7 +65,7 @@ test("a save survives restart and chat reset, belongs to one agent and expires",
   const old = await send(restarted, agentId, "Check the blue ledger.");
   await reply(nextCall);
   await restarted.endedTurn(old.turnId);
-  const inspect = await inspection(restarted, old);
+  const inspect = await inspectKnowledge(restarted, old);
   expect(await inspect("memory")).toContain("Uses the blue ledger.");
   await restarted.request("learning/undo", { agentId, id });
   expect(await inspect("memory")).toBeNull();
@@ -97,6 +81,8 @@ test("a save survives restart and chat reset, belongs to one agent and expires",
   const chat = await reply(nextCall);
   await restarted.endedTurn(fresh.turnId);
   expect(JSON.stringify(chat.prompt)).toContain("blue ledger");
+  const reused = await inspectKnowledge(restarted, fresh);
+  expect(await reused("memory")).toBeNull();
   const review = await reply(nextCall, "NO_CHANGE");
   expect(JSON.stringify(review.prompt)).toContain("today's invoices");
   expect(JSON.stringify(review.prompt)).not.toContain("blue ledger");
@@ -108,6 +94,53 @@ test("a save survives restart and chat reset, belongs to one agent and expires",
   await expect(
     restarted.request("learning/undo", { agentId, id }),
   ).rejects.toMatchObject({ code: errorCodes.not_found });
+});
+
+test("undo during a prefix read hides that snapshot across restart, but a review can read the same words afresh", async () => {
+  const { model, nextCall } = scriptedModel();
+  const { computers, gate } = gatedComputers();
+  const { runner, client, agentId } = await host.startHost(model, {
+    computers,
+  });
+  const save = await send(client, agentId, "Remember my colour.");
+  await callTool(nextCall, "memory", {
+    operations: [{ op: "add", line: "Prefers blue." }],
+  });
+  await reply(nextCall);
+  await client.endedTurn(save.turnId);
+  const { changes } = await client.request("learning/list", { agentId });
+  assert.isDefined(changes[0]);
+  await client.request("agent/resetChat", { agentId });
+
+  const read = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  gate.read = async (path) => {
+    if (path !== MEMORY_FILE) return;
+    read.resolve();
+    await resume.promise;
+  };
+  const sent = await send(client, agentId, "Choose a colour.");
+  await read.promise;
+  await client.request("learning/undo", { agentId, id: changes[0].id });
+  resume.resolve();
+  expect((await reply(nextCall)).prompt[1]?.content).toContain("Prefers blue.");
+  await client.endedTurn(sent.turnId);
+  const inspect = await inspectKnowledge(client, sent);
+  expect(await inspect("memory")).toBeNull();
+  await runner.close();
+
+  // The file on the agent's computer can change independently of the open conversation.
+  writeFileSync(inComputer(agentId, MEMORY_FILE), "Prefers blue.\n");
+  const { client: restarted } = await host.startHost(model);
+  const again = await send(restarted, agentId, "Check the palette.");
+  await toolSteps(nextCall, 10);
+  await reply(nextCall);
+  await restarted.endedTurn(again.turnId);
+  await reply(nextCall, "NO_CHANGE");
+  const reused = await inspectKnowledge(restarted, again);
+  const current = await inspectKnowledge(restarted, again, "review");
+  expect(await reused("memory")).toBeNull();
+  expect(await current("memory")).toContain("Prefers blue.");
 });
 
 test("undoing a new skill and clearing memory in chat hide only the erased source in earlier calls", async () => {
@@ -128,7 +161,7 @@ test("undoing a new skill and clearing memory in chat hide only the erased sourc
   const old = await send(client, agentId, "Print today's letters.");
   await reply(nextCall);
   await client.endedTurn(old.turnId);
-  const inspect = await inspection(client, old);
+  const inspect = await inspectKnowledge(client, old);
   expect(await inspect("skills")).toContain("Print letters.");
   await client.request("learning/undo", { agentId, id: changes[0].id });
   expect(await inspect("skills")).toBeNull();
@@ -157,7 +190,7 @@ test("a review clearing memory hides earlier snapshots only once it publishes", 
     operations: [{ op: "replace", old_text: "Prefers blue.", new_text: " " }],
   });
   const staged = await nextCall();
-  const inspect = await inspection(client, sent);
+  const inspect = await inspectKnowledge(client, sent);
   expect(await inspect("memory")).toContain("Prefers blue.");
   staged.text("Done.");
   staged.finish("stop");
@@ -248,7 +281,7 @@ test("undoing a chat installation restores omitted binary assets and removes new
   const oldCall = await send(client, agentId, "Draft a letter.");
   await reply(nextCall);
   await client.endedTurn(oldCall.turnId);
-  const inspect = await inspection(client, oldCall);
+  const inspect = await inspectKnowledge(client, oldCall);
   await client.request("learning/undo", { agentId, id: changes[0].id });
   expect(await inspect("skills")).toContain("Draft letters.");
   expect(client.sourcesErased).toEqual([]);

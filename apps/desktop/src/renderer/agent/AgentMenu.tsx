@@ -96,9 +96,6 @@ function AgentNavigation({
   onTab: (tab: AgentMenuTab) => void;
 }) {
   const current = useCurrentRow(tab);
-  const tabs = agent.features
-    ? sections
-    : sections.filter(({ id }) => id !== "history");
   const narrow = useSyncExternalStore(
     (onChange) => {
       narrowWidth.addEventListener("change", onChange);
@@ -107,18 +104,18 @@ function AgentNavigation({
     () => narrowWidth.matches,
   );
   function onTabKey(event: KeyboardEvent<HTMLDivElement>) {
-    const index = tabs.findIndex((other) => other.id === tab);
+    const index = sections.findIndex((other) => other.id === tab);
     const to = {
       ArrowRight: index + 1,
       ArrowLeft: index - 1,
       ArrowDown: index + 1,
       ArrowUp: index - 1,
       Home: 0,
-      End: tabs.length - 1,
+      End: sections.length - 1,
     }[event.key];
     if (to === undefined) return;
     event.preventDefault();
-    const next = tabs[(to + tabs.length) % tabs.length];
+    const next = sections[(to + sections.length) % sections.length];
     if (!next) return;
     onTab(next.id);
     event.currentTarget
@@ -127,8 +124,8 @@ function AgentNavigation({
   }
 
   return (
-    <div className="flex min-h-0 flex-col overflow-y-auto border-line border-e bg-sidebar px-3 pt-5 pb-3 max-[760px]:flex-row max-[760px]:items-center max-[760px]:gap-2 max-[760px]:border-e-0 max-[760px]:border-b max-[760px]:p-2">
-      <div className="mb-3 grid min-w-0 gap-1 border-line border-b px-3 pb-3 max-[760px]:mb-0 max-[760px]:max-w-1/3 max-[760px]:flex-none max-[760px]:border-0 max-[760px]:p-0 max-[760px]:ps-2">
+    <div className="flex min-h-0 flex-col overflow-y-auto border-line border-e bg-sidebar px-3 pt-5 pb-3 max-[760px]:flex-row max-[760px]:items-center max-[760px]:gap-2 max-[760px]:border-e-0 max-[760px]:border-b max-[760px]:p-2 max-[320px]:flex-wrap">
+      <div className="mb-3 grid min-w-0 gap-1 border-line border-b px-3 pb-3 max-[760px]:mb-0 max-[760px]:max-w-1/3 max-[760px]:flex-none max-[760px]:border-0 max-[760px]:p-0 max-[760px]:ps-2 max-[320px]:max-w-full">
         <Dialog.Title className="title truncate">{agent.name}</Dialog.Title>
         <Dialog.Description className="sr-only">
           {t("agentMenu.open")}
@@ -147,9 +144,9 @@ function AgentNavigation({
         aria-label={t("agentMenu.tabs")}
         aria-orientation={narrow ? "horizontal" : "vertical"}
         onKeyDown={onTabKey}
-        className="flex flex-col max-[760px]:min-w-0 max-[760px]:flex-row max-[760px]:overflow-x-auto max-[760px]:[scrollbar-width:none]"
+        className="flex flex-col max-[760px]:min-w-0 max-[760px]:flex-row max-[760px]:overflow-x-auto max-[760px]:[scrollbar-width:none] max-[320px]:w-full"
       >
-        {tabs.map((each) => (
+        {sections.map((each) => (
           <button
             key={each.id}
             type="button"
@@ -254,7 +251,7 @@ export function AgentMenu({
             event.preventDefault();
             opener.focus();
           }}
-          className="fixed inset-x-3 top-12 bottom-3 z-50 m-auto grid max-h-[740px] max-w-[1240px] grid-cols-[220px_minmax(0,1fr)] overflow-hidden rounded-xl border border-line-strong bg-window text-fg shadow-xl max-[760px]:inset-2 max-[760px]:grid-cols-[minmax(0,1fr)] max-[760px]:grid-rows-[auto_minmax(0,1fr)]"
+          className="fixed inset-x-3 top-12 bottom-3 z-50 m-auto grid max-h-[740px] max-w-[1240px] grid-cols-[220px_minmax(0,1fr)] overflow-hidden rounded-xl border border-line-strong bg-window text-fg shadow-xl max-[760px]:inset-x-2 max-[760px]:bottom-2 max-[760px]:grid-cols-[minmax(0,1fr)] short:overflow-y-auto max-[760px]:grid-rows-[auto_minmax(0,1fr)] short:max-[760px]:grid-rows-[max-content_minmax(320px,1fr)]"
         >
           {agent && (
             <>
@@ -271,14 +268,16 @@ export function AgentMenu({
                 aria-labelledby={`${id}-${tab}`}
                 className="flex min-h-0 min-w-0 flex-col"
               >
-                <div className="relative grid shrink-0 gap-1 ps-6 pe-16 pt-5 pb-3 max-[760px]:ps-4 max-[760px]:pe-14 max-[760px]:pt-4">
-                  <h2 className="title">{section && t(section.label)}</h2>
+                <div className="relative grid shrink-0 gap-1 ps-6 pe-16 pt-5 pb-3 max-[760px]:ps-4 max-[760px]:pe-14 max-[760px]:pt-4 max-[320px]:px-2">
+                  <h2 className="title max-[320px]:wrap-anywhere max-[320px]:pe-10">
+                    {section && t(section.label)}
+                  </h2>
                   {tab === "routines" && (
                     <p className="text-fg-3 text-ui">
                       {t(
-                        agent.features?.routines === false
-                          ? "routines.disabled"
-                          : "routines.description",
+                        agent.features.routines
+                          ? "routines.description"
+                          : "routines.disabled",
                         { name: agent.name },
                       )}
                     </p>
@@ -505,12 +504,9 @@ function MemoryTab({
       }}
     >
       <p className="text-fg-3 text-ui">
-        {t(
-          agent.features?.memory === false
-            ? "memory.disabled"
-            : "memory.description",
-          { name: agent.name },
-        )}
+        {t(agent.features.memory ? "memory.description" : "memory.disabled", {
+          name: agent.name,
+        })}
       </p>
       <label htmlFor={field} className="sr-only">
         {t("memory.field")}
@@ -590,14 +586,9 @@ function SkillsTab({
   return (
     <div className="grid gap-3">
       <p ref={list} tabIndex={-1} className="text-fg-3 text-ui outline-none">
-        {t(
-          agent.features?.skills === false
-            ? "skills.disabled"
-            : "skills.description",
-          {
-            name: agent.name,
-          },
-        )}
+        {t(agent.features.skills ? "skills.description" : "skills.disabled", {
+          name: agent.name,
+        })}
       </p>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <button

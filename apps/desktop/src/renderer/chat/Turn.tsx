@@ -46,7 +46,7 @@ import {
   type Sender,
   useMemberSender,
 } from "../Message.tsx";
-import { menuContent, menuItem } from "../menu.ts";
+import { menuContent, menuItem, menuPadding } from "../menu.ts";
 import {
   compactErrorKey,
   type MessageKey,
@@ -1968,7 +1968,7 @@ export function RecoverPrompt({
             <Menu.Content
               align="start"
               sideOffset={4}
-              collisionPadding={16}
+              collisionPadding={menuPadding}
               className={menuContent}
             >
               <Menu.Label className="px-3 pt-2 pb-1 font-semibold text-fg-2 text-small">

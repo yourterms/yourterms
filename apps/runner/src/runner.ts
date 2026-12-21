@@ -382,9 +382,8 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
 
   // ---- The protocol's methods ----
 
-  // Only the methods of agents, memory and skills wait, on the agent's computer, as does an answer
-  // long enough to be saved as a file there, a model key that makes the host's first agent, and the
-  // MCP methods that connect to a server; every other method is answered in one step.
+  // Some methods wait on the agent's computer or an external server. An alias upgrade
+  // yields between pages so those requests and the chats keep moving.
   const assignments = {
     ...core,
     ...parts,
@@ -395,8 +394,9 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
     notifyAll,
   };
   const sending = { ...core, ...look, ...rules, ...checks, ...turns };
+  const upgrades = aliasUpgrades(assignments);
   const handlers: Handlers = {
-    ...aliasUpgrades(assignments),
+    ...upgrades.methods,
     ...agentMethods({
       ...assignments,
       runnerId: store.runnerId(),
@@ -528,6 +528,7 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
   // Commands a runner before this one left running are picked up again, or stopped and reported
   // lost, before the agents wake for what waits.
   await tasks.settleLost();
+  await upgrades.resume();
   recovering = false;
   wakes.wakeWaiting();
   // Each routine's time that passed while no host ran gets its "didn't run" line.

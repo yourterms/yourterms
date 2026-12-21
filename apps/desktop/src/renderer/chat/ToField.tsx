@@ -20,6 +20,8 @@ type Recipient = Pick<Agent, "id" | "name" | "color">;
 
 /** New message: the recipients it can go to, the one chosen, and its actions. */
 export type NewMessage = {
+  /** Reopening on the same agent clears the query along with the hold on Send. */
+  opened: number;
   /** The agents a message can go to, in the list's order: every one not archived. */
   agents: Recipient[];
   /** The agent the message goes to, whose chat shows below; null once its chip is removed. */
@@ -40,6 +42,7 @@ export const MAX_LISTED = 50;
 // New message, as Slack's: in the header's place, a row with New message and Close, and under it
 // the To: field (`RecipientField`).
 export function ToField({
+  opened,
   agents,
   selected,
   choosing,
@@ -60,6 +63,7 @@ export function ToField({
         </IconButton>
       </div>
       <RecipientField
+        key={opened}
         agents={agents}
         selected={selected}
         choosing={choosing}

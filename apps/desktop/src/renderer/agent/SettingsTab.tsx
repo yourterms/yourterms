@@ -11,7 +11,7 @@ import { ColorChoice, NameHint, nameCheck } from "../Avatar.tsx";
 import { shortTokens } from "../chat/context.ts";
 import { CheckIcon, ChevronDownIcon, ErrorIcon, Spinner } from "../icons.tsx";
 import { primaryButton, selectTrigger, textField } from "../look.ts";
-import { menuItem, selectContent } from "../menu.ts";
+import { menuItem, menuPadding, selectContent } from "../menu.ts";
 import { type MessageKey, t } from "../messages.ts";
 import type { AgentMenu } from "../runner/agentMenu.ts";
 import type { AgentChange } from "../sidebar/AgentRow.tsx";
@@ -162,13 +162,9 @@ export function SettingsTab({
   const warning = issue ?? error;
   const disabled = change === null || !valid || !ready || saving || !!issue;
   const load = useLoad(
-    () =>
-      ready && agent.features
-        ? menu.loadInstructions(agent.id)
-        : Promise.resolve(null),
-    `${agent.id} ${ready} ${!!agent.features}`,
+    () => (ready ? menu.loadInstructions(agent.id) : Promise.resolve(null)),
+    `${agent.id} ${ready}`,
   );
-  const features = agent.features;
   const advancedId = useId();
 
   return (
@@ -220,18 +216,16 @@ export function SettingsTab({
             kind="agent"
           />
         </div>
-        {features && (
-          <div className="border-line border-b py-3">
-            {instructions === undefined && draft?.instructions === undefined ? (
-              <LoadState load={load} label="settings.loadingInstructions" />
-            ) : (
-              <Instructions
-                text={draft?.instructions ?? instructions ?? ""}
-                onChange={(instructions) => onDraft({ ...draft, instructions })}
-              />
-            )}
-          </div>
-        )}
+        <div className="border-line border-b py-3">
+          {instructions === undefined && draft?.instructions === undefined ? (
+            <LoadState load={load} label="settings.loadingInstructions" />
+          ) : (
+            <Instructions
+              text={draft?.instructions ?? instructions ?? ""}
+              onChange={(instructions) => onDraft({ ...draft, instructions })}
+            />
+          )}
+        </div>
         <ModelChoice
           value={shown.selection}
           saved={agent}
@@ -249,42 +243,40 @@ export function SettingsTab({
           }
           onChange={(compactAt) => onDraft({ ...draft, compactAt })}
         />
-        {features && (
-          <details className="group/advanced border-line border-t py-3">
-            <summary className="flex w-fit cursor-pointer list-none items-center gap-2 rounded-lg font-semibold [&>svg]:-rotate-90 [&>svg]:transition-transform [&>svg]:duration-150 group-open/advanced:[&>svg]:rotate-0">
-              <ChevronDownIcon />
-              {t("settings.advanced")}
-            </summary>
-            <p className="mt-1 mb-2 text-fg-3 text-ui">
-              {t("settings.advancedHint")}
-            </p>
-            {advanced.map((key) => (
-              <div
-                key={key}
-                className="flex items-center justify-between gap-4 border-line border-t py-3"
-              >
-                <div className="grid gap-1">
-                  <span className="font-medium">{t(`settings.${key}`)}</span>
-                  <p className="text-fg-3 text-ui" id={`${advancedId}-${key}`}>
-                    {t(`settings.${key}Hint`)}
-                  </p>
-                </div>
-                <Switch
-                  label={t(`settings.${key}`)}
-                  describedBy={`${advancedId}-${key}`}
-                  on={draft?.features?.[key] ?? features[key]}
-                  disabled={!ready || saving}
-                  onChange={(on) =>
-                    onDraft({
-                      ...draft,
-                      features: { ...draft?.features, [key]: on },
-                    })
-                  }
-                />
+        <details className="group/advanced border-line border-t py-3">
+          <summary className="flex w-fit cursor-pointer list-none items-center gap-2 rounded-lg font-semibold [&>svg]:-rotate-90 [&>svg]:transition-transform [&>svg]:duration-150 group-open/advanced:[&>svg]:rotate-0">
+            <ChevronDownIcon />
+            {t("settings.advanced")}
+          </summary>
+          <p className="mt-1 mb-2 text-fg-3 text-ui">
+            {t("settings.advancedHint")}
+          </p>
+          {advanced.map((key) => (
+            <div
+              key={key}
+              className="flex items-center justify-between gap-4 border-line border-t py-3"
+            >
+              <div className="grid gap-1">
+                <span className="font-medium">{t(`settings.${key}`)}</span>
+                <p className="text-fg-3 text-ui" id={`${advancedId}-${key}`}>
+                  {t(`settings.${key}Hint`)}
+                </p>
               </div>
-            ))}
-          </details>
-        )}
+              <Switch
+                label={t(`settings.${key}`)}
+                describedBy={`${advancedId}-${key}`}
+                on={draft?.features?.[key] ?? agent.features[key]}
+                disabled={!ready || saving}
+                onChange={(on) =>
+                  onDraft({
+                    ...draft,
+                    features: { ...draft?.features, [key]: on },
+                  })
+                }
+              />
+            </div>
+          ))}
+        </details>
       </div>
       {/* Save changes and the host's refusal stay in view below the scrolling fields, as Add
           connection's actions do. */}
@@ -295,7 +287,7 @@ export function SettingsTab({
             {t(warning)}
           </p>
         )}
-        <div className="flex flex-row-reverse items-center gap-3">
+        <div className="flex flex-row-reverse flex-wrap items-center gap-3">
           <button
             type="submit"
             aria-disabled={disabled}
@@ -414,7 +406,7 @@ function CompactChoice({
           <Menu.Content
             align="start"
             sideOffset={4}
-            collisionPadding={16}
+            collisionPadding={menuPadding}
             className={selectContent}
           >
             <Menu.RadioGroup
