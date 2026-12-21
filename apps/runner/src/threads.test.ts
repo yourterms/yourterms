@@ -1014,7 +1014,7 @@ describe("a thread's fork of the chat", () => {
     );
   });
 
-  test("a routine's earlier tool call follows a neutral notice when switching to a smaller model", async () => {
+  test("neutral notices separate earlier routine runs when switching to a smaller model", async () => {
     const { client, large, small, dateCheck } = await switching();
     const routineId = await dateCheck();
     const run = async () => {
@@ -1025,9 +1025,11 @@ describe("a thread's fork of the chat", () => {
         ),
       );
     };
-    for (const day of ["14", "21"]) {
+    // Two runs with a tool call go into the summary. The last run starts at the cut.
+    for (const day of ["14", "21", "28"]) {
       const done = run();
-      await callTool(large, "read_file", { path: "dates.txt" });
+      if (day !== "28")
+        await callTool(large, "read_file", { path: "dates.txt" });
       await answer(large, `Friday ${day}\n`.repeat(1_600));
       expect((await done).status).toBe("completed");
     }
@@ -1043,20 +1045,27 @@ describe("a thread's fork of the chat", () => {
         throw new Error("Missing earlier summary");
       }),
     ]);
-    // Some providers reject requests that start with an assistant message. The routine's
-    // notice can have changed, so the opening must be independent of its instructions.
-    expect(previous.prompt.slice(0, 3).map((m) => m.role)).toEqual([
+    // Each run needs a fresh boundary, without the routine's current instructions.
+    expect(previous.prompt.map((m) => m.role)).toEqual([
       "user",
       "assistant",
       "tool",
+      "assistant",
+      "user",
+      "assistant",
+      "tool",
+      "assistant",
+      "user",
     ]);
+    expect(JSON.stringify(previous.prompt)).not.toContain("Friday 28");
     expect(JSON.stringify(previous.prompt)).not.toContain("Check the date.");
     expect(previous.tools).toHaveLength(0);
     previous.text(summary("Checked 14 and 21."));
     previous.finish();
     const current = await next;
     expect(JSON.stringify(current.prompt)).toContain("Check the date.");
-    current.text("Friday 28.");
+    expect(JSON.stringify(current.prompt)).toContain("Friday 28");
+    current.text("Friday 4.");
     current.finish();
     const final = await done;
     expect(final.status).toBe("completed");
@@ -1068,10 +1077,11 @@ describe("a thread's fork of the chat", () => {
       threadId,
       callId: call.id,
     });
-    expect(parts[0]).toMatchObject({
-      source: "Notice",
-      text: messages(previous)[0]?.[1],
-    });
+    for (const index of [0, 4])
+      expect(parts[index]).toMatchObject({
+        source: "Notice",
+        text: messages(previous)[index]?.[1],
+      });
   });
 
   test.each(["thread post", "routine report", "part of a routine report"])(

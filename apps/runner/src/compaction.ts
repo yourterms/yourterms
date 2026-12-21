@@ -369,12 +369,17 @@ function summaryInput(run: SummaryRun, request: ChatRequest) {
   let kept = 0;
   for (const [index, message] of request.messages.entries()) {
     if (!inHistory(request, index)) continue;
-    // Without its live notice, a routine can start with an assistant message. Some
-    // providers reject that opening. Label the history without restoring the notice.
-    if (!chat.messages.length && message.role === "assistant") {
+    // Stripping notices can leave an assistant message first or merge separate turns.
+    // Label those starts only in the summary. The cut must stay on the first kept item.
+    const previous = chat.messages.at(-1)?.role;
+    if (
+      index < end &&
+      message.role === "assistant" &&
+      (previous === undefined || previous === "assistant")
+    ) {
       chat.messages.push({
         role: "user",
-        content: "Runner notice. Earlier conversation follows.",
+        content: "Runner notice. Earlier turn follows.",
       });
       chat.positions.push(null);
     }

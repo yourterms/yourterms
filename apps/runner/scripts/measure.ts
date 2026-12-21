@@ -129,8 +129,7 @@ async function send(
 
 /**
  * Anthropic's count of the request, in Messages API form, from its token-counting endpoint. The
- * tool is declared in every request, because one that holds a tool call must declare it; it adds
- * the same to a sample's request and to its base request.
+ * sample and its base request declare the same tool so its definition cancels out of the difference.
  */
 async function counted(
   model: CatalogueEntry,
