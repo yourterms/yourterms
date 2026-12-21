@@ -429,34 +429,6 @@ export class Profile {
   }
 
   /**
-   * Gives the window the host's next two notifications of `method` in the reverse of the order the
-   * host sent them, as a host released before it changed that order sends them; the others pass.
-   */
-  async swapNextEvents(method: string): Promise<void> {
-    const app = this.app;
-    if (app === null) throw new Error("the app is not running");
-    await app.evaluate(({ BrowserWindow }, method) => {
-      const [window] = BrowserWindow.getAllWindows();
-      if (window === undefined) throw new Error("no window");
-      const contents = window.webContents;
-      const send = contents.send.bind(contents);
-      let first: unknown[] | null = null;
-      contents.send = (channel: string, ...args: unknown[]) => {
-        const [message] = args as [MainMessage];
-        if (message.type !== "event" || message.event.method !== method)
-          return send(channel, ...args);
-        if (first === null) {
-          first = [channel, ...args];
-          return;
-        }
-        contents.send = send;
-        send(channel, ...args);
-        send(...(first as [string, ...unknown[]]));
-      };
-    }, method);
-  }
-
-  /**
    * Makes one part of the main process act as one from before this build, as one still running
    * after a live reload or an update loaded a newer preload: it answers no build stamp, or its
    * replies name no page load.
