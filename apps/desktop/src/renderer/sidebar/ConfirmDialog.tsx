@@ -58,6 +58,7 @@ export function ConfirmDialog({
   // focus is moved after the dialog may have unmounted with what it deleted.
   const confirmed = useRef(false);
   const content = useRef<HTMLDivElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
     setWasOpen(open);
@@ -73,8 +74,10 @@ export function ConfirmDialog({
         <Dialog.Overlay className={`${dialogOverlay} z-50`} />
         <Dialog.Content
           ref={content}
-          onOpenAutoFocus={() => {
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
             confirmed.current = false;
+            cancelButton.current?.focus({ preventScroll: true });
           }}
           // Focus moves once the dialog has let go of it, as a move while it is open is taken
           // back into the dialog.
@@ -85,7 +88,7 @@ export function ConfirmDialog({
               : returnFocus
             ).current?.focus();
           }}
-          className="dialog-panel flex h-fit max-w-[420px] flex-col gap-4 p-5 [overflow-wrap:anywhere]"
+          className="dialog-panel flex h-fit max-w-[420px] flex-col gap-4 p-5 [overflow-wrap:anywhere] max-[375px]:gap-2 max-[375px]:p-2 short:*:flex-none"
         >
           <div className="grid gap-1">
             <Dialog.Title className="title">{title}</Dialog.Title>
@@ -106,6 +109,7 @@ export function ConfirmDialog({
           <div className="flex flex-wrap justify-end gap-2">
             <Dialog.Close asChild>
               <button
+                ref={cancelButton}
                 type="button"
                 aria-disabled={busy}
                 className={secondaryButton}

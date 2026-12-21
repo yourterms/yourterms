@@ -68,6 +68,6 @@ When the agent edits a skill you have to ask for by name, it keeps that rule. If
 
 When the agent saves a change, a line in chat tells you what changed. For example, you might see **Memory updated** after asking the agent to remember something, or **Assistant updated its memory** after automatic learning. Choose **Show changes** beside the line to compare versions. **Change history** in the agent’s details lists up to 50 changes from the past 30 days, including changes the agent made on its own.
 
-Choose **Undo change…** and confirm to restore the previous versions and remove any skills or files the change added. If that would overwrite a later edit, nothing changes. Ask the agent in chat to make the correction.
+Choose **Undo change…** and check how each file looked before and after the change. Confirm to restore the previous versions and remove any skills or files the change added. If that would overwrite a later edit, nothing changes. Ask the agent in chat to make the correction.
 
 Undo leaves earlier messages in place. Until the agent summarises a chat or thread, it may still use the change you undid. This includes routine threads. If a correction matters for the next reply or scheduled run, tell the agent in that conversation.
