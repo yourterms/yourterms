@@ -1,5 +1,6 @@
 import type { Agent, Routine, RoutineRun } from "@yourterms/protocol";
-import { useId, useRef, useState } from "react";
+import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
+import { useHandOnFocus } from "../focus.ts";
 import { IconButton } from "../IconButton.tsx";
 import {
   CheckIcon,
@@ -280,19 +281,13 @@ function RoutineDetails({
     testing !== null &&
     runs?.find(({ id }) => id === testing)?.status === "running";
 
-  // Test, or Run now on the missed line `missedRunId`, whose button then goes: focus moves to the
-  // line of the run it started, so the keyboard keeps a place.
+  // Test, or Run now on the missed line `missedRunId`, whose button then goes (`RunLine`).
   async function runNow(missedRunId?: string) {
     setProblem(null);
     const run = await menu.runRoutine(routine.id, missedRunId);
     if (typeof run === "string")
       return setProblem({ title: "routines.testFailed", reason: run });
     if (run.status === "running") setTesting(run.id);
-    if (missedRunId === undefined) return;
-    await new Promise(requestAnimationFrame);
-    history.current
-      ?.querySelector<HTMLElement>(`[data-run="${run.id}"]`)
-      ?.focus();
   }
 
   return (
@@ -404,7 +399,7 @@ function RoutineDetails({
         danger
         onConfirm={() => menu.deleteRoutine(agent.id, routine.id)}
         returnFocus={deleteButton}
-        afterConfirm={afterDelete}
+        afterConfirm={() => afterDelete.current}
       />
     </div>
   );
@@ -424,6 +419,30 @@ function RunHistory({
   onOpen: (run: RoutineRun) => void;
   onRunNow: (run: RoutineRun) => void;
 }) {
+  const list = useRef<HTMLUListElement>(null);
+  const latest = useRef(runs);
+  useLayoutEffect(() => {
+    latest.current = runs;
+  });
+  // Where focus goes as a missed time's Run now goes: the run it started, once the history shows
+  // it, else the time's own line, else the history. A host sends the run and the line naming it in
+  // either order (older ones the line first), and at the history's limit the run pushes the line
+  // out.
+  function afterRunNow(missedId: string, line: HTMLElement | null) {
+    const rerun = latest.current.find(({ id }) => id === missedId)?.rerun;
+    const started = latest.current.find(
+      ({ id, manual, status }) =>
+        id === rerun || (manual === "runNow" && status === "running"),
+    );
+    return (
+      (started &&
+        list.current?.querySelector<HTMLElement>(
+          `[data-run="${started.id}"]`,
+        )) ||
+      (line?.isConnected ? line : null) ||
+      list.current
+    );
+  }
   if (runs.length === 0)
     return (
       <p className="text-fg-2 text-ui">
@@ -435,7 +454,11 @@ function RunHistory({
       </p>
     );
   return (
-    <ul className="grid grid-cols-[minmax(0,1fr)] gap-0.5">
+    <ul
+      ref={list}
+      tabIndex={-1}
+      className="grid grid-cols-[minmax(0,1fr)] gap-0.5 outline-none"
+    >
       {runs.map((run) => (
         <RunLine
           key={run.id}
@@ -444,6 +467,7 @@ function RunHistory({
           ready={ready}
           onOpen={() => onOpen(run)}
           onRunNow={() => onRunNow(run)}
+          afterRunNow={(line) => afterRunNow(run.id, line)}
         />
       ))}
     </ul>
@@ -452,20 +476,36 @@ function RunHistory({
 
 // One run in the history, on two lines that fit the dialog: its mark, how it ended, when and how the
 // member started it; then its result or why it did not run. Open the run's thread for one that
-// ran, and Run now on a time that did not run until it has been run.
+// ran, and Run now on a time that did not run until it has been run. Run now goes as the run it
+// started arrives, and the line too at the history's limit: focus on either goes on
+// (`afterRunNow`), so the keyboard keeps a place.
 function RunLine({
   run,
   timeZone,
   ready,
   onOpen,
   onRunNow,
+  afterRunNow,
 }: {
   run: RoutineRun;
   timeZone: string;
   ready: boolean;
   onOpen: () => void;
   onRunNow: () => void;
+  afterRunNow: (line: HTMLElement | null) => HTMLElement | null;
 }) {
+  const line = useRef<HTMLLIElement | null>(null);
+  const runNow = useHandOnFocus(() => afterRunNow(line.current));
+  const lineHandOn = useHandOnFocus(() => afterRunNow(null));
+  const { ref: handLineOn } = lineHandOn;
+  // Stable, as a new ref each render would detach and attach the line each time.
+  const lineRef = useCallback(
+    (node: HTMLLIElement | null) => {
+      line.current = node;
+      handLineOn(node);
+    },
+    [handLineOn],
+  );
   const mark = {
     running: <Spinner />,
     completed: <CheckIcon />,
@@ -484,6 +524,8 @@ function RunLine({
       : run.result;
   return (
     <li
+      {...lineHandOn}
+      ref={lineRef}
       data-run={run.id}
       tabIndex={-1}
       aria-label={[runWords(run), whenOf(run.at, timeZone), detail]
@@ -520,6 +562,7 @@ function RunLine({
       </span>
       {run.status === "missed" && run.rerun === undefined ? (
         <button
+          {...runNow}
           type="button"
           aria-disabled={!ready}
           onClick={() => ready && onRunNow()}

@@ -880,7 +880,7 @@ function ChatArea({
                     ...findParts,
                     bar: chatCovered ? findBar : null,
                   }}
-                  pane={panes.paneOf(() => focusChat(editor.current))}
+                  pane={panes.paneOf(() => chatFocus(editor.current))}
                 />
               )
             }
@@ -1308,15 +1308,16 @@ function Split({
 }
 
 /**
- * Gives focus back to the chat once the thread pane closes: its message box, or the chat's
+ * Where focus goes back to in the chat once the thread pane closes: its message box, or the chat's
  * selected tab while another tab's page covers Messages (code review).
  */
-function focusChat(editor: HTMLTextAreaElement | null) {
-  if (editor && !editor.closest("[inert]")) return editor.focus();
-  editor
-    ?.closest("main")
-    ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
-    ?.focus();
+function chatFocus(editor: HTMLTextAreaElement | null): HTMLElement | null {
+  if (editor && !editor.closest("[inert]")) return editor;
+  return (
+    editor
+      ?.closest("main")
+      ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ?? null
+  );
 }
 
 /**

@@ -36,6 +36,7 @@ import { Switch } from "../agent/tabParts.tsx";
 import type { ListedAgent } from "../agents.ts";
 import { windowLabel } from "../chat/context.ts";
 import { unavailableReason } from "../connection.ts";
+import { useHandOnFocus } from "../focus.ts";
 import { AddressForm } from "../HostAddress.tsx";
 import { IconButton } from "../IconButton.tsx";
 import {
@@ -1144,11 +1145,7 @@ function ProviderModels({
     setError(await onSetShown(modelIds, shown));
     setBusy(false);
   }
-  async function switchOne(model: Model, shown: boolean) {
-    await setShown([model.id], shown);
-    // Turned off where only the models on show, its row goes: focus stays near, on Show all.
-    if (onlyOn && !shown) showAllButton.current?.focus();
-  }
+
   const ids = models.map(({ id }) => id);
   const action =
     "control h-7 rounded-md px-2 font-medium text-ui hover:bg-hover aria-disabled:text-fg-3 aria-disabled:hover:bg-transparent";
@@ -1243,31 +1240,13 @@ function ProviderModels({
           </thead>
           <tbody>
             {rows.map((model) => (
-              <tr key={model.id} className="border-line border-t">
-                <td className="max-w-0 truncate py-1.5 pe-3">
-                  {model.displayName}
-                </td>
-                <td className="py-1.5 text-fg-2 tabular-nums">
-                  {windowLabel(model.contextWindow)}
-                </td>
-                <td className="py-1.5 text-fg-2">
-                  {t(
-                    model.readsImages
-                      ? "modelPicker.textImages"
-                      : "modelPicker.text",
-                  )}
-                </td>
-                <td className="py-1.5">
-                  <span className="flex justify-end">
-                    <Switch
-                      label={model.displayName}
-                      on={model.shown}
-                      disabled={disabled || busy}
-                      onChange={(shown) => void switchOne(model, shown)}
-                    />
-                  </span>
-                </td>
-              </tr>
+              <ModelRow
+                key={model.id}
+                model={model}
+                disabled={disabled || busy}
+                onChange={(shown) => void setShown([model.id], shown)}
+                showAll={showAllButton}
+              />
             ))}
           </tbody>
         </table>
@@ -1577,5 +1556,44 @@ function UpdateState({ updates }: { updates: Updates }) {
         </button>
       )}
     </>
+  );
+}
+
+/**
+ * A model's row of its provider's list. Turned off where only the models on show, it goes, here
+ * or in another window: focus on its switch stays near, on Show all, as it goes (`focus.ts`).
+ */
+function ModelRow({
+  model,
+  disabled,
+  onChange,
+  showAll,
+}: {
+  model: Model;
+  disabled: boolean;
+  onChange: (shown: boolean) => void;
+  showAll: RefObject<HTMLButtonElement | null>;
+}) {
+  const handOn = useHandOnFocus(() => showAll.current);
+  return (
+    <tr {...handOn} className="border-line border-t">
+      <td className="max-w-0 truncate py-1.5 pe-3">{model.displayName}</td>
+      <td className="py-1.5 text-fg-2 tabular-nums">
+        {windowLabel(model.contextWindow)}
+      </td>
+      <td className="py-1.5 text-fg-2">
+        {t(model.readsImages ? "modelPicker.textImages" : "modelPicker.text")}
+      </td>
+      <td className="py-1.5">
+        <span className="flex justify-end">
+          <Switch
+            label={model.displayName}
+            on={model.shown}
+            disabled={disabled}
+            onChange={onChange}
+          />
+        </span>
+      </td>
+    </tr>
   );
 }

@@ -1,7 +1,13 @@
+import { copyFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { FuseV1Options, FuseVersion } from "@electron/fuses";
+import { MakerSquirrel } from "@electron-forge/maker-squirrel";
 import { FusesPlugin } from "@electron-forge/plugin-fuses";
 import VitePlugin from "@electron-forge/plugin-vite";
 import electronChecksums from "electron/checksums.json" with { type: "json" };
+import desktop from "./package.json" with { type: "json" };
 
 // A debug build (`just desktop-debug`, which sets YOURTERMS_DEBUG_BUILD) is a release under
 // another name, so it installs and keeps its user data beside one; the main process allows it
@@ -26,6 +32,46 @@ export default {
     // ships, not against a list fetched from the same release as the download
     // (docs/releasing.md#the-supply-chain-rule).
     download: { checksums: electronChecksums },
+  },
+  // The Windows installer and update package (docs/releasing.md#the-windows-app), with the names
+  // release.py gives them. `name` is Squirrel's package id: the install folder under %LOCALAPPDATA%,
+  // the uninstall entry and the package's name, so it never changes. No icon address, which
+  // Squirrel would download when it installs: the app's own start sets the uninstall entry's icon
+  // (main.ts). Chromium's licences go into the package beside Electron's `LICENSE`, which is the
+  // only licence Squirrel's package template takes.
+  makers: [
+    new MakerSquirrel({
+      name: "YourTerms",
+      exe: "YourTerms.exe",
+      authors: "YourTerms",
+      description: "YourTerms",
+      setupExe: `YourTerms-Setup-${desktop.version}-x64.exe`,
+      setupIcon: "icon/icon.ico",
+      iconUrl: "",
+      noMsi: true,
+      noDelta: true,
+      additionalFiles: [
+        { src: "LICENSES.chromium.html", target: "lib\\net45" },
+      ],
+    }),
+  ],
+  hooks: {
+    // Squirrel packs with the 7-Zip that electron-winstaller vendors, under the name its install
+    // script would copy it to; that script stays blocked (pnpm-workspace.yaml), so this copies it.
+    preMake: async () => {
+      const maker = fileURLToPath(
+        import.meta.resolve("@electron-forge/maker-squirrel"),
+      );
+      const vendor = path.join(
+        path.dirname(createRequire(maker).resolve("electron-winstaller")),
+        "../vendor",
+      );
+      for (const file of ["exe", "dll"])
+        copyFileSync(
+          path.join(vendor, `7z-${process.arch}.${file}`),
+          path.join(vendor, `7z.${file}`),
+        );
+    },
   },
   plugins: [
     new VitePlugin({

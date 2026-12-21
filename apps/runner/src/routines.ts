@@ -466,9 +466,11 @@ export function routineLife({
             store.saveRun({ ...missed, rerun: begun.id });
         },
       );
+      // The run first, then its time's line naming it, so a window that sees the line's Run now
+      // go already shows the run, whose line takes the focus Run now held.
+      notify(routine.id, started);
       if (missed !== undefined)
         notify(routine.id, { ...missed, rerun: begun.id });
-      notify(routine.id, started);
       // The timer also watches the run's hour, when no routine is due sooner.
       arm();
       return started;

@@ -87,8 +87,15 @@ export function Header(props: ChatPaneProps & { onFind: () => void }) {
 // (`AgentItems`), the same as on its row, led by Agent settings…, Connections…, Memory… and
 // Skills…, each opening that tab of the agent's details.
 function MoreMenu(props: ChatPaneProps) {
-  const { agent, onOpenMenu, onUpdateAgent, onResetChat, onDeleteAgent } =
-    props.agent;
+  const {
+    agent,
+    onOpenMenu,
+    onUpdateAgent,
+    onResetChat,
+    onDeleteAgent,
+    afterReset,
+    afterDelete,
+  } = props.agent;
   const trigger = useRef<HTMLButtonElement>(null);
   const { setAsking, quick, dialogs, alert } = useAgentActions({
     agent,
@@ -97,6 +104,8 @@ function MoreMenu(props: ChatPaneProps) {
     onDelete: onDeleteAgent,
     returnFocus: trigger,
     trigger,
+    afterReset,
+    afterDelete,
   });
   return (
     <>
@@ -337,6 +346,7 @@ function PaneHeader(props: ChatPaneProps & { pane: ThreadPane }) {
           danger
           onConfirm={pane.onDelete}
           returnFocus={actions}
+          afterConfirm={pane.afterDelete}
         />
       )}
     </header>
