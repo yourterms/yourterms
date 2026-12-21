@@ -85,6 +85,8 @@ export const MAX_ROUTINES = 50;
 export const MAX_ROUTINE_RUNS = 200;
 /** The most runs one page of `routine/runs` gives, as the Routines tab shows them. */
 export const ROUTINE_RUNS_PAGE = 20;
+/** Activity offers Pause from this many consecutive scheduled failures. */
+export const PAUSE_AFTER_FAILURES = 3;
 /** The longest name of a routine, in UTF-16 code units. */
 export const MAX_ROUTINE_NAME = 80;
 /** The longest instruction a routine holds, in UTF-16 code units. */
@@ -1585,6 +1587,8 @@ export const activity = z.object({
       id,
       name: z.string().min(1).max(MAX_ROUTINE_NAME),
       inRow: z.int().positive(),
+      /** Why this failure no longer offers Pause. A past streak stays past even if another starts. */
+      inactive: z.enum(["paused", "ended", "past", "deleted"]).optional(),
     })
     .optional(),
   /** A `signIn` row: the connection to sign in to again. */

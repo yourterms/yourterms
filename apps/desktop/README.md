@@ -623,7 +623,7 @@ A failure also shows where its work lives, such as "Failing (N in a row)" on the
 | A sign-in needed, a routine held by it included | Request | Its connection's or routine's owner | Needs you | Yes, with Reconnect |
 | A turn failed in a thread outside routines | Message | The thread’s followers | Waiting for you until opened | Only if the turn also left a reply or posted a result |
 | Background work failed | Failure | Whoever started it | Its line in the conversation. In a thread outside routines, Waiting for you until opened. | Yes |
-| A routine run failed or could not start, not one the member stopped | Failure | The routine's owner | 1 failed run or Failing (N in a row), scheduled runs only | One per run, a failed Test's or Run now's included; Pause routine from 3 |
+| A routine run failed or could not start, not one the member stopped | Failure | The routine's owner | 1 failed run or Failing (N in a row), scheduled runs only | One per run, including failed Test and Run now. From the third failure, [Pause routine](#activity) applies to the current streak. Pausing keeps the row's read status. |
 | A new version of the app, and its update failing | Silent | The member at this app | The [update icon](#updates) above the member’s picture in the rail, while it downloads, is ready, restarts or failed, until the update installs or a check finds nothing to offer, and its words for screen readers | None, because it concerns this app on this computer, not a conversation |
 | A provider's API key saved, replaced or removed (`model/listChanged`) | Silent | – | None | None |
 | A change of model, alias or reasoning effort | Silent | – | A pending switch shows Next reply until the running turn ends | None |
@@ -645,11 +645,19 @@ A thread event shows the title, kept current by `thread/updated` even if the thr
 
 Choosing a sign-in opens Connections, and a failed run opens [Routines](#routines) at the routine. Other rows focus the conversation at the event, loading older turns with `thread/turns` and `through` when needed. The [arrival highlight](#search) marks the target, including an answered card’s surviving transcript line. Activity stays open with the row selected.
 
-Mark all as read appears in the header while any rows are unread. In a narrow list, a tick replaces the label. The button moves focus to the first row before disappearing. Show earlier activity loads one page at a time while the host has more, even if none of the held rows can be shown.
+Mark all as read appears in the header while any rows are unread. In a narrow list, a tick replaces the label. Show earlier activity loads one page at a time while the host has more, even if none of the held rows can be shown.
 
 [Notifications](#notifications) determines which events add rows. The [protocol’s event kind](../../packages/protocol/README.md#activity) determines the headline. A multi-question card includes the question count. The app sends the member’s profile name with each answer or close so a settled row can name them.
 
-`actionOf` adds a button below a row when one action can address the cause. Reconnect starts browser sign-in as Connections does. Pause routine appears from the third consecutive failure.
+`actionOf` adds a button below a row when one action can address the cause. Reconnect starts browser sign-in as Connections does. Pause routine appears from the third scheduled failure in a row.
+
+When a focused Reconnect or Pause routine button disappears, its row takes focus. If Mark all as read disappears with focus, the first button in the list takes it. This works whether the member used the button or another window made the change.
+
+Pausing replaces the button with Routine paused. A run already in progress can finish. Resuming or scheduling another run brings the button back only for the current streak. After a successful run the earlier buttons stay gone, even if the routine fails again.
+
+Deleting the routine shows Routine deleted on any failure that remains in Activity. Opening that row takes the member to the missing routine’s notice, even if another routine has the same name.
+
+The count on a failure describes what happened then. The [routine’s current state](../../packages/protocol/README.md#activity) determines whether the button can act now. The window updates the rows it holds from `routine/updated` and `routine/deleted`, even when the member has another agent open.
 
 **Read.** The Activity badge counts unread rows. Reading a request leaves it waiting on the member until someone settles it. Opening a chat or thread reads the rows that lead to it, whether the member came from the list, a row, a thread's line, the Threads tab or a search. A sign-in or a run failure opens the agent's details. Opening its row reads it, as does Mark all as read. [Settling a request](../../packages/protocol/README.md#activity) also reads its row, including when someone signs in again or removes the connection.
 
@@ -803,7 +811,7 @@ Sign in starts the browser flow via `window.host.startMcpSignIn` and refreshes t
 
 Members create and change routines by asking the agent in chat, so the tab has no Add button. With no routines it shows **No routines yet** and an example to try. Turning off **Manage routines in chat** hides the example and **Edit in chat**. The schedule controls and history remain available.
 
-**Routines** in [the agent's details](#the-agents-details) opens the selected routine or the oldest one in the list. Activity selects the routine it names. The heading’s waiting link selects the first routine with an unanswered request.
+**Routines** in [the agent's details](#the-agents-details) opens the selected routine or the oldest one in the list. Activity selects the routine it names. The tab remembers the first routine it displays. If that routine or a later selection disappears, the details say so until the member chooses another. This also covers a failure that remains in Activity after deletion because the run never started. The heading’s waiting link selects the first routine with an unanswered request.
 
 `agent/RoutinesTab.tsx` shows the list beside the selected routine, or above it below 960 px. Times use the routine's time zone.
 

@@ -77,10 +77,20 @@ export function RoutinesTab({
 }) {
   useEffect(() => menu.watchRoutines(agent.id), [menu, agent.id]);
   const list = useRef<HTMLDivElement>(null);
-  const active = routines?.find(({ id }) => id === opened) ?? routines?.[0];
+  // A failure in Activity can outlive its routine. Never substitute another
+  // schedule's controls for the one the member selected.
+  const active =
+    opened === undefined
+      ? routines?.[0]
+      : routines?.find(({ id }) => id === opened);
+  // Remember the default selection too. If it disappears, the controls must not move
+  // under the member's pointer to the next routine in the list.
+  useEffect(() => {
+    if (!opened && active) onOpen(active.id);
+  }, [opened, active, onOpen]);
   const details = useId();
   const current = useCurrentRow(active?.id);
-  if (!routines || !active)
+  if (!routines?.length)
     return (
       <div
         ref={list}
@@ -94,7 +104,9 @@ export function RoutinesTab({
           />
         ) : (
           <>
-            <p className="font-semibold">{t("routines.empty")}</p>
+            <p className="font-semibold">
+              {t(opened ? "routines.lineDeleted" : "routines.empty")}
+            </p>
             {agent.features.routines && (
               <p className="text-fg-3 text-ui">
                 {t("routines.emptyHint", { name: agent.name })}
@@ -123,9 +135,9 @@ export function RoutinesTab({
           return (
             <button
               key={routine.id}
-              ref={routine.id === active.id ? current : undefined}
+              ref={routine.id === active?.id ? current : undefined}
               type="button"
-              aria-current={routine.id === active.id}
+              aria-current={routine.id === active?.id}
               aria-controls={details}
               onClick={() => onOpen(routine.id)}
               className="control flex min-h-8 flex-none scroll-mx-2 items-center gap-2 rounded-row px-3 py-1 text-start hover:bg-hover focus-visible:-outline-offset-2 aria-[current=true]:bg-selected aria-[current=true]:font-medium max-[960px]:max-w-[min(15rem,50%)] max-[375px]:max-w-full max-[960px]:px-2 max-[400px]:gap-1"
@@ -146,20 +158,24 @@ export function RoutinesTab({
       </div>
       <div
         id={details}
-        key={active.id}
+        key={active?.id}
         className="overflow-y-auto px-6 pt-5 pb-6 max-[760px]:p-4"
       >
-        <RoutineDetails
-          catalogue={catalogue}
-          agent={agent}
-          routine={active}
-          ready={ready}
-          menu={menu}
-          runs={runs[active.id]}
-          more={moreRuns[active.id] ?? false}
-          actions={actions}
-          afterDelete={list}
-        />
+        {active ? (
+          <RoutineDetails
+            catalogue={catalogue}
+            agent={agent}
+            routine={active}
+            ready={ready}
+            menu={menu}
+            runs={runs[active.id]}
+            more={moreRuns[active.id] ?? false}
+            actions={actions}
+            afterDelete={list}
+          />
+        ) : (
+          <p className="font-semibold">{t("routines.lineDeleted")}</p>
+        )}
       </div>
     </div>
   );
