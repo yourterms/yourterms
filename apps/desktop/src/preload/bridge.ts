@@ -186,7 +186,7 @@ export type UpdateStatus =
    * removes: the window asks, and only Restart on `action` confirms; Cancel names it too.
    */
   | { state: "asking"; version: string; action: number }
-  /** The app is closing for the installer, which opens the new version when it ends. */
+  /** Electron's built-in updater gets the update ready, then the app restarts into it. */
   | { state: "installing"; version: string }
   /**
    * `check`: the release list or its signed list could not be read, and no newer version is known.
@@ -195,11 +195,12 @@ export type UpdateStatus =
    */
   | { state: "failed"; version: null; reason: "check" | "unread" }
   /**
-   * The update of `version` failed: `download` when the installer could not be fetched, `verify`
-   * when it does not match the signed list, so it is never installed, `install` when the installer
-   * could not be started, `unrecorded` when the version could not be written to the profile first,
-   * so the installer was not started, `unfinished` when the app decided to install it earlier and
-   * has not run it since. Try again checks the release again first and downloads it once.
+   * The update of `version` failed: `download` when its files could not be fetched, `verify`
+   * when they do not match the signed list, so they are never installed, `install` when the
+   * built-in updater could not get it ready or restart into it, `unrecorded` when the version could
+   * not be written to the profile first, so nothing was handed over, `unfinished` when the app
+   * decided to install it earlier and has not run it since. Try again checks the release again
+   * first and downloads it once.
    */
   | {
       state: "failed";

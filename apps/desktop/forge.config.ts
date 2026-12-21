@@ -54,7 +54,7 @@ export default {
     // The list of packages, Squirrel's RELEASES, goes out under a name with the version, as every
     // file of a release does (docs/releasing.md#the-signed-list); the app hands it back to Squirrel
     // under its own name (updates.ts).
-    postMake: async (_config, results) => {
+    postMake: async (_config: unknown, results: { artifacts: string[] }[]) => {
       for (const result of results)
         result.artifacts = result.artifacts.map((artifact) => {
           if (path.basename(artifact) !== "RELEASES") return artifact;
