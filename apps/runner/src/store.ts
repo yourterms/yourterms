@@ -2444,19 +2444,11 @@ export class Store {
   }
 
   /**
-   * What a call answered, or what a turn continued when it had no message. An empty
-   * Send points to the preceding turn with no item, so look there from its end.
+   * The last member input before `end` in this turn, by item ID.
    * A steer replaces the initial message. An answer supersedes it if delivered
    * between that message and the call. Both index ranges cover only one turn.
    */
-  memberInput(
-    threadId: string,
-    turnId: string,
-    before?: string,
-  ): { turnId: string; item?: Item } | undefined {
-    const end =
-      before === undefined ? Number.MAX_SAFE_INTEGER : this.orderOf(before);
-    if (end === undefined) return undefined;
+  #inputId(turnId: string, end: number): string | undefined {
     const message = this.#db
       .prepare(
         `SELECT id, n FROM items WHERE turn_id = ? AND type = 'userMessage'
@@ -2472,10 +2464,25 @@ export class Store {
          ORDER BY deliveries.n DESC LIMIT 1`,
       )
       .get(turnId, message?.n ?? 0, end) as { item_id: string } | undefined;
-    const id = answer?.item_id ?? message?.id;
+    return answer?.item_id ?? message?.id;
+  }
+
+  /**
+   * What a call answered, or what a turn continued when it had no message. An empty
+   * Send or a standalone Compact points back to the end of the preceding turn.
+   */
+  memberInput(
+    threadId: string,
+    turnId: string,
+    before?: string,
+  ): { turnId: string; item?: Item } | undefined {
+    const end =
+      before === undefined ? Number.MAX_SAFE_INTEGER : this.orderOf(before);
+    if (end === undefined) return undefined;
+    const id = this.#inputId(turnId, end);
     if (id !== undefined) return this.item(threadId, id);
     const turn = this.turnHeader(turnId)?.turn;
-    if (turn?.resumed) {
+    if (turn?.resumed || turn?.compact) {
       const previous = this.latestTurnId(threadId, turnId);
       return previous === undefined ? undefined : { turnId: previous };
     }

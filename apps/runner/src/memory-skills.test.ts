@@ -978,6 +978,54 @@ describe("skills", () => {
     expect(toolResult(await reply(nextCall))).toContain("explicit");
   });
 
+  test("an empty Send after Compact keeps a skill named for this request only", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, agentId } = await host.startHost(model, {
+      models: [testModel("scripted", "Scripted", 400_000, 20_000)],
+    });
+    addExplicitSkill(agentId);
+    // Both the request and the first resumed reply exceed the 15,000 tokens Compact keeps.
+    const ledger = "1".repeat(64_000);
+    const { threadId, turnId } = await sendToChat(
+      client,
+      agentId,
+      `Use /month-close.\n${ledger}`,
+    );
+    (await nextCall()).text("I'll check");
+    await client.delta();
+    await client.request("turn/interrupt", { threadId, turnId });
+    await client.turnCompleted(turnId);
+
+    const compact = async (text = "Review the ledger.") => {
+      const { turnId } = await client.request("thread/compact", { threadId });
+      const headings = (prompts.compact.match(/^## .+$/gm) ?? []).join("\n");
+      await reply(nextCall, `${headings}\n${text}`);
+      expect((await client.endedTurn(turnId)).status).toBe("completed");
+    };
+    const readOnResume = async (text?: string) => {
+      const { turnId } = await client.request("turn/resume", { threadId });
+      await callTool(nextCall, "read_file", { path });
+      const result = toolResult(await reply(nextCall, text));
+      expect((await client.endedTurn(turnId)).resumed).toBe("continued");
+      return result;
+    };
+
+    await compact();
+    expect(await readOnResume(ledger)).toContain("Reconcile the ledger.");
+    await compact();
+    const empty = await client.request("thread/compact", { threadId });
+    expect((await client.endedTurn(empty.turnId)).items).toMatchObject([
+      { nothingToSummarise: true },
+    ]);
+    expect(await readOnResume()).toContain("Reconcile the ledger.");
+
+    const other = await sendToChat(client, agentId, "Check current expenses.");
+    await reply(nextCall);
+    await client.turnCompleted(other.turnId);
+    await compact("Use /month-close.");
+    expect(await readOnResume()).toContain("explicit");
+  });
+
   test.each([
     ["the thread's opening message", "Use /month-close.", "May."],
     [
