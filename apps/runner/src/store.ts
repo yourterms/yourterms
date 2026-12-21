@@ -44,6 +44,7 @@ import {
   type MessageRef,
   type ModelAlias,
   type ModelSelection,
+  PAUSE_AFTER_FAILURES,
   plainText,
   type Reaction,
   type RequestItem,
@@ -185,6 +186,12 @@ export function titleOf(text: string): string {
 
 /** A routine's row: the routine without its next time and newest run, and its next time. */
 type RoutineRow = { routine: string; next_at: number | null };
+type FailureStreak = { count: number; first: number | null };
+type ActivityRoutine = {
+  paused: number;
+  next_at: number | null;
+  streak?: FailureStreak;
+};
 
 /** An event as the readers select it, to take its item with `carried`. */
 type Carrier = { type: string; event: string };
@@ -1075,8 +1082,12 @@ export class Store {
     this.#pending = [];
     this.#pendingActivity = [];
     for (const params of committed) this.#onEvent(params);
-    for (const [activity, change] of activities)
+    for (const [activity, change] of activities) {
+      // A refused run and the schedule moving past it commit together.
+      if (activity.routine && activity.routine.inRow >= PAUSE_AFTER_FAILURES)
+        this.#markFailure(activity.routine);
       this.#onActivity(activity, change);
+    }
     return result;
   }
 
@@ -1444,7 +1455,7 @@ export class Store {
   }
 
   /** Stores the Activity row `row` of the thread `threadId`, which every app hears `added`. */
-  #addActivity(threadId: string, row: ActivityRow): void {
+  #addActivity(threadId: string, row: ActivityRow, runNumber?: number): void {
     const thread = this.thread(threadId);
     // A reply is Markdown; a question, a server's name or a task's title is shown as it is.
     const text = preview(row.kind === "reply" ? plainText(row.text) : row.text);
@@ -1456,9 +1467,11 @@ export class Store {
       threadId,
       at: this.#now(),
     };
+    const stored =
+      runNumber === undefined ? activity : { ...activity, runNumber };
     const { lastInsertRowid } = this.#db
       .prepare("INSERT INTO activity (thread_id, activity) VALUES (?, ?)")
-      .run(threadId, JSON.stringify(activity));
+      .run(threadId, JSON.stringify(stored));
     this.#pendingActivity.push([
       {
         id: Number(lastInsertRowid),
@@ -1565,18 +1578,64 @@ export class Store {
       activity: string;
       thread: string;
     }[];
-    // Each thread's name read once for the page.
+    // Each thread's name and each failing routine's schedule and streak read once for the page.
     const names = new Map<string, string | null>();
+    const routines = new Map<string, ActivityRoutine | null>();
     return rows.map((row) => {
       const thread = JSON.parse(row.thread) as Thread;
       if (!names.has(thread.id)) names.set(thread.id, this.#threadName(thread));
+      const activity = JSON.parse(row.activity);
+      if (activity.routine) {
+        this.#markFailure(activity.routine, routines, activity.runNumber);
+        delete activity.runNumber;
+      }
       return {
         id: row.n,
-        ...JSON.parse(row.activity),
+        ...activity,
         thread: names.get(thread.id) ?? null,
         read: row.read === 1,
       };
     });
+  }
+
+  /**
+   * A new failure belongs to the current streak. On a later page, only its run number can
+   * place it after the last completion and inside the retained history. Times can tie.
+   */
+  #markFailure(
+    routine: NonNullable<Activity["routine"]>,
+    page?: Map<string, ActivityRoutine | null>,
+    runNumber?: number,
+  ): void {
+    let current = page?.get(routine.id);
+    if (current === undefined) {
+      current =
+        (this.#db
+          .prepare(
+            "SELECT routine ->> '$.paused' AS paused, next_at FROM routines WHERE id = ?",
+          )
+          .get(routine.id) as ActivityRoutine | undefined) ?? null;
+      page?.set(routine.id, current);
+    }
+    if (current === null) {
+      routine.inactive = "deleted";
+      return;
+    }
+    if (routine.inRow < PAUSE_AFTER_FAILURES) return;
+    if (page) {
+      current.streak ??= this.#failureStreak(routine.id);
+      const { count, first } = current.streak;
+      if (
+        count < PAUSE_AFTER_FAILURES ||
+        first === null ||
+        (runNumber ?? 0) < first
+      ) {
+        routine.inactive = "past";
+        return;
+      }
+    }
+    if (current.paused) routine.inactive = "paused";
+    else if (current.next_at === null) routine.inactive = "ended";
   }
 
   /** How many rows are unread, counted up to `MAX_UNREAD_ACTIVITY`. */
@@ -5503,21 +5562,27 @@ export class Store {
    * its result, which says why, else why its end stopped it and what to do (`RUN_ENDS`).
    */
   #noteRunFailure(run: RoutineRun): void {
-    const routine = this.routine(run.routineId);
-    const chatId = routine && this.agent(routine.agentId)?.chatId;
-    if (routine === undefined || chatId === undefined) return;
-    this.#addActivity(run.threadId ?? chatId, {
-      kind: "run",
-      text: run.result ?? RUN_ENDS[run.end ?? "noReply"],
-      status: null,
-      turnId: null,
-      itemId: null,
-      routine: {
-        id: routine.id,
-        name: routine.name,
-        inRow: Math.max(this.failuresInRow(routine.id), 1),
+    const row = this.#db
+      .prepare(
+        `SELECT n, routine ->> '$.name' AS name, agent ->> '$.chatId' AS chatId
+         FROM routine_runs JOIN routines ON routines.id = routine_runs.routine_id
+         JOIN agents ON agents.id = routines.agent_id WHERE routine_runs.id = ?`,
+      )
+      .get(run.id) as { n: number; name: string; chatId: string } | undefined;
+    if (!row) return;
+    const inRow = Math.max(this.failuresInRow(run.routineId), 1);
+    this.#addActivity(
+      run.threadId ?? row.chatId,
+      {
+        kind: "run",
+        text: run.result ?? RUN_ENDS[run.end ?? "noReply"],
+        status: null,
+        turnId: null,
+        itemId: null,
+        routine: { id: run.routineId, name: row.name, inRow },
       },
-    });
+      inRow >= PAUSE_AFTER_FAILURES ? row.n : undefined,
+    );
   }
 
   #insertRun(run: RoutineRun, turnId: string | undefined): void {
@@ -5637,16 +5702,19 @@ export class Store {
    * for nothing, as it is no failure of the routine's: what its Routines tab shows. It reads the routine's at most `MAX_ROUTINE_RUNS` lines.
    */
   failuresInRow(routineId: string): number {
-    const row = this.#db
+    return this.#failureStreak(routineId).count;
+  }
+
+  #failureStreak(routineId: string): FailureStreak {
+    return this.#db
       .prepare(
-        `SELECT count(*) AS count FROM routine_runs WHERE routine_id = ?1
+        `SELECT count(*) AS count, min(n) AS first FROM routine_runs WHERE routine_id = ?1
            AND status = 'failed' AND run ->> '$.manual' IS NULL
            AND coalesce(run ->> '$.end', '') != 'stopped'
            AND n > coalesce((SELECT max(n) FROM routine_runs
              WHERE routine_id = ?1 AND status = 'completed'), 0)`,
       )
-      .get(routineId) as { count: number };
-    return row.count;
+      .get(routineId) as FailureStreak;
   }
 
   /** The routine's run that ended last, completed or failed, by the history's order (`runs`). */

@@ -31,7 +31,11 @@ Check **Run history**. **Nothing needed you** means the run finished without pos
 
 Failed runs send no report. Look under **Failed** for the cause. **Activity** may suggest what to do next.
 
-After three scheduled runs fail in a row, **Activity** also offers **Pause routine**. Runs you stop yourself have no **Activity** entry.
+You can [pause a routine](#manage-a-routine) at any time. After three scheduled runs fail in a row, **Activity** also offers **Pause routine**.
+
+**Routine paused** means no new scheduled run will start. Pausing lets a run in progress finish. To stop that run too, open its [thread](#find-a-run-and-follow-up) and choose **Stop reply**. To restart the schedule, go to **Routines** and choose **Resume** from the routine’s ⋯ menu.
+
+Once a run succeeds, earlier failures no longer offer **Pause routine**. Runs you stop yourself have no **Activity** entry.
 
 ## Why didn’t it run?
 
