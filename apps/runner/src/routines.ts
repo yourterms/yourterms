@@ -469,9 +469,9 @@ export function routineLife({
         },
         missed,
       );
+      notify(routine.id, started);
       if (missed !== undefined)
         notify(routine.id, { ...missed, rerun: begun.id });
-      notify(routine.id, started);
       // The timer also watches the run's hour, when no routine is due sooner.
       arm();
       return started;

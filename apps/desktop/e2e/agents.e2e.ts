@@ -5,6 +5,7 @@ import { basename, join } from "node:path";
 import {
   agentRow,
   expect,
+  expectBusyIcon,
   parts,
   pick,
   sendFrom,
@@ -160,9 +161,23 @@ test("an agent works on an attached file, shares the result, and is deleted with
   const saved = join(profile.root, "summary-downloaded.txt");
   await profile.answerDownload(saved);
   await settled(transcript);
-  await transcript
-    .getByRole("button", { name: "Download summary.txt" })
-    .click();
+  const releaseRead = await profile.holdSends("file/read");
+  const download = transcript.getByRole("button", {
+    name: "Download summary.txt",
+  });
+  // The card's actions fade in on hover. Click once the member can see Download.
+  await download.hover();
+  await expect
+    .poll(() =>
+      download.evaluate((button) =>
+        button.checkVisibility({ opacityProperty: true }),
+      ),
+    )
+    .toBe(true);
+  await download.click();
+  await expect(download).toBeDisabled();
+  await expectBusyIcon(download);
+  await releaseRead();
   await expect
     .poll(() => existsSync(saved) && readFileSync(saved, "utf8"))
     .toBe(notes);

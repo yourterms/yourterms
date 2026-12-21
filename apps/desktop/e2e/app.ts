@@ -198,6 +198,8 @@ export class Profile {
         listen: { port: this.hostPort, addresses: ["127.0.0.1"] },
         computers: localComputers(this.computers),
         searchUrl: "http://127.0.0.1:9/",
+        // Routines in UTC, whose days have every hour, so a flow's times are the same any day.
+        timeZone: "UTC",
       },
     });
     this.hostPort = Number(this.host.port);
@@ -427,6 +429,34 @@ export class Profile {
   }
 
   /**
+   * Gives the window the host's next two notifications of `method` in the reverse of the order the
+   * host sent them, as a host released before it changed that order sends them; the others pass.
+   */
+  async swapNextEvents(method: string): Promise<void> {
+    const app = this.app;
+    if (app === null) throw new Error("the app is not running");
+    await app.evaluate(({ BrowserWindow }, method) => {
+      const [window] = BrowserWindow.getAllWindows();
+      if (window === undefined) throw new Error("no window");
+      const contents = window.webContents;
+      const send = contents.send.bind(contents);
+      let first: unknown[] | null = null;
+      contents.send = (channel: string, ...args: unknown[]) => {
+        const [message] = args as [MainMessage];
+        if (message.type !== "event" || message.event.method !== method)
+          return send(channel, ...args);
+        if (first === null) {
+          first = [channel, ...args];
+          return;
+        }
+        contents.send = send;
+        send(channel, ...args);
+        send(...(first as [string, ...unknown[]]));
+      };
+    }, method);
+  }
+
+  /**
    * Makes one part of the main process act as one from before this build, as one still running
    * after a live reload or an update loaded a newer preload: it answers no build stamp, or its
    * replies name no page load.
@@ -623,6 +653,24 @@ export const test = base.extend<{ profile: Profile }>({
 
 export { expect };
 
+/** An icon on its own must be visible even before the spinner starts moving. */
+export async function expectBusyIcon(control: Locator): Promise<void> {
+  const visible = await control.evaluate((element) => {
+    const icon = element.querySelector("svg");
+    if (!icon) return false;
+    for (const animation of icon.getAnimations()) {
+      animation.pause();
+      animation.currentTime = 0;
+    }
+    return icon.checkVisibility({
+      opacityProperty: true,
+      visibilityProperty: true,
+    });
+  });
+  // Let the flow release the waiting operation even when the icon was blank.
+  expect.soft(visible, "busy icon visible from the first frame").toBe(true);
+}
+
 /** The parts of the window the flows use, found by role and accessible name. */
 export function parts(window: Page) {
   // The chat is the window's main part; a thread opens beside it, in the pane.
@@ -677,6 +725,20 @@ export async function connected(
       }),
     previous,
   );
+}
+
+/**
+ * Waits until every reply and event the host has sent the window so far has reached it, and what
+ * they set has run: a reply's next frame, and a closed dialog's focus. The window's own request
+ * goes after them, its reply on the same channel, in order.
+ */
+export async function caughtUp(window: Page): Promise<void> {
+  await window.evaluate(async () => {
+    const { host } = globalThis as unknown as { host: RunnerBridge };
+    await host.request("agent/list", {});
+    await new Promise((resolve) => setTimeout(resolve));
+    await new Promise(requestAnimationFrame);
+  });
 }
 
 /**

@@ -1,5 +1,6 @@
 import type { Agent, Routine, RoutineRun } from "@yourterms/protocol";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useHandOnFocus } from "../focus.ts";
 import { IconButton } from "../IconButton.tsx";
 import {
   CheckIcon,
@@ -221,7 +222,6 @@ function RoutineDetails({
     if (failed) setProblem({ title: "routines.changeFailed", reason: failed });
   }
   const deleteButton = useRef<HTMLButtonElement>(null);
-  const history = useRef<HTMLElement>(null);
   const running =
     runs?.some(({ status }) => status === "running") ??
     routine.lastRun?.status === "running";
@@ -236,19 +236,13 @@ function RoutineDetails({
     testing !== null &&
     runs?.find(({ id }) => id === testing)?.status === "running";
 
-  // Test, or Run now on the missed line `missedRunId`, whose button then goes: focus moves to the
-  // line of the run it started, so the keyboard keeps a place.
+  // Test, or Run now on the missed line `missedRunId`, whose button then goes (`RunLine`).
   async function runNow(missedRunId?: string) {
     setProblem(null);
     const run = await menu.runRoutine(routine.id, missedRunId);
     if (typeof run === "string")
       return setProblem({ title: "routines.testFailed", reason: run });
     if (run.status === "running") setTesting(run.id);
-    if (missedRunId === undefined) return;
-    await new Promise(requestAnimationFrame);
-    history.current
-      ?.querySelector<HTMLElement>(`[data-run="${run.id}"]`)
-      ?.focus();
   }
 
   return (
@@ -334,7 +328,6 @@ function RoutineDetails({
       {problem && <Problem title={problem.title} reason={problem.reason} />}
       <RoutineSchedule routine={routine} />
       <section
-        ref={history}
         className="mt-3 grid grid-cols-[minmax(0,1fr)] gap-2"
         aria-label={t("routines.history")}
       >
@@ -365,7 +358,7 @@ function RoutineDetails({
         danger
         onConfirm={() => menu.deleteRoutine(agent.id, routine.id)}
         returnFocus={deleteButton}
-        afterConfirm={afterDelete}
+        afterConfirm={() => afterDelete.current}
       />
     </div>
   );
@@ -423,6 +416,29 @@ function RunHistory({
 }) {
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState<MessageKey | null>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const latest = useRef(runs);
+  useLayoutEffect(() => {
+    latest.current = runs;
+  });
+  // Hosts send the run first. Older hosts sent the missed line first, so keep focus there
+  // until it goes. At the history limit the run displaces that line and its link to the run.
+  function afterRunNow(missedId: string) {
+    const missed = latest.current.find(({ id }) => id === missedId);
+    const started = latest.current.find(({ id, manual, status }) =>
+      missed
+        ? id === missed.rerun
+        : manual === "runNow" && status === "running",
+    );
+    const target = started ?? missed;
+    return (
+      (target &&
+        list.current?.querySelector<HTMLElement>(
+          `[data-run="${CSS.escape(target.id)}"]`,
+        )) ??
+      list.current
+    );
+  }
   if (runs.length === 0)
     return (
       <p className="text-fg-2 text-ui">
@@ -440,7 +456,11 @@ function RunHistory({
   }
   return (
     <>
-      <ul className="grid grid-cols-[minmax(0,1fr)] gap-1">
+      <ul
+        ref={list}
+        tabIndex={-1}
+        className="grid grid-cols-[minmax(0,1fr)] gap-1 outline-none"
+      >
         {runs.map((run) => (
           <RunLine
             key={run.id}
@@ -449,6 +469,7 @@ function RunHistory({
             ready={ready}
             onOpen={() => onOpen(run)}
             onRunNow={() => onRunNow(run)}
+            afterRunNow={() => afterRunNow(run.id)}
           />
         ))}
       </ul>
@@ -468,23 +489,26 @@ function RunHistory({
   );
 }
 
-// One run in the history, on two lines that fit the dialog: its mark, how it stands, when and how
-// the member started it; then the first line of its result, or how it ended or why it did not run
-// (`runLine`). A run that ran opens its thread from its line, and a time that did not run
-// has Run now until it has been run.
+// Each line shows the run's state, when and how it started, then the first line of its result
+// or why it ended or did not run (`runLine`). A run opens its thread from its line. Run now
+// and the missed line can disappear together or separately, so both hand on focus.
 function RunLine({
   run,
   timeZone,
   ready,
   onOpen,
   onRunNow,
+  afterRunNow,
 }: {
   run: RoutineRun;
   timeZone: string;
   ready: boolean;
   onOpen: () => void;
   onRunNow: () => void;
+  afterRunNow: () => HTMLElement | null;
 }) {
+  const line = useHandOnFocus(afterRunNow);
+  const runNow = useHandOnFocus(afterRunNow);
   const mark = {
     running: <Spinner />,
     completed: <CheckIcon />,
@@ -527,6 +551,7 @@ function RunLine({
   );
   return (
     <li
+      {...line}
       data-run={run.id}
       tabIndex={-1}
       aria-label={label}
@@ -546,6 +571,7 @@ function RunLine({
       )}
       {run.status === "missed" && run.rerun === undefined && (
         <button
+          {...runNow}
           type="button"
           aria-disabled={!ready}
           onClick={() => ready && onRunNow()}

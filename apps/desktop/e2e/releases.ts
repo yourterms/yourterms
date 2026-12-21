@@ -68,8 +68,10 @@ export async function startReleases(root: string, { installs = true } = {}) {
   }
   let latest = release(RELEASED);
 
-  let held: Promise<void> | null = null;
-  let letGo = () => {};
+  const held: {
+    check?: PromiseWithResolvers<void>;
+    download?: PromiseWithResolvers<void>;
+  } = {};
   /** How many times the installer was asked for. */
   let downloads = 0;
   const server = createServer(async (request, response) => {
@@ -77,6 +79,7 @@ export async function startReleases(root: string, { installs = true } = {}) {
     const shown = latest;
     if (url === "/releases/latest") {
       const base = `http://127.0.0.1:${port()}/download/${shown.version}`;
+      await held.check?.promise;
       response.setHeader("Content-Type", "application/json");
       response.end(
         JSON.stringify({
@@ -109,7 +112,7 @@ export async function startReleases(root: string, { installs = true } = {}) {
     // Half the installer, so the ring shows 50%, then the rest once the flow lets it go.
     const half = Math.ceil(text.length / 2);
     response.write(text.slice(0, half));
-    await held;
+    await held.download?.promise;
     response.end(text.slice(half));
   });
   await new Promise<void>((resolve) =>
@@ -132,14 +135,13 @@ export async function startReleases(root: string, { installs = true } = {}) {
     publish(): void {
       latest = release(NEWER);
     },
-    /** Holds the installer's second half until the returned function is called. */
-    hold(): () => void {
-      held = new Promise((resolve) => {
-        letGo = resolve;
-      });
+    /** Holds the installer's second half or the release check until the returned function is called. */
+    hold(at: keyof typeof held = "download"): () => void {
+      const wait = Promise.withResolvers<void>();
+      held[at] = wait;
       return () => {
-        held = null;
-        letGo();
+        delete held[at];
+        wait.resolve();
       };
     },
     /**
@@ -161,7 +163,8 @@ export async function startReleases(root: string, { installs = true } = {}) {
     },
     close: () =>
       new Promise<void>((resolve) => {
-        letGo();
+        held.check?.resolve();
+        held.download?.resolve();
         server.closeAllConnections();
         server.close(() => resolve());
       }),
