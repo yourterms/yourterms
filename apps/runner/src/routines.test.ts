@@ -1,6 +1,11 @@
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { errorCodes, type Item, type Routine } from "@yourterms/protocol";
+import {
+  errorCodes,
+  type Item,
+  MAX_ROUTINE_RUNS,
+  type Routine,
+} from "@yourterms/protocol";
 import { APICallError } from "ai";
 import { describe, expect, test } from "vitest";
 import { catalogue } from "./catalogue.ts";
@@ -2347,6 +2352,39 @@ describe("routines", () => {
       result: "A new sale: Hooli, € 3.100,00.",
       status: "completed",
     });
+  });
+
+  test("Run now on the oldest missed time leaves the next one available in a full history", async () => {
+    const { client, agentId, clock, nextCall } = await start();
+    const routine = await saveRoutine(client, agentId, nextCall, {
+      ...invoices,
+      schedule: "*/10 * * * *",
+    });
+    // Stay past the grace period so each time is missed.
+    clock.advance(36 * MINUTE);
+    const routineId = routine.id;
+    const [third, second, oldest] = await runsOf(client, routineId);
+    if (!oldest || !second || !third)
+      throw new Error("expected three missed times");
+    stepThrough(clock, 10 * MINUTE, MAX_ROUTINE_RUNS - 3);
+
+    for (const missed of [oldest, second]) {
+      const { run } = await client.request("routine/run", {
+        routineId,
+        missedRunId: missed.id,
+      });
+      await answer(nextCall, "Nothing is overdue.");
+      await client.until(() =>
+        client.routineRuns.find(
+          (line) => line.id === run.id && line.status === "completed",
+        ),
+      );
+      const page = await client.request("routine/runs", {
+        routineId,
+        before: third.id,
+      });
+      expect(page.runs).toEqual(missed === oldest ? [second] : []);
+    }
   });
 
   // QA of 8 Dec: Run now on a time that did not run starts a run named so, and that line has

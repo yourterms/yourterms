@@ -3310,7 +3310,8 @@ describe("store", () => {
         threadId: `t-${n}`,
       }),
     );
-    for (const line of lines) store.saveRun(line);
+    // Runs can arrive out of order when the host wakes. The oldest goes even if saved last.
+    for (const line of lines.toReversed()) store.saveRun(line);
     const first = store.runs("routine", 20);
     expect(first.runs.map(({ id }) => id)).toEqual(
       lines

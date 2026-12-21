@@ -1,6 +1,7 @@
 import {
   type ClientMethod,
   errorCodes,
+  MAX_ROUTINE_RUNS,
   type McpServer,
   type Routine,
   type RoutineRun,
@@ -590,6 +591,44 @@ test("Show more adds the page after the runs held, until none follow", async () 
     "a",
   ]);
   expect(host.menu.getState().moreRuns.r1).toBe(false);
+});
+
+// The last page can arrive after new missed times fill the history. Like the host,
+// keep a running entry even when its start is older than every missed time.
+test("Show more and live updates keep the running line in a full history", async () => {
+  const host = fakeHost();
+  void host.menu.loadRuns("r1");
+  const started = run("active", { at: 1, status: "running", result: null });
+  host.sent("routine/runs")[0]?.answer({
+    outcome: "result",
+    result: { runs: [started], more: true },
+  });
+  await settle();
+  void host.menu.loadMoreRuns("r1");
+  for (let n = 0; n < MAX_ROUTINE_RUNS; n++) {
+    host.menu.onNotification({
+      method: "routine/updated",
+      params: {
+        routine: routine("r1"),
+        run: run(`m${n}`, {
+          at: n + 2,
+          status: "missed",
+          missed: "busy",
+          result: null,
+        }),
+      },
+    });
+  }
+  expect(host.menu.getState().runs.r1?.at(-1)).toEqual(started);
+  host.sent("routine/runs")[1]?.answer({
+    outcome: "result",
+    result: { runs: [run("older", { at: 0 })], more: false },
+  });
+  await settle();
+  const lines = host.menu.getState().runs.r1;
+  expect(lines).toHaveLength(MAX_ROUTINE_RUNS);
+  expect(lines?.at(-2)?.id).toBe("m1");
+  expect(lines?.at(-1)).toEqual(started);
 });
 
 // A missed line that stands for several times ends at its last (`until`), so it lists above a Test

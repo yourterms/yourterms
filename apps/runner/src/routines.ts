@@ -460,12 +460,12 @@ export function routineLife({
         routine,
         { ...begun, ...(manual !== undefined && { manual }) },
         (line, turnId) => {
+          // Mark the missed time while it still exists. Saving its run can drop it.
+          if (missed !== undefined)
+            store.saveRun({ ...missed, rerun: begun.id });
           store.saveRun(line, turnId);
           store.recordStart(routine.id, now, now - HOUR_MS);
           if (moved !== undefined) store.saveRoutine(moved);
-          // A missed time run with Run now names its run, and is not run again from its line.
-          if (missed !== undefined)
-            store.saveRun({ ...missed, rerun: begun.id });
         },
         missed,
       );

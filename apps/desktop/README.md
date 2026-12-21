@@ -811,7 +811,7 @@ The switch reads On or Off. It controls the schedule, as do Pause and Resume in 
 
 Opening a run with a `threadId`, even a quiet one, focuses its thread heading beside the chat. A missed run has **Run now** until used, which moves focus to the new run.
 
-The chat and its thread pane share one list of routines. The tab can show another agent's list alongside it. The store (`runner/agentMenu.ts`) reads each list when it first appears and on reconnect, and drops it when the last view closes. Only the selected routine loads its history. `loadMoreRuns` reads a page of `ROUTINE_RUNS_PAGE` runs at a time. **Show more** uses the last row of the previous page as its `before` cursor. Live updates can add or move a row without moving that cursor. A failed read leaves the rows in place and shows the reason under the list. See the protocol's [Routines](../../packages/protocol/README.md#routines).
+The chat and its thread pane share one list of routines. The tab can show another agent's list alongside it. The store (`runner/agentMenu.ts`) reads each list when it first appears and on reconnect, and drops it when the last view closes. Only the selected routine loads its history. `loadMoreRuns` reads a page of `ROUTINE_RUNS_PAGE` runs at a time. **Show more** uses the last row of the previous page as its `before` cursor. Live updates can add or move a row without moving that cursor. The store applies the host’s [history limit](../../packages/protocol/README.md#host-requests) after each page and live update because updates can fill the list while a page loads. A failed read leaves the rows in place and shows the reason under the list. See the protocol's [Routines](../../packages/protocol/README.md#routines).
 
 ### Requests
 
