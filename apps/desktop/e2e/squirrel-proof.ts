@@ -41,11 +41,10 @@ function build(): void {
   for (const version of [A, B]) {
     const since = Date.now();
     sh("python", ["scripts/version.py", "stamp", version]);
-    execFileSync("just", ["desktop-installer"], {
-      cwd: root,
-      stdio: "inherit",
-      shell: true,
-    });
+    execFileSync(
+      "pnpm --filter @yourterms/desktop exec electron-forge make --platform=win32 --arch=x64",
+      { cwd: root, stdio: "inherit", shell: true },
+    );
     log(`built ${version} in ${((Date.now() - since) / 1000).toFixed(0)} s`);
     const to = path.join(folder, version);
     mkdirSync(to, { recursive: true });

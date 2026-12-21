@@ -72,5 +72,5 @@ minimumReleaseAgeExcludePrune: true
 # `allowBuilds`. Electron needs none: since version 42 it downloads its binary on first run.
 allowBuilds:
   # Its script only copies the vendored 7-Zip for the machine's architecture to 7z.exe; the
-  # Windows build does that copy itself (`just desktop-installer`), so no package script runs.
+  # Windows build does that copy itself (apps/desktop/forge.config.ts), so no package script runs.
   electron-winstaller: false

@@ -1,3 +1,7 @@
+import { copyFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { FuseV1Options, FuseVersion } from "@electron/fuses";
 import { MakerSquirrel } from "@electron-forge/maker-squirrel";
 import { FusesPlugin } from "@electron-forge/plugin-fuses";
@@ -44,6 +48,24 @@ export default {
         "https://raw.githubusercontent.com/yourterms/yourterms/main/apps/desktop/icon/icon.ico",
     }),
   ],
+  hooks: {
+    // Squirrel packs with the 7-Zip that electron-winstaller vendors, under the name its install
+    // script would copy it to; that script stays blocked (pnpm-workspace.yaml), so this copies it.
+    preMake: async () => {
+      const maker = fileURLToPath(
+        import.meta.resolve("@electron-forge/maker-squirrel"),
+      );
+      const vendor = path.join(
+        path.dirname(createRequire(maker).resolve("electron-winstaller")),
+        "../vendor",
+      );
+      for (const file of ["exe", "dll"])
+        copyFileSync(
+          path.join(vendor, `7z-${process.arch}.${file}`),
+          path.join(vendor, `7z.${file}`),
+        );
+    },
+  },
   plugins: [
     new VitePlugin({
       build: [
