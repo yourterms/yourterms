@@ -46,7 +46,8 @@ export function ConfirmDialog({
   returnFocus: RefObject<HTMLElement | null>;
   /**
    * Where focus goes once it is done, as the trigger may go with it: read as the dialog has closed,
-   * also when what it acted on took the dialog with it, so it can be set as the action ends.
+   * also when what it acted on took the dialog with it, so it can be set as the action ends; then
+   * only while focus is still nowhere.
    */
   afterConfirm?: RefObject<HTMLElement | null>;
   /** What it acts on, one by one, under the description, such as Close all's cards. */
@@ -125,8 +126,14 @@ export function ConfirmDialog({
                   confirmed.current = true;
                   onOpenChange(false);
                   // What it acted on took the dialog with it before the host's answer, as a
-                  // deleted row does: its close has moved focus nowhere.
-                  if (content.current === null) afterConfirm?.current?.focus();
+                  // deleted row does: its close has moved focus nowhere. Only while it is still
+                  // nowhere, as the answer can come seconds later (a deleted message's files are
+                  // removed first) and the member may have put focus somewhere since.
+                  if (
+                    content.current === null &&
+                    document.activeElement === document.body
+                  )
+                    afterConfirm?.current?.focus();
                 }
               }}
               className={danger ? dangerButton : primaryButton}
