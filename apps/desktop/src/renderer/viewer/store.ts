@@ -1,9 +1,10 @@
 // The window's file viewer: the one file the pop-up shows, over the whole window, and where the
 // conversation around a card is, for the viewer's header. It lives in the window only.
-import type { AgentFile } from "@yourterms/protocol";
+import type { Agent, AgentFile, ClientResult } from "@yourterms/protocol";
 import { createContext, useContext } from "react";
 import type { FileRead } from "../chat/Files.tsx";
 import type { Sender } from "../Message.tsx";
+import type { MessageKey } from "../messages.ts";
 
 /**
  * A file as a message holds it: the host's record, or only its ID and name for a send the window
@@ -20,9 +21,15 @@ export type Shared = { sender: Sender; at: number | null };
  */
 export const ConversationPlace = createContext<string | null>(null);
 
+export type ViewerRead =
+  | (FileRead & { truncated?: boolean })
+  | { empty: MessageKey };
+
 export type Opened = {
-  file: SentFile;
-  read: (fileId: string) => Promise<FileRead>;
+  name: string;
+  /** Only a file sent in a message has an ID for sharing. */
+  sent?: SentFile;
+  read: () => Promise<ViewerRead>;
   shared: Shared;
   where: string | null;
   /** The control that opened it, which takes focus back when it closes. */
@@ -43,6 +50,36 @@ export const viewer = {
     return () => listeners.delete(listener);
   },
   opened: () => opened,
+  openKnowledge(
+    agent: Agent,
+    skill: string | undefined,
+    opener: HTMLElement,
+    read: () => Promise<ClientResult<"memory/read"> | MessageKey>,
+  ) {
+    const name = skill ? "SKILL.md" : "MEMORY.md";
+    set({
+      name,
+      shared: {
+        sender: { name: agent.name, color: agent.color, kind: "agent" },
+        at: null,
+      },
+      where: skill ?? null,
+      opener,
+      read: async () => {
+        const result = await read();
+        if (result === "skills.gone") return { empty: result };
+        if (typeof result === "string") return { error: result };
+        if (!skill && !result.truncated && !result.text.trim())
+          return { empty: "memory.empty" };
+        const bytes = new TextEncoder().encode(result.text);
+        return {
+          file: { name, mediaType: "text/markdown", size: bytes.length },
+          bytes,
+          truncated: result.truncated,
+        };
+      },
+    });
+  },
   close: () => set(null),
 };
 
@@ -53,5 +90,12 @@ export function useOpenFile(
 ) {
   const where = useContext(ConversationPlace);
   return (file: SentFile, opener: HTMLElement | null) =>
-    set({ file, read, shared, where, opener });
+    set({
+      name: file.name,
+      sent: file,
+      read: () => read(file.id),
+      shared,
+      where,
+      opener,
+    });
 }

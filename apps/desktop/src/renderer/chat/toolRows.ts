@@ -56,6 +56,16 @@ export type RunItem =
   | Change
   | Extract<Item, { type: "request" | "task" }>;
 
+function hasSave(item: RunItem): item is Change & { learningId: number } {
+  return "learningId" in item && item.learningId !== undefined;
+}
+
+// A review can report several changes for one save. A run can contain several
+// independent saves. Only changes the host tied to history can offer Undo.
+export function learningSaves(items: RunItem[]) {
+  return Map.groupBy(items.filter(hasSave), (item) => item.learningId);
+}
+
 /**
  * What starts a run of work, or joins the one before (no tool has a rendering of its own):
  * reasoning, a tool call, a card the agent asked, a background task it started. A change joins
@@ -509,16 +519,17 @@ type RunEntry = {
 };
 
 /**
- * An opened run's lines, one per save (design review): a change joins the call the host names as
- * its maker (`callId`), whose row then carries it; a change without one in the run, one kept
- * before the host named calls, is a line of its own. A background task joins the call that
- * started it or moved it there in the same way, so a job is one row, the call's, which says the
+ * An opened run's lines. Older changes without a save ID join the call the host named as
+ * their maker (`callId`) or keep a line of their own when no call matches.
+ * A background task joins the call that started it or moved it there, so a job is one row, the call's, which says the
  * task's words as everywhere else (`taskState`) and keeps the
  * call's details and its place, open or not, as the command moves to the background.
  */
 export function runEntries(items: RunItem[]): RunEntry[] {
   const entries: RunEntry[] = [];
   for (const item of items) {
+    // Saves with actions keep their own line even with the run closed.
+    if (hasSave(item)) continue;
     const maker =
       isChange(item) || item.type === "task"
         ? entries.find((entry) => entry.item.id === item.callId)

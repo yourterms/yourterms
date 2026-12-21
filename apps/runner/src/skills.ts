@@ -9,7 +9,7 @@ import type { Computer } from "./computer-types.ts";
 import { fromHome, HOME, inHome, oneAtATime, readIfAny } from "./home.ts";
 import { outsideContent } from "./prompt.ts";
 import type { ComputerCall, HostTool } from "./tools.ts";
-import { isZip, unzip, type ZipEntry, ZipError } from "./unzip.ts";
+import { isZip, unzip, type ZipEntry } from "./unzip.ts";
 
 const SKILLS_FOLDER = `${HOME}/skills`;
 const folderOf = (name: string) => `${SKILLS_FOLDER}/${name}`;
@@ -29,9 +29,6 @@ export function skillRead(path: unknown): string | undefined {
     ? name
     : undefined;
 }
-
-/** A skill the member added that cannot be one; its message is safe to show. */
-export class InvalidSkill extends Error {}
 
 /** The name and description in a SKILL.md's front matter, or null without valid ones. */
 function frontMatter(text: string) {
@@ -254,6 +251,17 @@ export async function listSkills(
   };
 }
 
+/** The member can open an explicit-only skill too. Check the header on the same read. */
+export async function readSkill(
+  computer: Computer,
+  name: string,
+  bytes: number,
+) {
+  const data = await readIfAny(computer, skillFile(name), bytes);
+  if (!data || headerOf(data)?.skill.name !== name) return null;
+  return new TextDecoder().decode(data);
+}
+
 function listing(entry: Skill) {
   const description = entry.description.replace(/\s+/g, " ");
   const short =
@@ -262,12 +270,13 @@ function listing(entry: Skill) {
 }
 
 /** Keep the same limit on all models, counting escaping, the wrapper and the search hint. */
-function skillsBlock(skills: Skill[], more: boolean, review: boolean) {
-  const heading = review ? "Current skills" : "Skills snapshot";
+function skillsBlock(skills: Skill[], more: boolean) {
   const lines = skills.map(listing);
   for (;;) {
-    const block = `${heading}:\n${outsideContent("skills", lines.join("\n"))}${more ? "\nFor more skills, use search_skills." : ""}`;
-    if (block.length <= 4000) return block;
+    const body = `${outsideContent("skills", lines.join("\n"))}${more ? "\nFor more skills, use search_skills." : ""}`;
+    const snapshot = `Skills snapshot:\n${body}`;
+    if (snapshot.length <= 4000)
+      return { snapshot, current: `Current skills:\n${body}` };
     lines.pop();
     more = true;
   }
@@ -282,8 +291,8 @@ export async function skillDirectory(computer: Computer, review = false) {
     folders.slice(0, DIRECTORY_FOLDERS),
   ))
     if (entry) skills.push(entry);
-  const block = skillsBlock(skills, folders.length > DIRECTORY_FOLDERS, review);
-  if (!review || !skills.length) return block;
+  const block = skillsBlock(skills, folders.length > DIRECTORY_FOLDERS);
+  if (!review || !skills.length) return { ...block, files: "" };
   // Every name has passed skill.shape.name and contains only letters, digits and internal hyphens.
   const paths = skills.map(({ name }) => name).join(" ");
   const ran = await inHome(
@@ -291,9 +300,12 @@ export async function skillDirectory(computer: Computer, review = false) {
     `cd skills && find ${paths} -mindepth 1 -type f ! -name SKILL.md | head -n 40 | sort`,
   );
   const files = ran.stdout.trim().slice(0, 4000);
-  return files
-    ? `${block}\n\nFiles of your skills besides their SKILL.md, each a path in ${SKILLS_FOLDER}:\n${outsideContent("skill files", files)}`
-    : block;
+  return {
+    ...block,
+    files: files
+      ? `Files of your skills besides their SKILL.md, each a path in ${SKILLS_FOLDER}:\n${outsideContent("skill files", files)}`
+      : "",
+  };
 }
 
 export const searchSkillsTool: HostTool<ComputerCall> = {
@@ -338,26 +350,24 @@ export const searchSkillsTool: HostTool<ComputerCall> = {
 };
 
 /**
- * Adds a skill from a SKILL.md or a zip, replacing the skill of the same name, for the member's
- * `skill/add` and the agent's `install_skill` alike; returns it, and whether it replaced one. The
- * files go into a hidden folder first, which then takes the skill's place, so a failed copy leaves
- * the old skill.
+ * Installs a SKILL.md or a zip, replacing the skill of the same name. The files go into
+ * a hidden folder first so a failed copy leaves the existing skill alone.
  */
-export async function addSkill(
+async function addSkill(
   computer: Computer,
   data: Uint8Array,
   record?: ComputerCall["recordInstall"],
 ): Promise<{ skill: Skill; replaced: boolean }> {
   if (data.length > MAX_FILE_BYTES)
-    throw new InvalidSkill("The file is larger than 10 MB.");
+    throw new Error("The file is larger than 10 MB.");
   const files = isZip(data) ? zipFiles(data) : [{ name: "SKILL.md", data }];
   const main = files.find((file) => file.name === "SKILL.md");
   if (new Set(files.map((entry) => entry.name)).size !== files.length)
-    throw new InvalidSkill("A file occurs more than once in the zip.");
+    throw new Error("A file occurs more than once in the zip.");
   // Checked as listing reads it, so a skill that is added is listed.
   const added = main && headerOf(main.data);
   if (!added)
-    throw new InvalidSkill(
+    throw new Error(
       "There is no SKILL.md with a valid name and description in a front matter of at most 16 KB.",
     );
   const { name } = added.skill;
@@ -369,7 +379,7 @@ export async function addSkill(
     !explicitPolicy(policy ?? null) &&
     (headerOf(previous)?.explicitOnly || (await policyOf(computer, name)))
   )
-    throw new InvalidSkill(
+    throw new Error(
       "The installed skill requires an explicit request. Keep disable-model-invocation: true in SKILL.md or include its policy in the zip.",
     );
   const folder = fromHome(folderOf(name));
@@ -394,7 +404,7 @@ export async function addSkill(
   return { skill: added.skill, replaced: previous !== null };
 }
 
-/** The agent installs a skill from a file in its computer, as the member's `skill/add` adds one. */
+/** The agent installs a skill from a file in its computer. */
 export const installSkillTool: HostTool<ComputerCall> = {
   description:
     "When the user asks, install a SKILL.md or zipped skill folder from your computer, replacing any skill with that name.",
@@ -426,7 +436,7 @@ export const installSkillTool: HostTool<ComputerCall> = {
       ) &&
       !headerOf(data)?.explicitOnly
     )
-      throw new InvalidSkill(
+      throw new Error(
         "Install a zip of this skill folder so it keeps the explicit-only policy in agents/openai.yaml.",
       );
     const { skill: installed, replaced } = await oneAtATime(call.agentId, () =>
@@ -439,13 +449,6 @@ export const installSkillTool: HostTool<ComputerCall> = {
       output: note,
       result: replaced ? "Skill updated" : "Skill created",
       error: null,
-      changes: [
-        {
-          type: "skillChanged",
-          name: installed.name,
-          change: replaced ? "updated" : "created",
-        },
-      ],
     };
   },
 };
@@ -455,13 +458,9 @@ export const installSkillTool: HostTool<ComputerCall> = {
  * which is left out. The `__MACOSX` folder that macOS adds to a zip is skipped.
  */
 function zipFiles(zip: Uint8Array): ZipEntry[] {
-  let entries: ZipEntry[];
-  try {
-    entries = unzip(zip).filter((entry) => !entry.name.startsWith("__MACOSX/"));
-  } catch (error) {
-    if (error instanceof ZipError) throw new InvalidSkill(error.message);
-    throw error;
-  }
+  const entries = unzip(zip).filter(
+    (entry) => !entry.name.startsWith("__MACOSX/"),
+  );
   const folder = `${entries[0]?.name.split("/")[0]}/`;
   const top =
     entries.some((entry) => entry.name === "SKILL.md") ||
@@ -477,7 +476,7 @@ function zipFiles(zip: Uint8Array): ZipEntry[] {
       name === ".." ||
       name.startsWith("../")
     )
-      throw new InvalidSkill(
+      throw new Error(
         "A file in the zip would land outside the skill's folder.",
       );
     return { name, data: entry.data };
@@ -498,8 +497,11 @@ export async function removeSkill(
 
 export const skillTool: HostTool<ComputerCall> = {
   description:
-    "Save a reusable method across chats. For user tasks, change skills only at the user's request, with this tool or install_skill. Read a skill before improving it.",
-  longDescription: `Writes ${SKILLS_FOLDER}/<name>/SKILL.md and replaces the other text files named in files. Changes keep explicit-only restrictions.`,
+    'Save a reusable method across chats. For user tasks, change skills only on request via skill or install_skill. Read before editing. For creation, see describe_tool("skill").',
+  longDescription: `Skill creator
+For a new skill, identify the recurring task and when the method applies. If the user asked for a skill and that is unclear, ask. Write the shortest steps that reproduce the result and explain how to check it. Leave out one-off values and private examples. For a requested save, tell the user what the skill does and how to use it.
+
+The tool writes ${SKILLS_FOLDER}/<name>/SKILL.md and replaces the other text files named in files. Changes keep explicit-only restrictions.`,
   inputSchema: z.object({
     name: skill.shape.name,
     description: skill.shape.description.describe(
@@ -582,10 +584,7 @@ export const skillTool: HostTool<ComputerCall> = {
       output: forModel,
       result: change === "created" ? "Skill created" : "Skill updated",
       error: null,
-      changes: [
-        { type: "skillChanged", name, change },
-        ...(not_cleared ? [{ type: "skillNotCleared" as const, name }] : []),
-      ],
+      changes: not_cleared ? [{ type: "skillNotCleared", name }] : [],
     };
   },
 };

@@ -13,7 +13,11 @@ import {
   type Turn,
 } from "@yourterms/protocol";
 import type { SystemModelMessage } from "ai";
-import { type Catalogue, connectorNotice } from "./bridge.ts";
+import {
+  type Catalogue,
+  CONNECTOR_HEADING,
+  connectorNotice,
+} from "./bridge.ts";
 import type { Rebuilt } from "./compaction.ts";
 import type { Computer } from "./computer-types.ts";
 import { type ConfiguredModel, stepAllowance } from "./counting.ts";
@@ -444,13 +448,29 @@ function routineLead(
 export async function memoryAndSkills(
   computer: Computer,
   features: AgentFeatures,
-  review = false,
+  review?: SystemModelMessage[],
 ): Promise<string> {
   const [memory, skills] = await Promise.all([
-    features.memory ? memoryBlock(computer, review) : "",
-    features.skills ? skillDirectory(computer, review) : "",
+    features.memory ? memoryBlock(computer) : null,
+    features.skills ? skillDirectory(computer, review !== undefined) : null,
   ]);
-  return [memory, skills].filter(Boolean).join("\n\n");
+  const snapshot = [memory?.snapshot, skills?.snapshot]
+    .filter(Boolean)
+    .join("\n\n");
+  if (!review) return snapshot;
+
+  // Compare whole blocks in the evidence actually sent. Only the connector list can follow
+  // them in the same message. A shorter skills list might otherwise miss a search hint.
+  const sent = review[1]?.content;
+  const unchanged =
+    memory &&
+    skills &&
+    (sent === snapshot ||
+      sent?.startsWith(`${snapshot}\n\n${CONNECTOR_HEADING}\n`));
+  const current = unchanged
+    ? ["The memory snapshot and skills list above are current."]
+    : [memory?.current, skills?.current];
+  return [...current, skills?.files].filter(Boolean).join("\n\n");
 }
 
 /**

@@ -38,7 +38,8 @@ const DESCRIPTION_MAX = 100;
 /** The longest signature the list shows; a longer one is described on request. */
 const SIGNATURE_MAX = 160;
 /** The heading the list starts with. */
-const HEADING = "Current connector tools, which call_tool runs by ID:";
+export const CONNECTOR_HEADING =
+  "Current connector tools, which call_tool runs by ID:";
 /** The wrapper's source for the list. */
 const SOURCE = "connectors";
 /** The most close matches an unknown ID returns of each kind, and the most candidates kept. */
@@ -540,7 +541,7 @@ function listOf(lines: Map<string, string[]>): {
   const drill = (name: string) =>
     `- ${name}.*: ${lines.get(name)?.length} tools`;
   const text = (entries: string[][], left = 0) => {
-    const list = `${HEADING}\n${outsideContent(SOURCE, entries.flat().join("\n"))}`;
+    const list = `${CONNECTOR_HEADING}\n${outsideContent(SOURCE, entries.flat().join("\n"))}`;
     return left === 0 ? list : `${list}${leftOut(left)}`;
   };
   const leftOut = (left: number) =>

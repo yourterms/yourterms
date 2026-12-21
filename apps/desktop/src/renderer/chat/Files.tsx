@@ -43,9 +43,9 @@ export const ShareFile = createContext<
   ((file: SentFile, opener: HTMLElement | null) => void) | null
 >(null);
 
-/** A file's bytes as `file/read` returned them, or why they could not be read. */
+/** The bytes and metadata needed to preview or download a file, or why the read failed. */
 export type FileRead =
-  | { file: AgentFile; bytes: Uint8Array }
+  | { file: Pick<AgentFile, "name" | "mediaType" | "size">; bytes: Uint8Array }
   | { error: MessageKey };
 
 /** A file's bytes in base64, for `file/upload`. */
@@ -107,7 +107,10 @@ export function fileLine(file: { name: string; size?: number }): string {
 }
 
 /** Saves the bytes through the system's save dialog, under the file's name. */
-export function save(file: AgentFile, bytes: Uint8Array) {
+export function save(
+  file: Pick<AgentFile, "name" | "mediaType">,
+  bytes: Uint8Array,
+) {
   const url = URL.createObjectURL(
     new Blob([bytes as Uint8Array<ArrayBuffer>], { type: file.mediaType }),
   );

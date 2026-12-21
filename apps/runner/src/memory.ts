@@ -2,7 +2,7 @@
 // with room for pointers) in its computer, put in the prefix of each new chat, with detail files
 // beside it that its lines point to, as Claude Code splits an index from its files. The runner
 // reaches memory only through this module's exports (the prefix's block, the `memory` tool, and
-// reading and writing the file for the app), so another memory mechanism can replace it later.
+// reading the file for the app), so another memory mechanism can replace it later.
 import { MAX_MEMORY_LENGTH } from "@yourterms/protocol";
 import * as z from "zod";
 import type { Computer } from "./computer-types.ts";
@@ -13,42 +13,33 @@ import type { ComputerCall, HostTool, ToolOutcome } from "./tools.ts";
 const MEMORY_FOLDER = `${HOME}/memory`;
 export const MEMORY_FILE = `${MEMORY_FOLDER}/MEMORY.md`;
 
-/** The agent's MEMORY.md, "" when there is none. */
-export async function readMemory(computer: Computer): Promise<string> {
-  const data = await readIfAny(computer, MEMORY_FILE);
-  return data === null ? "" : new TextDecoder().decode(data);
-}
-
-export async function writeMemory(
+/** MEMORY.md, optionally bounded for the viewer. Empty when absent. */
+export async function readMemory(
   computer: Computer,
-  text: string,
-): Promise<void> {
-  await computer.writeFiles(
-    new Map([[MEMORY_FILE, new TextEncoder().encode(text)]]),
-  );
+  bytes?: number,
+): Promise<string> {
+  const data = await readIfAny(computer, MEMORY_FILE, bytes);
+  return data === null ? "" : new TextDecoder().decode(data);
 }
 
 const size = (text: string) =>
   `${text.length.toLocaleString("en-US")} of ${MAX_MEMORY_LENGTH.toLocaleString("en-US")} characters`;
 
 /**
- * Memory as a new chat's prefix and a review's instruction show it: MEMORY.md as outside content,
- * because the user and the agent edit it, of which a file the agent made longer with its other
- * tools shows only the first 4,000 characters.
+ * MEMORY.md can change outside the app. Both a new chat and a review get at most
+ * the first 4,000 characters, marked as outside content.
  */
-export async function memoryBlock(
-  computer: Computer,
-  review = false,
-): Promise<string> {
+export async function memoryBlock(computer: Computer) {
   // A JavaScript character takes at most 3 bytes of UTF-8; streaming drops one cut at the end.
   const data = await readIfAny(computer, MEMORY_FILE, 3 * MAX_MEMORY_LENGTH);
   const text = new TextDecoder()
     .decode(data ?? new Uint8Array(), { stream: true })
     .slice(0, MAX_MEMORY_LENGTH);
-  const label = review
-    ? "Current memory"
-    : "Memory snapshot at last context refresh";
-  return `${label}:\n${outsideContent("memory", text.trim())}`;
+  const body = outsideContent("memory", text.trim());
+  return {
+    snapshot: `Memory snapshot at last context refresh:\n${body}`,
+    current: `Current memory:\n${body}`,
+  };
 }
 
 const operation = z.discriminatedUnion("op", [
@@ -191,6 +182,5 @@ async function change(
     output: forModel,
     result: changed ? "Memory updated" : "No change",
     error: null,
-    ...(changed && { changes: [{ type: "memoryChanged" as const }] }),
   };
 }

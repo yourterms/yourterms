@@ -12,7 +12,6 @@ import {
 import { type FileOpener, opensAsProgram } from "../../preload/bridge.ts";
 import { Avatar } from "../Avatar.tsx";
 import {
-  type FileRead,
   FileTypeIcon,
   formatSize,
   kindOf,
@@ -44,7 +43,7 @@ import {
   type PreviewProps,
   StateMessage,
 } from "./parts.tsx";
-import { type Opened, type Shared, viewer } from "./store.ts";
+import { type Opened, type Shared, type ViewerRead, viewer } from "./store.ts";
 import { TextView } from "./TextView.tsx";
 
 declare global {
@@ -91,30 +90,34 @@ export function FileViewerHost() {
         if (!next) viewer.close();
       }}
     >
-      {opened && <FileViewer key={opened.file.id} opened={opened} />}
+      {opened && (
+        <FileViewer key={opened.sent?.id ?? opened.name} opened={opened} />
+      )}
     </Dialog.Root>
   );
 }
 
 function FileViewer({ opened }: { opened: Opened }) {
-  const { read: readFile, shared, where, opener } = opened;
-  const [read, setRead] = useState<FileRead | null>(null);
+  const { read: readFile, shared, where, opener, sent } = opened;
+  const [read, setRead] = useState<ViewerRead | null>(null);
   const [attempt, setAttempt] = useState(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: reads the file again on each Try again (`attempt`)
   useEffect(() => {
     let gone = false;
     setRead(null);
-    void readFile(opened.file.id).then((result) => {
+    void readFile().then((result) => {
       if (!gone) setRead(result);
     });
     return () => {
       gone = true;
     };
-  }, [readFile, opened.file.id, attempt]);
+  }, [readFile, attempt]);
   // The host's record once read; until then the message's, which may hold only the name.
   const file = read && "file" in read ? read.file : null;
-  const name = file?.name ?? opened.file.name;
-  const bytes = read && "bytes" in read ? read.bytes : null;
+  const name = file?.name ?? opened.name;
+  const truncated =
+    read !== null && "truncated" in read && read.truncated === true;
+  const bytes = read && "bytes" in read && !truncated ? read.bytes : null;
 
   // Opening a program, a script or a shortcut in the system's app would run it, so it is offered
   // Download and Show in folder only (the main process refuses it too).
@@ -155,6 +158,8 @@ function FileViewer({ opened }: { opened: Opened }) {
   // A press on the scrim closes on its release, unless it moved, so a drag that began in the file
   // and ends outside never closes it.
   const scrimPress = useRef<{ x: number; y: number } | null>(null);
+  // Memory and skills open above the agent's details.
+  const layer = sent ? "z-40" : "z-50";
   return (
     <Dialog.Portal>
       <Dialog.Overlay
@@ -170,7 +175,7 @@ function FileViewer({ opened }: { opened: Opened }) {
           )
             close();
         }}
-        className={`${dialogOverlay} z-40`}
+        className={`${dialogOverlay} ${layer}`}
       />
       <Dialog.Content
         aria-describedby={undefined}
@@ -181,7 +186,8 @@ function FileViewer({ opened }: { opened: Opened }) {
         }}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          focusBack(opener, opened.file.id);
+          if (sent) focusBack(opener, sent.id);
+          else opener?.focus();
         }}
         onPointerDownOutside={(event) => event.preventDefault()}
         onInteractOutside={(event) => event.preventDefault()}
@@ -199,19 +205,28 @@ function FileViewer({ opened }: { opened: Opened }) {
           event.preventDefault();
           event.stopPropagation();
         }}
-        className="fixed inset-x-12 top-10 bottom-7 z-40 mx-auto flex max-w-[1280px] flex-col overflow-hidden rounded-xl border border-line-strong bg-card text-fg shadow-xl outline-none max-[900px]:inset-x-0 max-[900px]:bottom-0 max-[900px]:rounded-none max-[900px]:border-0"
+        className={`fixed inset-x-12 top-10 bottom-7 ${layer} mx-auto flex max-w-[1280px] flex-col overflow-hidden rounded-xl border border-line-strong bg-card text-fg shadow-xl outline-none max-[900px]:inset-x-0 max-[900px]:bottom-0 max-[900px]:rounded-none max-[900px]:border-0`}
       >
         <Header
           name={name}
           shared={shared}
           where={where}
           ready={bytes !== null}
+          truncated={truncated}
           program={program}
           onDownload={download}
-          onShare={share && ((from: HTMLElement) => share(opened.file, from))}
+          onShare={share && sent ? (from) => share(sent, from) : null}
           onOpenWith={openWith}
           onShowInFolder={showInFolder}
         />
+        {truncated && (
+          <p
+            role="status"
+            className="border-line border-b bg-sunk px-4 py-2 text-fg-2 text-ui"
+          >
+            {t("viewer.partial")}
+          </p>
+        )}
         {notice && (
           <p
             role="alert"
@@ -257,7 +272,7 @@ function Body({
   onRetry,
   ...props
 }: Omit<PreviewProps, "name" | "mediaType" | "bytes"> & {
-  read: FileRead | null;
+  read: ViewerRead | null;
   onRetry: () => void;
 }) {
   const preview = useMemo(
@@ -272,6 +287,7 @@ function Body({
     [read],
   );
   if (read === null) return <LoadingFile />;
+  if ("empty" in read) return <StateMessage title={t(read.empty)} />;
   if ("error" in read)
     return read.error === "file.gone" ? (
       <StateMessage title={t("viewer.deleted")} />
@@ -301,6 +317,7 @@ function Header({
   shared,
   where,
   ready,
+  truncated,
   onDownload,
   onShare,
   onOpenWith,
@@ -311,6 +328,7 @@ function Header({
   shared: Shared;
   where: string | null;
   ready: boolean;
+  truncated: boolean;
   onDownload: () => void;
   /** Share file…, which opens its dialog over the viewer; absent in the preview. */
   onShare: ((from: HTMLElement) => void) | null;
@@ -356,65 +374,69 @@ function Header({
           </Dialog.Title>
         </div>
       </div>
-      <IconButton
-        label={t("viewer.download")}
-        side="bottom"
-        aria-disabled={!ready}
-        onClick={onDownload}
-      >
-        <DownloadIcon />
-      </IconButton>
-      {onShare && (
-        <IconButton
-          label={t("share.file")}
-          side="bottom"
-          onClick={(event) => onShare(event.currentTarget)}
-        >
-          <ForwardIcon />
-        </IconButton>
-      )}
-      <Menu.Root>
-        <Menu.Trigger asChild>
+      {!truncated && (
+        <>
           <IconButton
-            label={t("viewer.more")}
+            label={t("viewer.download")}
             side="bottom"
-            className="data-[state=open]:bg-press data-[state=open]:text-fg"
+            aria-disabled={!ready}
+            onClick={onDownload}
           >
-            <MoreIcon />
+            <DownloadIcon />
           </IconButton>
-        </Menu.Trigger>
-        <Menu.Portal>
-          <Menu.Content
-            align="end"
-            sideOffset={4}
-            collisionPadding={menuPadding}
-            className={menuContent}
-          >
-            {!program && (
-              <Menu.Item
-                className={menuItem}
-                disabled={!ready}
-                onSelect={onOpenWith}
-              >
-                <ExternalLinkIcon />
-                {t("viewer.openWith")}
-              </Menu.Item>
-            )}
-            <Menu.Item
-              className={menuItem}
-              disabled={!ready}
-              onSelect={onShowInFolder}
+          {onShare && (
+            <IconButton
+              label={t("share.file")}
+              side="bottom"
+              onClick={(event) => onShare(event.currentTarget)}
             >
-              <FolderIcon />
-              {t("viewer.showInFolder")}
-            </Menu.Item>
-          </Menu.Content>
-        </Menu.Portal>
-      </Menu.Root>
-      <span
-        className="mx-1 h-6 w-px flex-none bg-line max-[300px]:hidden"
-        aria-hidden="true"
-      />
+              <ForwardIcon />
+            </IconButton>
+          )}
+          <Menu.Root>
+            <Menu.Trigger asChild>
+              <IconButton
+                label={t("viewer.more")}
+                side="bottom"
+                className="data-[state=open]:bg-press data-[state=open]:text-fg"
+              >
+                <MoreIcon />
+              </IconButton>
+            </Menu.Trigger>
+            <Menu.Portal>
+              <Menu.Content
+                align="end"
+                sideOffset={4}
+                collisionPadding={menuPadding}
+                className={menuContent}
+              >
+                {!program && (
+                  <Menu.Item
+                    className={menuItem}
+                    disabled={!ready}
+                    onSelect={onOpenWith}
+                  >
+                    <ExternalLinkIcon />
+                    {t("viewer.openWith")}
+                  </Menu.Item>
+                )}
+                <Menu.Item
+                  className={menuItem}
+                  disabled={!ready}
+                  onSelect={onShowInFolder}
+                >
+                  <FolderIcon />
+                  {t("viewer.showInFolder")}
+                </Menu.Item>
+              </Menu.Content>
+            </Menu.Portal>
+          </Menu.Root>
+          <span
+            className="mx-1 h-6 w-px flex-none bg-line max-[300px]:hidden"
+            aria-hidden="true"
+          />
+        </>
+      )}
       <Dialog.Close asChild>
         <IconButton label={t("viewer.close")} side="bottom">
           <CloseIcon />

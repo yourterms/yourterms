@@ -9,10 +9,33 @@ test("the context ring opens the latest reply, More actions opens the selected r
   if (!agent) throw new Error("no first agent");
   const threadId = agent.chatId;
   await client.request("thread/subscribe", { threadId, afterSeq: null });
-  await client.request("memory/write", {
+  // Save in another thread so the first draft's request includes the memory,
+  // but its chat history contains only the draft itself.
+  profile.model.replies.push(
+    {
+      toolCalls: [
+        {
+          name: "memory",
+          arguments: { operations: [{ op: "add", line: "Send on Fridays." }] },
+        },
+      ],
+    },
+    { text: "Saved." },
+  );
+  const setup = await client.request("thread/start", {
+    submissionId: crypto.randomUUID(),
     agentId: agent.id,
-    text: "Send on Fridays.",
+    text: "Remember that I send on Fridays.",
   });
+  await client.request("thread/subscribe", {
+    threadId: setup.threadId,
+    afterSeq: 0,
+  });
+  await client.turnCompleted(setup.turnId);
+  const [change] = (
+    await client.request("learning/list", { agentId: agent.id })
+  ).changes;
+  if (!change) throw new Error("no memory change");
   profile.model.replies.push(
     { text: "The first draft." },
     { text: "The revised draft." },
@@ -66,7 +89,7 @@ test("the context ring opens the latest reply, More actions opens the selected r
   ).toBeVisible();
   await expect(dialog).not.toContainText("Change the month to April");
 
-  await client.request("memory/write", { agentId: agent.id, text: "" });
+  await client.request("learning/undo", { agentId: agent.id, id: change.id });
   await expect(dialog).toBeHidden();
   await expect(more).toBeFocused();
   await window.keyboard.press("Enter");

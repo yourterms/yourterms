@@ -1,6 +1,6 @@
 // Routines: a run's news quoted in the chat beside its card, which waits in the routine's thread on
 // its own line and holds the routine until it is answered there.
-import { expect, parts, settled, test } from "./app.ts";
+import { agentRow, expect, parts, settled, test } from "./app.ts";
 
 // A run that waits on its card holds its routine, so the next run cannot ask the same thing again.
 // The routine's row and details say so and hold Test; the run's news reaches the chat as a quote
@@ -57,7 +57,9 @@ test("a run waiting on its card holds its routine and its Test until the card is
 
   await title.getByRole("button").click();
   const details = window.getByRole("dialog");
-  await details.getByRole("tab", { name: "Routines" }).click();
+  const schedule = details.getByRole("button", { name: "1 routine on" });
+  const waiting = details.getByRole("button", { name: "1 routine waiting" });
+  await schedule.click();
   const row = details.getByRole("button", { name: /^Reminders/ });
   await row.click();
   // This picker is in a scrolling panel beside a scrolling list. At high zoom
@@ -119,20 +121,24 @@ test("a run waiting on its card holds its routine and its Test until the card is
 
   // Answered in the routine's thread, the card lets the routine go; what the agent replies then is
   // in the thread, the run keeps its answer, and the line says the answer given.
-  await title.getByRole("button").click();
-  await details.getByRole("tab", { name: "Routines" }).click();
-  await details.getByRole("button", { name: /^Reminders/ }).click();
+  await window.setViewportSize({ width: 400, height: 700 });
+  await window.getByRole("button", { name: "Open sidebar" }).click();
+  await agentRow(window, "Assistant").click({ button: "right" });
+  await window.getByRole("menuitem", { name: "Routines…" }).click();
+  await waiting.click();
   await history
     .getByRole("button", { name: /^Open the routine’s thread at this run/ })
     .click();
+  await expect(card).toBeVisible();
+  await window.setViewportSize({ width: 1200, height: 800 });
   await card.getByRole("button", { name: "Send it", exact: true }).click();
   await expect(card).toHaveCount(0);
   const pane = window.getByRole("complementary", { name: "Thread" });
   await expect(pane).toContainText("Sent the reminder to Café Example.");
   await expect(line.getByRole("button", { name: /✓ Send it/ })).toBeVisible();
   await title.getByRole("button").click();
-  await details.getByRole("tab", { name: "Routines" }).click();
-  await details.getByRole("button", { name: /^Reminders/ }).click();
+  await expect(waiting).toHaveCount(0);
+  await schedule.click();
   // The run's line says how it ended, asking, with its first answer.
   await expect(history).toContainText("Asked for your input");
   await expect(history).toContainText(
@@ -141,6 +147,17 @@ test("a run waiting on its card holds its routine and its Test until the card is
   await expect(row.getByText("Mon 9:00", { exact: true })).toBeVisible();
   await expect(row).toHaveAccessibleName(/Every Monday at 9:00 · Next Mon/);
   await expect(test).toHaveAttribute("aria-disabled", "false");
+
+  const enabled = details.getByRole("switch", {
+    name: "Reminders runs on its schedule",
+  });
+  await enabled.click();
+  await expect(
+    details.getByRole("button", { name: "1 routine off" }),
+  ).toBeVisible();
+  await expect(row.getByText("Off", { exact: true })).toBeVisible();
+  await enabled.click();
+  await expect(schedule).toBeVisible();
 
   // Deletion keeps the report and the routine's line, without their thread actions.
   await details

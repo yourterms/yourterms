@@ -1,8 +1,18 @@
+import * as Dialog from "@radix-ui/react-dialog";
 import type { ClientResult, LearningChange } from "@yourterms/protocol";
-import { useId, useRef, useState } from "react";
-import { ChevronDownIcon } from "../icons.tsx";
-import { secondaryButton } from "../look.ts";
-import { t } from "../messages.ts";
+import {
+  createContext,
+  type RefObject,
+  useContext,
+  useId,
+  useRef,
+  useState,
+} from "react";
+import { useRowState } from "../chat/virtualRows.tsx";
+import { IconButton } from "../IconButton.tsx";
+import { ChevronDownIcon, CloseIcon } from "../icons.tsx";
+import { dialogOverlay, secondaryButton } from "../look.ts";
+import { type MessageKey, t } from "../messages.ts";
 import type { AgentMenu } from "../runner/agentMenu.ts";
 import { ConfirmDialog } from "../sidebar/ConfirmDialog.tsx";
 import { LoadState, useLoad } from "./tabParts.tsx";
@@ -11,9 +21,9 @@ type HistoryProps = {
   menu: AgentMenu;
   agentId: string;
   ready: boolean;
-  /** A draft in Memory survives switching to this tab. */
-  dirty: boolean;
 };
+
+export const LearningContext = createContext<HistoryProps | null>(null);
 
 // Each save is one change, even when it affected both memory and skills.
 export function LearningHistory(props: HistoryProps) {
@@ -60,19 +70,7 @@ export function LearningHistory(props: HistoryProps) {
   );
 }
 
-function Change({
-  change,
-  agentId,
-  menu,
-  ready,
-  dirty,
-}: HistoryProps & { change: LearningChange }) {
-  const id = useId();
-  const row = useRef<HTMLButtonElement>(null);
-  const undo = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(false);
-  const [confirming, setConfirming] = useState(false);
-  const [undone, setUndone] = useState(change.undone);
+function titleOf(change: LearningChange) {
   const memory = change.files.some(({ path }) => path.startsWith("memory/"));
   const skills = new Set(
     change.files
@@ -80,19 +78,37 @@ function Change({
       .map(({ path }) => path.split("/")[1]),
   );
   const [skill] = skills;
-  const title = memory
+  return memory
     ? t(skills.size ? "learning.both" : "memory.tab")
     : skills.size === 1 && skill
       ? t("learning.skill", { name: skill })
       : t("skills.tab");
-  const when = new Date(change.at).toLocaleString(undefined, {
+}
+
+function whenOf(change: LearningChange) {
+  return new Date(change.at).toLocaleString(undefined, {
     day: "numeric",
     month: "short",
     hour: "numeric",
     minute: "2-digit",
     hourCycle: "h23",
   });
-  const blocked = dirty && memory;
+}
+
+function subtitle(change: LearningChange) {
+  return t(change.automatic ? "learning.automatic" : "learning.requested", {
+    when: whenOf(change),
+  });
+}
+
+function Change({
+  change,
+  ...props
+}: HistoryProps & { change: LearningChange }) {
+  const id = useId();
+  const row = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const [undone, setUndone] = useState(change.undone);
 
   return (
     <li className="py-1">
@@ -110,11 +126,9 @@ function Change({
           <ChevronDownIcon />
         </span>
         <span className="grid min-w-0 flex-1">
-          <span className="truncate font-medium">{title}</span>
+          <span className="truncate font-medium">{titleOf(change)}</span>
           <span className="text-fg-2 text-small tabular-nums">
-            {t(change.automatic ? "learning.automatic" : "learning.requested", {
-              when,
-            })}
+            {subtitle(change)}
           </span>
         </span>
         <span className="text-fg-2 text-ui">
@@ -122,59 +136,219 @@ function Change({
         </span>
       </button>
       {open && (
-        <div id={id} className="@container grid min-w-0 gap-4 px-2 pt-2 pb-3">
-          {change.files.map(({ path, before, after }) => (
-            <div key={path} className="grid min-w-0 gap-2">
-              <p className="select-text font-medium [overflow-wrap:anywhere]">
-                {path}
-              </p>
-              <dl className="grid min-w-0 gap-2 @2xl:grid-cols-2">
-                <Preview label={t("learning.before")} value={before} />
-                <Preview label={t("learning.after")} value={after} />
-              </dl>
-            </div>
-          ))}
-          {!undone && (
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                ref={undo}
-                className={secondaryButton}
-                aria-disabled={!ready || blocked}
-                aria-describedby={blocked ? `${id}-draft` : undefined}
-                onClick={() => ready && !blocked && setConfirming(true)}
-              >
-                {t("learning.undo")}
-              </button>
-              {blocked && (
-                <p id={`${id}-draft`} className="text-fg-2 text-ui">
-                  {t("learning.dirty")}
-                </p>
-              )}
-            </div>
-          )}
-          <ConfirmDialog
-            open={confirming}
-            onOpenChange={setConfirming}
-            title={t("learning.title", { when })}
-            description={t("learning.effect")}
-            cancel="learning.keep"
-            confirm="learning.confirm"
-            working="learning.working"
-            danger
-            onConfirm={async () => {
-              if (!ready) return "host.notConnected";
-              if (blocked) return "learning.dirty";
-              const failed = await menu.undoLearning(agentId, change.id);
-              if (!failed) setUndone(true);
-              return failed;
-            }}
-            returnFocus={undo}
-            afterConfirm={() => row.current}
+        <div id={id} className="px-2 pt-2 pb-3">
+          <Comparison
+            {...props}
+            change={change}
+            undone={undone}
+            afterConfirm={row}
+            onUndone={() => setUndone(true)}
           />
         </div>
       )}
     </li>
+  );
+}
+
+// A chat line holds the save's ID and outcome only. Read its previews on demand
+// and drop them when the comparison or confirmation closes.
+export function LearningActions({ id }: { id: number }) {
+  const history = useContext(LearningContext);
+  const show = useRef<HTMLButtonElement>(null);
+  const undo = useRef<HTMLButtonElement>(null);
+  const close = useRef<HTMLButtonElement>(null);
+  const [undone, setUndone] = useRowState(`undone:${id}`, false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<MessageKey>();
+  const [open, setOpen] = useState<{
+    change: LearningChange;
+    action: "show" | "undo";
+  }>();
+  if (!history) return null;
+  const disabled = !history.ready || loading;
+  const read = async (action: "show" | "undo") => {
+    if (disabled) return;
+    setError(undefined);
+    setLoading(true);
+    const change = await history.menu.learningChange(history.agentId, id);
+    setLoading(false);
+    if (typeof change === "string") {
+      setError(change);
+      return;
+    }
+    if (change.undone) {
+      setUndone(() => true);
+      if (action === "undo") {
+        show.current?.focus();
+        return;
+      }
+    }
+    setOpen({ change, action });
+  };
+  if (error === "learning.gone") return <span role="status">{t(error)}</span>;
+  return (
+    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+      <button
+        type="button"
+        className="link"
+        ref={show}
+        aria-disabled={disabled}
+        onClick={() => void read("show")}
+      >
+        {t("learning.show")}
+      </button>
+      {undone ? (
+        <span role="status">{t("learning.undone")}</span>
+      ) : (
+        <button
+          type="button"
+          className="link"
+          ref={undo}
+          aria-disabled={disabled}
+          onClick={() => void read("undo")}
+        >
+          {t("learning.undo")}
+        </button>
+      )}
+      {loading && <span role="status">{t("learning.loading")}</span>}
+      {error && <span role="alert">{t(error)}</span>}
+      {open?.action === "show" && (
+        <Dialog.Root open onOpenChange={() => setOpen(undefined)}>
+          <Dialog.Portal>
+            <Dialog.Overlay className={`${dialogOverlay} z-40`} />
+            <Dialog.Content
+              onCloseAutoFocus={(event) => {
+                event.preventDefault();
+                show.current?.focus();
+              }}
+              className="dialog-panel z-40 flex h-fit max-w-[928px] flex-col gap-4 bg-window p-5 max-[320px]:p-2"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="grid min-w-0 gap-1">
+                  <Dialog.Title className="title [overflow-wrap:anywhere]">
+                    {titleOf(open.change)}
+                  </Dialog.Title>
+                  <Dialog.Description className="text-fg-2 text-ui">
+                    {subtitle(open.change)}
+                  </Dialog.Description>
+                </div>
+                <Dialog.Close asChild>
+                  <IconButton label={t("dialog.close")} ref={close}>
+                    <CloseIcon />
+                  </IconButton>
+                </Dialog.Close>
+              </div>
+              <div className="overflow-y-auto short:flex-none">
+                <Comparison
+                  {...history}
+                  change={open.change}
+                  undone={undone}
+                  afterConfirm={close}
+                  onUndone={() => setUndone(() => true)}
+                />
+                {undone && (
+                  <p role="status" className="mt-4 text-fg-2">
+                    {t("learning.undone")}
+                  </p>
+                )}
+              </div>
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
+      )}
+      {open?.action === "undo" && (
+        <UndoDialog
+          {...history}
+          change={open.change}
+          returnFocus={undo}
+          afterConfirm={show}
+          onClose={() => setOpen(undefined)}
+          onUndone={() => setUndone(() => true)}
+        />
+      )}
+    </span>
+  );
+}
+
+type ComparisonProps = HistoryProps & {
+  change: LearningChange;
+  onUndone: () => void;
+  afterConfirm: RefObject<HTMLElement | null>;
+};
+
+function Comparison({
+  undone,
+  ...props
+}: ComparisonProps & { undone: boolean }) {
+  const undo = useRef<HTMLButtonElement>(null);
+  const [confirming, setConfirming] = useState(false);
+  return (
+    <div className="@container grid min-w-0 gap-4">
+      {props.change.files.map(({ path, before, after }) => (
+        <div key={path} className="grid min-w-0 gap-2">
+          <p className="select-text font-medium [overflow-wrap:anywhere]">
+            {path}
+          </p>
+          <dl className="grid min-w-0 gap-2 @2xl:grid-cols-2">
+            <Preview label={t("learning.before")} value={before} />
+            <Preview label={t("learning.after")} value={after} />
+          </dl>
+        </div>
+      ))}
+      {!undone && (
+        <button
+          type="button"
+          ref={undo}
+          className={`${secondaryButton} justify-self-start`}
+          aria-disabled={!props.ready}
+          onClick={() => props.ready && setConfirming(true)}
+        >
+          {t("learning.undo")}
+        </button>
+      )}
+      {confirming && (
+        <UndoDialog
+          {...props}
+          returnFocus={undo}
+          onClose={() => setConfirming(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+function UndoDialog({
+  menu,
+  agentId,
+  ready,
+  change,
+  onUndone,
+  afterConfirm,
+  returnFocus,
+  onClose,
+}: ComparisonProps & {
+  returnFocus: RefObject<HTMLElement | null>;
+  onClose: () => void;
+}) {
+  return (
+    <ConfirmDialog
+      open
+      onOpenChange={onClose}
+      title={t("learning.title", { when: whenOf(change) })}
+      description={t("learning.effect")}
+      cancel="learning.keep"
+      confirm="learning.confirm"
+      working="learning.working"
+      danger
+      onConfirm={async () => {
+        if (!ready) return "host.notConnected";
+        const failed = await menu.undoLearning(agentId, change.id);
+        if (!failed) onUndone();
+        return failed;
+      }}
+      returnFocus={returnFocus}
+      afterConfirm={() => afterConfirm.current}
+    />
   );
 }
 

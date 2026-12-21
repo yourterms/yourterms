@@ -10,6 +10,7 @@ import { RequestError } from "./request-error.ts";
 import type { Clock } from "./runner.ts";
 import { skillRead } from "./skills.ts";
 import type { Store } from "./store.ts";
+import type { Change } from "./tools.ts";
 
 type Version = { path: string; before: string | null; after: string | null };
 
@@ -57,12 +58,37 @@ function erasedSources(files: Map<string, Uint8Array | null>) {
   };
 }
 
+/** One line per changed store or skill, even if a review rewrote it several times.
+ * An install can put supporting files before SKILL.md, or change just those files. */
+function savedLines(learningId: number, files: LearningChange["files"]) {
+  const lines = new Map<string, Change>();
+  for (const { path, before } of files) {
+    if (path.startsWith("memory/")) {
+      lines.set("memory", { type: "memoryChanged", learningId });
+      continue;
+    }
+    const name = path.split("/", 2)[1];
+    if (!name) continue;
+    const folder = `skills/${name}`;
+    const main = path === `${folder}/SKILL.md`;
+    if (main || !lines.has(folder))
+      lines.set(folder, {
+        type: "skillChanged",
+        name,
+        change: main && before === null ? "created" : "updated",
+        learningId,
+      });
+  }
+  return lines.values();
+}
+
 /** Called under the agent's oneAtATime lock, from the first read through publication. */
 async function save(
   store: Store,
   agentId: string,
   computer: Computer,
   automatic: boolean,
+  changes: Change[],
   writes: Map<string, Uint8Array | null>,
   publish: () => Promise<boolean>,
 ): Promise<boolean> {
@@ -97,9 +123,17 @@ async function save(
   }
   if (!(await publish())) return false;
   if (versions.length > 0) {
-    store.knowledgeChanged(agentId, erasedSources(writes), () =>
-      store.saveLearning(agentId, automatic, files, JSON.stringify(versions)),
-    );
+    let lines: Iterable<Change> = [];
+    store.knowledgeChanged(agentId, erasedSources(writes), () => {
+      const id = store.saveLearning(
+        agentId,
+        automatic,
+        files,
+        JSON.stringify(versions),
+      );
+      lines = savedLines(id, files);
+    });
+    changes.push(...lines);
   }
   return true;
 }
@@ -110,11 +144,12 @@ export function withHistory(
   agentId: string,
   computer: Computer,
   automatic: boolean,
+  changes: Change[],
 ): Computer {
   return {
     ...computer,
     writeFiles: (files, signal) =>
-      save(store, agentId, computer, automatic, files, () =>
+      save(store, agentId, computer, automatic, changes, files, () =>
         computer.writeFiles(files, signal),
       ),
   };
@@ -125,6 +160,7 @@ export async function recordInstall(
   store: Store,
   agentId: string,
   computer: Computer,
+  changes: Change[],
   folder: string,
   files: Map<string, Uint8Array>,
   publish: () => Promise<void>,
@@ -143,7 +179,7 @@ export async function recordInstall(
       throw new Error("The skill listed a file outside its folder.");
     if (!writes.has(path)) writes.set(path, null);
   }
-  await save(store, agentId, computer, false, writes, async () => {
+  await save(store, agentId, computer, false, changes, writes, async () => {
     await publish();
     return true;
   });

@@ -1310,6 +1310,7 @@ test("runner/status refuses an app below the host's protocol window or minimum a
   expect({
     // The released app reads an unread flag and has no item for a routine's shared thread.
     separateRunThreads: await status("2027.2.1", 52),
+    manualKnowledgeEdits: await status("2027.2.1", 56),
     belowWindow: await status("2027.2.1", MIN_PROTOCOL_VERSION - 1),
     newerProtocol: await status("2027.2.1", PROTOCOL_VERSION + 1),
     belowMinimum: await status("2027.1.9"),
@@ -1318,6 +1319,7 @@ test("runner/status refuses an app below the host's protocol window or minimum a
     checkout: await status("0.0.0"), // no release, so no minimum
   }).toEqual({
     separateRunThreads: errorCodes.app_outdated,
+    manualKnowledgeEdits: errorCodes.app_outdated,
     belowWindow: errorCodes.app_outdated,
     newerProtocol: "answered",
     belowMinimum: errorCodes.app_outdated,

@@ -26,6 +26,7 @@ import {
   callTool,
   home,
   inspectKnowledge,
+  seedFile,
   sendInThread,
   setModel,
   useHost,
@@ -1264,10 +1265,7 @@ describe("the summary after a pause", () => {
   test("a pause cannot send an old memory snapshot after the member disables memory", async () => {
     const { model, nextCall } = scriptedModel();
     const { client, agentId, send, ended, clock } = await start(model);
-    await client.request("memory/write", {
-      agentId,
-      text: "Prefers charcoal.",
-    });
+    seedFile(agentId, "memory/MEMORY.md", "Prefers charcoal.");
     await longChat(send, nextCall, ended);
     await client.request("agent/update", {
       agentId,
@@ -2640,10 +2638,7 @@ describe("on a host", () => {
     });
     const skill =
       "---\nname: invoices\ndescription: Checks invoices.\n---\nCheck each total.\n";
-    await client.request("skill/add", {
-      agentId: String(agentId),
-      data: Buffer.from(skill).toString("base64"),
-    });
+    seedFile(agentId, "skills/invoices/SKILL.md", skill);
     workspaceFile(agentId, "report.txt", "Q3 report.");
     // Two messages within the step allowance, more than the 6,000 tokens a summary keeps.
     await send(big("0", 4000));
@@ -2734,13 +2729,12 @@ describe("on a host", () => {
       budget: HOST,
     });
     const save = (extra: string, method: string) =>
-      client.request("skill/add", {
-        agentId: String(agentId),
-        data: Buffer.from(
-          `---\nname: reports\ndescription: Summarise figures.\n${extra}---\n${method}`,
-        ).toString("base64"),
-      });
-    await save("", "Total each column.");
+      seedFile(
+        agentId,
+        "skills/reports/SKILL.md",
+        `---\nname: reports\ndescription: Summarise figures.\n${extra}---\n${method}`,
+      );
+    save("", "Total each column.");
     await send(big("0", 4000));
     await read(nextCall, "/home/box/skills/reports/SKILL.md");
     const used = await reply(nextCall, "Done.");
@@ -2748,7 +2742,7 @@ describe("on a host", () => {
     const second = await send(big("1", 4000));
     await reply(nextCall, "Done.");
     await ended(second);
-    await save("disable-model-invocation: true\n", "A new restricted method.");
+    save("disable-model-invocation: true\n", "A new restricted method.");
     const { turnId } = await client.request("thread/compact", {
       threadId: threadId(),
     });
@@ -2901,20 +2895,15 @@ describe("on a host", () => {
         budget: HOST,
       },
     );
-    await client.request("memory/write", {
-      agentId: String(agentId),
-      text: "Old fact.",
-    });
-    await send(big("1", 4000));
+    seedFile(agentId, "memory/MEMORY.md", "Old fact.");
+    const firstTurn = await send(big("1", 4000));
     await callTool(nextCall, "memory", {
       operations: [{ op: "remove", text: "Old fact." }],
     });
     const first = await reply(nextCall, "One.");
+    await ended(firstTurn);
     expect(prefix(first).join("\n")).toContain("Old fact.");
-    await client.request("memory/write", {
-      agentId: String(agentId),
-      text: "New fact.",
-    });
+    seedFile(agentId, "memory/MEMORY.md", "New fact.");
     clock.advance(24 * 60 * 60 * 1000);
     const secondTurn = await send(big("2", 4000));
     // The provider's count of this call puts the next message past the limit of 24,000.

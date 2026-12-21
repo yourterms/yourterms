@@ -30,7 +30,7 @@ import {
   TITLE_TRIES,
   titleModelOf,
 } from "./titles.ts";
-import { hostToolsFor } from "./tools.ts";
+import { type Change, hostToolsFor } from "./tools.ts";
 
 /**
  * Work running in the background with the controller that aborts it: a turn, which Stop aborts,
@@ -143,7 +143,7 @@ export function backgroundReviews({
         store.learningBoundary(agentId).revision === revision;
       const instruction = [
         prompts.review,
-        await memoryAndSkills(computer, features, true),
+        await memoryAndSkills(computer, features, evidence.instructions),
       ]
         .filter(Boolean)
         .join("\n\n");
@@ -153,7 +153,8 @@ export function backgroundReviews({
         instruction,
         revision,
       );
-      const changes = await runReview({
+      const changes: Change[] = [];
+      const warnings = await runReview({
         model: patient(
           models.languageModel(turn.modelId, cacheKeyOf(threadId)),
           {
@@ -197,11 +198,12 @@ export function backgroundReviews({
         instruction,
         agentId,
         current,
-        computer: withHistory(store, agentId, computer, true),
+        computer: withHistory(store, agentId, computer, true, changes),
         signal: review.controller.signal,
       });
-      if (changes === null) return;
+      if (warnings === null) return;
       inspection.publish();
+      changes.push(...warnings);
       if (changes.length > 0)
         store.transaction(() => changeLines(store, threadId, turnId, changes));
     })()

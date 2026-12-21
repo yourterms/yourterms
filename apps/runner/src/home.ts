@@ -41,14 +41,16 @@ export async function readIfAny(
   path: string,
   bytes?: number,
 ): Promise<Uint8Array | null> {
-  try {
-    return bytes === undefined
-      ? await computer.readFile(path)
+  const read = async () =>
+    bytes === undefined
+      ? computer.readFile(path)
       : (await computer.readPart(path, bytes)).data;
-  } catch (error) {
+  try {
+    return await read();
+  } catch {
     const found = await inHome(computer, `test -e ${fromHome(path)}`, [1]);
-    if (found.exitCode === 1) return null;
-    throw error;
+    // A first save can publish between the failed read and this check. Try once more if present.
+    return found.exitCode === 1 ? null : read();
   }
 }
 

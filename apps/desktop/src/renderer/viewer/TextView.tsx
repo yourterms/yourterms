@@ -26,6 +26,7 @@ import "./viewer.css";
 const SHOWN = 1_000_000;
 
 export function TextView({
+  name,
   bytes,
   markdown,
   keys,
@@ -33,6 +34,11 @@ export function TextView({
 }: PreviewProps & { markdown: boolean }) {
   const text = useMemo(() => decodeText(bytes), [bytes]);
   const shown = text.length > SHOWN ? text.slice(0, SHOWN) : text;
+  // Markdown would read the closing --- as a heading underline, joining the fields on one line.
+  const header =
+    name === "SKILL.md"
+      ? /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(shown)?.[0]
+      : undefined;
   const body = useRef<HTMLDivElement>(null);
   const {
     find,
@@ -79,7 +85,12 @@ export function TextView({
         <div className="reading-column pt-6 pb-24 [--column-pad:24px] max-[640px]:[--column-pad:16px] max-[440px]:[--column-pad:12px]">
           {markdown ? (
             <div className="select-text text-prose">
-              <Markdown text={shown} />
+              {header && (
+                <pre className="mb-4 whitespace-pre-wrap border-line border-b pb-3 font-mono text-fg-2 text-ui [overflow-wrap:anywhere]">
+                  {header}
+                </pre>
+              )}
+              <Markdown text={header ? shown.slice(header.length) : shown} />
             </div>
           ) : (
             <pre className="select-text whitespace-pre-wrap font-mono text-ui [overflow-wrap:anywhere]">

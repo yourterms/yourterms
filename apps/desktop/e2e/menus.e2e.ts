@@ -3,9 +3,11 @@ import { mkdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import {
+  agentRow,
   expect,
   type Profile,
   parts,
+  pick,
   settled,
   test,
   toolbarOf,
@@ -129,6 +131,138 @@ test("a failed skill list, name lookup or next page can be retried without sendi
   await expect(editor).toHaveValue("/unknown");
   await refresh.release();
   await expect(more).toHaveAttribute("aria-selected", "true");
+});
+
+test("memory and skills open in the viewer and start unsent requests without taking the previous draft's files", async ({
+  profile,
+}) => {
+  const host = await profile.startHost();
+  const client = await profile.hostClient();
+  const [agent] = (await client.request("agent/list", {})).agents;
+  if (!agent) throw new Error("no first agent");
+  await client.request("agent/create", { name: "Reporter" });
+  const home = join(profile.computers, agent.id, "home/box");
+  mkdirSync(join(home, "memory"), { recursive: true });
+  writeFileSync(join(home, "memory/MEMORY.md"), "Use euros.");
+  mkdirSync(join(home, "skills/weekly"), { recursive: true });
+  writeFileSync(
+    join(home, "skills/weekly/SKILL.md"),
+    "---\nname: weekly\ndescription: Check invoices.\n---\nGroup by customer.",
+  );
+  const window = await profile.launch({ host });
+  const { chat, editor, title } = parts(window);
+  const details = title.getByRole("button");
+  const memory = window.getByRole("tab", { name: "Memory" });
+  const skills = window.getByRole("tab", { name: "Skills" });
+  const openMemory = window.getByRole("button", {
+    name: "What Assistant remembers",
+  });
+  const openSkill = window.getByRole("button", { name: "Open weekly" });
+  const create = window.getByRole("button", { name: "New skill" });
+  const files = chat.getByRole("list", { name: "Files to send" });
+  await editor.fill("Draft for tomorrow");
+  await pick(window, [
+    {
+      name: "agenda.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("Budget"),
+    },
+  ]);
+  await chat.getByRole("tab", { name: "Threads" }).click();
+  await details.click();
+  await memory.click();
+  await openMemory.click();
+  const viewer = window.getByRole("dialog", { name: "MEMORY.md" });
+  await expect(viewer.getByRole("document")).toContainText("Use euros.");
+  const download = viewer.getByRole("button", { name: "Download" });
+  await expect(download).toBeEnabled();
+  await expect(viewer.getByRole("button", { name: "Share file…" })).toHaveCount(
+    0,
+  );
+  await window.keyboard.press("Escape");
+  await expect(openMemory).toBeFocused();
+  await window.getByRole("button", { name: "Ask Assistant…" }).click();
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveValue("Update your memory to ");
+  await expect(files).toHaveCount(0);
+  await chat.getByRole("button", { name: "Restore earlier draft" }).click();
+  await window
+    .getByRole("menuitem", { name: /^Replace draft with earlier draft/ })
+    .click();
+  await expect(editor).toHaveValue("Draft for tomorrow");
+  await expect(files).toContainText("agenda.txt");
+
+  await details.click();
+  await skills.click();
+  await window.setViewportSize({ width: 192, height: 192 });
+  await openSkill.scrollIntoViewIfNeeded();
+  await expect(openSkill).toBeInViewport({ ratio: 1 });
+  await window.setViewportSize({ width: 1280, height: 820 });
+  await openSkill.click();
+  await expect(
+    window.getByRole("dialog", { name: "SKILL.md" }).getByRole("document"),
+  ).toContainText("Group by customer.");
+  await window.keyboard.press("Escape");
+  await expect(openSkill).toBeFocused();
+  await window
+    .getByRole("button", { name: "Ask Assistant to update weekly…" })
+    .click();
+  await expect(editor).toHaveValue("Update your “weekly” skill to ");
+
+  // From the sidebar, the request goes to the agent whose details are open.
+  await window.setViewportSize({ width: 400, height: 700 });
+  const sidebar = window.getByRole("button", { name: "Open sidebar" });
+  await sidebar.click();
+  await agentRow(window, "Reporter").click({ button: "right" });
+  await window.getByRole("menuitem", { name: "Skills…" }).click();
+  await create.click();
+  await expect(title).toContainText("Reporter");
+  await expect(editor).toHaveValue("Create a skill for ");
+  await expect(editor).toBeFocused();
+  await sidebar.click();
+  await agentRow(window, "Assistant").click();
+  await expect(editor).toHaveValue("Update your “weekly” skill to ");
+  expect(profile.model.requests).toHaveLength(0);
+
+  await client.request("agent/update", {
+    agentId: agent.id,
+    features: { memory: false, skills: false },
+  });
+  await client.close();
+  await details.click();
+  await skills.click();
+  await expect(openSkill).toBeEnabled();
+  await expect(create).toHaveCount(0);
+  await expect(
+    window.getByRole("button", { name: "Remove weekly" }),
+  ).toBeVisible();
+  // A file can disappear after the skills tab loaded. Retrying a missing file cannot help.
+  unlinkSync(join(home, "skills/weekly/SKILL.md"));
+  await openSkill.click();
+  const missing = window.getByRole("dialog", { name: "SKILL.md" });
+  await expect(missing).toContainText("This skill is no longer available.");
+  await expect(missing.getByRole("button", { name: "Try again" })).toHaveCount(
+    0,
+  );
+  await window.keyboard.press("Escape");
+  await memory.click();
+  await expect(openMemory).toBeEnabled();
+  await expect(
+    window.getByRole("button", { name: /^Ask Assistant/ }),
+  ).toHaveCount(0);
+
+  // An external edit can exceed the host's read limit. Never export a partial file.
+  writeFileSync(
+    join(home, "memory/MEMORY.md"),
+    `Use pounds.${"\n".repeat(1_000_000)}`,
+  );
+  await openMemory.click();
+  await expect(viewer.getByRole("document")).toContainText("Use pounds.");
+  await expect(viewer.getByText(/first million characters/)).toBeVisible();
+  await expect(download).toHaveCount(0);
+  await expect(
+    viewer.getByRole("button", { name: "More actions" }),
+  ).toHaveCount(0);
 });
 
 test("a message of the member's opens its More actions on right-click and Shift+F10, a right-click on selected text keeps the window's Copy, and a text field gets Cut, Copy, Paste and Select all", async ({

@@ -7,6 +7,7 @@ import {
   type ClientParams,
   type ClientResult,
   errorCodes,
+  type LearningChange,
   MAX_ROUTINE_RUNS,
   type McpServer,
   type Routine,
@@ -26,8 +27,6 @@ import type { RunnerState } from "./store.ts";
 export type AgentMenuState = {
   /** Instructions are read on demand so the agents list stays small. */
   instructions: Record<string, string>;
-  /** Each agent's `MEMORY.md` as last read or saved, by agent ID. */
-  memory: Record<string, string>;
   /** The skills read so far for each agent and the cursor for Show more. */
   skills: Record<string, ClientResult<"skill/list">>;
   /** Each agent's MCP servers, oldest first, by agent ID. */
@@ -55,7 +54,6 @@ export function createAgentMenu(
 ) {
   let state: AgentMenuState = {
     instructions: {},
-    memory: {},
     skills: {},
     servers: {},
     routines: {},
@@ -342,43 +340,32 @@ function knowledge(
   get: () => AgentMenuState,
   update: (change: Partial<AgentMenuState>) => void,
 ) {
-  // Only the latest read of each store may update it. A save or undo also invalidates a
-  // read still on its way from an earlier visit, even when the tab had no cached value.
-  const readingMemory = new Map<string, Promise<RunnerReply<"memory/read">>>();
+  // Only the latest list may update the menu. Removal and Undo invalidate an older read.
   const readingSkills = new Map<string, Promise<RunnerReply<"skill/list">>>();
 
   function setSkills(agentId: string, skills: Skill[], next?: string): void {
     readingSkills.delete(agentId);
-    // A skill added while browsing may also turn up on a later page.
-    const byName = new Map(skills.map((skill) => [skill.name, skill]));
-    const sorted = [...byName.values()].sort((a, b) =>
-      a.name < b.name ? -1 : 1,
-    );
     update({
-      skills: { ...get().skills, [agentId]: { skills: sorted, next } },
+      skills: { ...get().skills, [agentId]: { skills, next } },
     });
   }
 
-  async function loadMemory(agentId: string): Promise<MessageKey | null> {
-    const read = request("memory/read", { agentId });
-    readingMemory.set(agentId, read);
-    const reply = await read;
-    if (readingMemory.get(agentId) !== read) return null;
-    readingMemory.delete(agentId);
-    if (reply.outcome !== "result") return failure(reply);
-    update({ memory: { ...get().memory, [agentId]: reply.result.text } });
-    return null;
-  }
-
-  async function saveMemory(
+  // Read only the file the member opens. Only the viewer keeps its contents.
+  async function readKnowledge(
     agentId: string,
-    text: string,
-  ): Promise<MessageKey | null> {
-    const reply = await request("memory/write", { agentId, text });
-    if (reply.outcome !== "result") return failure(reply);
-    readingMemory.delete(agentId);
-    update({ memory: { ...get().memory, [agentId]: text } });
-    return null;
+    name?: string,
+  ): Promise<ClientResult<"memory/read"> | MessageKey> {
+    const reply =
+      name === undefined
+        ? await request("memory/read", { agentId })
+        : await request("skill/read", { agentId, name });
+    if (
+      name !== undefined &&
+      reply.outcome === "error" &&
+      reply.error.code === errorCodes.not_found
+    )
+      return "skills.gone";
+    return reply.outcome === "result" ? reply.result : failure(reply);
   }
 
   async function loadSkills(
@@ -412,13 +399,24 @@ function knowledge(
     return reply.outcome === "result" ? reply.result.skills[0] : failure(reply);
   }
 
-  // Keep the previews in the open tab only. Some of them show what the agent used to remember.
+  // Only an open history tab or comparison holds these previews of earlier knowledge.
   async function learningPage(
     agentId: string,
     before?: number,
   ): Promise<ClientResult<"learning/list"> | MessageKey> {
     const reply = await request("learning/list", { agentId, before });
     return reply.outcome === "result" ? reply.result : failure(reply);
+  }
+
+  // The cursor is exclusive. An expired save might leave an older one first on the page.
+  async function learningChange(
+    agentId: string,
+    id: number,
+  ): Promise<LearningChange | MessageKey> {
+    const page = await learningPage(agentId, id + 1);
+    if (typeof page === "string") return page;
+    const [change] = page.changes;
+    return change?.id === id ? change : "learning.gone";
   }
 
   async function undoLearning(
@@ -432,32 +430,10 @@ function knowledge(
       if (reply.error.code === errorCodes.not_found) return "learning.gone";
     }
     if (reply.outcome !== "result") return failure(reply);
-    // One save can change both. The tabs must read the restored files before offering edits.
-    readingMemory.delete(agentId);
+    // The menu and slash picker must read the restored list on their next visit.
     readingSkills.delete(agentId);
-    const { [agentId]: _memory, ...memory } = get().memory;
     const { [agentId]: _skills, ...skills } = get().skills;
-    update({ memory, skills });
-    return null;
-  }
-
-  // A skill with the same name replaces the agent's own. `read` is the file's bytes in base64,
-  // read as it is added; a file that can no longer be read sends nothing and says so.
-  async function addSkill(
-    agentId: string,
-    read: Promise<string>,
-  ): Promise<MessageKey | null> {
-    const data = await read.catch(() => null);
-    if (data === null) return "attach.unreadable";
-    const reply = await request("skill/add", { agentId, data });
-    if (reply.outcome !== "result")
-      return failure(reply, { invalid: "skills.invalid" });
-    const { skill } = reply.result;
-    const page = get().skills[agentId];
-    const firstLoad = !page && readingSkills.has(agentId);
-    setSkills(agentId, [...(page?.skills ?? []), skill], page?.next);
-    // Add is available before the first list arrives. Fetch the other skills too.
-    if (firstLoad) void loadSkills(agentId);
+    update({ skills });
     return null;
   }
 
@@ -481,17 +457,13 @@ function knowledge(
   }
 
   return {
-    /** Reads the agent's `MEMORY.md` into `memory`. */
-    loadMemory,
-    /** Replaces the agent's `MEMORY.md`; the last write wins. */
-    saveMemory,
+    readKnowledge,
     /** Reads the agent's skills into `skills`. */
     loadSkills,
     findSkill,
-    /** Adds a skill from a `SKILL.md` or a zip, in base64. */
-    addSkill,
     removeSkill,
     learningPage,
+    learningChange,
     undoLearning,
   };
 }

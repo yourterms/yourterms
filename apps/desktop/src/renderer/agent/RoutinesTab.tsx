@@ -34,15 +34,15 @@ import {
   useLoad,
 } from "./tabParts.tsx";
 
-/** What the Routines tab asks of the window: Edit's message and a run's thread. */
-export type RoutineActions = {
-  /** Starts a message to the agent in its chat that begins "Edit your routine:". */
-  onEdit: (agent: Agent, routine: Routine) => void;
+/** Actions that leave the agent's details for its chat. */
+export type ChatActions = {
+  /** Start an unsent message when the agent's chat can take a draft. */
+  onDraft: ((text: string) => void) | null;
   /** Opens the routine's thread at the run beside the agent's chat. */
   onOpenRun: (agent: Agent, run: RoutineRun) => void;
 };
 
-// Open the routine named by Activity or the oldest one. Only the selected
+// Open the chosen routine or the oldest one. Only the selected
 // routine loads its runs, and the list stays in place while they scroll.
 type Catalogue = {
   models: Model[];
@@ -54,6 +54,7 @@ export function RoutinesTab({
   catalogue,
   agent,
   opened,
+  onOpen,
   ready,
   menu,
   routines,
@@ -64,20 +65,19 @@ export function RoutinesTab({
 }: {
   agent: Agent;
   catalogue: Catalogue;
-  /** The routine shown opened at first, as a failure's Activity row names it. */
   opened?: string | undefined;
+  onOpen: (routineId: string) => void;
   ready: boolean;
   menu: Menu;
   routines: Routine[] | undefined;
   error: MessageKey | null | undefined;
   runs: AgentMenuState["runs"];
   moreRuns: AgentMenuState["moreRuns"];
-  actions: RoutineActions;
+  actions: ChatActions;
 }) {
   useEffect(() => menu.watchRoutines(agent.id), [menu, agent.id]);
-  const [open, setOpen] = useState<string | null>(opened ?? null);
   const list = useRef<HTMLDivElement>(null);
-  const active = routines?.find(({ id }) => id === open) ?? routines?.[0];
+  const active = routines?.find(({ id }) => id === opened) ?? routines?.[0];
   const details = useId();
   const current = useCurrentRow(active?.id);
   if (!routines || !active)
@@ -127,7 +127,7 @@ export function RoutinesTab({
               type="button"
               aria-current={routine.id === active.id}
               aria-controls={details}
-              onClick={() => setOpen(routine.id)}
+              onClick={() => onOpen(routine.id)}
               className="control flex min-h-8 flex-none scroll-mx-2 items-center gap-2 rounded-row px-3 py-1 text-start hover:bg-hover focus-visible:-outline-offset-2 aria-[current=true]:bg-selected aria-[current=true]:font-medium max-[960px]:max-w-[min(15rem,50%)] max-[375px]:max-w-full max-[960px]:px-2 max-[400px]:gap-1"
             >
               <span className="min-w-0 flex-1 truncate" title={routine.name}>
@@ -281,7 +281,7 @@ function RoutineDetails({
   menu: Menu;
   runs: RoutineRun[] | undefined;
   more: boolean;
-  actions: RoutineActions;
+  actions: ChatActions;
   afterDelete: React.RefObject<HTMLElement | null>;
 }) {
   const load = useLoad(
@@ -352,11 +352,16 @@ function RoutineDetails({
             {tested && <Spinner />}
             {t(tested ? "routines.testing" : "routines.test")}
           </button>
-          {agent.features.routines && (
+          {agent.features.routines && actions.onDraft && (
             <button
               type="button"
               aria-disabled={!ready}
-              onClick={() => ready && actions.onEdit(agent, routine)}
+              onClick={() =>
+                ready &&
+                actions.onDraft?.(
+                  t("routines.editMessage", { name: routine.name }),
+                )
+              }
               className={secondaryButton}
             >
               <PencilIcon />

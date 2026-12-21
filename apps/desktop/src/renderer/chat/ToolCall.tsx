@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { LearningActions } from "../agent/LearningHistory.tsx";
 import {
   CheckIcon,
   ChevronIcon,
@@ -28,6 +29,7 @@ import {
   type Change,
   iconsToRead,
   isChange,
+  learningSaves,
   outcomeOf,
   type RunItem,
   type RunSummary,
@@ -48,8 +50,8 @@ import { useRowState } from "./virtualRows.tsx";
 // model reasons. Once the reply moved on, it says only its outcome: "Worked for 12s", with no mark
 // and no count of failed calls, the turn's first run the whole turn's time once the turn has ended,
 // as Codex's line; a failed call's own row inside keeps its mark. The agent's own words between
-// runs are never folded into one. A change to the agent's memory or a skill, a card it asked and a
-// background task it started are rows of the run like any call. The run opens in place to one line
+// runs are never folded into one. A save with Show changes and Undo stays visible below its run.
+// Cards and background tasks are rows of the run like any call. The run opens in place to one line
 // per item; nothing opens by itself, a failed call neither, and nothing closes as the turn ends,
 // except that a search or Activity showing a card or task opens its run.
 //
@@ -194,13 +196,14 @@ export function WorkRun({
           )}
         </div>
       )}
+      {Array.from(learningSaves(items), ([id, changes]) => (
+        <ChangeLine key={id} changes={changes} onOpenMenu={onOpenMenu} />
+      ))}
     </div>
   );
 }
 
-// A line where the agent changed its memory or a skill, as Hermes and ChatGPT show it, for a change
-// no call of the run made, as one kept before the host named calls; a call's own changes are inside
-// its row (`ToolCallRow`). It opens the agent's menu where the change can be read.
+// The name opens today's memory or skills. The actions apply to this save alone.
 export function ChangeLine({
   changes,
   onOpenMenu,
@@ -208,19 +211,23 @@ export function ChangeLine({
   changes: Change[];
   onOpenMenu: (tab: "memory" | "skills") => void;
 }) {
-  const memory = changes[0]?.type === "memoryChanged";
+  const [first] = changes;
+  const memory = first?.type === "memoryChanged";
+  const id = first && "learningId" in first ? first.learningId : undefined;
   return (
-    <button
-      type="button"
-      onClick={() => onOpenMenu(memory ? "memory" : "skills")}
-      className={`${workLine} justify-self-start`}
-    >
-      {memory ? <MemoryIcon /> : <SkillIcon />}
-      {/* Wraps rather than cuts, so a long skill name never hides a warning. */}
-      <span className="min-w-0 [overflow-wrap:anywhere]">
-        {changes.map(changeWords).join(" · ")}
-      </span>
-    </button>
+    <div className="flex min-w-0 flex-wrap items-center gap-x-3 text-fg-2 text-small">
+      <button
+        type="button"
+        onClick={() => onOpenMenu(memory ? "memory" : "skills")}
+        className={workLine}
+      >
+        {memory ? <MemoryIcon /> : <SkillIcon />}
+        <span className="min-w-0 [overflow-wrap:anywhere]">
+          {changes.map(changeWords).join(" · ")}
+        </span>
+      </button>
+      {id !== undefined && <LearningActions id={id} />}
+    </div>
   );
 }
 
@@ -365,9 +372,8 @@ function RowText({ row }: { row: ToolRow }) {
   );
 }
 
-// A call's row, which opens to its details and output; a save's row keeps them as its change
-// arrives, and holds the change's words with the way to the agent's Memory or Skills (design
-// review: a row the member opened never turns into another). A call that started a background
+// A call's row keeps its details and output when a save arrives. The details
+// include any older change without its own actions. A call that started a background
 // task, or moved its command there, is that task's row in the run: the task's mark and words
 // (`TaskLine`'s), the call's details and the task's output, the same row, open or not, before and
 // after the move.
