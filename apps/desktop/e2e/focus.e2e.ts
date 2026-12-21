@@ -565,6 +565,7 @@ test("Run now on a missed time gives focus to its run's line as its button goes,
   const { window, routines, history, runNow, focusedLine } =
     await missedHistory(profile, [
       "Reminded first.",
+      "Next oldest completed.",
       "Reminded second.",
       "Reminded third.",
       "Reminded fourth.",
@@ -577,6 +578,10 @@ test("Run now on a missed time gives focus to its run's line as its button goes,
   await expect(focusedLine).toHaveCount(1);
   await answer.release();
   await expect(focusedLine).toContainText("Reminded first.");
+
+  // The next oldest line shown by the app must still exist on the host.
+  await runNow.last().click();
+  await expect(focusedLine).toContainText("Next oldest completed.");
 
   // The newest line stays. Its run is already present when the button goes.
   await runNow.first().click();

@@ -5476,10 +5476,9 @@ export class Store {
 
   /**
    * Saves a run, new or changed, a new one with the first turn it starts with. A new one drops the
-   * routine's oldest ended runs past `MAX_ROUTINE_RUNS` lines, never a running one, so a history
-   * never grows; a line saved again after its drop comes back as the newest. A run that comes to
-   * fail, unless the member stopped it, is a failure for the routine's owner: one Activity row
-   * with the number of consecutive failures. Dropping a history line leaves the thread intact.
+   * oldest ended line past `MAX_ROUTINE_RUNS` lines. The thread keeps every run. When a run
+   * fails, its owner gets one Activity row with the number of consecutive failures, unless the
+   * member stopped it.
    */
   saveRun(run: RoutineRun, turnId?: string): void {
     const before = this.#db
@@ -5534,13 +5533,14 @@ export class Store {
         run.status,
         JSON.stringify(run),
       );
-    // The oldest ended lines go; a running run's stays, for its end, and takes one of the slots.
+    // A Test can arrive before the scheduler catches up after sleep. Drop the oldest
+    // ended line in the order runs() displays, keeping the running line until it ends.
     this.#db
       .prepare(
-        `DELETE FROM routine_runs WHERE routine_id = ?1 AND status != 'running' AND n <= (
+        `DELETE FROM routine_runs WHERE n = (
            SELECT n FROM routine_runs WHERE routine_id = ?1 AND status != 'running'
-           ORDER BY n DESC LIMIT 1 OFFSET ?2 - (SELECT count(*) FROM routine_runs
-             WHERE routine_id = ?1 AND status = 'running'))
+             AND (SELECT count(*) FROM routine_runs WHERE routine_id = ?1) > ?2
+           ORDER BY coalesce(run ->> '$.until', run ->> '$.at'), n LIMIT 1)
 `,
       )
       .run(run.routineId, MAX_ROUTINE_RUNS);

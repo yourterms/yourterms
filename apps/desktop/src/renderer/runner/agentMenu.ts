@@ -184,12 +184,11 @@ export function createAgentMenu(
       ...(runs &&
         run && {
           runs: {
-            [routine.id]: (runs.some(({ id }) => id === run.id)
-              ? runs.map((other) => (other.id === run.id ? run : other))
-              : [run, ...runs]
-            )
-              .sort(byEnd)
-              .slice(0, MAX_ROUTINE_RUNS),
+            [routine.id]: recentRuns(
+              runs.some(({ id }) => id === run.id)
+                ? runs.map((other) => (other.id === run.id ? run : other))
+                : [run, ...runs],
+            ),
           },
         }),
     });
@@ -597,10 +596,10 @@ function runPages(
     update({
       runs: {
         ...get().runs,
-        [routineId]: [
+        [routineId]: recentRuns([
           ...held,
           ...reply.result.runs.filter(({ id }) => !known.has(id)),
-        ].sort(byEnd),
+        ]),
       },
       moreRuns: { ...get().moreRuns, [routineId]: reply.result.more },
     });
@@ -615,6 +614,12 @@ function runPages(
   };
 }
 
-/** The run that ended last first, by `until` for a line that stands for several times, else `at`. */
-const byEnd = (a: RoutineRun, b: RoutineRun) =>
-  (b.until ?? b.at) - (a.until ?? a.at);
+/** Same order and limit as the host. A delayed page can take the list past the limit too. */
+function recentRuns(runs: RoutineRun[]): RoutineRun[] {
+  runs.sort((a, b) => (b.until ?? b.at) - (a.until ?? a.at));
+  while (runs.length > MAX_ROUTINE_RUNS) {
+    const oldest = runs.findLastIndex((run) => run.status !== "running");
+    runs.splice(oldest, 1);
+  }
+  return runs;
+}
