@@ -51,7 +51,13 @@ test("in short windows Tab reveals the agent's colour, Instructions and connecti
   ).toBeInViewport({ ratio: 1 });
 
   await window.setViewportSize({ width: 375, height: 375 });
-  await window.getByRole("tab", { name: "Connections" }).click();
+  const connections = window.getByRole("tab", { name: "Connections" });
+  // A click can scroll a hidden tab into view. Check the last label first.
+  await expect(connections).toBeInViewport({ ratio: 1 });
+  await connections.click();
+  await expect(window.getByRole("tab", { name: "Settings" })).toBeInViewport({
+    ratio: 1,
+  });
   await window.getByRole("button", { name: "Add connection…" }).click();
   await name.press("Tab");
   await window.keyboard.press("ArrowRight");
@@ -136,6 +142,9 @@ test("a refusal on another tab explains the failure and lets reverted fields fol
   await expect(window.getByRole("tabpanel").getByRole("alert")).toContainText(
     "Nothing was saved",
   );
+  await window.setViewportSize({ width: 375, height: 375 });
+  await instructions.focus();
+  await expect(instructions).toBeInViewport({ ratio: 1 });
 
   await memory.click();
   await client.request("agent/update", {
