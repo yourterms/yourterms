@@ -452,7 +452,7 @@ A run (`RoutineRun`) has:
 
 ## Memory
 
-Each agent has one `MEMORY.md` in its computer. `memory/read { agentId }` returns its `text`, empty when absent. Both this method and [`skill/read`](#skills) return up to `MAX_TEXT_LENGTH` UTF-16 code units. For a longer file, `truncated: true` means `text` is only a preview. A client must never export it as the whole file. A file exactly at the limit is complete.
+Each agent has one `MEMORY.md` in its computer. `memory/read { agentId }` returns its `text`, empty when absent. Both this method and [`skill/read`](#skills) return up to `MAX_TEXT_LENGTH` UTF-16 code units. For a longer file, `text` holds only the start and `truncated` is `true`. A client must never export it as the whole file. A file exactly at the limit is complete.
 
 The member asks the agent to make changes. The agent's `memory` tool caps the file at `MAX_MEMORY_LENGTH` (4,000 UTF-16 code units). A save changes the file immediately. The runner's [memory snapshot](../../apps/runner/README.md#memory-skills-and-the-background-review) determines when the change reaches a chat or thread.
 
@@ -474,7 +474,7 @@ Each file has a `path` relative to the agent's home and `before` and `after` pre
 Each agent's skills are `SKILL.md` folders in its computer (the Agent Skills format), named by the `name` in their front matter.
 
 - **`skill/list { agentId, after?, name? }`** examines up to 64 candidate folders in name order. It returns the `name` and `description` of each valid skill, including those that require an explicit request. When more folders follow, pass `next` as `after` even if the page was empty. A request with `name` checks only that folder and returns at most one skill. The desktop’s [`/` menu](../../apps/desktop/README.md#the-agents-details) uses these pages when `features.skills` is on.
-- **`skill/read { agentId, name }`** returns the named skill's `SKILL.md` as `text`, including front matter. The [same preview limit](#memory) applies. A missing skill or a header that fails the same checks as `skill/list` gives `not_found`. The app can open explicit-only skills.
+- **`skill/read { agentId, name }`** returns the named skill's `SKILL.md` as `text`, including front matter. The [same limit and `truncated` flag](#memory) apply. A missing skill or a header that fails the same checks as `skill/list` gives `not_found`. The app can open explicit-only skills.
 - **`skill/remove { agentId, name }`** deletes the skill's folder, or fails with `not_found`.
 
 A valid `SKILL.md` has front matter that closes in the first 16 KiB. Its `name` must match its folder (up to 64 lowercase letters or digits with single hyphens between groups) and its `description` must be 1 to 1,024 characters long.

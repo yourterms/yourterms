@@ -46,7 +46,6 @@ test.each([
       lastRun: lastRun as RoutineRun,
       finished,
     } as Routine;
-    const owner = { ...agent, signIns };
-    expect(routineState(owner, once).label).toBe(label);
+    expect(routineState({ ...agent, signIns }, once).label).toBe(label);
   },
 );

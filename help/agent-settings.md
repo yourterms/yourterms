@@ -28,15 +28,17 @@ Memory and skills are files on [the agent’s computer](agents-computer.md). Wit
 
 ## Read or change memory and skills
 
-Open **Memory** in the agent’s details. For an agent named Assistant, select **What Assistant remembers** to read its notes in `MEMORY.md`. Under **Skills**, select a skill to read its instructions in `SKILL.md`. You can read both with the switches off. If you see only part of a file, ask the agent to share the full file in chat.
+Open the **Memory** tab in the agent’s details. For an agent named Assistant, select **What Assistant remembers** to read its notes in `MEMORY.md`. On the **Skills** tab, select a skill to read its instructions in `SKILL.md`. You can read both with the switches off. If you see only part of a file, ask the agent to share the full file in chat.
 
 To make a change, choose **Ask Assistant…** beside the notes or skill. This starts a message in chat. Finish it and send it when you’re ready. For example, “Update your memory to say I invoice in euros.”
 
-If the Ask button is missing, turn on [**Saved memory** or **Skills**](#choose-what-the-agent-can-use).
+If **Ask Assistant…** or **New skill** is missing, check the [**Saved memory** or **Skills** switch](#choose-what-the-agent-can-use) for the file you want to change. Wait for any uploads to finish. If the agent is archived, choose **Restore agent** first.
 
 ## Create, install or remove a skill
 
-With [**Skills** on](#choose-what-the-agent-can-use), choose **New skill** under **Skills** to start a message. Describe the task, for example, “Create a skill for checking weekly invoices against our purchase orders.”
+In the agent’s details, open the **Skills** tab and choose **New skill** to start a message. Describe the task, for example, “Create a skill for checking weekly invoices against our purchase orders.”
+
+If **New skill** is missing, [check the switch and the agent’s status](#read-or-change-memory-and-skills).
 
 If you have a skill file, choose **Add files** in chat and attach `SKILL.md` or a zip of the skill folder. Ask the agent to install it. A skill with the same name replaces the previous one and its files. If you have to [ask for a skill by name](#why-didnt-the-agent-choose-my-skill), its replacement must keep that restriction.
 

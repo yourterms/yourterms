@@ -59,16 +59,6 @@ export function whenOf(at: number, timeZone: string, short = false): string {
   return `${day}${short ? " " : ", "}${time}`;
 }
 
-/** A one-off missed for sign-in can still run when the connection returns. */
-function heldForSignIn(agent: Agent, routine: Routine): boolean {
-  const last = routine.lastRun;
-  return (
-    agent.signIns > 0 &&
-    (routine.nextRunAt !== null ||
-      (last?.missed === "signIn" && last.rerun === undefined))
-  );
-}
-
 /** The row and its full description must agree on which state takes priority over the next run. */
 export function routineState(
   agent: Agent,
@@ -95,7 +85,9 @@ export function routineState(
       detail: t("routines.whenWaiting", { when }),
       emphasis: "waiting",
     };
-  if (heldForSignIn(agent, routine))
+  // Only a time missed for sign-in can still run after a one-off schedule ends.
+  const held = lastRun?.missed === "signIn" && lastRun.rerun === undefined;
+  if (agent.signIns > 0 && (nextRunAt !== null || held))
     return {
       label: t("connections.needsSignIn"),
       detail: t("routines.whenSignIn", { when }),

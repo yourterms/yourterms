@@ -358,6 +358,32 @@ describe("agent controls", () => {
 });
 
 describe("memory", () => {
+  test.each([
+    ["whole file", undefined, "New fact.\n"],
+    ["preview", 3, "New"],
+  ])(
+    "a %s read sees a first save published after it missed the file",
+    async (_, bytes, expected) => {
+      const computer = await localComputers(join(home, "computers")).forAgent(
+        "a1",
+      );
+      const publish = (error: unknown) => {
+        seedFile("a1", "memory/MEMORY.md", "New fact.\n");
+        throw error;
+      };
+      const text = await readMemory(
+        {
+          ...computer,
+          readFile: (path) => computer.readFile(path).catch(publish),
+          readPart: (path, limit) =>
+            computer.readPart(path, limit).catch(publish),
+        },
+        bytes,
+      );
+      expect(text).toBe(expected);
+    },
+  );
+
   test("memory/read marks a preview only when the file exceeds the limit", async () => {
     const { model } = scriptedModel();
     const { client, agentId } = await startHost(model);
