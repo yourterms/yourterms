@@ -99,6 +99,8 @@ export type Compaction = {
    * part's introduction.
    */
   checkpoint: string;
+  /** The revision of the skill files read for this checkpoint, independent of later prefixes. */
+  checkpointRevision?: number;
   /** The member's latest message or answer, whole, with its introduction, when before the cut. */
   latest?: string;
   /** The item `latest` repeats, present with it. */
@@ -587,6 +589,8 @@ function compactionOf(
           ).length,
         },
     checkpoint,
+    // Both reads started together. A prefix refresh leaves the checkpoint's files in place.
+    checkpointRevision: rebuilt.learningRevision,
     // The member's latest input stays whole, as the chat sent it, with its introduction; one
     // an earlier checkpoint repeated is repeated as it was, introduction and all. The runner
     // refused it above the step allowance, which is at most half the free window, so it fits.

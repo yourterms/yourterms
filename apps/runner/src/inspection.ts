@@ -21,6 +21,7 @@ import {
   userText,
 } from "./prompt.ts";
 import { RequestError } from "./request-error.ts";
+import { checkpointSkillRange } from "./state.ts";
 import type { Store } from "./store.ts";
 
 export type ReviewTool = { toolName: string; input: unknown; output: unknown };
@@ -49,7 +50,7 @@ type Origin =
   | { item: string }
   | { delivery: number }
   | { title: NonNullable<Site["title"]> }
-  | { checkpoint: number; repeated?: boolean }
+  | { checkpoint: number; repeated?: boolean; from?: number; to?: number }
   | { prefix: number; index: number; from: number; to: number; label?: string }
   | "saved";
 
@@ -214,6 +215,30 @@ function systemParts(
   }
 }
 
+function checkpointParts(
+  add: Add,
+  text: string,
+  checkpoint: number,
+  revision: number | undefined,
+) {
+  const range = checkpointSkillRange(text);
+  if (!range) return add("summary", "Checkpoint", text, { checkpoint });
+  const { from, to } = range;
+  add("summary", "Checkpoint", text.slice(0, from), { checkpoint, to: from });
+  add(
+    "skills",
+    "Checkpoint skills",
+    text.slice(from, to),
+    { checkpoint, from, to },
+    revision,
+  );
+  if (to < text.length)
+    add("summary", "Checkpoint (continued)", text.slice(to), {
+      checkpoint,
+      from: to,
+    });
+}
+
 function textPart(
   add: Add,
   site: Site,
@@ -240,7 +265,12 @@ function textPart(
   if (origin && "checkpoint" in origin)
     return origin.repeated
       ? add("history", "Repeated input", text, origin)
-      : add("summary", "Checkpoint", text, origin);
+      : checkpointParts(
+          add,
+          text,
+          origin.checkpoint,
+          site.request?.checkpointRevision,
+        );
   if (origin)
     return add("history", role === "user" ? "User" : "Assistant", text, origin);
   if (text === site.review?.instruction)
@@ -749,8 +779,8 @@ export class Inspections {
       return this.#db
         .prepare("SELECT text FROM deliveries WHERE n = ?")
         .get(origin.delivery)?.text as string | undefined;
-    if ("checkpoint" in origin)
-      return this.#db
+    if ("checkpoint" in origin) {
+      const text = this.#db
         .prepare(`SELECT compaction ->> ? AS text
       FROM compactions WHERE thread_id = ? AND rowid = ?`)
         .get(
@@ -758,6 +788,11 @@ export class Inspections {
           threadId,
           origin.checkpoint,
         )?.text as string | undefined;
+      const part = text?.slice(origin.from, origin.to);
+      // An undivided source cannot prove when the host read any files it contains.
+      if (kind === "summary" && part && checkpointSkillRange(part)) return;
+      return part;
+    }
     if ("prefix" in origin) return this.#prefix(threadId, origin);
     if ("title" in origin) return this.#title(origin.title);
     const item = this.#item(origin.item);
