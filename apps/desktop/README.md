@@ -645,11 +645,13 @@ A thread event shows the title, kept current by `thread/updated` even if the thr
 
 Choosing a sign-in opens Connections, and a failed run opens [Routines](#routines) at the routine. Other rows focus the conversation at the event, loading older turns with `thread/turns` and `through` when needed. The [arrival highlight](#search) marks the target, including an answered card’s surviving transcript line. Activity stays open with the row selected.
 
-Mark all as read appears in the header while any rows are unread. In a narrow list, a tick replaces the label. The button moves focus to the first row before disappearing. Show earlier activity loads one page at a time while the host has more, even if none of the held rows can be shown.
+Mark all as read appears in the header while any rows are unread. In a narrow list, a tick replaces the label. Show earlier activity loads one page at a time while the host has more, even if none of the held rows can be shown.
 
 [Notifications](#notifications) determines which events add rows. The [protocol’s event kind](../../packages/protocol/README.md#activity) determines the headline. A multi-question card includes the question count. The app sends the member’s profile name with each answer or close so a settled row can name them.
 
-`actionOf` adds a button below a row when one action can address the cause. Reconnect starts browser sign-in as Connections does. Pause routine appears from the third scheduled failure in a row. Choosing an action moves focus to the row before its button can disappear.
+`actionOf` adds a button below a row when one action can address the cause. Reconnect starts browser sign-in as Connections does. Pause routine appears from the third scheduled failure in a row.
+
+When a focused Reconnect or Pause routine button disappears, its row takes focus. If Mark all as read disappears with focus, the first button in the list takes it. This works whether the member used the button or another window made the change.
 
 Pausing replaces the button with Routine paused. A run already in progress can finish. Resuming or scheduling another run brings the button back only for the current streak. After a successful run the earlier buttons stay gone, even if the routine fails again.
 

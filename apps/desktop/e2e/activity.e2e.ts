@@ -2,8 +2,10 @@
 // and shows with a count on the tab, newest first and unread until opened; opening it shows the
 // thread in its pane beside the chat; what the member is looking at as it happens is never counted;
 // and the read state holds across a host restart.
+import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { startMcpServer } from "../../runner/src/fixtures/mcp-server.ts";
+import { Store } from "../../runner/src/store.ts";
 import {
   agentRow,
   connected,
@@ -34,8 +36,9 @@ test("Escape as Connections takes focus leaves the sign-in row in the Activity d
   const [agent] = (await client.request("agent/list", {})).agents;
   if (!agent) throw new Error("no first agent");
   const server = await startMcpServer({ auth: { type: "oauth" } });
+  let serverId: string;
   try {
-    await client.request("mcpServer/add", {
+    const { server: connection } = await client.request("mcpServer/add", {
       agentId: agent.id,
       name: "notes",
       transport: {
@@ -45,9 +48,9 @@ test("Escape as Connections takes focus leaves the sign-in row in the Activity d
         oauthClient: null,
       },
     });
+    serverId = connection.id;
   } finally {
     await server.close();
-    await client.close();
   }
   const window = await profile.launch({ host });
   await window.setViewportSize({ width: 480, height: 480 });
@@ -57,6 +60,15 @@ test("Escape as Connections takes focus leaves the sign-in row in the Activity d
   const row = activity.getByRole("button", { name: /Asked you to sign in/ });
   await pressEscapeOnOpen(row, "Assistant");
   await expect(row).toHaveAttribute("aria-current", "true");
+
+  // Another app removes the connection while Reconnect has focus.
+  const reconnect = activity.getByRole("button", { name: "Reconnect" });
+  await reconnect.focus();
+  await expect(reconnect).toBeFocused();
+  await client.request("mcpServer/remove", { serverId });
+  await client.close();
+  await expect(reconnect).toHaveCount(0);
+  await expect(row).toBeFocused();
 });
 
 test("a thread's reply that arrives while the member is elsewhere shows in Activity with a count, opens its thread in place, and stays read across a host restart", async ({
@@ -329,4 +341,89 @@ test("in a narrow window, New message again over a thread closes the thread and 
   await window.keyboard.press("Control+n");
   await expect(p.pane).toBeHidden();
   await expect(p.editor).toBeFocused();
+});
+
+// Only scheduled failures count. Seed four so that two different rows offer Pause.
+function failedRuns(root: string) {
+  const store = new Store(
+    join(root, "host", "runner.db"),
+    () => {},
+    () => {},
+  );
+  try {
+    const [agent] = store.agents();
+    if (!agent) throw new Error("no first agent");
+    const day = 24 * 60 * 60 * 1000;
+    const next = new Date();
+    next.setUTCHours(next.getUTCHours() + 12, 0, 0, 0);
+    const routineId = "stock";
+    store.saveRoutine({
+      id: routineId,
+      agentId: agent.id,
+      threadId: null,
+      name: "Stock",
+      instruction: "Check stock.",
+      when: `Every day at ${next.getUTCHours()}:00`,
+      schedule: `0 ${next.getUTCHours()} * * *`,
+      timeZone: "UTC",
+      report: "every",
+      paused: false,
+      createdAt: next.getTime() - 5 * day,
+      nextRunAt: next.getTime(),
+      lastRun: null,
+    });
+    for (let n = 1; n <= 4; n++)
+      store.saveRun({
+        id: `run-${n}`,
+        routineId,
+        at: next.getTime() - (5 - n) * day,
+        status: "failed",
+        result: `Check ${n} could not start.`,
+        threadId: null,
+        turnId: null,
+        message: null,
+      });
+    return routineId;
+  } finally {
+    store.close();
+  }
+}
+
+test("when another app pauses a routine or reads all activity, focus moves from Pause to its row or from Mark all as read to the first row", async ({
+  profile,
+}) => {
+  await profile.startHost();
+  await profile.stopHost();
+  const routineId = failedRuns(profile.root);
+  const host = await profile.startHost();
+  const other = await profile.hostClient();
+  const window = await profile.launch({ host });
+  const { activity, activityTab } = withActivity(window);
+  await activityTab.click();
+  const pause = activity.getByRole("button", { name: "Pause routine" });
+  const markAll = activity.getByRole("button", { name: "Mark all as read" });
+  await pause.nth(1).focus();
+  await expect(pause.nth(1)).toBeFocused();
+  await other.request("routine/update", { routineId, paused: true });
+  await expect(pause).toHaveCount(0);
+  await expect(activity.getByRole("button", { name: /Check 3/ })).toBeFocused();
+
+  // The member can move on before the update reaches the window.
+  await other.request("routine/update", { routineId, paused: false });
+  await pause.nth(1).focus();
+  const release = await profile.holdEvents();
+  await other.request("routine/update", { routineId, paused: true });
+  await markAll.focus();
+  await expect(markAll).toBeFocused();
+  await release();
+  await expect(pause).toHaveCount(0);
+  await expect(markAll).toBeFocused();
+
+  const [latest] = (await other.request("activity/list", { limit: 1 }))
+    .activities;
+  if (!latest) throw new Error("no activity");
+  await other.request("activity/read", { threadId: null, through: latest.id });
+  await other.close();
+  await expect(markAll).toHaveCount(0);
+  await expect(activity.getByRole("button", { name: /Check 4/ })).toBeFocused();
 });
