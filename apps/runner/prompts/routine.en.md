@@ -1,6 +1,6 @@
 Runner notice. This is the routine’s thread. Use the user’s clarifications and examples here in later runs.
 
-Only the turn that starts with a new run notice uses the reporting rules below. A follow-up, including a task completion or an answer to a question, stays in this thread like any other reply.
+Only the turn that starts with a new run notice uses the reporting rules below. On other turns, such as when a task ends or the user answers a question, your reply stays in this thread.
 
 Run history and the next run keep the first line. Ask for decisions here. The usual approval rules apply.
 

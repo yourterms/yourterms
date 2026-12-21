@@ -36,7 +36,8 @@ class ChecksTest(unittest.TestCase):
         (self.repo / "scripts/checks").mkdir(parents=True)
         for name in ("sync-agents.py", "checks/boundary.py", "checks/links.py", "checks/section_size.py",
                      "checks/absolute_paths.py", "checks/personal.py", "checks/frontmatter.py", "checks/agents_pairs.py",
-                     "checks/generated_current.py", "checks/prefix_budget.py", "checks/secret_scan.py"):
+                     "checks/generated_current.py", "checks/prefix_budget.py", "checks/secret_scan.py",
+                     "checks/bootstrap_copies.py"):
             shutil.copy(ROOT / "scripts" / name, self.repo / "scripts" / name)
         subprocess.run(["git", "init", "-q"], cwd=self.repo, env=GIT_ENV, check=True)
         self.write("scripts/boundary.txt", MANIFEST)
@@ -285,6 +286,25 @@ class ChecksTest(unittest.TestCase):
         for ci in (False, True):
             with self.subTest("index stale", ci=ci):
                 self.assertEqual(self.run_check("generated_current.py", ci).returncode, 1)
+
+    def test_bootstrap_copies_must_equal_the_keys_and_the_machine_steps_gvisor_lines(self):
+        keys = '{"latest": ["ssh-ed25519 AAAAlatest a"], "stable": ["ssh-ed25519 AAAAstable s"]}\n'
+        signers = 'yourterms-latest namespaces="yourterms-latest" ssh-ed25519 AAAAlatest a\nyourterms-stable namespaces="yourterms-stable" ssh-ed25519 AAAAstable s\n'
+        page = "### What the machine needs first\n\n- Docker:\n\n  ```sh\n  sudo apt-get install -y docker.io\n  sudo runsc install\n  ```\n"
+        cases = [  # (signers, printed gVisor lines, page, expected exit code)
+            (signers, "  sudo runsc install\n", page, 0),
+            (signers.replace("AAAAstable", "AAAAother"), "  sudo runsc install\n", page, 1),
+            (signers, "  sudo runsc install --old\n", page, 1),
+            (signers, "  sudo runsc install\n", page.replace("### What", "### Before"), 1),
+        ]
+        for signed, printed, text, code in cases:
+            with self.subTest(signed=signed, printed=printed, page=text):
+                self.write("packages/protocol/src/release-key.json", keys)
+                self.write("help/installing.md", text)
+                self.write("apps/runner/release/bootstrap.sh",
+                           f"signers() {{\n\tcat <<'EOF'\n{signed}EOF\n}}\n\t[ -z \"$gvisor\" ] || cat <<'EOF'\n{printed}EOF\n")
+                result = self.run_check("bootstrap_copies.py")
+                self.assertEqual(result.returncode, code, result.stdout)
 
     def test_prefix_budget_fails_over_the_budget_or_when_the_prefix_cannot_be_measured(self):
         cases = [  # (what the measuring script does, expected exit code)

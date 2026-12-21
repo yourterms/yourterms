@@ -158,8 +158,8 @@ export type UpdateChannel = "stable" | "latest";
 
 /**
  * Where the app's own update stands (src/main/updates.ts). `action` names the action the window
- * offers on it (Update now, Restart now, Try again), which `install` sends back, so a click meant
- * for what the window showed earlier does nothing.
+ * offers on it (Restart to update, Try again), which `install` sends back, so a click meant for what
+ * the window showed earlier does nothing.
  */
 export type UpdateStatus =
   /**
@@ -167,16 +167,27 @@ export type UpdateStatus =
    * the channel accepts.
    */
   | { state: "current" }
-  /** A newer release on the member's channel, waiting for their consent. */
-  | { state: "available"; version: string; action: number }
-  /** Consented to, or automatic: downloading the installer and checking it against the signed list. */
-  | { state: "downloading"; version: string }
   /**
-   * Downloaded and checked by Automatic updates, without the member's consent: it installs once
-   * they have been away for 10 minutes. With Automatic updates turned off since, it is `available`
-   * again, its download kept, until the member consents.
+   * A newer release on the member's channel, downloading by itself and checked against the signed
+   * list; `percent` is the whole percentage received, null until the installer's size is known.
    */
-  | { state: "waiting"; version: string; action: number }
+  | { state: "downloading"; version: string; percent: number | null }
+  /**
+   * Downloaded and checked: it installs on the member's Restart to update, or, when
+   * `installsWhenAway` (Automatic updates on, and a version whose install was not tried before),
+   * once they have been away for 10 minutes.
+   */
+  | {
+      state: "ready";
+      version: string;
+      action: number;
+      installsWhenAway: boolean;
+    }
+  /**
+   * Restart to update was clicked while an unsent message holds attached files, which a restart
+   * removes: the window asks, and only Restart on `action` confirms; Cancel names it too.
+   */
+  | { state: "asking"; version: string; action: number }
   /** The app is closing for the installer, which opens the new version when it ends. */
   | { state: "installing"; version: string }
   /**
@@ -190,7 +201,7 @@ export type UpdateStatus =
    * when it does not match the signed list, so it is never installed, `install` when the installer
    * could not be started, `unrecorded` when the version could not be written to the profile first,
    * so the installer was not started, `unfinished` when the app decided to install it earlier and
-   * has not run it since. Try again checks the release again first.
+   * has not run it since. Try again checks the release again first and downloads it once.
    */
   | {
       state: "failed";
@@ -206,13 +217,16 @@ export type Updates = {
   /** Whether this app updates itself: an installed release on Windows does; a checkout does not. */
   supported: boolean;
   channel: UpdateChannel;
-  /** Install a new version without asking first. */
+  /** Restart to install a ready update once the member has been away for 10 minutes. */
   automatic: boolean;
-  /** A check of the release list is under way. */
+  /**
+   * A check of the release list is under way: a ready update keeps its Restart to update
+   * meanwhile, and no other action is offered.
+   */
   checking: boolean;
   /**
    * A draft or a recovery copy in the window holds attached files, which a restart loses: an
-   * automatic update waits, and Settings says so beside the actions that restart.
+   * automatic update waits, and Restart to update asks first.
    */
   filesHeld: boolean;
   status: UpdateStatus;
@@ -225,21 +239,21 @@ export type AppUpdates = {
   /** Saves the channel and checks it at once. */
   setChannel(channel: UpdateChannel): void;
   /**
-   * Saves the choice; turned on, a version on offer downloads and installs once the member is away,
-   * unless the app decided to install it earlier, which waits for Try again
-   * (docs/releasing.md#what-the-updates-promise).
+   * Saves the choice; turned on, a ready update installs once the member is away, unless the app
+   * decided to install it earlier, which waits for the member (docs/releasing.md#what-the-updates-promise).
    */
   setAutomatic(on: boolean): void;
   /** Checks the release list now. */
   check(): void;
   /**
-   * The member's consent to `version` and `action`, the ones the window shows: Update now and
-   * Restart now download it, check it and install it at once, without waiting for the member to be
-   * away; Try again checks the release again first. It is for one attempt; what may follow a
-   * failed one is rule 5 of docs/releasing.md#what-the-updates-promise. A click on an action the
-   * window does not offer now, as while it checks, changes nothing.
+   * The member's click on `version` and `action`, the ones the window shows: Restart to update
+   * installs the ready download at once; Try again checks the release again and downloads it once.
+   * What may follow a failure is in docs/releasing.md#what-the-updates-promise. A click on an
+   * action the window does not offer now changes nothing.
    */
   install(version: string, action: number): void;
+  /** Cancel on the question whether to restart while files are held, for its `action`. */
+  cancel(version: string, action: number): void;
   /**
    * Whether a draft holds attached files, which a restart loses, so an automatic update waits;
    * the window says so each time it changes.

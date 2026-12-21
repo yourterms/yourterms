@@ -34,6 +34,7 @@ import { messageTime } from "../Message.tsx";
 import { menuContent, menuItem, menuPadding } from "../menu.ts";
 import { type MessageKey, t } from "../messages.ts";
 import { memberName } from "../profile.ts";
+import { useDialogEscape } from "../useDialogEscape.ts";
 import { ImageView } from "./ImageView.tsx";
 import { type Preview, previewOf } from "./kinds.ts";
 import { PdfView } from "./PdfView.tsx";
@@ -125,7 +126,7 @@ function FileViewer({ opened }: { opened: Opened }) {
 
   const [notice, setNotice] = useState<MessageKey | null>(null);
   const keys: Keys = useRef(null);
-  const onEscape: Keys = useRef(null);
+  const onEscape: PreviewProps["onEscape"] = useRef(null);
   const download = () => {
     if (file && bytes) save(file, bytes);
   };
@@ -137,6 +138,9 @@ function FileViewer({ opened }: { opened: Opened }) {
   const openWith = elsewhere("open", "viewer.openFailed");
   const showInFolder = elsewhere("show", "viewer.showFailed");
   const close = () => viewer.close();
+  const content = useDialogEscape(() => {
+    if (!onEscape.current?.()) close();
+  });
   const share = useContext(ShareFile);
 
   const fallback = (
@@ -178,6 +182,7 @@ function FileViewer({ opened }: { opened: Opened }) {
         className={`${dialogOverlay} ${layer}`}
       />
       <Dialog.Content
+        ref={content}
         aria-describedby={undefined}
         onOpenAutoFocus={(event) => {
           // The preview takes focus once it shows (`useFocusOnShow`); until then the dialog holds it.
@@ -191,9 +196,6 @@ function FileViewer({ opened }: { opened: Opened }) {
         }}
         onPointerDownOutside={(event) => event.preventDefault()}
         onInteractOutside={(event) => event.preventDefault()}
-        onEscapeKeyDown={(event) => {
-          if (onEscape.current?.(event)) event.preventDefault();
-        }}
         onKeyDown={(event) => {
           // The app's own shortcuts (Ctrl+F's search, Ctrl+N, Ctrl+K, F10's menu) wait while the
           // viewer is open, so nothing changes behind it; the key's own action, such as Copy,
