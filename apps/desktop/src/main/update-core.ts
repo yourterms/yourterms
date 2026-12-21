@@ -582,8 +582,20 @@ const on: Handlers = {
     load(d);
     autoInstall(d);
   },
+  // What the offer's readiness rested on changes with the installed version: a ready offer of the
+  // version installed before, or of the one installed now, is worked out again, under a new action,
+  // so a click on the old one does nothing and the new one leads where the installation now is.
   installed(d, { version }) {
-    if (isNewer(version, d.s.version)) d.s.installed = version;
+    const { s } = d;
+    if (!isNewer(version, s.version) || version === s.installed) return;
+    const before = s.installed;
+    s.installed = version;
+    const offer = s.offer;
+    const phase = offer?.phase;
+    if (!offer || (phase?.kind !== "ready" && phase?.kind !== "asking")) return;
+    if (offer.version !== before && offer.version !== version) return;
+    d.effects.push({ type: "discard", job: phase.job });
+    download(d, offer);
   },
   handedOver(d, { job, result }) {
     const { s } = d;
@@ -679,8 +691,9 @@ function status(s: State): UpdateStatus {
     case "downloading":
       return { state: "downloading", version, percent: phase.percent };
     case "ready":
-      // A version still recorded, as after Try again or a restart the member's return held back,
-      // waits for the member's click even with Automatic updates on.
+      // A version still recorded waits for the member's click even with Automatic updates on, as
+      // after Try again, unless the built-in updater installed it, as when the member's return held
+      // its restart back: then only the restart is left, which Automatic updates may make.
       return {
         state: "ready",
         version,

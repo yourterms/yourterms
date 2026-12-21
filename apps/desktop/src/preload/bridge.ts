@@ -171,9 +171,10 @@ export type UpdateStatus =
    */
   | { state: "downloading"; version: string; percent: number | null }
   /**
-   * Downloaded and checked: it installs on the member's Restart to update, or, when
-   * `installsWhenAway` (Automatic updates on, and a version whose install was not tried before),
-   * once they have been away for 10 minutes.
+   * Downloaded and checked, or installed already by the built-in updater: it installs on the
+   * member's Restart to update, or, when `installsWhenAway`, once they have been away for 10
+   * minutes: with Automatic updates on, for a version whose install was not tried before, or one
+   * the built-in updater installed whose restart was held back, as only the restart is left.
    */
   | {
       state: "ready";
@@ -201,7 +202,8 @@ export type UpdateStatus =
    * not be written to the profile first, so nothing was handed over, `unfinished` when the app
    * decided to install it earlier and has not run it since, `notWritable` or `readOnly` when the
    * installation could no longer update itself at the hand-over, as `Unsupported` says. Try again
-   * checks the release again first and downloads it once.
+   * checks the release again first and downloads it once, or, for a version the built-in updater
+   * installed, only shows it ready to restart again; a failure never restarts by itself.
    */
   | {
       state: "failed";
@@ -262,7 +264,8 @@ export type AppUpdates = {
   check(): void;
   /**
    * The member's click on `version` and `action`, the ones the window shows: Restart to update
-   * installs the ready download at once; Try again checks the release again and downloads it once.
+   * installs the ready download at once; Try again checks the release again and downloads it once,
+   * or only shows it ready to restart when the built-in updater installed it.
    * What may follow a failure is in docs/releasing.md#what-the-updates-promise. A click on an
    * action the window does not offer now changes nothing.
    */

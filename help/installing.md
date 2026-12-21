@@ -145,7 +145,7 @@ sudo rmdir --ignore-fail-on-non-empty /etc/yourterms
 ## The app on Windows
 
 1. Join the owner's Tailscale network on your PC: install Tailscale and sign in as the owner's invitation says. Everyone on that network can reach the agents, so the owner adds only people who use YourTerms together. Ask the owner for the agent host's address, such as `100.101.102.103:4711`.
-2. If you run YourTerms 2026.12.1 or 2026.12.2, uninstall it first, as [updating the app](updating.md#before-you-update) says. If YourTerms is open, send or save any message you haven't sent that has files attached: Setup closes YourTerms, and those files are lost.
+2. If YourTerms is already on this PC, first deal with files attached to messages you haven't sent: Setup and uninstalling close YourTerms, and those files are lost, even in a saved draft, whose text alone stays. Send those messages, or keep your own copy of each file to attach again afterwards. Then, if you run YourTerms 2026.12.1 or 2026.12.2, uninstall it, as [updating the app](updating.md#before-you-update) says.
 3. Download `YourTerms-Setup-<version>-x64.exe` from the newest release on the [releases page](https://github.com/yourterms/yourterms/releases) and run it. It needs no administrator.
 4. If Windows says "Windows protected your PC", choose **More info**, then **Run anyway**. Windows warns because this release is not signed yet. Where Smart App Control is on, it can block Setup: it lets an app run that Microsoft's service trusts, and otherwise blocks one that is not signed. Once it blocks an app there is no way to allow just that app, so this release does not run on that PC until YourTerms is signed. On a work PC, a policy can block it too; ask whoever manages the PC.
 5. Setup shows a small animation for a few seconds while it installs YourTerms for you alone, into `%LOCALAPPDATA%\YourTerms`, adds it to the Start menu and the desktop, and opens it. Running Setup again later closes YourTerms if it runs and installs it afresh, which also repairs an install that no longer opens.
@@ -153,7 +153,7 @@ sudo rmdir --ignore-fail-on-non-empty /etc/yourterms
 
 If you are the owner and just installed the agent host, [add a model key](model-keys.md) next, once, so your agents can answer. Everyone else can start chatting once the owner has done that.
 
-To remove the app, send or save any message you haven't sent that has files attached, then open Windows Settings › Apps, find YourTerms and choose Uninstall; it closes YourTerms if it runs. Your app data stays in `%APPDATA%\YourTerms` until you delete it; your agents and chats live on the agent host and are not touched.
+To remove the app, first send any message you haven't sent that has files attached, or keep your own copy of each file, as step 2 says; then open Windows Settings › Apps, find YourTerms and choose Uninstall; it closes YourTerms if it runs. Your app data stays in `%APPDATA%\YourTerms` until you delete it; your agents and chats live on the agent host and are not touched.
 
 ## The app on a Mac
 

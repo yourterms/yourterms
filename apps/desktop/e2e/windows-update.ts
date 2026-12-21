@@ -16,13 +16,11 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  closeSync,
   copyFileSync,
   createReadStream,
   existsSync,
   mkdirSync,
   mkdtempSync,
-  openSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -162,6 +160,66 @@ function build(): void {
   }
 }
 
+/** The versions the record in `profile` holds, or null while it is missing or unreadable. */
+function unresolvedIn(profile: string): string[] | null {
+  try {
+    const { unresolved } = JSON.parse(
+      readFileSync(path.join(profile, "updates.json"), "utf8"),
+    );
+    return Array.isArray(unresolved) ? unresolved : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What `find` finds within `seconds`, or "nothing" once they have passed: a start that opens
+ * nothing, or an app that does not close, gives no event to wait for. A query `find` makes that
+ * fails fails the case.
+ */
+async function windowWithin(
+  seconds: number,
+  find: () => string | undefined,
+): Promise<string> {
+  for (const end = Date.now() + seconds * 1000; Date.now() < end; ) {
+    const opened = find();
+    if (opened) return opened;
+    await sleep(500);
+  }
+  return "nothing";
+}
+
+/**
+ * What Squirrel's logs of `action` in the install folder `home` hold now: Update.exe writes
+ * `Squirrel-<action>.log` beside itself, or `Squirrel-<action>.<n>.log` while that one is held.
+ */
+function squirrelLogIn(home: string, action: string): string {
+  return (existsSync(home) ? readdirSync(home) : [])
+    .filter((name) => name.startsWith(`Squirrel-${action}.`))
+    .map((name) => readFileSync(path.join(home, name), "utf8"))
+    .join("\n");
+}
+
+/**
+ * Squirrel's logs still in the install folder `home` at the end of case `name`, kept in `folder`
+ * before the next case's Setup removes them.
+ */
+function keepLogs(home: string, folder: string, name: string): void {
+  for (const log of existsSync(home) ? readdirSync(home) : [])
+    if (/^Squirrel.*\.log$/.test(log))
+      copyFileSync(
+        path.join(home, log),
+        path.join(folder, `${name.replace(/\W+/g, "-")} ${log}`),
+      );
+}
+
+/**
+ * The profile's `updates.json` as `version` of the NSIS releases leaves it, with Latest and
+ * Automatic updates chosen: 2026.12.1 saved the two choices, 2026.12.2 also the versions it tried.
+ */
+const oldProfile = (version: string) =>
+  `${JSON.stringify({ channel: "latest", automatic: true, ...(version === "2026.12.2" && { unresolved: [] }) })}\n`;
+
 /** The debugging address of the window of the app on `profile`, once it runs `version`. */
 function windowOf(profile: string, version: string): Promise<string> {
   return until(`YourTerms ${version} opening its window`, 120, async () => {
@@ -259,10 +317,7 @@ async function check(): Promise<void> {
   // which an uninstall keeps.
   if (
     process.env.CI !== "true" ||
-    registered() ||
-    existsSync(home) ||
-    existsSync(nsisHome) ||
-    existsSync(profile)
+    [registered(), ...[home, nsisHome, profile].map(existsSync)].some(Boolean)
   )
     throw new Error(
       "windows-update.ts run refuses to run outside CI or where YourTerms is installed or has a profile (docs/testing.md#tiers-and-time-limits)",
@@ -421,15 +476,6 @@ async function check(): Promise<void> {
       ? app.ExecutablePath.split(path.sep).at(-2)
       : undefined;
   };
-  const unresolved = (): string[] => {
-    try {
-      return JSON.parse(
-        readFileSync(path.join(profile, "updates.json"), "utf8"),
-      ).unresolved;
-    } catch {
-      return [];
-    }
-  };
   /** The packages Squirrel's own RELEASES lists, the newest last. */
   const listed = (): string[] =>
     readFileSync(path.join(home, "packages", "RELEASES"), "utf8").match(
@@ -470,9 +516,7 @@ async function check(): Promise<void> {
       ps(
         `Start-Process -FilePath '${updateExe}' -ArgumentList '--processStart','YourTerms.exe'`,
       );
-    const opened = await until("a window", 30, () => windowFrom()).catch(
-      () => "nothing",
-    );
+    const opened = await windowWithin(30, () => windowFrom());
     stopAll();
     return opened;
   }
@@ -535,7 +579,7 @@ async function check(): Promise<void> {
         const clicked = Date.now();
         await click(window, offer);
         await until("A recording B", 30, () =>
-          unresolved().includes(B) ? true : undefined,
+          unresolvedIn(profile)?.includes(B) ? true : undefined,
         );
         await gone(pid);
         fact(
@@ -551,7 +595,7 @@ async function check(): Promise<void> {
           [`app-${B}`, ""],
         );
         await until("B clearing the version A recorded", 60, () =>
-          unresolved().length === 0 ? true : undefined,
+          unresolvedIn(profile)?.length === 0 ? true : undefined,
         );
         await until("B checking for updates", 60, () =>
           asked.slice(checks).includes("/releases/latest") ? true : undefined,
@@ -612,14 +656,18 @@ async function check(): Promise<void> {
         expect(runningFrom(second), `app-${A}`);
         await click(other.window, other.offer);
         const then = await settledStatus(other.window, ["failed"]);
-        // Its version was written first, so the failure came after, from Squirrel, which finds B
-        // installed already: `unrecorded` would be a failed write, before Squirrel.
+        // Squirrel read the second profile's feed and found B installed already, so this failure
+        // is Squirrel's step, not the record's write or the feed's making before it.
+        const feed = `${path.sep}second${path.sep}Updates${path.sep}feed-`;
+        const saw = squirrelLogIn(home, "CheckForUpdate")
+          .split("\n")
+          .some((line) => line.includes(feed));
         const recorded = JSON.parse(
           readFileSync(path.join(second, "updates.json"), "utf8"),
         ).unresolved;
         expect(
-          [then.state, then.reason, recorded, runningFrom(second)],
-          ["failed", "install", [B], `app-${A}`],
+          [then.state, then.reason, saw, recorded, runningFrom(second)],
+          ["failed", "install", true, [B], `app-${A}`],
         );
       },
     ],
@@ -635,9 +683,12 @@ async function check(): Promise<void> {
           "window.addEventListener('beforeunload', (event) => { event.preventDefault(); event.returnValue = false; }); true",
         );
         await click(window, offer);
-        const closed = await until("A closing", 30, () =>
-          apps().some((each) => each.ProcessId === pid) ? undefined : true,
-        ).catch(() => false);
+        const closed =
+          (await windowWithin(30, () =>
+            apps().some((each) => each.ProcessId === pid)
+              ? undefined
+              : "closed",
+          )) === "closed";
         const status = closed
           ? null
           : await evaluate(
@@ -653,11 +704,7 @@ async function check(): Promise<void> {
         if (closed) return;
         // A alone, not the Update.exe it started, which waits for A to end.
         run("taskkill", ["/F", "/PID", String(pid)]);
-        const after = await until(
-          "a window after A was ended",
-          30,
-          windowFrom,
-        ).catch(() => "nothing");
+        const after = await windowWithin(30, () => windowFrom());
         fact(`once A was ended, the waiting Update.exe opened: ${after}`);
       },
     ],
@@ -821,30 +868,11 @@ async function check(): Promise<void> {
         });
         run(path.join(folder, "nsis", setupOf(version)), ["/S"]);
         expect(registered(), version);
-        spawn(path.join(nsisHome, "YourTerms.exe"), [], {
-          detached: true,
-          stdio: "ignore",
-        }).unref();
-        await until("the old app making its profile", 60, () =>
-          existsSync(profile) ? true : undefined,
-        );
-        writeFileSync(
-          path.join(profile, "updates.json"),
-          `${JSON.stringify({ channel: "latest", automatic: true, unresolved: [] })}\n`,
-        );
-        stopAll();
-        await until("the old app ending", 30, () =>
-          apps().length === 0 ? true : undefined,
-        );
-        // Its uninstaller stops, changing nothing, while the ended app's program is still held.
-        await until("the old app's program to be free", 30, () => {
-          try {
-            closeSync(openSync(path.join(nsisHome, "YourTerms.exe"), "r+"));
-            return true;
-          } catch {
-            return undefined;
-          }
-        });
+        // The profile as that version leaves it, written here rather than by starting it, which
+        // would ask GitHub for releases: 2026.12.1 saved the two choices, 2026.12.2 also the
+        // versions it tried to install.
+        mkdirSync(profile, { recursive: true });
+        writeFileSync(path.join(profile, "updates.json"), oldProfile(version));
         run(path.join(nsisHome, "Uninstall YourTerms.exe"), ["/S"]);
         await until("the old app's uninstall", 60, () =>
           existsSync(nsisHome) || registered() ? undefined : true,
@@ -882,13 +910,7 @@ async function check(): Promise<void> {
         log(`${name}: FAILED in ${seconds(since)}: ${error}`);
         failed.push(name);
       }
-      // Squirrel's log of the case, before the next one's Setup removes it.
-      const squirrel = path.join(home, "SquirrelSetup.log");
-      if (existsSync(squirrel))
-        copyFileSync(
-          squirrel,
-          path.join(folder, `SquirrelSetup ${name.replace(/\W+/g, "-")}.log`),
-        );
+      keepLogs(home, folder, name);
     }
     log(`all cases ran in ${seconds(started)}`);
     if (failed.length > 0) throw new Error(`failed: ${failed.join(", ")}`);

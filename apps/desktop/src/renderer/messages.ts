@@ -663,7 +663,7 @@ const en = {
   "appSettings.updates": "Updates",
   "update.version": "YourTerms {version}",
   "update.unsupported":
-    "This copy of YourTerms doesn’t update itself. The app installed from a release does.",
+    "This copy of YourTerms doesn’t update itself. The app installed on Windows from a release does.",
   "update.unsupportedUnsigned":
     "This copy of YourTerms can’t update itself because it isn’t signed. Install it from a release’s disk image.",
   "update.unsupportedNotWritable":

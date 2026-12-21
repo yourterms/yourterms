@@ -71,7 +71,7 @@ export type Platform = {
    * others: it rejects with `Mismatch` when a file no longer is what the list signed. `folder` is a
    * new empty folder of the app's own for it. Gives the address the built-in updater reads, and
    * `close`, which ends serving it and removes what it made, once the built-in updater's work on it
-   * has ended, whatever it came to.
+   * has ended, whatever it came to. A feed that rejects has removed what it made itself.
    */
   feed: (
     files: Checked[],
@@ -124,18 +124,24 @@ export const windows: Platform = {
     `YourTerms-${version}-x64-RELEASES`,
     `YourTerms-${version}-full.nupkg`,
   ],
-  // Squirrel reads the copies, which are checked once they are in the feed's own folder.
+  // Squirrel reads the copies, which are checked once they are in the feed's own folder; a feed
+  // that cannot be made removes what it copied.
   feed: async (files, folder) => {
-    for (const file of files) {
-      const name = path.basename(file.path);
-      const copy = path.join(
-        folder,
-        name.endsWith("-RELEASES") ? "RELEASES" : name,
-      );
-      await copyFile(file.path, copy);
-      const { sum, size } = await sumOf(copy);
-      if (sum !== file.sum || size !== file.size)
-        throw new Mismatch(`${name} is no longer what the signed list says`);
+    try {
+      for (const file of files) {
+        const name = path.basename(file.path);
+        const copy = path.join(
+          folder,
+          name.endsWith("-RELEASES") ? "RELEASES" : name,
+        );
+        await copyFile(file.path, copy);
+        const { sum, size } = await sumOf(copy);
+        if (sum !== file.sum || size !== file.size)
+          throw new Mismatch(`${name} is no longer what the signed list says`);
+      }
+    } catch (error) {
+      await rm(folder, { recursive: true, force: true });
+      throw error;
     }
     return {
       url: folder,
@@ -156,7 +162,8 @@ export type BuiltIn = {
   prepare: (url: string) => Promise<void>;
   /**
    * Closes the app and opens the version it got ready (`quitAndInstall`). It never resolves, as the
-   * app quits; it rejects when the built-in updater refuses, at once or on a later turn.
+   * app quits; it rejects when the built-in updater refuses, at once or on a later turn, or when the
+   * app has not quit within `RESTART_MS`, which ends the operation.
    */
   restart: () => Promise<void>;
 };
@@ -201,18 +208,24 @@ export function builtIn(updater: AutoUpdater): BuiltIn {
         }
       }),
     // A refusal can come at once or on a later turn, as on a Mac when the installer cannot save
-    // the relaunch request, so the listener stays until the app quits or a refusal comes.
+    // the relaunch request, so the listener stays until the app quits, a refusal comes, or
+    // `RESTART_MS` pass without the app quitting, which ends the operation with its listener.
     restart: () =>
       new Promise((_, reject) => {
-        const refuse = (error?: Error) => {
-          updater.off("error", refuse);
+        const end = (error?: Error) => {
+          clearTimeout(timer);
+          updater.off("error", end);
           reject(error ?? new Error("the built-in updater refused"));
         };
-        updater.on("error", refuse);
+        const timer = setTimeout(
+          () => end(new Error("the app did not quit for the restart")),
+          RESTART_MS,
+        );
+        updater.on("error", end);
         try {
           updater.quitAndInstall();
         } catch (error) {
-          refuse(error as Error);
+          end(error as Error);
         }
       }),
   };
@@ -544,6 +557,9 @@ const POLL_MS = 30_000;
  */
 const PREPARE_MS = 5 * 60_000;
 
+/** How long the app gives itself to quit for a restart, which takes a second or two. */
+const RESTART_MS = 30_000;
+
 /** `promise`, or a rejection saying `why` once `ms` have passed; it ends the wait, not the work. */
 function within<T>(promise: Promise<T>, ms: number, why: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -552,9 +568,6 @@ function within<T>(promise: Promise<T>, ms: number, why: string): Promise<T> {
   });
   return Promise.race([promise, waited]).finally(() => clearTimeout(timer));
 }
-
-/** How long the app gives itself to quit for a restart, which takes a second or two. */
-const RESTART_MS = 30_000;
 
 /**
  * A download under way or done, with what it needs to stop and remove it: `Updates/<id>/` belongs
@@ -889,15 +902,14 @@ export function createUpdater(options: {
     );
   }
 
-  // The app quits for the restart, so a restart that ends here failed: the built-in updater
-  // refused, at once or later, or the app did not quit within `RESTART_MS`, as when something
-  // cancelled the quit. The version stays installed, ready for the next restart.
+  // The restart is one of the built-in updater's operations: it waits for the one under way to
+  // end, so no other operation's answer reaches it. The app quits for it, so a restart that ends
+  // here failed: the built-in updater refused, at once or later, or the app did not quit within
+  // `RESTART_MS`, as when something cancelled the quit. The version stays installed.
   function restart(id: number): void {
-    within(
-      options.builtIn.restart(),
-      RESTART_MS,
-      "the app did not quit for the restart",
-    ).catch((error: unknown) => {
+    const operation = native.then(() => options.builtIn.restart());
+    native = operation.catch(() => {});
+    operation.catch((error: unknown) => {
       console.error("updates: the built-in updater did not restart", error);
       dispatch({ type: "handedOver", job: id, result: "failed" });
     });
