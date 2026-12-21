@@ -22,14 +22,19 @@ export function useDialogEscape(
           event.isComposing ||
           event.keyCode === 229 ||
           !(event.target instanceof Node) ||
-          !panel?.contains(event.target) ||
-          // A tooltip stays in its own portal while focus remains in this panel.
-          // Leave Escape to Radix while a trigger here shows a tooltip.
-          panel.querySelector(
-            '[data-state="delayed-open"], [data-state="instant-open"]',
-          )
+          !panel?.contains(event.target)
         )
           return;
+        // A menu button’s data-state describes its menu. Follow the button’s
+        // accessible description to the tooltip in its own portal.
+        for (const trigger of panel.querySelectorAll("[aria-describedby]")) {
+          if (
+            trigger.ariaDescribedByElements?.some(
+              (item) => item.role === "tooltip",
+            )
+          )
+            return;
+        }
         event.preventDefault();
         change(false);
       }

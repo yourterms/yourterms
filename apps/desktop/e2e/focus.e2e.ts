@@ -12,6 +12,7 @@ import {
   agentRow,
   caughtUp,
   connected,
+  dismissTooltip,
   expect,
   type Profile,
   parts,
@@ -191,10 +192,7 @@ test("Escape dismisses the Close tooltip and keeps the new agent's name until a 
   const name = dialog.getByRole("textbox", { name: "Name" });
   await name.fill("Bookkeeper");
   await name.press("Shift+Tab");
-  const tooltip = window.getByRole("tooltip", { name: "Close" });
-  await expect(tooltip).toBeVisible();
-  await window.keyboard.press("Escape");
-  await expect(tooltip).toBeHidden();
+  await dismissTooltip(window, "Close");
   await expect(name).toHaveValue("Bookkeeper");
   await window.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
@@ -209,10 +207,7 @@ test("Escape dismisses the tooltip on hover before it closes Settings", async ({
   await window.getByRole("menuitem", { name: /^Settings…/ }).click();
   const settings = window.getByRole("dialog", { name: "Settings" });
   await settings.getByRole("button", { name: "Close settings" }).hover();
-  const tooltip = window.getByRole("tooltip", { name: "Close settings" });
-  await expect(tooltip).toBeVisible();
-  await window.keyboard.press("Escape");
-  await expect(tooltip).toBeHidden();
+  await dismissTooltip(window, "Close settings");
   await expect(settings).toBeVisible();
   await window.keyboard.press("Escape");
   await expect(settings).toBeHidden();
@@ -262,10 +257,11 @@ test("in a narrow window's sidebar, an agent deleted or archived gives focus to 
   await act("Dee", "Delete agent…", "Delete agent");
   await expect(newAgent).toBeFocused();
   await window.keyboard.press("Shift+Tab");
-  await expect(
-    drawer.getByRole("button", { name: "Actions for Assistant" }),
-  ).toBeFocused();
+  const actions = drawer.getByRole("button", { name: "Actions for Assistant" });
+  await expect(actions).toBeFocused();
   await choiceSurvives(window, remove.release);
+  await dismissTooltip(window, "Actions for Assistant");
+  await expect(actions).toBeFocused();
 });
 
 test("Reset chat and Delete agent in the chat's header give focus to the chat that follows as the old one goes, and Archive back to More", async ({

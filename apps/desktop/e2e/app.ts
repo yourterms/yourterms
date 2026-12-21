@@ -858,6 +858,14 @@ export async function pick(
   await (await chooser).setFiles(files);
 }
 
+/** A tooltip gets the first Escape even when its button also opens a menu. */
+export async function dismissTooltip(window: Page, name: string) {
+  const tooltip = window.getByRole("tooltip", { name });
+  await expect(tooltip).toBeVisible();
+  await window.keyboard.press("Escape");
+  await expect(tooltip).toBeHidden();
+}
+
 /** Send Escape as soon as the dialog takes focus. A round trip through Playwright
  * misses the moment when the previous dialog can still take the key. */
 export async function pressEscapeOnOpen(

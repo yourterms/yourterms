@@ -8,6 +8,7 @@ import {
   agentRow,
   connected,
   deliver,
+  dismissTooltip,
   expect,
   parts,
   pressEscapeOnOpen,
@@ -55,6 +56,16 @@ test("Escape as Connections takes focus leaves the sign-in row in the Activity d
   const { activityTab, activity } = withActivity(window);
   await activityTab.click();
   const row = activity.getByRole("button", { name: /Asked you to sign in/ });
+  await row.click();
+  const actions = window.getByRole("button", {
+    name: "More actions for notes",
+  });
+  await actions.hover();
+  await dismissTooltip(window, "More actions for notes");
+  await expect(actions).toBeVisible();
+  await window.keyboard.press("Escape");
+  await expect(actions).toBeHidden();
+
   await pressEscapeOnOpen(row, "Assistant");
   await expect(row).toHaveAttribute("aria-current", "true");
 });

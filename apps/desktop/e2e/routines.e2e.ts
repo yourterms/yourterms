@@ -1,6 +1,13 @@
 // Routines: a run's news quoted in the chat beside its card, which waits in the routine's thread on
 // its own line and holds the routine until it is answered there.
-import { agentRow, expect, parts, settled, test } from "./app.ts";
+import {
+  agentRow,
+  dismissTooltip,
+  expect,
+  parts,
+  settled,
+  test,
+} from "./app.ts";
 
 // A run that waits on its card holds its routine, so the next run cannot ask the same thing again.
 // The routine's row and details say so and hold Test; the run's news reaches the chat as a quote
@@ -159,10 +166,15 @@ test("a run waiting on its card holds its routine and its Test until the card is
   await enabled.click();
   await expect(schedule).toBeVisible();
 
+  const more = details.getByRole("button", {
+    name: "More actions for Reminders",
+  });
+  await more.hover();
+  await dismissTooltip(window, "More actions for Reminders");
+  await expect(details).toBeVisible();
+
   // Deletion keeps the report and the routine's line, without their thread actions.
-  await details
-    .getByRole("button", { name: "More actions for Reminders" })
-    .click();
+  await more.click();
   await window.getByRole("menuitem", { name: "Delete routine" }).click();
   await window
     .getByRole("button", { name: "Delete routine", exact: true })
