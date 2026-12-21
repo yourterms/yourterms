@@ -46,7 +46,7 @@ import {
 } from "./bridge.ts";
 import { type Computer, MAX_LOG_BYTES } from "./computer-types.ts";
 import { type ConfiguredModel, imageSize } from "./counting.ts";
-import { HOME } from "./home.ts";
+import { filePath, resolveFile } from "./home.ts";
 import { atMost } from "./mcp-fetch.ts";
 import { memoryTool } from "./memory.ts";
 import { ends, OUTPUT_KEPT } from "./output.ts";
@@ -297,8 +297,6 @@ function hostTool<
   return spec as HostTool<Call> & { inputSchema: S };
 }
 
-/** Where a command runs and relative paths start. */
-const WORKSPACE = "/workspace";
 /**
  * A command's move point: it runs in the foreground this long unless the model asks for another,
  * then goes on in the background, as in Claude Code.
@@ -323,25 +321,7 @@ const SEARCH_TIMEOUT_MS = 25_000;
 const SEARCH_BYTES = 1024 * 1024;
 
 const path = z.string().min(1);
-const resolve = (file: string) => posix.resolve(WORKSPACE, file);
-const nameOf = (file: string) => posix.basename(resolve(file));
-
-/** Use the knowledge tools for changes so a file edit cannot bypass invocation rules or undo. */
-function filePath(path: string, call: ComputerCall, write = false) {
-  const file = resolve(path);
-  const store = file.startsWith(`${HOME}/skills/`)
-    ? "skills"
-    : file.startsWith(`${HOME}/memory/`)
-      ? "memory"
-      : undefined;
-  if (store && !call.features[store])
-    throw new Error(`The user has disabled ${store}.`);
-  if (store && write)
-    throw new Error(
-      `Use the ${store === "skills" ? "skill" : "memory"} tool to change ${store}.`,
-    );
-  return file;
-}
+const nameOf = (file: string) => posix.basename(resolveFile(file));
 
 /**
  * A failure in the runner's own words: its note alone, with no output to wrap, and what the user
@@ -589,6 +569,8 @@ const folderRules = hostTool({
   title: (input) => `Read folder rules in ${nameOf(input.folder)}`,
   target: (input) => nameOf(input.folder),
   run: async (input, call) => {
+    for (const directory of input.directories ?? ["."])
+      filePath(posix.join(input.folder, directory), call.features);
     // The script runs with Python isolated from the working tree. Only this
     // shipped script is read on the host. Pass model input as one quoted argument.
     const reader = await readOwnFile(
@@ -637,7 +619,7 @@ export const readFile = hostTool({
   title: (input) => `Read ${nameOf(input.path)}`,
   target: (input) => nameOf(input.path),
   run: async (input, call: ComputerCall) => {
-    const file = filePath(input.path, call);
+    const file = filePath(input.path, call.features);
     await checkSkillRead(file, call);
     const from = { line: input.offset ?? 1, skip: input.skip ?? 0 };
     // A JavaScript character takes at most 3 bytes of UTF-8, so a page's characters fit, with room
@@ -712,7 +694,7 @@ const writeFile = hostTool({
   title: (input) => `Write ${nameOf(input.path)}`,
   target: (input) => nameOf(input.path),
   run: async (input, call) => {
-    const file = filePath(input.path, call, true);
+    const file = filePath(input.path, call.features, true);
     const data = new TextEncoder().encode(input.content);
     await (await call.computer()).writeFile(file, data);
     return succeeded(
@@ -738,7 +720,7 @@ const editFile = hostTool({
   title: (input) => `Edit ${nameOf(input.path)}`,
   target: (input) => nameOf(input.path),
   run: async (input, call) => {
-    const file = filePath(input.path, call, true);
+    const file = filePath(input.path, call.features, true);
     const computer = await call.computer();
     const text = new TextDecoder().decode(await computer.readFile(file));
     const parts = text.split(input.old_text);
@@ -768,7 +750,7 @@ const shareFile = hostTool({
   title: (input) => `Share ${nameOf(input.path)}`,
   target: (input) => nameOf(input.path),
   run: async (input, call) => {
-    const file = filePath(input.path, call);
+    const file = filePath(input.path, call.features);
     const data = await (await call.computer()).readFile(file);
     if (data.length > MAX_FILE_BYTES) {
       return failed(
@@ -1151,7 +1133,7 @@ const viewImage = hostTool({
   title: (input) => `View ${nameOf(input.path)}`,
   target: (input) => nameOf(input.path),
   run: async (input, call) => {
-    const file = filePath(input.path, call);
+    const file = filePath(input.path, call.features);
     // No more than the limit leaves the computer.
     const part = await (await call.computer()).readPart(file, MAX_IMAGE_BYTES);
     const mediaType = imageType(part.data);

@@ -252,6 +252,7 @@ describe("agent controls", () => {
     const first = await send("Remember that I like tables.");
     const memoryOnly = await nextCall();
     expect(memoryOnly.tools).not.toContain("skill");
+    expect(memoryOnly.tools).not.toContain("install_skill");
     memoryOnly.toolCall("memory", {
       operations: [{ op: "add", line: "Likes tables." }],
     });
@@ -286,6 +287,59 @@ describe("agent controls", () => {
     expect(
       (await client.request("skill/list", { agentId })).skills,
     ).toMatchObject([{ name: "tables" }]);
+  });
+
+  test("install_skill can import a memory detail only while memory is enabled", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, agentId, send } = await startHost(model);
+    seedFile(agentId, "memory/SKILL.md", skillMd("brief", "Writes a brief."));
+    const install = async (memory: boolean) => {
+      await client.request("agent/update", { agentId, features: { memory } });
+      const { turnId } = await send("Install the method in my notes.");
+      await callTool(nextCall, "install_skill", {
+        path: "../home/box/memory/SKILL.md",
+      });
+      const result = await reply(nextCall);
+      await client.endedTurn(turnId);
+      return toolResult(result);
+    };
+
+    expect(await install(false)).toContain("disabled memory");
+    expect(await client.request("skill/list", { agentId })).toEqual({
+      skills: [],
+    });
+    await install(true);
+    expect(await client.request("skill/list", { agentId })).toEqual({
+      skills: [{ name: "brief", description: "Writes a brief." }],
+    });
+  });
+
+  test("folder_rules checks the assigned folder and each subfolder against the enabled stores", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, agentId, send } = await startHost(model);
+    seedFile(agentId, "memory/AGENTS.md", "Use euros.");
+    seedFile(agentId, "skills/brief/CLAUDE.md", "Include totals.");
+    const rules = async (features: { memory: boolean; skills: boolean }) => {
+      await client.request("agent/update", { agentId, features });
+      const { turnId } = await send("Read the folder rules.");
+      const call = await nextCall();
+      call.toolCall("folder_rules", { folder: "/home/box/memory" });
+      call.toolCall("folder_rules", {
+        folder: "/home/box",
+        directories: [".", "skills/brief"],
+      });
+      call.finish("tool-calls");
+      const result = await reply(nextCall);
+      await client.endedTurn(turnId);
+      return result;
+    };
+
+    const skills = await rules({ memory: false, skills: true });
+    expect(toolResult(skills)).toContain("disabled memory");
+    expect(toolResult(skills, 1)).toContain("Include totals.");
+    const memory = await rules({ memory: true, skills: false });
+    expect(toolResult(memory)).toContain("Use euros.");
+    expect(toolResult(memory, 1)).toContain("disabled skills");
   });
 
   test("a review cannot learn from the disabled period or read a disabled store", async () => {
