@@ -68,6 +68,26 @@ CREATE INDEX routine_runs_by_turn ON routine_runs (turn_id) WHERE turn_id IS NOT
 CREATE TABLE run_turns (turn_id TEXT PRIMARY KEY, notice TEXT NOT NULL) STRICT;
 `;
 
+// Keep previews separate from the bytes used by Undo. The review boundary outlives the history.
+const LEARNING = `
+CREATE TABLE learning_changes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  agent_id TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  automatic INTEGER NOT NULL,
+  undone INTEGER NOT NULL DEFAULT 0,
+  files TEXT NOT NULL,
+  versions TEXT
+) STRICT;
+CREATE INDEX learning_by_agent ON learning_changes (agent_id, id);
+CREATE INDEX learning_by_time ON learning_changes (at);
+CREATE TABLE learning_boundary (
+  agent_id TEXT PRIMARY KEY,
+  revision INTEGER NOT NULL,
+  through_item INTEGER NOT NULL
+) STRICT;
+`;
+
 /**
  * The storage steps, in order: `STEPS[i]` takes a database from version `BASELINE_VERSION + i` to
  * the next, in the transaction that takes it to `SCHEMA_VERSION`, and `SCHEMA` makes the same
@@ -166,6 +186,10 @@ ALTER TABLE routines ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
 UPDATE routines SET archived = 1 WHERE agent_id IN (SELECT id FROM agents WHERE agent ->> '$.archived');
 ${dueRoutines}
 `,
+  `CREATE TABLE agent_instructions (agent_id TEXT PRIMARY KEY, text TEXT NOT NULL) STRICT;
+   UPDATE agents SET agent = json_set(agent, '$.features',
+     json('{"memory":true,"skills":true,"learning":true,"routines":true,"conversationSearch":true}'));`,
+  LEARNING,
 ];
 
 /** The schema's version, one more than the baseline for each step. */
@@ -382,6 +406,7 @@ CREATE TABLE withdrawals (id TEXT PRIMARY KEY) STRICT;
 -- switched on or off for the app's model pickers (model/setShown), one row each, a model without a
 -- row being as its catalogue entry starts (startsHidden).
 CREATE TABLE agents (id TEXT PRIMARY KEY, agent TEXT NOT NULL) STRICT;
+CREATE TABLE agent_instructions (agent_id TEXT PRIMARY KEY, text TEXT NOT NULL) STRICT;
 CREATE TABLE files (
   id TEXT PRIMARY KEY,
   agent_id TEXT NOT NULL,
@@ -513,6 +538,7 @@ CREATE TABLE log_totals (thread_id TEXT PRIMARY KEY, bytes INTEGER NOT NULL) STR
 
 -- The last turn each chat's background review started after (review.ts).
 CREATE TABLE reviews (thread_id TEXT PRIMARY KEY, turn_id TEXT NOT NULL) STRICT;
+${LEARNING}
 
 -- Threads on a message. Each fork: its chat and the message's item, the fork's cut, which its
 -- requests read the chat up to by reference; whether they still send the chat's continuation data

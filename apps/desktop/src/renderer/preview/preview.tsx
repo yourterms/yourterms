@@ -217,6 +217,12 @@ function playScript(
   steps(play).catch(() => {});
 }
 
+const skills = {
+  page: { skills: [] },
+  load: async () => null,
+  find: async () => undefined,
+};
+
 function Preview() {
   const [threads, setThreads] = useState(fixtures.threads);
   const [turns, setTurns] = useState(fixtures.turns);
@@ -462,7 +468,7 @@ function Preview() {
             onForward: () => {},
             onForwardAgain: async () => null,
             onResume: async () => null,
-            skills: { list: [], onOpen: () => {} },
+            skills,
             background: {
               list: async () => ({ tasks: [], next: null }),
               output: async () => ({ text: "" }),

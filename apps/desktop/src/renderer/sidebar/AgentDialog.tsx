@@ -2,6 +2,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import type { ClientParams } from "@yourterms/protocol";
 import { type RefObject, useId, useRef, useState } from "react";
 import { Avatar, ColorChoice, NameHint, nameCheck } from "../Avatar.tsx";
+import { Instructions, revealField } from "../agent/tabParts.tsx";
 import { IconButton } from "../IconButton.tsx";
 import { CloseIcon, ErrorIcon } from "../icons.tsx";
 import {
@@ -14,7 +15,8 @@ import { type MessageKey, t } from "../messages.ts";
 
 export type AgentLooks = Required<
   Pick<ClientParams<"agent/create">, "name" | "color">
->;
+> &
+  Pick<ClientParams<"agent/create">, "instructions">;
 
 // New agent: a name and a colour, the next one chosen, as Grok Bot's Create dialog
 // asks for a name and a colour, with the avatar above as it will look, the name's initials on it.
@@ -40,6 +42,7 @@ export function AgentDialog({
   afterCreate: RefObject<HTMLElement | null>;
 }) {
   const [name, setName] = useState("");
+  const [instructions, setInstructions] = useState("");
   const [edited, setEdited] = useState(false);
   const created = useRef(false);
   const [color, setColor] = useState(firstColor);
@@ -51,6 +54,7 @@ export function AgentDialog({
     setWasOpen(open);
     if (open) {
       setName("");
+      setInstructions("");
       setEdited(false);
       created.current = false;
       setColor(firstColor);
@@ -71,9 +75,9 @@ export function AgentDialog({
             event.preventDefault();
             input.current?.select();
           }}
-          // A click outside keeps a name typed; Escape, Cancel and Close still close.
+          // A click outside keeps typed text. Escape, Cancel and Close still close.
           onPointerDownOutside={(event) =>
-            trimmed !== "" && event.preventDefault()
+            (trimmed !== "" || instructions !== "") && event.preventDefault()
           }
           // Created, the new agent's chat opens and its message box takes focus, as Slack opens a
           // new channel; otherwise focus goes back to the opener.
@@ -82,19 +86,25 @@ export function AgentDialog({
             if (!created.current) return returnFocus.current?.focus();
             requestAnimationFrame(() => afterCreate.current?.focus());
           }}
-          className="dialog-panel h-fit max-w-[420px] p-5"
+          className="dialog-panel flex h-fit max-w-[460px] flex-col bg-window pt-5"
         >
-          <Dialog.Title className="title">{t("agent.newTitle")}</Dialog.Title>
-          <Dialog.Description className="mt-1 text-fg-2">
+          <Dialog.Title className="title ps-6 pe-14">
+            {t("agent.newTitle")}
+          </Dialog.Title>
+          <Dialog.Description className="mt-1 px-6 text-fg-3 text-ui">
             {t("agent.dialogDescription")}
           </Dialog.Description>
           <form
-            className="mt-4 grid gap-4"
+            className="flex min-h-0 flex-col short:flex-none"
             onSubmit={async (event) => {
               event.preventDefault();
               if (!valid || saving) return;
               setSaving(true);
-              const failed = await onSave({ name: trimmed, color });
+              const failed = await onSave({
+                name: trimmed,
+                color,
+                ...(instructions.trim() && { instructions }),
+              });
               setSaving(false);
               setError(failed);
               if (failed !== null) return;
@@ -102,52 +112,64 @@ export function AgentDialog({
               onOpenChange(false);
             }}
           >
-            <div className="flex justify-center">
-              <Avatar name={trimmed} color={color} kind="agent" size="lg" />
+            <div
+              inert={saving}
+              className="grid min-h-0 gap-4 overflow-y-auto scroll-py-1 px-6 py-4"
+            >
+              <div className="flex justify-center">
+                <Avatar name={trimmed} color={color} kind="agent" size="lg" />
+              </div>
+              <div className="grid gap-1">
+                <label htmlFor={`${hint}-name`} className="font-medium">
+                  {t("agent.name")}
+                </label>
+                <input
+                  id={`${hint}-name`}
+                  ref={input}
+                  onFocus={revealField}
+                  value={name}
+                  aria-describedby={hint}
+                  aria-invalid={problem !== null}
+                  onChange={(event) => {
+                    setName(event.target.value);
+                    setEdited(true);
+                  }}
+                  className={textField}
+                />
+                <NameHint id={hint} problem={problem}>
+                  {t("agent.nameDescription")}
+                </NameHint>
+              </div>
+              <ColorChoice value={color} onChange={setColor} kind="agent" />
+              <Instructions text={instructions} onChange={setInstructions} />
             </div>
-            <label className="grid gap-1">
-              <span className="font-medium">{t("agent.name")}</span>
-              <input
-                ref={input}
-                value={name}
-                aria-describedby={hint}
-                aria-invalid={problem !== null}
-                onChange={(event) => {
-                  setName(event.target.value);
-                  setEdited(true);
-                }}
-                className={textField}
-              />
-              <NameHint id={hint} problem={problem}>
-                {t("agent.nameDescription")}
-              </NameHint>
-            </label>
-            <ColorChoice value={color} onChange={setColor} kind="agent" />
-            {error && (
-              <p role="alert" className="flex items-start gap-2 text-ui">
-                <ErrorIcon />
-                {t(error)}
-              </p>
-            )}
-            <div className="flex flex-wrap justify-end gap-2">
-              <Dialog.Close asChild>
-                <button type="button" className={secondaryButton}>
-                  {t("dialog.cancel")}
+            <div className="grid gap-3 border-line border-t px-6 py-4">
+              {error && (
+                <p role="alert" className="flex items-start gap-2 text-ui">
+                  <ErrorIcon />
+                  {t(error)}
+                </p>
+              )}
+              <div className="flex flex-wrap justify-end gap-2">
+                <Dialog.Close asChild>
+                  <button type="button" className={secondaryButton}>
+                    {t("dialog.cancel")}
+                  </button>
+                </Dialog.Close>
+                <button
+                  type="submit"
+                  aria-disabled={!valid || saving}
+                  className={primaryButton}
+                >
+                  {t("agent.create")}
                 </button>
-              </Dialog.Close>
-              <button
-                type="submit"
-                aria-disabled={!valid || saving}
-                className={primaryButton}
-              >
-                {t("agent.create")}
-              </button>
+              </div>
             </div>
           </form>
           <Dialog.Close asChild>
             <IconButton
               label={t("dialog.close")}
-              className="absolute end-3 top-3"
+              className="absolute end-4 top-4"
             >
               <CloseIcon />
             </IconButton>

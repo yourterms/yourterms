@@ -44,7 +44,7 @@ import {
   titleOf,
   withReplier,
 } from "./store.ts";
-import { hostTools } from "./tools.ts";
+import { hostToolsFor } from "./tools.ts";
 
 /**
  * What `startTurn` takes besides the turn: its model, checked when it was accepted, the language
@@ -84,6 +84,7 @@ export function turnStarts({
   wholeText,
   notifyAgent,
   prefixFrom,
+  setupOf,
   preparePrefix,
   requestOf,
   storeNotices,
@@ -111,6 +112,7 @@ export function turnStarts({
   Pick<
     ChatRequests,
     | "prefixFrom"
+    | "setupOf"
     | "preparePrefix"
     | "requestOf"
     | "storeNotices"
@@ -150,12 +152,13 @@ export function turnStarts({
     running.set(workKey("turn", turnId), work);
     stayAwake();
     const runThread = thread.routineId !== undefined;
-    // The turn offers the host's tools, the same for every chat, and reaches the agent's MCP
-    // servers through the connector bridge (bridge.ts), read once here for the prefix and the
-    // notice of what changed; the servers that need it start connecting.
+    // Keep this turn's setup across all model calls, compactions and retries. The connector
+    // bridge still checks live permissions on every call.
+    const setup = setupOf(agentId);
+    const { features } = setup;
     mcp.connectIdle(agentId);
     const catalogue = mcp.catalogue(agentId);
-    preparePrefix(thread, model, language, catalogue)
+    preparePrefix(thread, model, language, catalogue, setup)
       .then(
         async () => {
           storeNotices(thread);
@@ -167,19 +170,20 @@ export function turnStarts({
             modelId,
             models,
             compactAt: () => compactAtOf(agentId),
-            request: (model) => requestOf(thread, model, false, turnId),
+            request: (model) =>
+              requestOf(thread, model, false, turnId, features),
             // The prefix a compaction stores: the current memory, skills and connectors, and
             // today's date.
             rebuildPrefix: () =>
               prefixFrom(
                 thread,
                 clock.now(),
-                model,
                 language,
                 mcp.catalogue(agentId),
+                setup,
               ),
             prompts,
-            state: (model) => checkpointState(thread.id, model),
+            state: (model) => checkpointState(thread.id, model, features),
             files,
             compact,
             routineRun: store.runNotice(turnId) !== undefined,
@@ -187,7 +191,8 @@ export function turnStarts({
             // A fork's first call measures what it inherits alone; a fork's first turn
             // that a lost process left without a call also counts.
             ...(forkedFirst(thread.id) && {
-              inherited: (model: string) => requestOf(thread, model, true),
+              inherited: (model: string) =>
+                requestOf(thread, model, true, undefined, features),
             }),
             signal: work.controller.signal,
             now: clock.now,
@@ -196,7 +201,8 @@ export function turnStarts({
               agentId,
               computer: () => host.computers.forAgent(agentId),
               searchUrl: host.searchUrl,
-              tools: hostTools,
+              features,
+              tools: hostToolsFor(features),
               // Read live at each call, so a tool switched off or a server removed refuses at once.
               connectors: () => mcp.catalogue(agentId),
               tasks: tasks.forTurn({
@@ -259,7 +265,7 @@ export function turnStarts({
         routines.turnEnded(thread.id, turnId);
         agents.turnEnded(thread.id);
         wake(thread.id);
-        reviewIfDue(thread.id, turnId);
+        if (!work.skipReview) reviewIfDue(thread.id, turnId, features);
         pauses.count(thread.id, turnId);
         countMeter(thread.id);
         sleepWhenIdle();

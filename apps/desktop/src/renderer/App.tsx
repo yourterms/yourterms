@@ -1511,8 +1511,11 @@ export function useAgentParts(
     onResume: async () =>
       threadId === null ? null : store.resumeTurn(threadId),
     skills: {
-      list: (agent && menuState.skills[agent.id]) || null,
-      onOpen: () => agent && void agentMenu.loadSkills(agent.id),
+      page: (agent && menuState.skills[agent.id]) || null,
+      load: async (after?: string) =>
+        agent ? agentMenu.loadSkills(agent.id, after) : null,
+      find: async (name: string) =>
+        agent ? agentMenu.findSkill(agent.id, name) : undefined,
     },
     background: backgroundWork(store, threadId),
   });

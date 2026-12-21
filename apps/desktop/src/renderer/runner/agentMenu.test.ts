@@ -44,6 +44,18 @@ async function settle(): Promise<void> {
 
 const skill = (name: string) => ({ name, description: `About ${name}` });
 
+test("a late instructions read leaves a newer save in place", async () => {
+  const host = fakeHost();
+  const read = host.menu.loadInstructions("a1");
+  host.menu.setInstructions("a1", "Check the ticket board");
+  host.sent("instructions/read")[0]?.answer({
+    outcome: "result",
+    result: { text: "Old job" },
+  });
+  expect(await read).toBeNull();
+  expect(host.menu.getState().instructions.a1).toBe("Check the ticket board");
+});
+
 function server(id: string, change: Partial<McpServer> = {}): McpServer {
   return {
     id,
@@ -73,6 +85,7 @@ test("an added skill replaces the agent's skill of the same name, and the list s
   });
   await settle();
 
+  const late = host.menu.loadSkills("a1");
   const adding = host.menu.addSkill("a1", Promise.resolve("c2tpbGw="));
   await settle();
   host.sent("skill/add")[0]?.answer({
@@ -88,11 +101,83 @@ test("an added skill replaces the agent's skill of the same name, and the list s
 
   expect(await adding).toBeNull();
   expect(await addingAnother).toBeNull();
-  expect(host.menu.getState().skills.a1).toEqual([
+  host.sent("skill/list")[1]?.answer({
+    outcome: "result",
+    result: { skills: [skill("drafting"), skill("review")] },
+  });
+  await late;
+  expect(host.menu.getState().skills.a1?.skills).toEqual([
     skill("contracts"),
     { name: "drafting", description: "Newer" },
     skill("review"),
   ]);
+});
+
+test("Show more during a refresh appends to the new first page", async () => {
+  const { menu, sent } = fakeHost();
+  const first = menu.loadSkills("a1");
+  sent("skill/list")[0]?.answer({
+    outcome: "result",
+    result: { skills: [skill("draft")], next: "draft" },
+  });
+  await first;
+  const refresh = menu.loadSkills("a1");
+  const more = menu.loadSkills("a1", "draft");
+  sent("skill/list")[1]?.answer({
+    outcome: "result",
+    result: { skills: [skill("audit"), skill("draft")], next: "draft" },
+  });
+  await refresh;
+  sent("skill/list")[2]?.answer({
+    outcome: "result",
+    result: { skills: [skill("letters")] },
+  });
+  await more;
+  expect(menu.getState().skills.a1?.skills.map(({ name }) => name)).toEqual([
+    "audit",
+    "draft",
+    "letters",
+  ]);
+});
+
+test("skill pages keep a later addition once and discard a read overtaken by a removal", async () => {
+  const { menu, sent } = fakeHost();
+  const load = menu.loadSkills("a1");
+  sent("skill/list")[0]?.answer({
+    outcome: "result",
+    result: { skills: [skill("draft")], next: "draft" },
+  });
+  await load;
+  const add = menu.addSkill("a1", Promise.resolve("c2tpbGw="));
+  await settle();
+  sent("skill/add")[0]?.answer({
+    outcome: "result",
+    result: { skill: skill("tax") },
+  });
+  await add;
+  const page = menu.loadSkills("a1", menu.getState().skills.a1?.next);
+  expect(sent("skill/list")[1]?.params).toEqual({
+    agentId: "a1",
+    after: "draft",
+  });
+  sent("skill/list")[1]?.answer({
+    outcome: "result",
+    result: { skills: [skill("letters"), skill("tax")], next: "tax" },
+  });
+  await page;
+  const late = menu.loadSkills("a1", "tax");
+  const remove = menu.removeSkill("a1", "letters");
+  sent("skill/remove")[0]?.answer({ outcome: "result", result: {} });
+  await remove;
+  sent("skill/list")[2]?.answer({
+    outcome: "result",
+    result: { skills: [skill("vat")] },
+  });
+  await late;
+  expect(menu.getState().skills.a1).toEqual({
+    skills: [skill("draft"), skill("tax")],
+    next: "tax",
+  });
 });
 
 test.each([
@@ -138,7 +223,7 @@ test("a skill file that can no longer be read says so and sends nothing, and the
     result: { skill: skill("drafting") },
   });
   expect(await again).toBeNull();
-  expect(host.menu.getState().skills.a1).toEqual([skill("drafting")]);
+  expect(host.menu.getState().skills.a1?.skills).toEqual([skill("drafting")]);
 });
 
 // The member asked for it gone; a host that no longer has it agrees.
@@ -166,6 +251,7 @@ test.each([
     });
     await settle();
 
+    const late = host.menu.loadSkills("a1");
     const removingSkill = host.menu.removeSkill("a1", "drafting");
     host.sent("skill/remove")[0]?.answer(reply);
     const removingServer = host.menu.removeServer("a1", "s1");
@@ -173,8 +259,13 @@ test.each([
 
     expect(await removingSkill).toBeNull();
     expect(await removingServer).toBeNull();
+    host.sent("skill/list")[1]?.answer({
+      outcome: "result",
+      result: { skills: [skill("drafting"), skill("review")] },
+    });
+    await late;
     const state = host.menu.getState();
-    expect(state.skills.a1?.map(({ name }) => name)).toEqual(["review"]);
+    expect(state.skills.a1?.skills.map(({ name }) => name)).toEqual(["review"]);
     expect(state.servers.a1?.map(({ id }) => id)).toEqual(["s2"]);
   },
 );
@@ -295,11 +386,83 @@ test("memory saved replaces what was read, and a failed save keeps it", async ()
   expect(await failing).toBe("host.notConnected");
   expect(host.menu.getState().memory.a1).toBe("Prefers short replies.");
 
+  const late = host.menu.loadMemory("a1");
   const saving = host.menu.saveMemory("a1", "Prefers bullet points.");
   host.sent("memory/write")[1]?.answer({ outcome: "result", result: {} });
   expect(await saving).toBeNull();
+  host.sent("memory/read")[1]?.answer({
+    outcome: "result",
+    result: { text: "Prefers short replies." },
+  });
+  await late;
   expect(host.menu.getState().memory.a1).toBe("Prefers bullet points.");
 });
+
+test("reads started before undo cannot bring back the discarded memory or skill", async () => {
+  const { menu, sent } = fakeHost();
+  const memory = menu.loadMemory("a1");
+  const skills = menu.loadSkills("a1");
+  const undo = menu.undoLearning("a1", 42);
+  sent("learning/undo")[0]?.answer({ outcome: "result", result: {} });
+  expect(await undo).toBeNull();
+  sent("memory/read")[0]?.answer({
+    outcome: "result",
+    result: { text: "Use euros." },
+  });
+  sent("skill/list")[0]?.answer({
+    outcome: "result",
+    result: { skills: [skill("invoices")] },
+  });
+  await Promise.all([memory, skills]);
+  expect(menu.getState().memory.a1).toBeUndefined();
+  expect(menu.getState().skills.a1).toBeUndefined();
+});
+
+test("undoing a save drops the agent’s old memory and skills together, only once the host confirms", async () => {
+  const { menu, sent } = fakeHost();
+  const read = menu.loadMemory("a1");
+  sent("memory/read")[0]?.answer({
+    outcome: "result",
+    result: { text: "Use euros." },
+  });
+  const other = menu.loadMemory("a2");
+  sent("memory/read")[1]?.answer({
+    outcome: "result",
+    result: { text: "Use pounds." },
+  });
+  const list = menu.loadSkills("a1");
+  sent("skill/list")[0]?.answer({
+    outcome: "result",
+    result: { skills: [skill("invoices")] },
+  });
+  await Promise.all([read, other, list]);
+
+  const undo = menu.undoLearning("a1", 42);
+  const request = sent("learning/undo")[0];
+  expect(request?.params).toEqual({ agentId: "a1", id: 42 });
+  expect(menu.getState().memory.a1).toBe("Use euros.");
+  expect(menu.getState().skills.a1?.skills).toEqual([skill("invoices")]);
+  request?.answer({ outcome: "result", result: {} });
+  expect(await undo).toBeNull();
+  expect(menu.getState().memory).toEqual({ a2: "Use pounds." });
+  expect(menu.getState().skills.a1).toBeUndefined();
+});
+
+test.each([
+  [errorCodes.learning_conflict, "learning.conflict"],
+  [errorCodes.not_found, "learning.gone"],
+] as const)(
+  "a refused Undo (%i) distinguishes a later edit from a missing change",
+  async (code, reason) => {
+    const { menu, sent } = fakeHost();
+    const undo = menu.undoLearning("a1", 42);
+    sent("learning/undo")[0]?.answer({
+      outcome: "error",
+      error: { code, message: "refused" },
+    });
+    expect(await undo).toBe(reason);
+  },
+);
 
 // Every connector run of a chat asks for the servers when it shows (code review): asks while one
 // read is on its way share it, and a later ask reads again, for an icon the host learned since.

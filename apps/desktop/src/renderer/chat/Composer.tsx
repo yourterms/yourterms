@@ -1,5 +1,5 @@
 import * as Menu from "@radix-ui/react-dropdown-menu";
-import type { Skill } from "@yourterms/protocol";
+import { type ClientResult, type Skill, skill } from "@yourterms/protocol";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -743,10 +743,83 @@ export type SlashMenu = {
   /** Runs a command the member chose; its word has left the editor by then. */
   onCommand: (name: string) => void;
   /** In an agent's chat: its skills, null until loaded, read again on each opening. */
-  skills?: { list: Skill[] | null; onOpen: () => void };
+  skills?: {
+    page: ClientResult<"skill/list"> | null;
+    load: (after?: string) => Promise<MessageKey | null>;
+    find: (name: string) => Promise<Skill | undefined | MessageKey>;
+  };
 };
 
-type Entry = SlashEntry & { kind: "command" | "skill" };
+type Entry = (SlashEntry & { kind: "command" | "skill" }) | { kind: "load" };
+
+// Keep filtering the pages already read. A full name can reach a later skill in
+// one read. Its reply belongs to this filter and this version of the list only.
+function useSlashSkills(skills: SlashMenu["skills"], query: string | null) {
+  const source = useRef(skills);
+  source.current = skills;
+  const open = !!skills && query !== null;
+  // A cached page can still be on screen during a refresh. Its lack of a
+  // match must not turn Enter into Send while the answer is on its way.
+  const [request, setRequest] = useState<{ after?: string }>();
+  const [status, setStatus] = useState<"loading" | "ready" | "failed">(
+    "loading",
+  );
+  useEffect(() => {
+    setStatus("loading");
+    if (!open) {
+      setRequest(undefined);
+      return;
+    }
+    let current = true;
+    void source.current?.load(request?.after).then((error) => {
+      if (current) setStatus(error ? "failed" : "ready");
+    });
+    return () => {
+      current = false;
+    };
+  }, [open, request]);
+  const page = skills?.page;
+  const word = query?.toLowerCase();
+  const name =
+    word &&
+    page?.next &&
+    word > page.next &&
+    !page.skills.some((entry) => entry.name === word)
+      ? skill.shape.name.safeParse(word).data
+      : undefined;
+  const [found, setFound] = useState<{
+    page: typeof page;
+    name: string;
+    entry: Skill | undefined | MessageKey;
+  }>();
+  const exact =
+    found?.page === page && found?.name === name ? found : undefined;
+  const lookup = exact ? undefined : name;
+  useEffect(() => {
+    if (!lookup) return;
+    let current = true;
+    void source.current?.find(lookup).then((entry) => {
+      if (current) setFound({ page, name: lookup, entry });
+    });
+    return () => {
+      current = false;
+    };
+  }, [lookup, page]);
+  const list = page?.skills ?? [];
+  const entry = exact?.entry;
+  const failed = status === "failed" || typeof entry === "string";
+  return {
+    list: entry && typeof entry !== "string" ? [entry, ...list] : list,
+    loading: open && !failed && (status === "loading" || !!lookup),
+    failed,
+    next: !lookup && page?.next,
+    load() {
+      if (status === "failed") setRequest({ after: request?.after });
+      else if (typeof entry === "string") setFound(undefined);
+      else setRequest({ after: page?.next });
+    },
+  };
+}
 
 /**
  * A mark on the box's draft as it is now (`set`), on while that revision lasts and gone for good
@@ -782,13 +855,14 @@ function useSlashMenu(
   const placeCaret = useRef<number | null>(null);
   const token = menu ? slashToken(draft, caret) : null;
   const open = focused && token !== null && !closed.on && typed.on;
+  const skills = useSlashSkills(menu?.skills, open ? token.query : null);
   const entries: Entry[] =
     open && menu
       ? [
           ...matchEntries(menu.commands, token.query).map(
             (command): Entry => ({ kind: "command", ...command }),
           ),
-          ...matchEntries(menu.skills?.list ?? [], token.query).map(
+          ...matchEntries(skills.list, token.query).map(
             ({ name, description }): Entry => ({
               kind: "skill",
               name,
@@ -797,14 +871,9 @@ function useSlashMenu(
           ),
         ]
       : [];
+  if (open && (skills.next || skills.failed)) entries.push({ kind: "load" });
   if (active >= entries.length && active !== 0) setActive(0);
 
-  // Read when it opens, not on every render while open.
-  const onOpen = useRef(menu?.skills?.onOpen);
-  onOpen.current = menu?.skills?.onOpen;
-  useEffect(() => {
-    if (open) onOpen.current?.();
-  }, [open]);
   // The caret goes after an inserted name once the editor shows the new text.
   useLayoutEffect(() => {
     if (placeCaret.current === null) return;
@@ -813,9 +882,14 @@ function useSlashMenu(
     placeCaret.current = null;
   });
 
-  function choose(entry: Entry) {
-    if (!token || !menu) return;
+  function choose(entry: Entry | undefined) {
+    if (!token || !menu || !entry) return;
     editor.current?.focus();
+    if (entry.kind === "load") {
+      setActive(entries.length - 1);
+      skills.load();
+      return;
+    }
     // A skill, and `/thread`, which the message then starts with, stay as the word.
     if (entry.kind === "skill" || entry.name === THREAD_COMMAND) {
       const next = insertSkill(draft, token, entry.name);
@@ -840,8 +914,7 @@ function useSlashMenu(
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
     // The arrows stay the menu's while it is open, also with nothing to choose, when they move the
     // caret only and bring back no earlier message.
-    if (entries.length === 0) return step !== undefined;
-    if (step !== undefined) {
+    if (step !== undefined && entries.length > 0) {
       event.preventDefault();
       setActive((active + step + entries.length) % entries.length);
       return true;
@@ -850,13 +923,13 @@ function useSlashMenu(
     if (
       (event.key === "Enter" || event.key === "Tab") &&
       !event.shiftKey &&
-      chosen
+      (chosen || skills.loading)
     ) {
       event.preventDefault();
       choose(chosen);
       return true;
     }
-    return false;
+    return step !== undefined;
   }
 
   function onCaret(position: number) {
@@ -873,8 +946,11 @@ function useSlashMenu(
   const editorProps = menu && {
     onFocus: () => setFocused(true),
     onBlur: () => setFocused(false),
-    onSelect: (event: SyntheticEvent<HTMLTextAreaElement>) =>
-      onCaret(event.currentTarget.selectionStart),
+    onSelect: (event: SyntheticEvent<HTMLTextAreaElement>) => {
+      // The first arrow can repeat the editor's last selection after moving the menu.
+      const position = event.currentTarget.selectionStart;
+      if (position !== caret) onCaret(position);
+    },
     role: "combobox",
     "aria-autocomplete": "list" as const,
     "aria-expanded": open,
@@ -887,7 +963,8 @@ function useSlashMenu(
     <SlashList
       id={id}
       query={token.query}
-      skills={menu?.skills ? menu.skills.list : undefined}
+      loading={skills.loading}
+      failed={skills.failed}
       entries={entries}
       active={active}
       onChoose={choose}
@@ -903,22 +980,28 @@ function useSlashMenu(
 function SlashList({
   id,
   query,
-  skills,
+  loading,
+  failed,
   entries,
   active,
   onChoose,
 }: {
   id: string;
   query: string;
-  /** The agent's skills as loaded, null while loading; undefined outside an agent's chat. */
-  skills: Skill[] | null | undefined;
+  loading: boolean;
+  failed: boolean;
   entries: Entry[];
   active: number;
   onChoose: (entry: Entry) => void;
 }) {
+  useLayoutEffect(() => {
+    document
+      .getElementById(`${id}-${active}`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [id, active]);
   const option = (entry: Entry, index: number) => (
     <div
-      key={`${entry.kind}:${entry.name}`}
+      key={entry.kind === "load" ? "load" : `${entry.kind}:${entry.name}`}
       id={`${id}-${index}`}
       role="option"
       tabIndex={-1}
@@ -929,10 +1012,18 @@ function SlashList({
       }}
       className={`flex h-8 items-center gap-4 rounded-row px-3 hover:bg-hover ${index === active ? "bg-selected" : ""}`}
     >
-      <span className="w-36 flex-none truncate font-medium">/{entry.name}</span>
-      <span className="min-w-0 flex-1 truncate text-fg-2 text-ui">
-        {entry.description}
-      </span>
+      {entry.kind === "load" ? (
+        t(failed ? "runner.tryAgain" : "skills.more")
+      ) : (
+        <>
+          <span className="w-36 flex-none truncate font-medium">
+            /{entry.name}
+          </span>
+          <span className="min-w-0 flex-1 truncate text-fg-2 text-ui">
+            {entry.description}
+          </span>
+        </>
+      )}
     </div>
   );
   const commands = entries.filter((entry) => entry.kind === "command");
@@ -967,8 +1058,13 @@ function SlashList({
           </div>
         )}
       </div>
-      {skills === null && <p className={note}>{t("slash.loading")}</p>}
-      {entries.length === 0 && skills !== null && (
+      {loading && <p className={note}>{t("slash.loading")}</p>}
+      {failed && (
+        <p role="status" className={note}>
+          {t("slash.failed")}
+        </p>
+      )}
+      {entries.length === 0 && !loading && (
         <p className={note}>{t("slash.noMatches", { query })}</p>
       )}
     </div>

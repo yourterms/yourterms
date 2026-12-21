@@ -37,6 +37,7 @@ import {
 } from "./clients.ts";
 import type { Computer, Computers } from "./computer-types.ts";
 import type { ConfiguredModel } from "./counting.ts";
+import { expireLearning } from "./learning.ts";
 import { finishTurn, RUN_TIME_LIMIT, SHUTDOWN } from "./loop.ts";
 import { mcpServers } from "./mcp.ts";
 import { modelRules } from "./model-rules.ts";
@@ -267,7 +268,6 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
     options.vaultKey,
   );
   const models = options.models((provider) => store.modelKey(provider));
-  const runnerId = store.runnerId();
   const core: Core = {
     store,
     clock,
@@ -309,15 +309,7 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
     ...request,
     ...meters,
     summaryKey: (threadId) => workKey("summary", threadId),
-    // A summary after a pause rebuilds the prefix with the connectors as stored, connecting none.
-    prefixFrom: (thread, startedAt, model, language) =>
-      request.prefixFrom(
-        thread,
-        startedAt,
-        model,
-        language,
-        mcp.catalogue(thread.agentId),
-      ),
+    catalogue: mcp.catalogue,
   });
   const removal = threadRemoval({
     ...core,
@@ -398,7 +390,7 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
       ...look,
       ...rules,
       notifyAll,
-      runnerId,
+      runnerId: store.runnerId(),
       processId,
       firstAgent: () => prepareHost(store, agents, rules.newAgentModel),
     }),
@@ -507,6 +499,7 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
     throw error;
   }
 
+  const cancelExpiry = expireLearning(store, clock);
   const closed = Promise.withResolvers<void>();
   let endDrain = () => {};
   function close(drainMs = 0): Promise<void> {
@@ -514,6 +507,7 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
     closing ??= (async () => {
       const drained = drain(accepted, running, clock, drainMs); // counted from here
       endDrain = drained.end;
+      cancelExpiry();
       stayAwake();
       pauses.close();
       routines.drain();

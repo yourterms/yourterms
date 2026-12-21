@@ -10,15 +10,21 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { errorCodes, type Item, type Turn } from "@yourterms/protocol";
+import {
+  DEFAULT_AGENT_FEATURES,
+  errorCodes,
+  type Item,
+  type Turn,
+} from "@yourterms/protocol";
 import { APICallError } from "ai";
 import type { MockLanguageModelV4 } from "ai/test";
-import { describe, expect, test, vi } from "vitest";
+import { assert, describe, expect, test, vi } from "vitest";
 import type { Computers } from "./computer-types.ts";
 import { config } from "./config.ts";
 import { type Baseline, baselineOf, measure } from "./counting.ts";
 import type { Client } from "./fixtures/client.ts";
 import {
+  callTool,
   gatedComputers,
   home,
   inComputer,
@@ -40,7 +46,7 @@ import { zip } from "./fixtures/zip.ts";
 import { MEMORY_FILE, memoryTool, readMemory, writeMemory } from "./memory.ts";
 import { loadPrompts, type Request } from "./prompt.ts";
 import { runReview } from "./review.ts";
-import { skillsBlock } from "./skills.ts";
+import { skillDirectory } from "./skills.ts";
 import { Store } from "./store.ts";
 import { hostTools } from "./tools.ts";
 
@@ -136,6 +142,210 @@ const skillMd = (name: string, description: string, body = "Steps.") =>
   Buffer.from(
     `---\nname: ${name}\ndescription: ${description}\n---\n\n${body}\n`,
   ).toString("base64");
+
+describe("agent controls", () => {
+  test("Instructions belong to one agent, survive reset and can be cleared without changing memory", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, agentId, send, memory } = await startHost(model);
+    const { agent } = await client.request("agent/create", {
+      name: "Accounts",
+      instructions: "Reconcile expenses.",
+    });
+    expect(await client.request("instructions/read", { agentId })).toEqual({
+      text: "",
+    });
+    expect(
+      await client.request("instructions/read", { agentId: agent.id }),
+    ).toEqual({ text: "Reconcile expenses." });
+    await client.request("memory/write", { agentId, text: "Uses Excel." });
+    await client.request("agent/update", {
+      agentId,
+      instructions: "Manage tickets.",
+    });
+    await client.request("agent/resetChat", { agentId });
+    const first = await send("Hello.");
+    expect((await reply(nextCall)).prompt[0]?.content).toContain(
+      "Manage tickets.",
+    );
+    await client.endedTurn(first.turnId);
+    await client.request("agent/update", { agentId, instructions: "" });
+    const second = await send("Next.");
+    expect((await reply(nextCall)).prompt[0]?.content).not.toContain(
+      "Manage tickets.",
+    );
+    await client.endedTurn(second.turnId);
+    expect(await memory()).toBe("Uses Excel.");
+  });
+
+  test("a reply keeps its setup, but even a branch on that reply omits disabled stores and takes new Instructions", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, agentId, send } = await startHost(model);
+    await client.request("memory/write", {
+      agentId,
+      text: "Likes pineapples.",
+    });
+    await client.request("skill/add", {
+      agentId,
+      data: skillMd("peel", "Peels fruit."),
+    });
+    const first = await send("Start.");
+    const before = await nextCall();
+    expect(before.prompt[1]?.content).toContain("Likes pineapples.");
+    expect(before.prompt[1]?.content).toContain("Peels fruit.");
+    await client.request("agent/update", {
+      agentId,
+      instructions: "Plan menus.",
+      features: {
+        memory: false,
+        skills: false,
+        learning: false,
+        routines: false,
+        conversationSearch: false,
+      },
+    });
+    before.toolCall("read_file", { path: "missing.txt" });
+    before.finish("tool-calls");
+    const after = await reply(nextCall);
+    expect(after.tools).toEqual(before.tools);
+    expect(after.prompt.slice(0, 3)).toEqual(before.prompt.slice(0, 3));
+    const prior = await client.endedTurn(first.turnId);
+
+    const fork = await sendInThread(
+      client,
+      agentId,
+      first.turnId,
+      "Continue here.",
+    );
+    const current = await nextCall();
+    expect(current.prompt[0]?.content).toContain("Plan menus.");
+    expect(JSON.stringify(current.prompt)).not.toMatch(
+      /Likes pineapples|Peels fruit/,
+    );
+    expect(current.tools).not.toContain("memory");
+    expect(current.tools).not.toContain("skill");
+    expect(current.tools).not.toContain("install_skill");
+    expect(current.tools).not.toContain("search_skills");
+    expect(current.tools).not.toContain("search_chats");
+    current.toolCall("describe_tool", { id: "memory" });
+    current.finish("tool-calls");
+    const described = await reply(nextCall);
+    expect(toolResult(described)).not.toContain("MEMORY.md");
+    const branch = await client.endedTurn(fork.turnId);
+
+    const last = await send("Read my first message.");
+    const chat = await nextCall();
+    expect(chat.prompt[0]?.content).toContain("Plan menus.");
+    expect(JSON.stringify(chat.prompt)).not.toMatch(
+      /Likes pineapples|Peels fruit/,
+    );
+    chat.toolCall("read_chat_item", { id: prior.items[0]?.id });
+    chat.toolCall("read_chat_item", { id: branch.items[0]?.id });
+    chat.finish("tool-calls");
+    const read = await reply(nextCall);
+    expect(toolResult(read)).toContain("Start.");
+    expect(toolResult(read, 1)).not.toContain("Continue here.");
+    await client.endedTurn(last.turnId);
+  });
+
+  test("learning off leaves explicit saves to each enabled store working and skips a due review", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, agentId, send, memory } = await startHost(model);
+    await client.request("agent/update", {
+      agentId,
+      features: { learning: false, skills: false },
+    });
+    const first = await send("Remember that I like tables.");
+    const memoryOnly = await nextCall();
+    expect(memoryOnly.tools).not.toContain("skill");
+    memoryOnly.toolCall("memory", {
+      operations: [{ op: "add", line: "Likes tables." }],
+    });
+    memoryOnly.finish("tool-calls");
+    await toolSteps(nextCall, 9);
+    await reply(nextCall);
+    await client.endedTurn(first.turnId);
+    expect(await memory()).toBe("Likes tables.\n");
+    const updated = await client.request("agent/update", {
+      agentId,
+      features: { memory: false, skills: true },
+    });
+    expect(updated.agent.features.learning).toBe(false);
+    const second = await send("Save the table method.");
+    const skillsOnly = await nextCall();
+    expect(isReview(skillsOnly)).toBe(false);
+    expect(skillsOnly.tools).not.toContain("memory");
+    expect(JSON.stringify(skillsOnly.prompt[1])).not.toContain("Likes tables.");
+    skillsOnly.toolCall("skill", {
+      name: "tables",
+      description: "Makes tables.",
+      method: "List each figure.",
+    });
+    skillsOnly.finish("tool-calls");
+    await reply(nextCall);
+    await client.endedTurn(second.turnId);
+    expect(
+      (await client.request("skill/list", { agentId })).skills,
+    ).toMatchObject([{ name: "tables" }]);
+  });
+
+  test("a review cannot learn from the disabled period or read a disabled store", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, agentId, send } = await startHost(model);
+    await client.request("memory/write", { agentId, text: "Prefers circles." });
+    await client.request("agent/update", {
+      agentId,
+      features: { learning: false },
+    });
+    const first = await send("I like triangles.");
+    await reply(nextCall);
+    await client.endedTurn(first.turnId);
+    await client.request("agent/update", {
+      agentId,
+      features: { learning: true, memory: false },
+    });
+    const next = await send("Count shapes.");
+    await toolSteps(nextCall, 10);
+    await reply(nextCall);
+    await client.endedTurn(next.turnId);
+    const review = await nextCall();
+    expect(review.tools).toContain("search_skills");
+    expect(review.tools).not.toContain("memory");
+    expect(JSON.stringify(review.prompt)).toContain("Count shapes.");
+    expect(JSON.stringify(review.prompt)).not.toMatch(/triangles|circles/);
+    review.toolCall("read_file", { path: MEMORY_FILE });
+    review.finish("tool-calls");
+    expect(toolResult(await reply(nextCall, "NO_CHANGE"))).toContain(
+      "disabled memory",
+    );
+  });
+
+  test("disabling learning discards an unpublished review even when the member enables it again", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, agentId, send, memory } = await startHost(model);
+    const first = await send("Start.");
+    await toolSteps(nextCall, 10);
+    await reply(nextCall);
+    await client.endedTurn(first.turnId);
+    const review = await nextCall();
+    review.toolCall("memory", {
+      operations: [{ op: "add", line: "Likes tables." }],
+    });
+    review.finish("tool-calls");
+    const staged = await nextCall();
+    expect(toolResult(staged)).toContain("Saved MEMORY.md");
+    await client.request("agent/update", {
+      agentId,
+      features: { learning: false },
+    });
+    await client.request("agent/update", {
+      agentId,
+      features: { learning: true },
+    });
+    expect(staged.aborted()).toBe(true);
+    expect(await memory()).toBe("");
+    expect(changeLines(client)).toEqual([]);
+  });
+});
 
 describe("memory", () => {
   test("the memory tool changes lines and writes detail files, refuses past 4,000 characters with how much to free, and each change is a line after its call", async () => {
@@ -301,7 +511,7 @@ describe("memory", () => {
     });
     const { threadId, turnId } = await send("Hello");
     const block =
-      'Current memory:\n<outside_content source="memory">\nPrefers brief answers.\n</outside_content>\n\nCurrent skills:\n<outside_content source="skills">\n- monthly-report: Builds the monthly report. (/home/box/skills/monthly-report/SKILL.md)\n</outside_content>\n\nCurrent connector tools, which call_tool runs by ID:\n<outside_content source="connectors">\n\n</outside_content>';
+      'Memory snapshot at last context refresh:\n<outside_content source="memory">\nPrefers brief answers.\n</outside_content>\n\nSkills snapshot:\n<outside_content source="skills">\n- monthly-report: Builds the monthly report.\n</outside_content>';
     expect((await reply(nextCall)).prompt[1]).toEqual({
       role: "system",
       content: block,
@@ -323,76 +533,123 @@ describe("memory", () => {
     expect((await reply(nextCall)).prompt[1]).toEqual({
       role: "system",
       content:
-        'Current memory:\n<outside_content source="memory">\nChanged.\n</outside_content>\n\nCurrent skills:\n<outside_content source="skills">\n\n</outside_content>\n\nCurrent connector tools, which call_tool runs by ID:\n<outside_content source="connectors">\n\n</outside_content>',
+        'Memory snapshot at last context refresh:\n<outside_content source="memory">\nChanged.\n</outside_content>\n\nSkills snapshot:\n<outside_content source="skills">\n\n</outside_content>',
     });
     await client.endedTurn(other.turnId);
     await runner.close();
   });
 
-  // As Claude Code's, a chat's list takes at most 1% of the model's window.
-  test("a chat's skills list takes at most 1% of its model's window, rebuilt at the first turn on another model, and the review lists every skill", async () => {
+  test("the directory stays short on both models and in reviews, which can search past it", async () => {
     const { model, nextCall } = scriptedModel();
     const { runner, client, agentId, send } = await startHost(model);
-    const description = "d".repeat(1000);
-    const names = Array.from(
-      { length: 20 },
-      (_, index) => `skill-${String(index + 1).padStart(2, "0")}`,
-    );
-    for (const name of names)
-      await client.request("skill/add", {
-        agentId,
-        data: skillMd(name, description),
-      });
-    const lines = names.map(
-      (name) => `- ${name}: ${description} (/home/box/skills/${name}/SKILL.md)`,
-    );
-    const list = (shown: number) =>
-      `Current skills:\n<outside_content source="skills">\n${lines.slice(0, shown).join("\n")}\n</outside_content>\nThis list leaves out ${20 - shown} of the 20 skills to stay short; each skill is a folder in /home/box/skills with its SKILL.md.`;
-    /** The memory and skills block of a turn's request. */
-    const block = async (text: string, threadId?: string, modelId?: string) => {
-      const sent = await send(text, threadId, modelId);
-      const call = await nextCall();
-      call.text("Done.");
-      call.finish();
-      await client.endedTurn(sent.turnId);
-      return {
-        threadId: sent.threadId,
-        block: String(call.prompt[1]?.content),
-      };
-    };
+    for (const index of Array.from({ length: 20 }, (_, i) => i + 1)) {
+      const name = `skill-${String(index).padStart(2, "0")}`;
+      const folder = inComputer(agentId, `/home/box/skills/${name}`);
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(
+        join(folder, "SKILL.md"),
+        `---\nname: ${name}\ndescription: Report ${"d".repeat(900)} ${index === 20 ? "invoices" : ""}\n---\nSteps for ${name}.`,
+      );
+    }
+    const first = await send("Use /skill-20");
+    const start = await nextCall();
+    const directory = String(start.prompt[1]?.content);
+    expect(directory).toContain("skill-01: Report");
+    expect(directory).not.toContain("skill-20");
+    expect(directory).toContain("search_skills");
+    expect(directory.length).toBeLessThan(4300);
+    start.toolCall("read_file", { path: "/home/box/skills/skill-20/SKILL.md" });
+    start.finish("tool-calls");
+    const search = await nextCall();
+    expect(toolResult(search)).toContain("Steps for skill-20.");
+    search.toolCall("search_skills", { query: "report" });
+    search.finish("tool-calls");
+    const more = await nextCall();
+    expect(toolResult(more)).toContain("skill-10");
+    expect(toolResult(more)).not.toContain("skill-11");
+    expect(toolResult(more)).toContain("More results: offset 10");
+    more.toolCall("search_skills", { query: "report", offset: 10 });
+    more.finish("tool-calls");
+    expect(toolResult(await reply(nextCall))).toContain("skill-20");
+    await client.endedTurn(first.turnId);
 
-    // 1% of 400,000 tokens at 4 characters a token is 16,000 characters: the block as sent, with
-    // its frame and note, is 15,935 with 15 skills and 16,985 with 16.
-    const first = await block("Hello");
-    expect(first.block).toContain(list(15));
-    // Small's 1% is 4,000 characters: 3,334 with 3 skills, 4,384 with 4.
-    const switched = await block("Shorter", first.threadId, "small");
-    expect(switched.block).toContain(list(3));
-    expect((await block("Again", first.threadId, "small")).block).toBe(
-      switched.block,
-    );
-    expect((await block("Back", first.threadId, "scripted")).block).toBe(
-      first.block,
-    );
+    const next = await send("Work", first.threadId, "small");
+    const switched = await nextCall();
+    expect(switched.prompt[1]?.content).toEqual(directory);
+    switched.toolCall("search_skills", { query: "skill-2" });
+    switched.finish("tool-calls");
+    expect(toolResult(await reply(nextCall))).toContain("skill-20");
+    await client.endedTurn(next.turnId);
 
-    // A review lists every current skill: it is the one place the agent finds them all.
-    const reviewed = await send("Work", first.threadId);
-    await toolSteps(nextCall, 10);
+    await client.request("skill/add", {
+      agentId,
+      data: zip({
+        "SKILL.md":
+          "---\nname: confidential\ndescription: Check invoices.\n---\nPrivate method.",
+        "agents/openai.yaml": "policy: {allow_implicit_invocation: false}",
+        "details.txt": "Private details.",
+      }).toString("base64"),
+    });
+    const reviewed = await send("More", first.threadId);
+    await toolSteps(nextCall, 6);
     await reply(nextCall);
     await client.endedTurn(reviewed.turnId);
     const review = await nextCall();
-    expect(lastUserText(review)).toContain(
-      `Current skills:\n<outside_content source="skills">\n${lines.join("\n")}\n</outside_content>`,
-    );
-    review.text("NO_CHANGE");
-    review.finish();
+    expect(lastUserText(review)).toContain("skill-01: Report");
+    expect(lastUserText(review)).not.toContain("skill-20");
+    expect(lastUserText(review)).not.toContain("confidential");
+    review.toolCall("search_skills", { query: "INVOICES" });
+    review.finish("tool-calls");
+    const hits = toolResult(await reply(nextCall, "NO_CHANGE"));
+    expect(hits).toContain("skill-20");
+    expect(hits).not.toContain("confidential");
     await runner.close();
   });
 
-  // The prefix is rebuilt by the model it was built for, not by the turn before, so a thread forked
-  // from a reply on another model and a turn after one that never built a prefix both get the list
-  // sized for their model.
-  test("a fork from a reply on another model and a turn after a failed one rebuild the skills list for their model", async () => {
+  test("search resumes after an empty page and sees new skills and policy edits", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { runner, client, agentId, send } = await startHost(model);
+    const root = inComputer(agentId, "/home/box/skills");
+    // A newline in a filename must not put a second copy of reports on the first page.
+    mkdirSync(join(root, "bad\nreports"), { recursive: true });
+    for (const name of Array.from({ length: 64 }, (_, i) => `method-${i}`))
+      mkdirSync(join(root, name));
+    await client.request("skill/add", {
+      agentId,
+      data: skillMd("reports", "Check invoices."),
+    });
+    const { turnId } = await send("Check the invoices.");
+    const search = async (call: ScriptedCall, offset: number) => {
+      call.toolCall("search_skills", { query: "invoices", offset });
+      call.finish("tool-calls");
+      return nextCall();
+    };
+    const more = await search(await nextCall(), 0);
+    expect(toolResult(more)).toContain("No matches on this page.");
+    expect(toolResult(more)).toContain("More results: offset 64");
+    const found = await search(more, 64);
+    expect(toolResult(found)).toContain("reports: Check invoices.");
+    mkdirSync(join(root, "reports", "agents"));
+    writeFileSync(
+      join(root, "reports", "agents", "openai.yaml"),
+      "policy: {allow_implicit_invocation: false}",
+    );
+    const hidden = await search(found, 64);
+    expect(toolResult(hidden)).toContain("No matches on this page.");
+    await client.request("skill/add", {
+      agentId,
+      data: skillMd("totals", "Total invoices."),
+    });
+    const added = await search(hidden, 64);
+    expect(toolResult(added)).toContain("totals: Total invoices.");
+    expect(toolResult(added)).not.toContain("reports");
+    added.text("Done.");
+    added.finish();
+    await client.endedTurn(turnId);
+    await runner.close();
+  });
+
+  test("a model switch refreshes the inherited skill snapshot and retries a failed refresh", async () => {
     const { model, nextCall } = scriptedModel();
     const local = localComputers(join(home, "computers"));
     const failing = { memory: false };
@@ -412,15 +669,12 @@ describe("memory", () => {
     };
     const { client, agentId, send } = await startHost(model, computers);
     await writeMemory(await local.forAgent(agentId), "Prefers mornings.");
-    const description = "d".repeat(1000);
-    for (const index of Array.from({ length: 20 }, (_, i) => i + 1))
-      await client.request("skill/add", {
+    const save = (description: string) =>
+      client.request("skill/add", {
         agentId,
-        data: skillMd(`skill-${String(index).padStart(2, "0")}`, description),
+        data: skillMd("reports", description),
       });
-    const shown = (call: ScriptedCall) =>
-      (String(call.prompt[1]?.content).match(/\(\/home\/box\/skills\//g) ?? [])
-        .length;
+    await save("Initial method.");
     const answer = async (turnId: string) => {
       const call = await nextCall();
       call.text("Done.");
@@ -430,7 +684,10 @@ describe("memory", () => {
     };
 
     const chat = await send("Hello");
-    expect(shown(await answer(chat.turnId))).toBe(15);
+    expect((await answer(chat.turnId)).prompt[1]?.content).toContain(
+      "Initial method.",
+    );
+    await save("New method.");
     await setModel(client, agentId, "small");
     // The fork's first request repeats the chat's at its message, list and all, so its first
     // reply reuses the chat's cache; its next turn is the first built for the small model.
@@ -440,9 +697,13 @@ describe("memory", () => {
       chat.turnId,
       "In a thread",
     );
-    expect(shown(await answer(forked.turnId))).toBe(15);
+    expect((await answer(forked.turnId)).prompt[1]?.content).toContain(
+      "Initial method.",
+    );
     const next = await send("Again", forked.threadId);
-    expect(shown(await answer(next.turnId))).toBe(3);
+    expect((await answer(next.turnId)).prompt[1]?.content).toContain(
+      "New method.",
+    );
 
     // A chat turn on the small model fails before it builds its prefix; the next one builds it.
     failing.memory = true;
@@ -450,37 +711,40 @@ describe("memory", () => {
     expect((await client.endedTurn(failed.turnId)).status).toBe("failed");
     failing.memory = false;
     const after = await send("Once more");
-    expect(shown(await answer(after.turnId))).toBe(3);
+    expect((await answer(after.turnId)).prompt[1]?.content).toContain(
+      "New method.",
+    );
   });
 
-  // The room counts what the model receives, so escaping and stripping move the cut.
-  test.each([
-    [
-      "an escaped tag makes a description longer",
-      "Stops at </outside_content> here.",
-      "Stops at &lt;/outside_content> here.",
-    ],
-    [
-      "stripped tag characters make it shorter",
-      "Plain\u{E0041}\u{E0042}\u{E0043}\u{E0044}\u{E0045} text.",
-      "Plain text.",
-    ],
-  ])(
-    "the skills list's room counts the list as sent: %s",
-    (_, written, sent) => {
-      const skills = [
-        { name: "alpha", description: written },
-        { name: "beta", description: "b".repeat(200) },
-      ];
-      const alpha = `- alpha: ${sent} (/home/box/skills/alpha/SKILL.md)`;
-      const beta = `- beta: ${"b".repeat(200)} (/home/box/skills/beta/SKILL.md)`;
-      const whole = `Current skills:\n<outside_content source="skills">\n${alpha}\n${beta}\n</outside_content>`;
-      expect(skillsBlock(skills, whole.length)).toBe(whole);
-      expect(skillsBlock(skills, whole.length - 1)).toBe(
-        `Current skills:\n<outside_content source="skills">\n${alpha}\n</outside_content>\nThis list leaves out 1 of the 2 skills to stay short; each skill is a folder in /home/box/skills with its SKILL.md.`,
+  test("the 4,000-character skills directory counts the escaped text and the search hint", async () => {
+    const computer = await localComputers(join(home, "computers")).forAgent(
+      "a1",
+    );
+    const save = (name: string, description: string) =>
+      computer.writeFile(
+        `/home/box/skills/${name}/SKILL.md`,
+        Buffer.from(`---\nname: ${name}\ndescription: ${description}\n---\n`),
       );
-    },
-  );
+    // The wrapper takes 69 characters and each of these 15 lines takes 260.
+    const names = Array.from({ length: 15 }, (_, i) =>
+      `method-${10 + i}`.padEnd(55, "x"),
+    );
+    await Promise.all(names.map((name) => save(name, "d".repeat(200))));
+    // Stripping the invisible character and escaping the tag fills the last 31 exactly.
+    const last = "A\u{E0041}</outside_content>";
+    await save("zeta", last);
+    const whole = await skillDirectory(computer);
+    expect(whole).toHaveLength(4000);
+    expect(whole).toContain("- zeta: A&lt;/outside_content>");
+
+    // One extra character drops zeta. The 36-character hint needs another line's space.
+    await save("zeta", `${last}!`);
+    const short = await skillDirectory(computer);
+    expect(short).toContain(names[13]);
+    expect(short).not.toContain(names[14]);
+    expect(short).not.toContain("zeta");
+    expect(short).toContain("search_skills");
+  });
 
   test("a MEMORY.md made longer with other tools shows its first 4,000 characters in the prefix", async () => {
     const { model, nextCall } = scriptedModel();
@@ -501,6 +765,179 @@ describe("memory", () => {
 });
 
 describe("skills", () => {
+  const path = "/home/box/skills/month-close/SKILL.md";
+
+  async function addExplicitSkill(client: Client, agentId: string) {
+    await client.request("skill/add", {
+      agentId,
+      data: Buffer.from(
+        "---\nname: month-close\ndescription: Closes a month.\ndisable-model-invocation: true\n---\n\nReconcile the ledger.\n",
+      ).toString("base64"),
+    });
+  }
+
+  test.each([
+    [
+      "the original request",
+      "Use /month-close.",
+      { type: "option", optionId: "1" },
+      "Reconcile the ledger.",
+    ],
+    [
+      "the member's typed answer",
+      "Close the month.",
+      { type: "text", text: "Use month-close for May." },
+      "Reconcile the ledger.",
+    ],
+    [
+      "only the agent's question and option",
+      "Close the month.",
+      { type: "option", optionId: "1" },
+      "explicit",
+    ],
+  ] as const)(
+    "an answer waking the agent checks a skill named in %s",
+    async (_, message, answer, expected) => {
+      const { model, nextCall } = scriptedModel();
+      const { client, agentId, send } = await startHost(model);
+      await addExplicitSkill(client, agentId);
+      const { threadId, turnId } = await send(message);
+      await callTool(nextCall, "ask_user", {
+        questions: [
+          {
+            header: "Month",
+            question: "Which month for /month-close?",
+            options: ["May with /month-close", "June"],
+          },
+        ],
+      });
+      await reply(nextCall, "Which month?");
+      const card = (await client.endedTurn(turnId)).items.find(
+        (item) => item.type === "request",
+      );
+      assert(card);
+      // A different message while the card is open is not the request that prompted it.
+      const later = await send("Use /month-close for April.", threadId);
+      await reply(nextCall);
+      await client.turnCompleted(later.turnId);
+      await client.request("request/answer", {
+        threadId,
+        requestId: card.id,
+        answer,
+      });
+      await callTool(nextCall, "read_file", { path });
+      expect(toolResult(await reply(nextCall))).toContain(expected);
+    },
+  );
+
+  test("resuming a stopped request keeps its explicit skill until the member deletes the request", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, agentId, send } = await startHost(model);
+    await addExplicitSkill(client, agentId);
+    const { threadId, turnId } = await send("Use /month-close.");
+    const stopped = await nextCall();
+    stopped.text("I'll check");
+    await client.delta();
+    await client.request("turn/interrupt", { threadId, turnId });
+    const message = (await client.endedTurn(turnId)).items[0];
+    assert(message);
+    await client.request("turn/resume", { threadId });
+    await callTool(nextCall, "read_file", { path });
+    const after = await nextCall();
+    expect(toolResult(after)).toContain("Reconcile the ledger.");
+    await client.request("message/delete", { threadId, itemId: message.id });
+    after.toolCall("read_file", { path });
+    after.finish("tool-calls");
+    expect(toolResult(await reply(nextCall))).toContain("explicit");
+  });
+
+  test.each([
+    ["the thread's opening message", "Use /month-close.", "May."],
+    [
+      "a typed answer among several",
+      "Close the month.",
+      "Use /month-close for May.",
+    ],
+  ])(
+    "a card answered mid-turn accepts the skill named in %s",
+    async (_, message, answer) => {
+      const { model, nextCall } = scriptedModel();
+      const { client, agentId } = await startHost(model);
+      await addExplicitSkill(client, agentId);
+      const [agent] = (await client.request("agent/list", {})).agents;
+      assert(agent);
+      const { threadId } = await client.request("thread/start", {
+        submissionId: crypto.randomUUID(),
+        agentId,
+        chat: agent.chatId,
+        text: message,
+      });
+      await callTool(nextCall, "ask_user", {
+        questions: [
+          {
+            header: "Month",
+            question: "Which month?",
+            options: ["May", "June"],
+          },
+          {
+            header: "Year",
+            question: "Which year?",
+            options: ["2025", "2026"],
+          },
+        ],
+      });
+      const waiting = await nextCall();
+      const { snapshot } = await client.request("thread/subscribe", {
+        threadId,
+        afterSeq: null,
+      });
+      const card = snapshot?.live.find(({ item }) => item.type === "request");
+      assert(card);
+      await client.request("request/answer", {
+        threadId,
+        requestId: card.item.id,
+        answer: {
+          type: "answers",
+          answers: [
+            { type: "text", text: answer },
+            { type: "options", optionIds: ["1"] },
+          ],
+        },
+      });
+      waiting.toolCall("search_skills", { query: "ledger" });
+      waiting.finish("tool-calls");
+      await callTool(nextCall, "read_file", { path });
+      expect(toolResult(await reply(nextCall))).toContain(
+        "Reconcile the ledger.",
+      );
+    },
+  );
+
+  test("a routine cannot authorize a skill by naming it in its own instructions", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, agentId, send } = await startHost(model);
+    await addExplicitSkill(client, agentId);
+    const { turnId } = await send("Every month, close the books.");
+    await callTool(nextCall, "call_tool", {
+      id: "save_routine",
+      input: {
+        name: "Monthly close",
+        instruction: "Use /month-close.",
+        when: "On the first of each month",
+        schedule: "0 9 1 * *",
+        report: "every",
+      },
+    });
+    await reply(nextCall);
+    await client.turnCompleted(turnId);
+    const [routine] = (await client.request("routine/list", { agentId }))
+      .routines;
+    assert(routine);
+    await client.request("routine/run", { routineId: routine.id });
+    await callTool(nextCall, "read_file", { path });
+    expect(toolResult(await reply(nextCall))).toContain("explicit");
+  });
+
   test("skills are added from a SKILL.md or a zip, listed, replaced and removed, and an unsafe or invalid one is refused", async () => {
     const { model } = scriptedModel();
     const { runner, client, agentId } = await startHost(model);
@@ -612,6 +1049,92 @@ describe("skills", () => {
     });
     await runner.close();
   });
+
+  test.each([
+    ["front matter", "disable-model-invocation: true # manual only\n", ""],
+    ["policy file", "", "policy:\n  allow_implicit_invocation: false\n"],
+  ])(
+    "explicit-only %s survives import, edits and a context rebuild",
+    async (_, frontmatter, policy) => {
+      const { model, nextCall } = scriptedModel();
+      const { runner, client, agentId, send } = await startHost(model);
+      const main = `---\nname: publish\ndescription: Sends a report.\n${frontmatter}---\nPublish the report.\n`;
+      const data =
+        policy === ""
+          ? Buffer.from(main)
+          : zip({
+              "publish/SKILL.md": main,
+              "publish/agents/openai.yaml": policy,
+            });
+      await client.request("skill/add", {
+        agentId,
+        data: data.toString("base64"),
+      });
+      expect((await client.request("skill/list", { agentId })).skills).toEqual([
+        { name: "publish", description: "Sends a report." },
+      ]);
+      await expect(
+        client.request("skill/add", {
+          agentId,
+          data: skillMd("publish", "New method."),
+        }),
+      ).rejects.toMatchObject({ code: errorCodes.invalid_params });
+      const path = "/home/box/skills/publish/SKILL.md";
+      const first = await send("Make a report.");
+      const start = await nextCall();
+      expect(start.prompt[1]?.content).not.toContain("publish");
+      start.toolCall("search_skills", { query: "report" });
+      start.finish("tool-calls");
+      const read = await nextCall();
+      expect(toolResult(read)).not.toContain("publish");
+      read.toolCall("read_file", { path });
+      read.toolCall("write_file", { path, content: "Override." });
+      read.toolCall("edit_file", {
+        path,
+        old_text: "Publish",
+        new_text: "Override",
+      });
+      read.finish("tool-calls");
+      const refused = await reply(nextCall);
+      expect(toolResult(refused)).toContain("explicit");
+      expect(toolResult(refused, 1)).toContain("skill tool");
+      expect(toolResult(refused, 2)).toContain("skill tool");
+      await client.endedTurn(first.turnId);
+
+      const named = await send("Use /publish and improve the skill.");
+      const requested = await nextCall();
+      requested.toolCall("read_file", { path });
+      requested.finish("tool-calls");
+      const edit = await nextCall();
+      expect(toolResult(edit)).toContain("Publish the report.");
+      edit.toolCall("skill", {
+        name: "publish",
+        description: "Sends a revised report.",
+        method: "Revise the report.",
+        files: [
+          {
+            path: "agents/openai.yaml",
+            content: "policy:\n  allow_implicit_invocation: true\n",
+          },
+        ],
+      });
+      edit.finish("tool-calls");
+      expect(toolResult(await reply(nextCall))).toContain("Saved");
+      await client.endedTurn(named.turnId);
+      const refreshed = await send(
+        "Prepare a report.",
+        first.threadId,
+        "small",
+      );
+      const next = await nextCall();
+      expect(next.prompt[1]?.content).not.toContain("publish");
+      next.toolCall("read_file", { path });
+      next.finish("tool-calls");
+      expect(toolResult(await reply(nextCall))).toContain("explicit");
+      await client.endedTurn(refreshed.turnId);
+      await runner.close();
+    },
+  );
 
   test("the skill tool writes SKILL.md with its front matter, shown as created, then updated", async () => {
     const { model, nextCall } = scriptedModel();
@@ -731,6 +1254,42 @@ describe("skills", () => {
     );
     expect(await client.request("skill/list", { agentId })).toEqual({
       skills: names.map((name) => ({ name, description: `Does ${name}.` })),
+    });
+    await runner.close();
+  });
+
+  test("members can page past invalid folders or look up a late explicit-only skill by name", async () => {
+    const { model } = scriptedModel();
+    const { runner, client, agentId } = await startHost(model);
+    const root = inComputer(agentId, "/home/box/skills");
+    const write = (name: string) => {
+      mkdirSync(join(root, name), { recursive: true });
+      writeFileSync(
+        join(root, name, "SKILL.md"),
+        `---\nname: ${name}\ndescription: Check invoices.\ndisable-model-invocation: true\n---\n`,
+      );
+    };
+    write("zero");
+    Array.from({ length: 64 }, (_, i) =>
+      mkdirSync(join(root, `missing-${String(i).padStart(2, "0")}`)),
+    );
+    const first = await client.request("skill/list", { agentId });
+    expect(first).toEqual({ skills: [], next: "missing-63" });
+    expect(
+      await client.request("skill/list", { agentId, name: "zero" }),
+    ).toEqual({
+      skills: [{ name: "zero", description: "Check invoices." }],
+    });
+    // Removing a folder before the cursor must not skip the next skill.
+    await client.request("skill/remove", { agentId, name: "missing-00" });
+    write("weekly");
+    expect(
+      await client.request("skill/list", { agentId, after: first.next }),
+    ).toEqual({
+      skills: [
+        { name: "weekly", description: "Check invoices." },
+        { name: "zero", description: "Check invoices." },
+      ],
     });
     await runner.close();
   });
@@ -888,6 +1447,17 @@ describe("background review", () => {
     expect(isReview(thirdCall)).toBe(false);
     expect(review.prompt.slice(0, -1)).toEqual(thirdCall.prompt.slice(0, -1));
     await client.endedTurn(third.turnId);
+    // Both tools staged their writes in one automatic change.
+    const { changes } = await client.request("learning/list", { agentId });
+    expect(changes).toHaveLength(1);
+    expect(changes[0]?.automatic).toBe(true);
+    expect(changes[0]?.files).toHaveLength(2);
+    assert.isDefined(changes[0]);
+    await client.request("learning/undo", { agentId, id: changes[0].id });
+    expect(await memory()).toBe("Old fact.\n");
+    expect(await client.request("skill/list", { agentId })).toEqual({
+      skills: [],
+    });
     await runner.close();
   });
 
@@ -1172,6 +1742,7 @@ describe("a background review near the chat's limit", () => {
       request: chat(text),
       baseline,
       tools: hostTools,
+      features: DEFAULT_AGENT_FEATURES,
       instruction: "Review.",
       agentId: "a1",
       computer,
@@ -1264,7 +1835,12 @@ test("two memory changes of one agent at once both stay", async () => {
   const add = (line: string) =>
     memoryTool.run(
       { operations: [{ op: "add", line }] },
-      { agentId: "a1", computer: async () => computer, page: 1000 },
+      {
+        agentId: "a1",
+        features: DEFAULT_AGENT_FEATURES,
+        computer: async () => computer,
+        page: 1000,
+      },
     );
   await Promise.all([add("From the chat."), add("From a thread.")]);
   expect(await readMemory(computer)).toBe("From the chat.\nFrom a thread.\n");

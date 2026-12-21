@@ -969,8 +969,8 @@ function MemberMessage({
     againOf(item, onUseAgain),
   );
   if (item.deleted && !thread) return null;
-  // The dialog beside the message, not in it: a message a thread hangs on, once deleted, loses its
-  // menu, which remounts the message, and a dialog inside would open again, unconfirmed.
+  // Removing the menu remounts the message when its thread stays. Keep the dialog beside
+  // it so the deletion event cannot reopen the dialog while the host's answer is pending.
   return (
     <>
       <Message
@@ -1220,8 +1220,8 @@ export function useMessageMenu(
         onConfirm={confirm}
         returnFocus={trigger}
         afterConfirm={() =>
-          // A shared reply also links back to its source inside the paragraph above
-          // the thread line. Only the thread line is a direct button.
+          // The thread line is a direct button. A shared reply also links back to its
+          // source inside the paragraph above it.
           transcript.current?.querySelector<HTMLElement>(
             `[data-message="${itemId}"] > button`,
           ) ?? transcript.current

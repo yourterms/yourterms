@@ -22,6 +22,7 @@
 // without any, once (`refusedContinuation`).
 import { createHash, randomUUID } from "node:crypto";
 import {
+  type AgentFeatures,
   type AgentFile,
   bodyPreview,
   type Item,
@@ -86,6 +87,7 @@ import {
   returnFollowUps,
   steersOf,
 } from "./follow-ups.ts";
+import { recordInstall, withHistory } from "./learning.ts";
 import {
   brokeOff,
   failureOf,
@@ -124,10 +126,12 @@ import {
   type Change,
   type Chats,
   type Execute,
+  failed,
   type HostTool,
   MAX_PAGE,
   type RoutineTools,
   type Runnable,
+  routineTools,
   sdkTools,
   type ToolCall,
   type ToolOutcome,
@@ -224,9 +228,10 @@ type TurnRun = {
   /** The thread's agent and how to reach its computer. */
   host: {
     agentId: string;
+    features: AgentFeatures;
     computer: () => Promise<Computer>;
     searchUrl: string;
-    /** The tools the turn offers: the host's, the same for every chat (tools.ts). */
+    /** The tools enabled for this turn. */
     tools: Record<string, HostTool>;
     /**
      * The agent's MCP servers as the connector bridge reads them now, for `call_tool` and
@@ -256,6 +261,9 @@ type Host = TurnRun["host"];
 /** The fewest characters a page of `read_file` or `read_chat_item` holds, and the room around it. */
 const MIN_PAGE = 1_000;
 const PAGE_ROOM = 3_000;
+
+/** The tools whose `path` names a document the agent read or wrote. */
+const FILE_TOOLS = new Set(["read_file", "write_file", "edit_file"]);
 
 /** The most model calls one host turn makes; the turn ends after the last. */
 const MAX_STEPS = 50;
@@ -867,6 +875,7 @@ function callSucceeded(
     run.store.saveUsage(run.threadId, {
       baseline,
       tools: state.toolCharacters,
+      features: run.host.features,
       calledAt: run.now(),
     }),
   );
@@ -1034,9 +1043,10 @@ async function streamIntoItems(
     const signal = abortSignal ?? run.signal;
     const { call, printed } = toolCallOf(run, state, item, signal, {
       page: results.pageSize(),
-      chats: chatsOf(store, host.agentId, shownBy(base, threadId)),
+      chats: chatsOf(store, host, threadId, base),
       react: (emoji) => reactTo(run, state, answered, target, emoji),
     });
+    call.skillNamed = (name) => namedByMember(run, item.id, name);
     const { outcome, status } = await runTool(
       tool,
       taken,
@@ -1527,7 +1537,7 @@ function callResults(
       if (outcome.shared !== undefined)
         shareFile(store, threadId, turnId, run.host.agentId, outcome.shared);
       changeLines(store, threadId, turnId, outcome.changes ?? [], item.id);
-      if (status === "completed") keepUse(item);
+      if (status === "completed" && FILE_TOOLS.has(item.tool)) keepUse(item);
     });
   };
 
@@ -1762,7 +1772,21 @@ function toolCallOf(
   };
   const call: ToolCall = {
     agentId: host.agentId,
-    computer: host.computer,
+    features: host.features,
+    computer:
+      item.tool === "memory" || item.tool === "skill"
+        ? async () =>
+            withHistory(store, host.agentId, await host.computer(), false)
+        : host.computer,
+    recordInstall: async (folder, files, publish) =>
+      recordInstall(
+        store,
+        host.agentId,
+        await host.computer(),
+        folder,
+        files,
+        publish,
+      ),
     signal,
     searchUrl: host.searchUrl,
     image: state.model.readsImages ? state.model.image : null,
@@ -1809,6 +1833,49 @@ function endStatus(
     (run.signal.reason === SHUTDOWN || run.signal.reason === RUN_TIME_LIMIT)
     ? "interrupted"
     : status;
+}
+
+/**
+ * Follow the work a card, task or empty Send continued back to the member's message.
+ * Only the member's own text can name a skill. Never search the rendered request,
+ * which includes the agent's question and options, routine instructions and quotes.
+ */
+function namedByMember(
+  { store, threadId, turnId }: TurnRun,
+  callId: string,
+  name: string,
+) {
+  const pattern = new RegExp(`(?:^|[^a-z0-9-])${name}(?![a-z0-9-])`, "i");
+  const names = ({ text, file }: { text: string; file?: AgentFile }) =>
+    pattern.test(
+      file
+        ? Buffer.from(store.storedFile(file.id)?.data ?? []).toString()
+        : text,
+    );
+  let before: string | undefined = callId;
+  // Bound the lookback even when a member keeps resuming the same work.
+  for (let depth = 0; depth < 16; depth++) {
+    const input = store.memberInput(threadId, turnId, before);
+    if (!input) return false;
+    if (input.item?.type === "userMessage")
+      return (
+        !input.item.deleted &&
+        !input.item.fromThread &&
+        (input.item.startedThread === undefined ||
+          input.item.startedThread === threadId) &&
+        names(input.item)
+      );
+    const answer = input.item?.type === "request" ? input.item.answer : null;
+    if (answer?.type === "text" && names(answer)) return true;
+    if (
+      answer?.type === "answers" &&
+      answer.answers.some((part) => part.type === "text" && names(part))
+    )
+      return true;
+    turnId = input.turnId;
+    before = input.item?.id;
+  }
+  return false;
 }
 
 /**
@@ -2124,13 +2191,21 @@ function shownBy(request: ChatRequest, threadId: string): Shown {
 }
 
 /** The agent's chats as the search tools reach them, from the chat `shown` is of. */
-function chatsOf(store: Store, agentId: string, shown: Shown): Chats {
+function chatsOf(
+  store: Store,
+  host: Host,
+  threadId: string,
+  base: ChatRequest,
+): Chats {
+  const { agentId, features } = host;
+  const within = features.conversationSearch ? undefined : threadId;
   return {
-    threadId: shown.threadId,
-    search: (terms, limit) => store.searchChats(agentId, terms, limit, shown),
-    item: (itemId) => store.chatItem(agentId, itemId),
+    threadId,
+    search: (terms, limit) =>
+      store.searchChats(agentId, terms, limit, shownBy(base, threadId)),
+    item: (itemId) => store.chatItem(agentId, itemId, within),
     neighbours: (thread, itemId, count) =>
-      store.neighbours(thread, itemId, count),
+      store.neighbours(thread, itemId, count, within),
     fileText: (fileId) =>
       Buffer.from(store.storedFile(fileId)?.data ?? []).toString(),
     modelResult: (itemId) => store.modelResult(itemId),
@@ -2322,8 +2397,8 @@ function depthOf(value: unknown): number {
 /**
  * What a model's call `part` runs and shows: the tool it names, its input (`given`, as the runner
  * keeps it) and its item's title, and why it does not run (`refused`) when the SDK or the runner
- * (`tooDeep`) refused it before. A `call_tool` is the connector tool it
- * names (bridge.ts), resolved and checked against that tool's own JSON Schema before its
+ * (`tooDeep`) refused it before. A `call_tool` is the routine or connector tool it
+ * names, resolved and checked against that tool's own schema before its
  * card, its row or its run, which all show that tool (`unwrap`): a copy of its input is checked and
  * sent, and the call as the model made it is kept apart (`call`) for replay, unchanged. A tool
  * whose schema the runner cannot check runs with its item's server marked `unchecked`. One the
@@ -2377,8 +2452,11 @@ function calledTool(
     input: tooDeep === null ? part.input : given,
   };
   const callSize = JSON.stringify(call.input)?.length ?? 0;
-  const input = isRecord(given.input) ? structuredClone(given.input) : {};
-  const { tool, refusal } = resolveCall(host.connectors(), given.id, input);
+  const { tool, refusal, input } = resolveTool(
+    host,
+    given.id,
+    isRecord(given.input) ? structuredClone(given.input) : {},
+  );
   const name = tool === undefined ? idOf(given.id) : tool.id;
   const title = tool === undefined ? "Use a connector tool" : titleOf(tool.id);
   if (refused !== null)
@@ -2414,6 +2492,28 @@ function calledTool(
   };
 }
 
+/** A routine call through the bridge still goes through its native Zod schema. */
+function resolveTool(host: Host, id: unknown, input: Record<string, unknown>) {
+  if (host.features.routines && typeof id === "string") {
+    const routine = routineTools.get(id);
+    if (routine) {
+      const tool = { id, tool: routine };
+      const parsed = routine.inputSchema.safeParse(input);
+      return parsed.success
+        ? { tool, input: parsed.data }
+        : {
+            tool,
+            input,
+            refusal: failed(
+              "Didn't run: the input did not fit the tool.",
+              invalidInput(parsed.error),
+            ),
+          };
+    }
+  }
+  return { input, ...resolveCall(host.connectors(), id, input) };
+}
+
 /** A `call_tool`'s ID as its item's tool, when it holds only a tool name's characters. */
 function idOf(id: unknown): string {
   return typeof id === "string" &&
@@ -2442,6 +2542,10 @@ function refusalOf(error: unknown): string | undefined {
       : undefined;
   if (!(cause instanceof z.core.$ZodError))
     return "The call's input could not be read, so nothing ran.";
+  return invalidInput(cause);
+}
+
+function invalidInput(cause: z.core.$ZodError): string {
   const lines = cause.issues.map(
     (issue) =>
       `- ${fieldOf(issue.path)}: ${issue.code === "unrecognized_keys" ? "it has fields the tool does not take." : issue.message}`,

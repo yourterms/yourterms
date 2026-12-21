@@ -3,6 +3,7 @@
 // after a pause and the meter all read it.
 
 import {
+  type AgentFeatures,
   type Item,
   isThreadParent,
   type Language,
@@ -25,11 +26,14 @@ import {
 } from "./prompt.ts";
 import { RequestError } from "./request-error.ts";
 import type { Core } from "./runner.ts";
-import { listSkills, skillFile, skillsBlock, skillsRoom } from "./skills.ts";
-import { stateForCheckpoint } from "./state.ts";
+import { checkpointSkill, skillDirectory } from "./skills.ts";
+import { stateForCheckpoint, withoutCheckpointSkills } from "./state.ts";
 import type { Store, TurnInContext } from "./store.ts";
 
 export type ChatRequests = ReturnType<typeof chatRequests>;
+
+/** Snapshot at the start of a reply, including a queued message, wake or scheduled run. */
+export type AgentSetup = { features: AgentFeatures; instructions: string };
 
 export function chatRequests({
   store,
@@ -37,38 +41,45 @@ export function chatRequests({
   host,
   locale,
 }: Pick<Core, "store" | "prompts" | "host"> & { locale: string }) {
+  function featuresOf(agentId: string): AgentFeatures {
+    const agent = store.agent(agentId);
+    if (agent === undefined) throw new Error(`no agent ${agentId}`);
+    return agent.features;
+  }
+
+  function setupOf(agentId: string): AgentSetup {
+    return {
+      features: featuresOf(agentId),
+      instructions: store.instructions(agentId),
+    };
+  }
+
   /**
    * A chat's prefix from current sources: the prompt texts loaded at start with the language part
-   * `language` picks, the agent's memory and skills read from its computer now, the list within
-   * `model`'s room, and the connector list of `catalogue` (bridge.ts), and the date of
-   * `startedAt`; with the catalogue's fingerprint.
+   * `language` picks, the agent's memory and skills read from its computer now, the connector list
+   * of `catalogue` (bridge.ts) and the date of `startedAt`, with the catalogue's fingerprint.
    */
   async function prefixFrom(
     thread: Thread,
     startedAt: number,
-    model: ConfiguredModel,
     language: Language | null,
     catalogue: Catalogue,
+    { features, instructions }: AgentSetup,
   ): Promise<Rebuilt> {
     const prefix = requestPrefix({
-      base: baseText(language),
-      memoryAndSkills: await memoryAndSkills(
-        await host.computers.forAgent(thread.agentId),
-        skillsRoom(model),
-      ),
+      base: systemText(prompts, language, instructions),
+      memoryAndSkills:
+        features.memory || features.skills
+          ? await memoryAndSkills(
+              await host.computers.forAgent(thread.agentId),
+              features,
+            )
+          : "",
       connectors: catalogue.directory,
       startedAt,
       locale,
     });
     return { prefix, connectors: catalogue.fingerprint };
-  }
-
-  /**
-   * The prefix's first system message for `language`: the base prompt as loaded at start, its
-   * language part and the computer text.
-   */
-  function baseText(language: Language | null): string {
-    return systemText(prompts, language);
   }
 
   /**
@@ -91,9 +102,9 @@ export function chatRequests({
   /**
    * Makes the chat's prefix right for a turn on `model` in `language`: built from its first turn
    * at the chat's first request, and rebuilt when the prefix in use starts with another base text than
-   * `baseText` gives now (another language part, or a base prompt or computer text changed since)
+   * `systemText` gives now (another language, prompt, Instructions or enabled stores)
    * or was built for another model (`Store.prefixModel`), so the language and a new
-   * base prompt reach open chats and the skills list keeps within the receiving model's room. A rebuild takes the inputs
+   * base prompt reach open chats and a model switch refreshes the directory. A rebuild takes the inputs
    * the prefix in use was built from (the first turn's, or its compaction's) with the agent's
    * memory, skills and connector `catalogue` read now, and replaces that prefix, so the next
    * request misses the provider's cache once; the same choice on the same model leaves its bytes
@@ -104,11 +115,18 @@ export function chatRequests({
     model: ConfiguredModel,
     language: Language | null,
     catalogue: Catalogue,
+    setup: AgentSetup,
   ): Promise<void> {
     const stored = store.prefix(thread.id);
     const compaction = store.compaction(thread.id);
     const inUse = compaction?.prefix ?? stored;
-    if (inUse !== undefined && prefixStays(thread, inUse, model, language))
+    const fork = forkedFirst(thread.id);
+    const chosen = fork ? languageOf(thread.id) : language;
+    if (
+      inUse !== undefined &&
+      (fork || store.prefixModel(thread.id) === model.id) &&
+      matchesSetup(inUse, chosen, setup)
+    )
       return;
     // Built from its compaction's inputs, or else its first turn's, which only a build reads.
     const source =
@@ -119,14 +137,22 @@ export function chatRequests({
     const { prefix, connectors } = await prefixFrom(
       thread,
       source.startedAt,
-      model,
       language,
       catalogue,
+      setup,
     );
     store.transaction(() =>
       stored === undefined
         ? store.savePrefix(thread.id, prefix, model.id, connectors)
-        : store.replacePrefix(thread.id, prefix, model.id, connectors),
+        : store.replacePrefix(
+            thread.id,
+            prefix,
+            model.id,
+            connectors,
+            compaction && !setup.features.skills
+              ? withoutCheckpointSkills(compaction.checkpoint)
+              : undefined,
+          ),
     );
   }
 
@@ -142,6 +168,7 @@ export function chatRequests({
     model?: string,
     inheritedOnly = false,
     through?: string,
+    features = featuresOf(thread.agentId),
   ) {
     const prefix = store.prefix(thread.id);
     if (prefix === undefined) throw new Error(`no prefix for ${thread.id}`);
@@ -150,7 +177,7 @@ export function chatRequests({
     const from = compaction?.cut.turnId;
     const turns = withNotices(
       startedBy(thread, store.turnsInContext(thread.id, from, model, through)),
-      leadOf(thread),
+      leadOf(thread, features),
       (turnId) => store.runNotice(turnId),
     );
     const builtAt = store.deletions;
@@ -165,12 +192,23 @@ export function chatRequests({
         return Buffer.from(stored.data).toString();
       },
       prompts,
+      features,
       compaction,
       model === undefined
         ? undefined
         : store.continuations(thread.id, model, from),
     );
     return { ...request, builtAt };
+  }
+
+  function routineLead(routineId: string): string | undefined {
+    const routine = store.routine(routineId);
+    if (!routine) return undefined;
+    return [
+      prompts.routine,
+      `The routine: ${JSON.stringify(routine.name)}, ID ${routine.id}. Reports in the chat: ${reportsInChat(routine.report)}.`,
+      `The routine’s saved instruction, as a JSON string: ${JSON.stringify(routine.instruction)}`,
+    ].join("\n\n");
   }
 
   /**
@@ -181,18 +219,8 @@ export function chatRequests({
    * the changes the line names (`Prompts.forkReview`), which no message of the chat holds; a wake's
    * line is the deliveries the thread inherits last.
    */
-  function leadOf(thread: Thread): string | undefined {
-    if (thread.routineId !== undefined) {
-      const routine = store.routine(thread.routineId);
-      return (
-        routine &&
-        [
-          prompts.routine,
-          `The routine: ${JSON.stringify(routine.name)}, ID ${routine.id}. Reports in the chat: ${reportsInChat(routine.report)}.`,
-          `The user's standing instruction for it, as a JSON string: ${JSON.stringify(routine.instruction)}`,
-        ].join("\n\n")
-      );
-    }
+  function leadOf(thread: Thread, features: AgentFeatures): string | undefined {
+    if (thread.routineId !== undefined) return routineLead(thread.routineId);
     if (thread.parent === null) return undefined;
     const { threadId, itemId } = thread.parent;
     const found = store.message(threadId, itemId);
@@ -200,7 +228,13 @@ export function chatRequests({
     if (top?.type === "userMessage" && top.startedThread === thread.id)
       return prompts.forkStarted;
     if (found === undefined || !isReviewChange(found.item)) return prompts.fork;
-    const changes = store.reviewChanges(found.turnId).filter(isReviewChange);
+    const changes = store
+      .reviewChanges(found.turnId)
+      .filter(isReviewChange)
+      .filter((item) =>
+        item.type === "memoryChanged" ? features.memory : features.skills,
+      );
+    if (changes.length === 0) return prompts.fork;
     return [prompts.fork, prompts.forkReview, ...changes.map(changeLine)].join(
       "\n",
     );
@@ -227,19 +261,23 @@ export function chatRequests({
 
   /**
    * Whether the prefix in use stays for a turn on `model` in `language` (`preparePrefix`): a fork's
-   * first request keeps the prefix it inherits, so it repeats the chat's bytes, and any other
-   * keeps one of the same base text and model.
+   * first request can keep the language and model it inherits. The member's Instructions
+   * and enabled stores must match even when branching from a much older message.
    */
-  function prefixStays(
-    thread: Thread,
+  function matchesSetup(
     inUse: SystemModelMessage[],
-    model: ConfiguredModel,
     language: Language | null,
+    setup: AgentSetup,
   ): boolean {
-    if (forkedFirst(thread.id)) return true;
+    // Only the runner writes the opening tags, even when the block is empty. Text inside
+    // one cannot impersonate another store (outsideContent in prompt.ts).
+    const knowledge = inUse[1]?.content ?? "";
     return (
-      inUse[0]?.content === baseText(language) &&
-      store.prefixModel(thread.id) === model.id
+      inUse[0]?.content === systemText(prompts, language, setup.instructions) &&
+      knowledge.includes('<outside_content source="memory">') ===
+        setup.features.memory &&
+      knowledge.includes('<outside_content source="skills">') ===
+        setup.features.skills
     );
   }
 
@@ -286,22 +324,25 @@ export function chatRequests({
   }
 
   /** A checkpoint's block on what was live, each skill used read from the agent's computer now. */
-  async function checkpointState(threadId: string, model: ConfiguredModel) {
+  async function checkpointState(
+    threadId: string,
+    model: ConfiguredModel,
+    features: AgentFeatures,
+  ) {
     const thread = store.thread(threadId);
     if (thread === undefined) throw new Error(`no thread ${threadId}`);
     const { agentId } = thread;
+    const used = store.used(threadId);
     const live = store.liveInChat(threadId).map(({ item }) => item);
     return stateForCheckpoint(
       live,
       store.undelivered(threadId),
-      store.used(threadId),
+      features.skills ? used : { ...used, skills: [] },
       {
-        skill: async (name) => {
+        skill: async (name, limit) => {
           try {
             const computer = await host.computers.forAgent(agentId);
-            return Buffer.from(
-              await computer.readFile(skillFile(name)),
-            ).toString();
+            return await checkpointSkill(computer, name, limit);
           } catch {
             // A skill removed since it was used is named without its text.
             return null;
@@ -312,6 +353,8 @@ export function chatRequests({
     );
   }
   return {
+    setupOf,
+    matchesSetup,
     prefixFrom,
     languageOf,
     preparePrefix,
@@ -324,19 +367,17 @@ export function chatRequests({
   };
 }
 
-/**
- * The agent's memory and skills list, as a new chat's prefix and a review's instruction show them;
- * a chat's list keeps within `room` characters (`skillsBlock`), a review's lists every skill.
- */
+/** The agent's saved memory and bounded skills directory at the time of this rebuild or review. */
 export async function memoryAndSkills(
   computer: Computer,
-  room?: number,
+  features: AgentFeatures,
+  review = false,
 ): Promise<string> {
   const [memory, skills] = await Promise.all([
-    memoryBlock(computer),
-    listSkills(computer),
+    features.memory ? memoryBlock(computer, review) : "",
+    features.skills ? skillDirectory(computer, review) : "",
   ]);
-  return `${memory}\n\n${skillsBlock(skills, room)}`;
+  return [memory, skills].filter(Boolean).join("\n\n");
 }
 
 /**

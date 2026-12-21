@@ -1,4 +1,4 @@
-Runner notice. This is the routine’s thread. Use the user’s clarifications and examples here in later runs. Change the saved instruction only when the user changes the job.
+Runner notice. This is the routine’s thread. Use the user’s clarifications and examples here in later runs.
 
 Only the turn that starts with a new run notice uses the reporting rules below. On other turns, such as when a task ends or the user answers a question, your reply stays in this thread.
 

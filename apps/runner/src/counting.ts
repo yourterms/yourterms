@@ -3,7 +3,11 @@
 // Before every model call the loop estimates the request with `estimate` and compares it with
 // `contextLimit`; the numbers each model brings are its catalogue entry's (catalogue.ts).
 import { createHash } from "node:crypto";
-import { MAX_BODY_LENGTH, type Model } from "@yourterms/protocol";
+import {
+  type AgentFeatures,
+  MAX_BODY_LENGTH,
+  type Model,
+} from "@yourterms/protocol";
 import type { LanguageModelUsage, ModelMessage } from "ai";
 import type { Request } from "./prompt.ts";
 
@@ -223,7 +227,7 @@ export function measure(
   const counts = { chat: 0, tool: tools, images: 0 };
   // The digest covers what is counted only, continuation data included, so a rewrite or a deletion
   // of that data makes it differ; the baseline's part of it is taken on the way.
-  const hash = createHash("sha256");
+  const hash = createHash("sha256").update(String(tools));
   const all = [...request.instructions, ...request.messages];
   const prefixEnd =
     baseline === undefined
@@ -278,6 +282,8 @@ export type Usage = {
   baseline: Baseline | null;
   /** The characters of the tool definitions that call sent, for counting without a call. */
   tools: number;
+  /** The controls that selected those tools. Older calls used all of them. */
+  features?: AgentFeatures;
   /** When the chat's latest model call succeeded, or null when not known. */
   calledAt: number | null;
   /**

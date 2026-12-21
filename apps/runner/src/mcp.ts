@@ -166,6 +166,8 @@ export function mcpServers({
    */
   const catalogues = new Map<string, Catalogue>();
   const fresh = new Set<string>();
+  /** Idle server IDs, soonest retry last. Rebuilt with the catalogue, never scanned by a turn. */
+  const idle = new Map<string, string[]>();
   /** Servers whose last attempts failed: how many in a row, and when the next may start. */
   const retries = new Map<string, { failures: number; at: number }>();
 
@@ -255,7 +257,10 @@ export function mcpServers({
       // A closed transport ends the connection, so the next use connects again; a failed request
       // alone does not, so the other calls on it go on.
       client.onclose = () => {
-        if (live.get(serverId) === connecting) live.delete(serverId);
+        if (live.get(serverId) === connecting) {
+          live.delete(serverId);
+          idle.get(record.agentId)?.push(serverId);
+        }
       };
       try {
         // Bounded as connecting is, so calls waiting for the connection never wait long.
@@ -466,30 +471,42 @@ export function mcpServers({
     catalogue(agentId: string): Catalogue {
       const cached = catalogues.get(agentId);
       if (cached !== undefined && fresh.has(agentId)) return cached;
-      const connectors = store.mcpServers(agentId).map((record) => ({
+      const records = store.mcpServers(agentId);
+      const connectors = records.map((record) => ({
         name: record.name,
         connected: record.state === "connected",
         tools: (offered.get(record.id) ?? offer(record)).tools,
       }));
       const built = catalogueOf(connectors, cached);
+      const pending = records
+        .filter(
+          (record) => record.state !== "needs_sign_in" && !live.has(record.id),
+        )
+        .map((record) => record.id);
+      idle.set(
+        agentId,
+        pending.sort(
+          (a, b) => (retries.get(b)?.at ?? 0) - (retries.get(a)?.at ?? 0),
+        ),
+      );
       catalogues.set(agentId, built);
       fresh.add(agentId);
       return built;
     },
 
     /**
-     * Starts connecting, for a turn, each of the agent's servers without a live connection that
-     * needs no sign-in and is not waiting out a failure, which the turn does not wait for: its tools
-     * join the turn after it connects. Never throws: a server that fails says so in its state.
+     * Reconnect in small batches without holding up a turn. A direct tool call can reach its
+     * server immediately even when a restart left many other connections to open.
      */
     connectIdle(agentId: string): void {
-      for (const record of store.mcpServers(agentId))
-        if (
-          record.state !== "needs_sign_in" &&
-          !live.has(record.id) &&
-          !waiting(record.id)
-        )
-          void connect(record.id);
+      this.catalogue(agentId);
+      const pending = idle.get(agentId) ?? [];
+      for (let count = 0; count < 10; count++) {
+        const id = pending.at(-1);
+        if (id === undefined || waiting(id)) break;
+        pending.pop();
+        if (!live.has(id)) void connect(id);
+      }
     },
 
     /** Disconnects the agent's servers; deleting the agent deletes them from the store. */
@@ -499,6 +516,7 @@ export function mcpServers({
         await disconnect(record.id);
       }
       catalogues.delete(agentId);
+      idle.delete(agentId);
     },
 
     async close(): Promise<void> {

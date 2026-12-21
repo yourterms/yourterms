@@ -123,6 +123,12 @@ const displays: Record<string, Display> = {
     done: "tool.shell.done",
     failed: "tool.shell.failed",
   },
+  folder_rules: {
+    icon: FileIcon,
+    running: "tool.folderRules.running",
+    done: "tool.folderRules.done",
+    failed: "tool.folderRules.failed",
+  },
   read_file: {
     icon: FileIcon,
     running: "tool.readFile.running",
@@ -189,6 +195,12 @@ const displays: Record<string, Display> = {
     running: "tool.searchChats.running",
     done: "tool.searchChats.done",
     failed: "tool.searchChats.failed",
+  },
+  search_skills: {
+    icon: SkillIcon,
+    running: "tool.searchSkills.running",
+    done: "tool.searchSkills.done",
+    failed: "tool.searchSkills.failed",
   },
   read_chat_item: {
     icon: ThreadIcon,

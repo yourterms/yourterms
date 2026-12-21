@@ -5,21 +5,26 @@
 // has gone cold (a routine's next run); otherwise once an hour has passed since its latest model
 // call. A starting turn aborts it and uses the last compaction stored.
 
-import type { Language, Thread } from "@yourterms/protocol";
+import {
+  DEFAULT_AGENT_FEATURES,
+  type Language,
+  type Thread,
+} from "@yourterms/protocol";
 import type { Work } from "./background-work.ts";
+import type { Catalogue } from "./bridge.ts";
 import { cacheLifetime } from "./catalogue.ts";
+import type { ChatRequests } from "./chat-request.ts";
 import {
   IDLE_MS,
   passAfterPause,
-  type Rebuilt,
   summarise,
   summarizerOf,
 } from "./compaction.ts";
-import { type ConfiguredModel, fullness, measure } from "./counting.ts";
+import { fullness, measure } from "./counting.ts";
 import type { ChatRequest, Prompts } from "./prompt.ts";
 import type { Clock, Models } from "./runner.ts";
 import type { Store } from "./store.ts";
-import { hostTools, sdkTools } from "./tools.ts";
+import { hostToolsFor, sdkTools } from "./tools.ts";
 
 /** How many unsettled pauses a runner's start reads at a time. */
 const PAUSE_PAGE = 100;
@@ -38,9 +43,12 @@ export function pauseSummaries({
   stayAwake,
   sleepWhenIdle,
   requestOf,
+  setupOf,
+  matchesSetup,
   cacheKeyOf,
   checkpointState,
   prefixFrom,
+  catalogue,
   languageOf,
   requireThread,
   contextFor,
@@ -65,16 +73,12 @@ export function pauseSummaries({
     model?: string,
   ) => ChatRequest & { builtAt: number };
   cacheKeyOf: (threadId: string) => string;
-  checkpointState: (
-    threadId: string,
-    model: ConfiguredModel,
-  ) => Promise<string>;
-  prefixFrom: (
-    thread: Thread,
-    startedAt: number,
-    model: ConfiguredModel,
-    language: Language | null,
-  ) => Promise<Rebuilt>;
+  setupOf: ChatRequests["setupOf"];
+  matchesSetup: ChatRequests["matchesSetup"];
+  checkpointState: ChatRequests["checkpointState"];
+  prefixFrom: ChatRequests["prefixFrom"];
+  /** Read the connectors as stored, without connecting any. */
+  catalogue: (agentId: string) => Catalogue;
   /** The language of the chat's prefix in use, null for the agent's choice. */
   languageOf: (threadId: string) => Language | null;
   requireThread: (threadId: string) => Thread;
@@ -199,6 +203,20 @@ export function pauseSummaries({
     const pause = duePause(threadId);
     if (pause === undefined) return false;
     const { thread, usage, model, turnId } = pause;
+    const setup = setupOf(thread.agentId);
+    const language = languageOf(threadId);
+    const prefix = store.compaction(threadId)?.prefix ?? store.prefix(threadId);
+    // Never start background work with a disabled store's old snapshot or tool budget.
+    // The next turn builds its new prefix before it decides whether to compact.
+    if (
+      prefix === undefined ||
+      !matchesSetup(prefix, language, setup) ||
+      JSON.stringify(usage.features ?? DEFAULT_AGENT_FEATURES) !==
+        JSON.stringify(setup.features)
+    ) {
+      settlePause(threadId);
+      return false;
+    }
     const request = () => requestOf(thread, model.id);
     // Past three quarters of the point a summary is due whatever the pointer pass removed; a cold
     // routine's thread, due at once too, gets one only when it is worth one.
@@ -224,8 +242,6 @@ export function pauseSummaries({
     running.set(summaryKey(threadId), work);
     stayAwake();
     const { signal } = work.controller;
-    // The language of the prefix in use, which the rebuilt one keeps.
-    const language = languageOf(threadId);
     summarise({
       store,
       threadId,
@@ -241,12 +257,18 @@ export function pauseSummaries({
         cacheKeyOf(threadId),
         clock,
       ),
-      // The host's own tools, which every turn offers, so the request matches the chat's.
-      tools: sdkTools(hostTools),
+      tools: sdkTools(hostToolsFor(setup.features)),
       toolCharacters: usage.tools,
       prompts,
-      state: () => checkpointState(threadId, model),
-      rebuildPrefix: () => prefixFrom(thread, clock.now(), model, language),
+      state: () => checkpointState(threadId, model, setup.features),
+      rebuildPrefix: () =>
+        prefixFrom(
+          thread,
+          clock.now(),
+          language,
+          catalogue(thread.agentId),
+          setup,
+        ),
       signal,
       now: clock.now,
       always: false,

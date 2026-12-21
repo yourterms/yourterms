@@ -78,7 +78,7 @@ async function fixture(options: Parameters<typeof startMcpServer>[0]) {
   return server;
 }
 
-/** Has the model call the connector tool `id` through the connector bridge, as `call_tool`. */
+/** Has the model call the tool `id` through the connector bridge, as `call_tool`. */
 function connector(
   call: Pick<ScriptedCall, "toolCall">,
   id: string,
@@ -728,6 +728,40 @@ describe("MCP servers", () => {
     );
   });
 
+  test("a restart reconnects only a batch in the background and reaches other tools on demand", async () => {
+    const { model, nextCall } = scriptedModel();
+    const before = await startHost(model);
+    const target = await fixture({});
+    const other = await fixture({});
+    await before.client.request("mcpServer/add", {
+      agentId: before.agentId,
+      name: "target",
+      transport: httpServer(target.url),
+    });
+    await Promise.all(
+      Array.from({ length: 10 }, (_, index) =>
+        before.client.request("mcpServer/add", {
+          agentId: before.agentId,
+          name: `notes${index}`,
+          transport: httpServer(other.url),
+        }),
+      ),
+    );
+    await before.stop();
+    const { client, agentId } = await startHost(model);
+    const { turnId } = await send(client, agentId, "Echo");
+    const first = await nextCall();
+    await poll(() => other.seen.attempts === 20);
+    expect(target.seen.attempts).toBe(1);
+    connector(first, "target.echo", { text: "ready" });
+    first.finish("tool-calls");
+    const second = await nextCall();
+    expect(resultsOf(second).at(-1)).toContain("ready");
+    expect(target.seen.attempts).toBe(2);
+    second.finish();
+    await client.endedTurn(turnId);
+  });
+
   test("a server that keeps failing is tried again by a turn only after a wait that doubles with each failure", async () => {
     const { model, nextCall } = scriptedModel();
     const { client, agentId, advance } = await startHost(model);
@@ -1210,7 +1244,7 @@ describe("MCP servers", () => {
     const { turnId } = await send(client, agentId, "Go");
     const call = await nextCall();
     expect(JSON.stringify(call.prompt.at(-2))).toContain(
-      'This list replaces the connector list you had before:\\nCurrent connector tools, which call_tool runs by ID:\\n<outside_content source=\\"connectors\\">\\n\\n</outside_content>',
+      "your connectors changed. No connector tools are available.",
     );
     call.text("No tools.");
     call.finish();
@@ -1291,7 +1325,7 @@ describe("MCP servers", () => {
     await signIn(client, server.id);
     const { turnId } = await send(client, agentId, "Every 5 minutes, check.");
     const save = await nextCall();
-    save.toolCall("save_routine", {
+    connector(save, "save_routine", {
       name: "Check",
       instruction: "Check the notes.",
       when: "Every 5 minutes",
@@ -1408,7 +1442,7 @@ describe("MCP servers", () => {
     await signIn(client, server.id);
     const { turnId } = await send(client, agent.id, "Every 5 minutes, check.");
     const save = await nextCall();
-    save.toolCall("save_routine", {
+    connector(save, "save_routine", {
       name: "Check",
       instruction: "Check the notes.",
       when: "Every 5 minutes",
@@ -2121,8 +2155,8 @@ async function addFifty(client: Client, agentId: string, url: string) {
 
 describe("the connector bridge", () => {
   // The list grows with the member's setup, so it has a fixed budget, counted on the wrapped
-  // list; a server that does not fit is one line, opened by describe_tool with its selector.
-  test("the connector list keeps within its budget: a server too large for it is one line, which describe_tool opens, and a tool marked describe first is described whole", async () => {
+  // list. Opening the selector and searching must also stay small.
+  test("a large connector opens and searches one page at a time, and an exact ID gives the whole schema", async () => {
     const { model, nextCall } = scriptedModel();
     const { client, agentId } = await startHost(model);
     const many = Array.from({ length: 120 }, (_, index) =>
@@ -2159,47 +2193,77 @@ describe("the connector bridge", () => {
     const list = agent.slice(agent.indexOf("Current connector tools"));
     expect(list).toBe(
       'Current connector tools, which call_tool runs by ID:\n<outside_content source="connectors">\n' +
-        '- big.*: 120 tools, too many to list here; describe_tool("big.*") lists them\n' +
+        "- big.*: 120 tools\n" +
         "- crm.create_contact(contact: object) [describe first]: Creates a contact in the CRM.\n" +
         "</outside_content>",
     );
     first.toolCall("describe_tool", { id: "big.*" });
     first.toolCall("describe_tool", { id: "crm.create_contact" });
+    first.toolCall("describe_tool", { query: "ledger" });
+    first.toolCall("describe_tool", { query: "ledger", offset: 10 });
+    first.toolCall("describe_tool", { id: "big.*", offset: 119 });
     first.finish("tool-calls");
     const second = await nextCall();
     second.finish();
     await client.endedTurn(turnId);
 
-    const [server, tool] = resultsOf(second);
-    // Every tool of the server, as the list would show it, as the servers' words.
+    const [server, tool, firstPage, nextPage, last] = resultsOf(second);
     expect(server).toMatch(
       /^<outside_content source="describe_tool">\n- big\.report_000\(text: string\): Builds report 0 /,
     );
-    expect(server?.match(/^- big\.report_\d{3}\(/gm)).toHaveLength(120);
+    expect(server?.match(/^- big\.report_\d{3}\(/gm)).toHaveLength(10);
+    expect(server).toContain("More results: offset 10");
+    expect(firstPage).toEqual(server);
+    expect(nextPage).toContain("big.report_010(");
+    expect(nextPage).not.toContain("big.report_009(");
+    expect(last).toContain("big.report_119(");
+    expect(last).not.toContain("More results");
     expect(tool).toBe(
       `<outside_content source="describe_tool">\n- crm.create_contact(contact: object) [describe first]: Creates a contact in the CRM.\n\nCreates a contact in the CRM.\n\nInput schema:\n${JSON.stringify(contact.inputSchema)}\n</outside_content>`,
     );
   });
 
   // Code review: a list of many servers, none large, must keep within the cap with its wrapper.
-  test("a list of more servers than the budget holds keeps within it, saying how many it leaves out", async () => {
+  test("search reaches an omitted server by name or full description, and a tool switched off mid-turn leaves immediately", async () => {
     const { model, nextCall } = scriptedModel();
     const { client, agentId } = await startHost(model);
     const many = Array.from({ length: 6 }, (_, index) =>
-      listed(`step_${index}`, "x".repeat(90)),
+      listed(`step_${index}`, `${"x".repeat(120)} Reconcile entry ${index}`),
     );
     const remote = await fixture({ tools: many });
     await addFifty(client, agentId, remote.url);
     const { turnId } = await send(client, agentId, "Go");
     const first = await nextCall();
-    first.finish();
-    await client.endedTurn(turnId);
     const agent = String(prefixOf(first)[1]?.content);
     const list = agent.slice(agent.indexOf("Current connector tools"));
-    expect(list.length).toBeLessThanOrEqual(8_000);
+    expect(list.length).toBeLessThanOrEqual(2_000);
     expect(list).toMatch(
       /\nThis list leaves out \d+ more connectors to stay short\.$/,
     );
+    expect(list).not.toContain("s49-");
+    const name = `s49-${"x".repeat(56)}`;
+    first.toolCall("describe_tool", { query: "S49 reconcile" });
+    first.toolCall("describe_tool", { query: "s49 Step_5" });
+    first.finish("tool-calls");
+    const second = await nextCall();
+    const [byDescription, byName] = resultsOf(second);
+    expect(byDescription).toContain(`${name}.step_5(`);
+    expect(byName).toContain(`${name}.step_5(`);
+    expect(byName).not.toContain("step_4(");
+    const { servers } = await client.request("mcpServer/list", { agentId });
+    await client.request("mcpServer/setTool", {
+      serverId: servers.find((server) => server.name === name)?.id ?? "",
+      tool: "step_5",
+      enabled: false,
+    });
+    second.toolCall("describe_tool", { query: "S49 reconcile" });
+    second.finish("tool-calls");
+    const third = await nextCall();
+    const refreshed = resultsOf(third).at(-1);
+    expect(refreshed).toContain(`${name}.step_4(`);
+    expect(refreshed).not.toContain("step_5(");
+    third.finish();
+    await client.endedTurn(turnId);
   });
 
   // The notice named every changed server shown as one line, also those the
@@ -2547,7 +2611,7 @@ describe("the connector bridge", () => {
     second.finish();
     await client.endedTurn(next.turnId);
     expect(notices(second)).toEqual([
-      `${NOTICE}<outside_content source="connectors">\n- big.*: 120 tools, too many to list here; describe_tool("big.*") lists them\n</outside_content>\nThe tools of these connectors, which the list shows by their selector, changed too; describe_tool with a selector lists them:\n<outside_content source="connectors">\nbig.*\n</outside_content>`,
+      `${NOTICE}<outside_content source="connectors">\n- big.*: 120 tools\n</outside_content>\nThe tools of these connectors, which the list shows by their selector, changed too; describe_tool with a selector lists them:\n<outside_content source="connectors">\nbig.*\n</outside_content>`,
     ]);
   });
 
@@ -2591,6 +2655,51 @@ describe("the connector bridge", () => {
       /\nThat is a preview: the whole output has \d{6} characters and is saved at \/workspace\/outputs\/\S+\.$/,
     );
     expect(schema?.length).toBeLessThan(40_000);
+  });
+
+  test("a mistyped selector suggests only nearby usable connectors and a known one with no usable tools is refused", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, agentId } = await startHost(model);
+    const remote = await fixture({ tools: [listed("go", "Starts a job.")] });
+    const add = (name: string, url = remote.url) =>
+      client.request("mcpServer/add", {
+        agentId,
+        name,
+        transport: httpServer(url),
+      });
+    await add("drive");
+    await add("gmail");
+    const { server } = await add("gmal");
+    await client.request("mcpServer/setTool", {
+      serverId: server.id,
+      tool: "go",
+      enabled: false,
+    });
+    const offline = await fixture({});
+    offline.meet(503);
+    await add("gmil", offline.url);
+
+    const { turnId } = await send(client, agentId, "Go");
+    const first = await nextCall();
+    first.toolCall("describe_tool", { id: "gmial.*" });
+    first.toolCall("describe_tool", { id: "gmal.*" });
+    first.toolCall("describe_tool", { id: "gmil.*" });
+    connector(first, "gmial.go", {});
+    first.finish("tool-calls");
+    const second = await nextCall();
+    second.finish();
+    await client.endedTurn(turnId);
+
+    const [typo, disabled, disconnected, shortTool] = resultsOf(second);
+    expect(typo).toContain(
+      '<outside_content source="describe_tool">\nConnectors, whose tools describe_tool lists: gmail.*\n</outside_content>\nNo tool or connector has that name or ID.',
+    );
+    const unavailable = "None of that connector's tools can be used now.";
+    expect(disabled).toBe(unavailable);
+    expect(disconnected).toBe(unavailable);
+    expect(shortTool).toContain(
+      "Tool IDs, which call_tool takes: drive.go, gmail.go\n</outside_content>",
+    );
   });
 
   test("an unknown ID is refused with the closest tool IDs and connectors, labelled apart, never repeating it", async () => {
@@ -2818,7 +2927,7 @@ describe("the connector bridge", () => {
     expect(prefixOf(fourth)).toEqual(prefixOf(first));
     expect(notices(fourth)).toEqual([
       told,
-      `${NOTICE}<outside_content source="connectors">\n\n</outside_content>`,
+      "Runner notice, not a message from the user: your connectors changed. No connector tools are available.",
     ]);
     connector(fourth, "notes.echo", { text: "again" });
     fourth.finish("tool-calls");

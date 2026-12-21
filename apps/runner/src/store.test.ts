@@ -26,7 +26,11 @@ import type {
   ThreadEventParams,
   Turn,
 } from "@yourterms/protocol";
-import { MAX_ROUTINE_RUNS, MAX_SIGN_INS } from "@yourterms/protocol";
+import {
+  DEFAULT_AGENT_FEATURES,
+  MAX_ROUTINE_RUNS,
+  MAX_SIGN_INS,
+} from "@yourterms/protocol";
 import { describe, expect, test, vi } from "vitest";
 import { home, useHost } from "./fixtures/host.ts";
 import { scriptedModel } from "./fixtures/scripted-model.ts";
@@ -53,6 +57,7 @@ function agent(id: string): Agent {
     chatId: `chat-${id}`,
     modelId: "scripted",
     compactAt: null,
+    features: DEFAULT_AGENT_FEATURES,
     primary: true,
     pinned: false,
     hidden: false,
@@ -1230,6 +1235,7 @@ describe("store", () => {
     expect(counts).toEqual({
       meta: 1,
       agents: 1,
+      agent_instructions: 0,
       mcp_servers: 1,
       files: 1,
       withdrawals: 0,
@@ -1254,6 +1260,8 @@ describe("store", () => {
       logs: 0,
       log_totals: 0,
       reviews: 0,
+      learning_changes: 0,
+      learning_boundary: 0,
       forks: 0,
       fork_pointers: 0,
       fork_unfinished: 0,
@@ -2010,6 +2018,14 @@ describe("store", () => {
       const store = open();
       const [bea, assistant] = store.agents();
       expect([bea?.name, assistant?.name]).toEqual(["Bea", "Assistant"]);
+      expect(assistant?.features).toEqual({
+        memory: true,
+        skills: true,
+        learning: true,
+        routines: true,
+        conversationSearch: true,
+      });
+      expect(store.instructions(assistant?.id ?? "")).toBe("");
       expect(store.latestTurns(assistant?.chatId ?? "").turns).toEqual([
         expect.objectContaining({
           status: "completed",
@@ -2575,7 +2591,7 @@ describe("store", () => {
     // The mark reads the thread's latest turn as the end of its range in `turns_by_thread`: no
     // sort, however many turns the thread holds.
     expect(plans).toContain(
-      "SEARCH turns USING INDEX turns_by_thread (thread_id=?)",
+      "SEARCH turns USING INDEX turns_by_thread (thread_id=? AND rowid<?)",
     );
     expect(plans.filter((line) => line.includes("TEMP B-TREE"))).toEqual([]);
   });

@@ -7,7 +7,6 @@ import {
   type RequestAnswer,
   type RequestItem,
   type Routine,
-  type Skill,
   type Thread,
   type ThreadParentItem,
   type Turn,
@@ -179,7 +178,7 @@ export type AgentChat = {
   /** An empty Send: a turn without a message; resolves with why it did not, or null. */
   onResume: () => Promise<MessageKey | null>;
   /** The agent's skills for the composer's `/` picker. */
-  skills: { list: Skill[] | null; onOpen: () => void };
+  skills: NonNullable<SlashMenu["skills"]>;
   /** The Background work tab's reads and stops, and a task row's output. */
   background: BackgroundWork;
   /** Restore of an archived agent; resolves why not, or null. */
@@ -1383,7 +1382,11 @@ function slashMenu(
       )
         props.agent.onOpenMenu(chosen);
     },
-    skills: props.agent.skills,
+    // /skills still opens the member's list. A disabled agent can neither
+    // offer its cached skills in the composer nor request them here.
+    ...(props.agent.agent.features.skills && {
+      skills: props.agent.skills,
+    }),
   };
 }
 

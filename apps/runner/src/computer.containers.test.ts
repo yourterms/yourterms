@@ -620,7 +620,7 @@ test("the runner's tools run in the agent's real computer", async () => {
   expect(first.prompt[1]).toEqual({
     role: "system",
     content:
-      'Current memory:\n<outside_content source="memory">\nLikes capitals.\n</outside_content>\n\nCurrent skills:\n<outside_content source="skills">\n- shout: Shouts a file. (/home/box/skills/shout/SKILL.md)\n</outside_content>\n\nCurrent connector tools, which call_tool runs by ID:\n<outside_content source="connectors">\n\n</outside_content>',
+      'Memory snapshot at last context refresh:\n<outside_content source="memory">\nLikes capitals.\n</outside_content>\n\nSkills snapshot:\n<outside_content source="skills">\n- shout: Shouts a file.\n</outside_content>',
   });
   first.toolCall("shell", {
     command:

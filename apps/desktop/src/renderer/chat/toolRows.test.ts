@@ -45,6 +45,14 @@ test.each([
     "Convert the report",
   ],
   [
+    "folder_rules",
+    { folder: "reports" },
+    "Reading folder rules",
+    "Read folder rules",
+    "Couldn’t read folder rules",
+    "reports",
+  ],
+  [
     "read_file",
     { path: "/workspace/notes.md" },
     "Reading",
@@ -98,6 +106,14 @@ test.each([
     "Searching chats",
     "Searched chats",
     "Couldn’t search chats",
+    "invoice",
+  ],
+  [
+    "search_skills",
+    { query: "invoice" },
+    "Searching skills",
+    "Searched skills",
+    "Couldn’t search skills",
     "invoice",
   ],
   [

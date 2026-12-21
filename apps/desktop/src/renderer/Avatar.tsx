@@ -135,7 +135,7 @@ export function ColorChoice({
               checked={value === option}
               onChange={() => onChange(option)}
               aria-label={t(colorNames[option])}
-              className="sr-only"
+              className="absolute inset-0 size-full opacity-0"
             />
           </label>
         ))}

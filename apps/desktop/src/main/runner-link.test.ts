@@ -3,6 +3,7 @@ import {
   type ClientMethod,
   errorCodes,
   MAX_TEXT_LENGTH,
+  MIN_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
 } from "@yourterms/protocol";
 import { afterEach, expect, test, vi } from "vitest";
@@ -163,6 +164,13 @@ test.each([
       },
     },
     connection: { state: "ready", runner: { capabilities: ["later"] } },
+  },
+  {
+    host: "just below the protocol window",
+    status: {
+      result: { ...status, protocolVersion: MIN_PROTOCOL_VERSION - 1 },
+    },
+    connection: { state: "unavailable", reason: "hostOutdated", retryAt: null },
   },
   {
     host: "of protocol 52, with a separate thread for each run",

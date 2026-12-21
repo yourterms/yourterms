@@ -23,12 +23,18 @@ export function matchEntries<T extends SlashEntry>(
   query: string,
 ): T[] {
   const needle = query.toLowerCase();
-  const found = entries.filter(
-    ({ name, description }) =>
-      name.includes(needle) || description.toLowerCase().includes(needle),
-  );
-  const first = found.filter(({ name }) => name.startsWith(needle));
-  return [...first, ...found.filter((entry) => !first.includes(entry))];
+  if (!needle) return entries;
+  const first: T[] = [];
+  const rest: T[] = [];
+  for (const entry of entries) {
+    if (entry.name.startsWith(needle)) first.push(entry);
+    else if (
+      entry.name.includes(needle) ||
+      entry.description.toLowerCase().includes(needle)
+    )
+      rest.push(entry);
+  }
+  return [...first, ...rest];
 }
 
 /** The text with `/name ` in the token's place, and the caret after it. */

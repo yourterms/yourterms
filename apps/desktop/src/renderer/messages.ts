@@ -559,6 +559,9 @@ const en = {
   "tool.shell.running": "Running a command",
   "tool.shell.done": "Ran a command",
   "tool.shell.failed": "Command failed",
+  "tool.folderRules.running": "Reading folder rules",
+  "tool.folderRules.done": "Read folder rules",
+  "tool.folderRules.failed": "Couldn’t read folder rules",
   "tool.readFile.running": "Reading a file",
   "tool.readFile.done": "Read a file",
   "tool.readFile.failed": "Couldn’t read a file",
@@ -595,6 +598,9 @@ const en = {
   "tool.searchChats.running": "Searching chats",
   "tool.searchChats.done": "Searched chats",
   "tool.searchChats.failed": "Couldn’t search chats",
+  "tool.searchSkills.running": "Searching skills",
+  "tool.searchSkills.done": "Searched skills",
+  "tool.searchSkills.failed": "Couldn’t search skills",
   "tool.readChatItem.running": "Reading from a chat",
   "tool.readChatItem.done": "Read from a chat",
   "tool.readChatItem.failed": "Couldn’t read from a chat",
@@ -656,12 +662,12 @@ const en = {
   "work.workedFor": "Worked for {duration}",
 
   // The agent's menu, requests in the chat, the / picker and the lines.
-  "agentMenu.open": "Settings, memory, skills and connections",
+  "agentMenu.open": "Agent details",
   "agentMenu.tabs": "Agent settings",
   "agentMenu.close": "Close",
   "agentMenu.loadFailed": "Couldn’t load",
   "agentMenu.unavailable":
-    "You can change this agent’s settings, routines, memory, skills and connections once the agent host is connected again.",
+    "The app isn’t connected to the agent host. You can make changes once it reconnects.",
   "appSettings.title": "Settings",
   "appSettings.open": "Settings…",
   "appSettings.shortcut": isMac ? "⌘," : "Ctrl+,",
@@ -791,6 +797,28 @@ const en = {
   "appSettings.status": "Status",
   "appSettings.addressInUse": "Of the address in use:",
   "settings.tab": "Settings",
+  "settings.instructions": "Instructions (optional)",
+  "settings.instructionsHint":
+    "Describe this agent’s job and any rules it should follow across tasks.",
+  "settings.loadingInstructions": "Loading instructions…",
+  "settings.advanced": "Advanced",
+  "settings.advancedHint":
+    "Saved changes apply from the next reply. Even with Saved memory or Skills off, commands the agent runs can still read or change its memory and skill files.",
+  "settings.memory": "Saved memory",
+  "settings.memoryHint":
+    "Let the agent remember and use facts and preferences across tasks.",
+  "settings.skills": "Skills",
+  "settings.skillsHint":
+    "Let the agent use and save methods for repeated tasks.",
+  "settings.learning": "Automatic learning",
+  "settings.learningHint":
+    "Let the agent update memory and skills on its own. Turning this off discards automatic updates in progress. You can still ask it to save a preference with Saved memory on or a method with Skills on.",
+  "settings.routines": "Manage routines in chat",
+  "settings.routinesHint":
+    "Let the agent list, create, edit or delete routines in chat. Existing routines keep running if you turn this off.",
+  "settings.conversationSearch": "Conversation search",
+  "settings.conversationSearchHint":
+    "Let the agent search its chat and threads by keyword. With search off, it can still use the current conversation.",
   "settings.save": "Save changes",
   "settings.model": "Model",
   "settings.modelHint": "Its chat and threads use it from their next reply.",
@@ -834,7 +862,9 @@ const en = {
   "discard.confirm": "Discard",
   "memory.tab": "Memory",
   "memory.description":
-    "What {name} remembers. Its chat reads the memory saved here when it starts and after Reset chat. A chat already under way gets it once a summary of its earlier messages is saved.",
+    "{name} reads this when a chat or thread starts. Existing conversations may use an older version until {name} summarises them. For an immediate correction, tell {name} in that conversation.",
+  "memory.disabled":
+    "You can still edit memory here. To let {name} use it in new conversations, turn on Saved memory under Settings › Advanced.",
   "memory.field": "Memory",
   "memory.loading": "Loading memory…",
   "memory.empty": "Nothing remembered yet",
@@ -859,12 +889,19 @@ const en = {
   "routines.stateAsked": "Asked for your input",
   "routines.lineDeleted": "This routine was deleted",
   "routines.whenSignIn": "{when} · Waiting for you to sign in",
-  "routines.whenFailed": "{when} · 1 failed run",
+  "routines.failedOnce": "1 failed run",
+  "routines.failedRuns": "{count} failed in a row",
   "routines.whenFailing": "{when} · Failing ({count} in a row)",
   "routines.whenArchived": "{when} · Paused while {name} is archived",
   "routines.whenFinished": "{when} · No further runs scheduled",
   "routines.whenNext": "{when} · Next {next}",
-  "routines.lastRun": "Last run: {outcome} {at}",
+  "routines.whenCapped": "{when} · Hourly run limit reached",
+  "routines.limit": "Limit reached",
+  "routines.ended": "Schedule ended",
+  "routines.on": "On",
+  "routines.off": "Off",
+  "routines.disabled":
+    "Existing routines keep running. To manage routines in chat, turn on Manage routines in chat under Settings › Advanced.",
   "routines.active": "{name} runs on its schedule",
   "routines.changeFailed": "Couldn’t change routine",
   "routines.instruction": "Instruction",
@@ -872,7 +909,7 @@ const en = {
   "routines.reports": "Reports in the chat",
   "routines.reportsEvery": "Every run",
   "routines.reportsAttention":
-    "Only runs that need you; the others stay in the run history",
+    "Only when something is new or needs your attention",
   "routines.pause": "Pause",
   "routines.resume": "Resume",
   "routines.test": "Test",
@@ -882,9 +919,9 @@ const en = {
   "routines.testFailed": "Couldn’t start the run",
   "routines.stillRunning":
     "This thread is busy. Check it for requests or wait for the agent to finish.",
-  "routines.edit": "Edit",
+  "routines.edit": "Edit in chat",
   "routines.editMessage": "Edit your routine: “{name}” ",
-  "routines.delete": "Delete routine {name}",
+  "routines.actions": "More actions for {name}",
   "routines.deleteTitle": "Delete {name}?",
   "routines.deleteDescription":
     "This deletes the routine’s schedule, run history and thread, including your replies. Reports already in the chat stay there. This can’t be undone.",
@@ -930,27 +967,61 @@ const en = {
 
   "skills.tab": "Skills",
   "skills.description":
-    "Instructions {name} can follow for a kind of task. {name} sees each skill’s name and description and may use one on its own; to ask for one, type / at the start of a message and choose it.",
+    "A skill tells {name} how to do a task. For some skills, you need to ask by name. {name} can choose the rest. To pick a skill, type / at the start of a message.",
+  "skills.disabled":
+    "You can still add and remove skills here. To let {name} use them in chat, turn on Skills under Settings › Advanced.",
   "skills.loading": "Loading skills…",
+  "skills.more": "Show more",
   "skills.empty": "No skills yet",
   "skills.add": "Add skill…",
   "skills.adding": "Adding…",
   "skills.addHint":
-    "A SKILL.md file, or a zip with SKILL.md at its top or in a single top-level folder. The file or zip can be up to 10 MB, and a zip’s files up to 10 MB unpacked. A skill with the same name is replaced, including all its files.",
+    "Choose a SKILL.md file or a zip of the skill folder. If agents/openai.yaml requires you to ask for the skill by name, zip the whole folder to keep that rule. The limit is 10 MB before and after unpacking. A skill with the same name replaces the previous one and all its files.",
   "skills.addFailed": "Couldn’t add skill",
   "skills.tooLarge":
     "This file is over 10 MB, the most a SKILL.md file or a zip can be.",
   "skills.invalid":
-    "The agent host couldn’t add this as a skill. SKILL.md must start with front matter that gives a name (up to 64 lowercase letters, digits and single hyphens, such as monthly-vat-check) and a description (up to 1,024 characters). In a zip, SKILL.md must be at the top or in a single top-level folder, the zip can’t be encrypted, and its files can unpack to at most 10 MB.",
+    "Start SKILL.md with a name and description in the front matter. Use up to 64 lowercase letters, digits and single hyphens for the name and 1,024 characters for the description. To replace a skill that you must ask for by name, keep disable-model-invocation: true in SKILL.md or include its agents/openai.yaml policy. Use an unencrypted zip up to 10 MB before and after unpacking, with SKILL.md at the top or in a single top-level folder.",
   "skills.remove": "Remove {name}",
   "skills.removeTitle": "Remove {name}?",
   "skills.removeDescription":
     "Its folder and files are deleted from {agent}’s computer.",
   "skills.removeAction": "Remove skill",
   "skills.keep": "Keep skill",
+
+  "learning.tab": "Change history",
+  "learning.description":
+    "Up to 50 changes the agent made to memory and skills in the past 30 days, newest first.",
+  "learning.loading": "Loading changes…",
+  "learning.empty": "No recent changes to memory or skills",
+  "learning.more": "Show older changes",
+  "learning.both": "Memory and skills",
+  "learning.skill": "Skill · {name}",
+  "learning.automatic": "Automatic learning · {when}",
+  "learning.requested": "Saved on request · {when}",
+  "learning.before": "Before",
+  "learning.after": "After",
+  "learning.absent": "No file",
+  "learning.emptyFile": "Empty file",
+  "learning.undo": "Undo change…",
+  "learning.dirty":
+    "Save or discard your edits in Memory before undoing this change.",
+  "learning.title": "Undo the change from {when}?",
+  "learning.effect":
+    "This restores the previous versions and removes any skills or files this change added. Earlier messages stay in place. Until the agent summarises a chat or thread, it may still use the change you undo.",
+  "learning.keep": "Keep change",
+  "learning.confirm": "Undo change",
+  "learning.working": "Undoing…",
+  "learning.undone": "Undone",
+  "learning.conflict":
+    "Undo would overwrite a later edit, so nothing was undone. You can edit Memory or replace a skill under Skills.",
+  "learning.gone":
+    "This change is no longer available. History keeps the last 50 changes for up to 30 days.",
+
   "connections.tab": "Connections",
   "connections.description":
     "Apps and data this agent can use, through MCP servers.",
+  "connections.connectedOneTool": "Connected · 1 tool",
   "connections.connectedTools": "Connected · {count} tools",
   "connections.actions": "More actions for {name}",
   "connections.removeItem": "Remove connection…",
@@ -1122,6 +1193,7 @@ const en = {
   "slash.commands": "Commands",
   "slash.skills": "Skills",
   "slash.loading": "Loading skills…",
+  "slash.failed": "Couldn’t load skills",
   "slash.noMatches": "No commands or skills match “{query}”",
   "slash.compact":
     "Make room for the AI model now, from older tool output and earlier messages",

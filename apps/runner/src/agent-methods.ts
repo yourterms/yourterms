@@ -12,6 +12,7 @@ import { agentName } from "./agents.ts";
 import type { Broadcasting, Handlers } from "./clients.ts";
 import { appKeyEndpoints, config } from "./config.ts";
 import { oneAtATime } from "./home.ts";
+import { undoLearning } from "./learning.ts";
 import { readMemory, writeMemory } from "./memory.ts";
 import type { ModelRules } from "./model-rules.ts";
 import { keyedQueue } from "./queue.ts";
@@ -22,7 +23,7 @@ import { addSkill, InvalidSkill, listSkills, removeSkill } from "./skills.ts";
 import { mediaTypeOf } from "./tools.ts";
 import { Secret } from "./vault.ts";
 
-/** What this host can do that an older host lacks (the protocol's Versions); none yet. */
+/** What this host can do that an older host lacks (the protocol's Versions). */
 const CAPABILITIES: string[] = [];
 
 /**
@@ -147,6 +148,10 @@ export function agentMethods({
       return { models: changed };
     },
 
+    "instructions/read": ({ agentId }) => ({
+      text: store.instructions(requireAgent(agentId).id),
+    }),
+
     "memory/read": async ({ agentId }) => ({
       text: (await readMemory(await computerOf(agentId))).slice(
         0,
@@ -155,21 +160,39 @@ export function agentMethods({
     }),
 
     "memory/write": async ({ agentId, text }) => {
-      requireAgent(agentId);
-      const computer = await computerOf(agentId);
-      await oneAtATime(agentId, () => writeMemory(computer, text));
+      await oneAtATime(agentId, async () => {
+        requireAgent(agentId);
+        await writeMemory(await computerOf(agentId), text);
+        store.transaction(() => store.fenceLearning(agentId));
+      });
       return {};
     },
 
-    "skill/list": async ({ agentId }) => ({
-      skills: await listSkills(await computerOf(agentId)),
-    }),
+    "learning/list": ({ agentId, before }) => {
+      requireAgent(agentId);
+      return store.learningPage(agentId, before);
+    },
+
+    "learning/undo": async ({ agentId, id }) => {
+      await oneAtATime(agentId, async () => {
+        requireAgent(agentId);
+        await undoLearning(store, agentId, await computerOf(agentId), id);
+      });
+      return {};
+    },
+
+    "skill/list": async ({ agentId, after, name }) =>
+      listSkills(await computerOf(agentId), after, name),
 
     "skill/add": async ({ agentId, data }) => {
-      requireAgent(agentId);
-      const computer = await computerOf(agentId);
       try {
-        const added = await addSkill(computer, Buffer.from(data, "base64"));
+        const added = await oneAtATime(agentId, async () => {
+          requireAgent(agentId);
+          const computer = await computerOf(agentId);
+          const result = await addSkill(computer, Buffer.from(data, "base64"));
+          store.transaction(() => store.fenceLearning(agentId));
+          return result;
+        });
         return { skill: added.skill };
       } catch (error) {
         if (error instanceof InvalidSkill)
@@ -179,9 +202,12 @@ export function agentMethods({
     },
 
     "skill/remove": async ({ agentId, name }) => {
-      requireAgent(agentId);
-      if (!(await removeSkill(await computerOf(agentId), name)))
-        throw new RequestError("not_found", "No skill with that name.");
+      await oneAtATime(agentId, async () => {
+        requireAgent(agentId);
+        if (!(await removeSkill(await computerOf(agentId), name)))
+          throw new RequestError("not_found", "No skill with that name.");
+        store.transaction(() => store.fenceLearning(agentId));
+      });
       return {};
     },
 
@@ -235,7 +261,7 @@ export function agentMethods({
       return { unread };
     },
 
-    "agent/create": async ({ name, color, modelId }) => {
+    "agent/create": async ({ name, color, modelId, instructions }) => {
       // The model it gets, the default included, must be one an agent can be given now; with
       // none, the default is refused with the reason.
       const effective =
@@ -247,6 +273,7 @@ export function agentMethods({
       return {
         agent: await agents.createAgent({
           name: agentName(name),
+          ...(instructions !== undefined && { instructions }),
           ...(color !== undefined && { color }),
           ...(effective !== undefined && { modelId: effective }),
         }),

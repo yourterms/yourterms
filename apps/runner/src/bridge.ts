@@ -26,9 +26,13 @@ export const CALL_TOOL = "call_tool";
  * The most characters the connector list may take, its heading and wrapper included, in a prefix
  * and in a notice: a list that grows with the member's setup has a fixed budget, so its growth is a
  * choice and never passes unseen.
- * About 2,000 tokens, the room the skills list has on a model with a 200,000-token window.
+ * The full catalogue is searchable beyond the short list.
  */
-const DIRECTORY_CAP = 8_000;
+const DIRECTORY_CAP = 2_000;
+/** Each lookup returns one page, even for a connector with thousands of tools. */
+const PAGE = 10;
+/** Stop after checking this many candidates, even when only a few match all terms. */
+const SEARCH_WINDOW = 100;
 /** The most characters of a server's description of a tool the list shows. */
 const DESCRIPTION_MAX = 100;
 /** The longest signature the list shows; a longer one is described on request. */
@@ -71,14 +75,19 @@ type Entry = {
   check: ValidateFunction | null;
 };
 
+type SearchHit = { text: string; line: string };
+
 /**
  * The agent's connectors as the bridge reads them, built once per change of its servers
  * (`catalogueOf`): every tool by its ID, each usable server's list lines, the connector list, the
  * catalogue's fingerprint and the candidates a close match is looked for among.
  */
 export type Catalogue = {
-  connectors: Connector[];
   byId: Map<string, Entry>;
+  /** All server names, including those with no usable tools. */
+  names: Set<string>;
+  /** Enabled tools of connected servers by fragments of their IDs and full descriptions. */
+  search: Map<string, SearchHit[]>;
   /** Each usable server's lines, by its name. */
   lines: Map<string, string[]>;
   /** The connector list, as a prefix holds it and a notice repeats it. */
@@ -177,18 +186,34 @@ export function catalogueOf(
       }
       byId.set(tool.id, { connector, tool, check });
     }
+  const names = new Set<string>();
   const lines = new Map<string, string[]>();
+  const search: Catalogue["search"] = new Map();
   const ids: string[] = [];
   for (const connector of sorted) {
+    names.add(connector.name);
     if (!connector.connected) continue;
     const own = connector.tools.filter((tool) => usable(byId.get(tool.id)));
-    if (own.length > 0) lines.set(connector.name, own.map(lineOf));
+    if (own.length === 0) continue;
+    const listed = own.map((tool) => {
+      const line = lineOf(tool);
+      const text = `${tool.id}\n${tool.listed.description}`.toLowerCase();
+      const hit = { text, line };
+      for (const fragment of fragments(text)) {
+        const matches = search.get(fragment);
+        if (matches === undefined) search.set(fragment, [hit]);
+        else matches.push(hit);
+      }
+      return line;
+    });
+    lines.set(connector.name, listed);
     if (ids.length < CANDIDATES) ids.push(...own.map(({ id }) => id));
   }
   const { directory, collapsed } = listOf(lines);
   return {
-    connectors: sorted,
     byId,
+    names,
+    search,
     lines,
     directory,
     collapsed,
@@ -214,6 +239,8 @@ export function connectorNotice(
   catalogue: Catalogue,
   shown: string | undefined,
 ): string {
+  if (!catalogue.directory)
+    return "Runner notice, not a message from the user: your connectors changed. No connector tools are available.";
   const before =
     shown === undefined ? {} : (JSON.parse(shown) as Record<string, string>);
   const now = JSON.parse(catalogue.fingerprint) as Record<string, string>;
@@ -295,25 +322,25 @@ export function resolveCall(
 
 /**
  * What `describe_tool` returns for a usable connector tool (its line, the server's whole
- * description and its input schema) or for a connector's selector, `<name>.*` (each of its usable
- * tools as the list shows them, however many); undefined when `id` names neither. The body is the
+ * description and its input schema) or for a connector's selector, `<name>.*` (one page of its
+ * usable tools); undefined when `id` names neither. The body is the
  * servers' words, so it is sent wrapped.
  */
 export function describeConnector(
   catalogue: Catalogue,
   id: string,
+  offset: number,
 ): ToolOutcome | undefined {
   const name = selectorOf(id);
   if (name !== undefined) {
-    if (!catalogue.connectors.some((connector) => connector.name === name))
-      return undefined;
+    if (!catalogue.names.has(name)) return undefined;
     const lines = catalogue.lines.get(name);
     return lines === undefined
       ? refused(
           "None of its tools can be used now.",
           "None of that connector's tools can be used now.",
         )
-      : read(lines.join("\n"));
+      : page(lines.slice(offset, offset + PAGE), offset + PAGE, lines.length);
   }
   const found = catalogue.byId.get(id);
   if (found === undefined) return undefined;
@@ -329,22 +356,70 @@ export function describeConnector(
 }
 
 /**
+ * Index each distinct three-character substring once per tool. Single characters also cover
+ * short terms. Any match must contain every fragment, so start with the rarest one, then check
+ * the actual terms. Neither a broad query nor a deep page walks the whole catalogue.
+ */
+function fragments(text: string): Set<string> {
+  const keys = new Set<string>();
+  for (let i = 0; i < text.length; i++) {
+    keys.add(text.charAt(i));
+    if (i + 3 <= text.length) keys.add(text.slice(i, i + 3));
+  }
+  return keys;
+}
+
+export function searchConnectors(
+  catalogue: Catalogue,
+  query: string,
+  offset: number,
+): ToolOutcome {
+  const terms = query.toLowerCase().split(/\s+/);
+  let candidates: SearchHit[] | undefined;
+  for (const key of terms.flatMap((term) => [...fragments(term)])) {
+    const hits = catalogue.search.get(key);
+    if (hits === undefined) return page([], 0, 0);
+    if (candidates === undefined || hits.length < candidates.length)
+      candidates = hits;
+  }
+  const hits = candidates ?? [];
+  const lines: string[] = [];
+  const end = Math.min(hits.length, offset + SEARCH_WINDOW);
+  while (offset < end && lines.length < PAGE) {
+    const hit = hits[offset++];
+    if (hit && terms.every((term) => hit.text.includes(term)))
+      lines.push(hit.line);
+  }
+  return page(lines, offset, hits.length);
+}
+
+function page(lines: string[], next: number, total: number): ToolOutcome {
+  return {
+    ...read(lines.join("\n")),
+    ...(next < total
+      ? { note: `More results: offset ${next}` }
+      : lines.length === 0 && { note: "No matching connector tools." }),
+  };
+}
+
+/**
  * The tool IDs and connector selectors closest to `id`, labelled apart, as one text, or "" for
  * none: by edit distance, or the same tool under another label (`anna-mail.send` for
- * `ben-mail.send`). Only the catalogue's bounded candidates are scored, against at most `MAX_TOOL_ID`
- * characters of `id`, so the work is bounded however many tools the agent has.
+ * `ben-mail.send`). A selector's `*` is never a tool name to match. Only the catalogue's bounded
+ * candidates are scored, against at most `MAX_TOOL_ID` characters of `id`.
  */
 export function closeMatches(catalogue: Catalogue, id: string): string {
   const wanted = id.slice(0, MAX_TOOL_ID).toLowerCase();
   const toolPart = (text: string) => text.slice(text.indexOf(".") + 1);
-  const scored = (candidates: string[]) =>
+  const scored = (candidates: string[], tool?: string) =>
     candidates
       .map((candidate) => {
         const lower = candidate.toLowerCase();
-        const distance = Math.min(
-          editDistance(wanted, lower),
-          editDistance(toolPart(wanted), toolPart(lower)),
-        );
+        const full = editDistance(wanted, lower);
+        const distance =
+          tool === undefined
+            ? full
+            : Math.min(full, editDistance(tool, toolPart(lower)));
         const near =
           distance <= Math.max(2, Math.floor(wanted.length / 4)) ||
           (wanted.length >= 3 && lower.includes(wanted));
@@ -356,7 +431,10 @@ export function closeMatches(catalogue: Catalogue, id: string): string {
       )
       .slice(0, MATCHES)
       .map(({ candidate }) => candidate);
-  const ids = scored(catalogue.candidates.ids);
+  const ids =
+    selectorOf(wanted) === undefined
+      ? scored(catalogue.candidates.ids, toolPart(wanted))
+      : [];
   const selectors = scored(catalogue.candidates.selectors);
   return [
     ids.length > 0 && `Tool IDs, which call_tool takes: ${ids.join(", ")}`,
@@ -458,8 +536,9 @@ function listOf(lines: Map<string, string[]>): {
   directory: string;
   collapsed: Set<string>;
 } {
+  if (lines.size === 0) return { directory: "", collapsed: new Set() };
   const drill = (name: string) =>
-    `- ${name}.*: ${lines.get(name)?.length} tools, too many to list here; describe_tool("${name}.*") lists them`;
+    `- ${name}.*: ${lines.get(name)?.length} tools`;
   const text = (entries: string[][], left = 0) => {
     const list = `${HEADING}\n${outsideContent(SOURCE, entries.flat().join("\n"))}`;
     return left === 0 ? list : `${list}${leftOut(left)}`;

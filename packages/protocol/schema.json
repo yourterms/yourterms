@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "YourTerms desktop-runner protocol",
   "description": "JSON-RPC 2.0 messages, one per line. x-clientRequests and x-runnerNotifications map each method to the $defs entries of its params and result. Generated from packages/protocol/src/protocol.ts by `pnpm --filter @yourterms/protocol schema`.",
-  "x-protocolVersion": 53,
+  "x-protocolVersion": 54,
   "x-clientRequests": {
     "runner/status": {
       "params": {
@@ -388,6 +388,14 @@
         "$ref": "#/$defs/TaskOutputResult"
       }
     },
+    "instructions/read": {
+      "params": {
+        "$ref": "#/$defs/InstructionsReadParams"
+      },
+      "result": {
+        "$ref": "#/$defs/InstructionsReadResult"
+      }
+    },
     "memory/read": {
       "params": {
         "$ref": "#/$defs/MemoryReadParams"
@@ -399,6 +407,22 @@
     "memory/write": {
       "params": {
         "$ref": "#/$defs/MemoryWriteParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    "learning/list": {
+      "params": {
+        "$ref": "#/$defs/LearningListParams"
+      },
+      "result": {
+        "$ref": "#/$defs/LearningListResult"
+      }
+    },
+    "learning/undo": {
+      "params": {
+        "$ref": "#/$defs/LearningUndoParams"
       },
       "result": {
         "$ref": "#/$defs/Empty"
@@ -777,6 +801,34 @@
             }
           ]
         },
+        "features": {
+          "type": "object",
+          "properties": {
+            "memory": {
+              "type": "boolean"
+            },
+            "skills": {
+              "type": "boolean"
+            },
+            "learning": {
+              "type": "boolean"
+            },
+            "routines": {
+              "type": "boolean"
+            },
+            "conversationSearch": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "memory",
+            "skills",
+            "learning",
+            "routines",
+            "conversationSearch"
+          ],
+          "additionalProperties": false
+        },
         "primary": {
           "type": "boolean"
         },
@@ -815,6 +867,7 @@
         "chatId",
         "modelId",
         "compactAt",
+        "features",
         "primary",
         "pinned",
         "hidden",
@@ -6190,6 +6243,10 @@
           "minLength": 1,
           "maxLength": 1000
         },
+        "instructions": {
+          "type": "string",
+          "maxLength": 4000
+        },
         "color": {
           "type": "string",
           "enum": [
@@ -6237,6 +6294,31 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 128
+        },
+        "instructions": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "features": {
+          "type": "object",
+          "properties": {
+            "memory": {
+              "type": "boolean"
+            },
+            "skills": {
+              "type": "boolean"
+            },
+            "learning": {
+              "type": "boolean"
+            },
+            "routines": {
+              "type": "boolean"
+            },
+            "conversationSearch": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
         },
         "name": {
           "type": "string",
@@ -8145,6 +8227,33 @@
       ],
       "additionalProperties": false
     },
+    "InstructionsReadParams": {
+      "type": "object",
+      "properties": {
+        "agentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "agentId"
+      ],
+      "additionalProperties": false
+    },
+    "InstructionsReadResult": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "maxLength": 4000
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false
+    },
     "MemoryReadParams": {
       "type": "object",
       "properties": {
@@ -8191,6 +8300,129 @@
       ],
       "additionalProperties": false
     },
+    "LearningListParams": {
+      "type": "object",
+      "properties": {
+        "agentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "before": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "agentId"
+      ],
+      "additionalProperties": false
+    },
+    "LearningListResult": {
+      "type": "object",
+      "properties": {
+        "changes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "at": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "automatic": {
+                "type": "boolean"
+              },
+              "undone": {
+                "type": "boolean"
+              },
+              "files": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "before": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "after": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "before",
+                    "after"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "id",
+              "at",
+              "automatic",
+              "undone",
+              "files"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "next": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "changes",
+        "next"
+      ],
+      "additionalProperties": false
+    },
+    "LearningUndoParams": {
+      "type": "object",
+      "properties": {
+        "agentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "id": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "agentId",
+        "id"
+      ],
+      "additionalProperties": false
+    },
     "SkillListParams": {
       "type": "object",
       "properties": {
@@ -8198,6 +8430,15 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 128
+        },
+        "after": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]{1,64}$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
         }
       },
       "required": [
@@ -8213,6 +8454,10 @@
           "items": {
             "$ref": "#/$defs/Skill"
           }
+        },
+        "next": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]{1,64}$"
         }
       },
       "required": [

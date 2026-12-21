@@ -30,6 +30,7 @@ import {
   type Item,
   isThread,
   type Language,
+  type LearningChange,
   type LiveItem,
   MAX_LAST_MESSAGE_LENGTH,
   MAX_ROUTINE_RUNS,
@@ -71,6 +72,8 @@ import type { Used } from "./state.ts";
 import { Secret, Vault } from "./vault.ts";
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+const LEARNING_AGE = 30 * 24 * 60 * 60_000;
 
 /** `text` on one line, cut to `MAX_LAST_MESSAGE_LENGTH` between graphemes. */
 function oneLine(text: string): string {
@@ -2255,15 +2258,18 @@ export class Store {
   }
 
   /**
-   * The ID of the thread's latest turn, by the order turns started: the last entry of
-   * `turns_by_thread`, whose entries end with the turn's rowid, so one index seek and no sort.
+   * The ID of the thread's latest turn, optionally before another turn. Each entry of
+   * `turns_by_thread` ends with the turn's rowid, so the lookup needs no sort.
    */
-  latestTurnId(threadId: string): string | undefined {
+  latestTurnId(threadId: string, before?: string): string | undefined {
     const row = this.#db
       .prepare(
-        "SELECT id FROM turns WHERE thread_id = ? ORDER BY rowid DESC LIMIT 1",
+        "SELECT id FROM turns WHERE thread_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT 1",
       )
-      .get(threadId) as { id: string } | undefined;
+      .get(
+        threadId,
+        before === undefined ? Number.MAX_SAFE_INTEGER : this.#turnRow(before),
+      ) as { id: string } | undefined;
     return row?.id;
   }
 
@@ -2373,6 +2379,56 @@ export class Store {
     const found = this.item(threadId, itemId);
     return found?.item.type === "request"
       ? { turnId: found.turnId, item: found.item }
+      : undefined;
+  }
+
+  /**
+   * What a call answered, or what a turn continued when it had no message. An empty
+   * Send points to the preceding turn with no item, so look there from its end.
+   * A steer replaces the initial message. An answer supersedes it if delivered
+   * between that message and the call. Both index ranges cover only one turn.
+   */
+  memberInput(
+    threadId: string,
+    turnId: string,
+    before?: string,
+  ): { turnId: string; item?: Item } | undefined {
+    const end =
+      before === undefined ? Number.MAX_SAFE_INTEGER : this.orderOf(before);
+    if (end === undefined) return undefined;
+    const message = this.#db
+      .prepare(
+        `SELECT id, n FROM items WHERE turn_id = ? AND type = 'userMessage'
+         AND n < ? ORDER BY n DESC LIMIT 1`,
+      )
+      .get(turnId, end) as { id: string; n: number } | undefined;
+    const answer = this.#db
+      .prepare(
+        `SELECT item_id FROM deliveries
+         LEFT JOIN items ON items.id = deliveries.after_item
+         WHERE deliveries.turn_id = ? AND words = 1
+           AND coalesce(items.n, 0) >= ? AND coalesce(items.n, 0) < ?
+         ORDER BY deliveries.n DESC LIMIT 1`,
+      )
+      .get(turnId, message?.n ?? 0, end) as { item_id: string } | undefined;
+    const id = answer?.item_id ?? message?.id;
+    if (id !== undefined) return this.item(threadId, id);
+    const turn = this.turnHeader(turnId)?.turn;
+    if (turn?.resumed) {
+      const previous = this.latestTurnId(threadId, turnId);
+      return previous === undefined ? undefined : { turnId: previous };
+    }
+    const wake = turn?.woke?.at(-1);
+    if (wake) {
+      const task = this.item(threadId, wake.itemId);
+      return task?.item.type === "task" ? task : undefined;
+    }
+    const fork = this.fork(threadId);
+    if (!fork || this.firstTurn(threadId)?.id !== turnId) return undefined;
+    const first = this.item(fork.chatId, fork.itemId);
+    return first?.item.type === "userMessage" &&
+      first.item.startedThread === threadId
+      ? first
       : undefined;
   }
 
@@ -2733,7 +2789,11 @@ export class Store {
   }
 
   /** An item of the agent's chats by its ID, or undefined when it is none of theirs. */
-  chatItem(agentId: string, itemId: string): ChatItem | undefined {
+  chatItem(
+    agentId: string,
+    itemId: string,
+    within?: string,
+  ): ChatItem | undefined {
     const row = this.#db
       .prepare(
         `SELECT items.id, items.thread_id, items.turn_id, items.seq,
@@ -2743,7 +2803,9 @@ export class Store {
          WHERE items.id = ? AND threads.thread ->> '$.agentId' = ?`,
       )
       .get(itemId, agentId) as ChatItemRow | undefined;
-    return row === undefined ? undefined : this.#chatItem(row, true);
+    if (row === undefined || (within !== undefined && row.thread_id !== within))
+      return undefined;
+    return this.#chatItem(row, within === undefined);
   }
 
   /**
@@ -2756,7 +2818,10 @@ export class Store {
     threadId: string,
     itemId: string,
     count: number,
+    within?: string,
   ): { before: Item[]; after: Item[] } {
+    if (within !== undefined && threadId !== within)
+      return { before: [], after: [] };
     const side = (comparison: "<" | ">", order: "DESC" | "ASC") => {
       const rows = this.#db
         .prepare(
@@ -3008,6 +3073,22 @@ export class Store {
       .get(threadId) as { seq: number } | undefined;
   }
 
+  /** Read separately so agent lists and notifications never carry the document. */
+  instructions(agentId: string): string {
+    const row = this.#db
+      .prepare("SELECT text FROM agent_instructions WHERE agent_id = ?")
+      .get(agentId) as { text: string } | undefined;
+    return row?.text ?? "";
+  }
+
+  saveInstructions(agentId: string, text: string): void {
+    this.#db
+      .prepare(
+        "INSERT OR REPLACE INTO agent_instructions (agent_id, text) VALUES (?, ?)",
+      )
+      .run(agentId, text);
+  }
+
   /** The IDs of the agent's threads, its chat among them. */
   agentThreads(agentId: string): string[] {
     const rows = this.#db
@@ -3027,9 +3108,12 @@ export class Store {
       "DELETE FROM files WHERE agent_id = ?",
       "DELETE FROM mcp_servers WHERE agent_id = ?",
       "DELETE FROM removals WHERE agent_id = ?",
+      "DELETE FROM learning_changes WHERE agent_id = ?",
+      "DELETE FROM learning_boundary WHERE agent_id = ?",
       "DELETE FROM routine_runs WHERE routine_id IN (SELECT id FROM routines WHERE agent_id = ?)",
       "DELETE FROM routine_state WHERE routine_id IN (SELECT id FROM routines WHERE agent_id = ?)",
       "DELETE FROM routines WHERE agent_id = ?",
+      "DELETE FROM agent_instructions WHERE agent_id = ?",
       "DELETE FROM agents WHERE id = ?",
     ])
       this.#db.prepare(statement).run(id);
@@ -3847,11 +3931,13 @@ export class Store {
     instructions: SystemModelMessage[],
     model: string,
     connectors: string,
+    checkpoint?: string,
   ): void {
     const compaction = this.compaction(threadId);
     if (compaction !== undefined) {
       this.saveCompaction(threadId, {
         ...compaction,
+        checkpoint: checkpoint ?? compaction.checkpoint,
         prefix: instructions,
         prefixModel: model,
         connectors,
@@ -5273,6 +5359,117 @@ export class Store {
   }
 
   // ---- Background reviews ----
+
+  /** Older messages, even in a parallel chat, must never teach a correction back. */
+  fenceLearning(agentId: string): void {
+    this.#db
+      .prepare(
+        `INSERT INTO learning_boundary VALUES (?, 1, (SELECT coalesce(max(n), 0) FROM items))
+         ON CONFLICT(agent_id) DO UPDATE SET revision = revision + 1, through_item = excluded.through_item`,
+      )
+      .run(agentId);
+  }
+
+  learningBoundary(agentId: string): { revision: number; through: number } {
+    const row = this.#db
+      .prepare(
+        "SELECT revision, through_item AS through FROM learning_boundary WHERE agent_id = ?",
+      )
+      .get(agentId) as { revision: number; through: number } | undefined;
+    return row ?? { revision: 0, through: 0 };
+  }
+
+  /** Only a new member message in this chat can start fresh evidence for a review. */
+  reviewInput(threadId: string, itemId: string, through: number): boolean {
+    return (
+      this.#db
+        .prepare(
+          `SELECT 1 FROM items WHERE id = ? AND thread_id = ? AND n > ?
+           AND type = 'userMessage' AND link IS NULL AND deleted = 0`,
+        )
+        .get(itemId, threadId, through) !== undefined
+    );
+  }
+
+  saveLearning(
+    agentId: string,
+    automatic: boolean,
+    files: LearningChange["files"],
+    versions: string,
+  ): void {
+    this.#db
+      .prepare(
+        `INSERT INTO learning_changes (agent_id, at, automatic, files, versions)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(
+        agentId,
+        this.#now(),
+        Number(automatic),
+        JSON.stringify(files),
+        versions,
+      );
+    this.#db
+      .prepare(
+        `DELETE FROM learning_changes WHERE id = (
+           SELECT id FROM learning_changes WHERE agent_id = ? ORDER BY id DESC LIMIT 1 OFFSET 50)`,
+      )
+      .run(agentId);
+    this.fenceLearning(agentId);
+  }
+
+  /** Only previews travel to the desktop. Read one extra row to decide whether to offer more. */
+  learningPage(agentId: string, before = Number.MAX_SAFE_INTEGER) {
+    const rows = this.#db
+      .prepare(
+        `SELECT id, at, automatic, undone, files FROM learning_changes
+         WHERE agent_id = ? AND id < ? AND at > ? ORDER BY id DESC LIMIT 11`,
+      )
+      .all(agentId, before, this.#now() - LEARNING_AGE) as {
+      id: number;
+      at: number;
+      automatic: number;
+      undone: number;
+      files: string;
+    }[];
+    const changes: LearningChange[] = rows.slice(0, 10).map((row) => ({
+      id: row.id,
+      at: row.at,
+      automatic: Boolean(row.automatic),
+      undone: Boolean(row.undone),
+      files: JSON.parse(row.files),
+    }));
+    return {
+      changes,
+      next: rows.length > 10 ? (changes.at(-1)?.id ?? null) : null,
+    };
+  }
+
+  learningVersions(agentId: string, id: number): string | null | undefined {
+    const row = this.#db
+      .prepare(
+        "SELECT versions FROM learning_changes WHERE agent_id = ? AND id = ? AND at > ?",
+      )
+      .get(agentId, id, this.#now() - LEARNING_AGE) as
+      | { versions: string | null }
+      | undefined;
+    return row?.versions;
+  }
+
+  markUndone(agentId: string, id: number): void {
+    this.#db
+      .prepare(
+        "UPDATE learning_changes SET undone = 1, versions = NULL WHERE agent_id = ? AND id = ?",
+      )
+      .run(agentId, id);
+    this.fenceLearning(agentId);
+  }
+
+  expireLearning(): void {
+    this.#db
+      .prepare("DELETE FROM learning_changes WHERE at <= ?")
+      .run(this.#now() - LEARNING_AGE);
+  }
 
   /** The turn the thread's last background review started after, if it had one. */
   reviewedTurn(threadId: string): string | undefined {

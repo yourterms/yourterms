@@ -523,13 +523,16 @@ async function missedHistory(profile: Profile, replies: string[]) {
     {
       toolCalls: [
         {
-          name: "save_routine",
+          name: "call_tool",
           arguments: {
-            name: "Reminders",
-            instruction: "Remind me of overdue invoices.",
-            when: `Every day at ${hour}:00`,
-            schedule: `0 ${hour} * * *`,
-            report: "every",
+            id: "save_routine",
+            input: {
+              name: "Reminders",
+              instruction: "Remind me of overdue invoices.",
+              when: `Every day at ${hour}:00`,
+              schedule: `0 ${hour} * * *`,
+              report: "every",
+            },
           },
         },
       ],
@@ -632,7 +635,8 @@ test("deleting a shared reply in chat keeps the dialog busy and returns focus to
   const { transcript } = parts(window);
   const mine = transcript
     .getByRole("group", { name: "Message from You" })
-    .filter({ hasText: "Move on Friday" });
+    .filter({ hasText: "Replied to a thread:" });
+  await expect(mine).toContainText("Move on Friday");
   await (await toolbarOf(mine))
     .getByRole("button", { name: "More actions" })
     .click();
@@ -648,10 +652,5 @@ test("deleting a shared reply in chat keeps the dialog busy and returns focus to
   );
   await expect(window.getByRole("button", { name: "Deleting…" })).toBeFocused();
   await answer.release();
-  await expect(
-    transcript
-      .getByRole("group", { name: "Message from You" })
-      .filter({ hasText: "This message was deleted" })
-      .getByRole("button", { name: /repl/ }),
-  ).toBeFocused();
+  await expect(mine.getByRole("button", { name: /repl/ })).toBeFocused();
 });

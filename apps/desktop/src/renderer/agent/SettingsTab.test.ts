@@ -1,4 +1,4 @@
-import type { Agent } from "@yourterms/protocol";
+import { type Agent, DEFAULT_AGENT_FEATURES } from "@yourterms/protocol";
 import { expect, test } from "vitest";
 import { afterSave, changeOf } from "./SettingsTab.tsx";
 
@@ -7,6 +7,7 @@ const agent = {
   color: "iris",
   modelId: "large",
   compactAt: null,
+  features: DEFAULT_AGENT_FEATURES,
 } as Agent;
 
 // Save changes sends what the member edited and changed, the name without its outer spaces.
@@ -38,6 +39,44 @@ test("a field the member did not edit is not sent, even when the agent changed e
   const changedElsewhere = { ...agent, modelId: "small" } as Agent;
   expect(changeOf(changedElsewhere, { name: "Analyst" })).toEqual({
     name: "Analyst",
+  });
+});
+
+test("clearing instructions and disabling one feature leave the other switches alone", () => {
+  const updated = {
+    ...agent,
+    features: { ...DEFAULT_AGENT_FEATURES, skills: false },
+  };
+  const draft = {
+    instructions: "",
+    features: { learning: false, memory: true },
+  };
+  expect(changeOf(updated, draft, "Check open tickets")).toEqual({
+    instructions: "",
+    features: { learning: false },
+  });
+  expect(
+    changeOf(updated, { instructions: "", features: { skills: false } }, ""),
+  ).toBeNull();
+});
+
+test("a late save keeps newer instructions and only the switches still changed", () => {
+  const saved = {
+    instructions: "Review tickets",
+    features: { memory: false, skills: false },
+  };
+  expect(afterSave(saved, saved)).toBeNull();
+  expect(
+    afterSave(
+      {
+        instructions: "",
+        features: { memory: true, skills: false, routines: false },
+      },
+      saved,
+    ),
+  ).toEqual({
+    instructions: "",
+    features: { memory: true, routines: false },
   });
 });
 

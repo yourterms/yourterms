@@ -1,5 +1,5 @@
 // What a checkpoint restates of a chat after a summary: the chat's live items, a short line each
-// with its ID, the text of the skills the agent read, and the documents it works on by their paths.
+// with its ID, the text of the skills the agent read, and paths of files read or written.
 // Skills come back in full up to their cap (5,000 tokens each, 25,000 in all, the oldest left out),
 // because skills forgotten after a summary are a known Claude Code failure; documents are only named, because reading them again spends the room the summary freed; a card is
 // one line, because whole exchanges would pin old rounds, and the agent reads it in full by its ID.
@@ -16,14 +16,12 @@ import { HOME } from "./home.ts";
 import { inertTags, outsideContent } from "./prompt.ts";
 import { skillFile } from "./skills.ts";
 
-/** The skills the agent read in a chat, and the documents it works on, the least recent first. */
+/** The skills the agent read, and the documents it read or wrote, the least recent first. */
 export type Used = { skills: string[]; documents: string[] };
 
 /** The skills folder in the agent's computer, and a skill's file in it. */
 const SKILL_FILE =
   /^\/home\/box\/skills\/([a-z0-9]+(?:-[a-z0-9]+)*)\/SKILL\.md$/;
-/** The tools whose `path` names a document the agent works on. */
-const FILE_TOOLS = new Set(["read_file", "write_file", "edit_file"]);
 /** The most skills, and the most documents, a chat keeps: the most recent ones. */
 const MAX_USED = 10;
 /** The longest path kept, as a tool's input allows. */
@@ -31,6 +29,26 @@ const MAX_PATH = 4096;
 /** How much of one skill, and of all, a checkpoint puts back, in tokens (after Claude Code). */
 const SKILL_TOKENS = 5_000;
 const SKILLS_TOKENS = 25_000;
+
+/** Strip the runner's stored skill lines, including pre-existing checkpoints. Summary text
+ * cannot forge its closing tag and an excerpt cannot forge the end of its wrapper. */
+export function withoutCheckpointSkills(checkpoint: string): string {
+  const end = checkpoint.indexOf("</compacted-summary>");
+  if (end === -1) return checkpoint;
+  return (
+    checkpoint.slice(0, end) +
+    checkpoint
+      .slice(end)
+      .replace(
+        /\n- The skill [a-z0-9-]+ \(\/home\/box\/skills\/[^\n]+(?:\n<outside_content source="skill">[\s\S]*?<\/outside_content>)?/g,
+        "",
+      )
+      .replace(
+        /\n\nWhat was live in this chat when this checkpoint was written:(?=\n\n|$)/,
+        "",
+      )
+  );
+}
 
 /**
  * What a file tool call that succeeded used, added as the most recent: the skill whose `SKILL.md`
@@ -42,7 +60,7 @@ export function withUse(
   tool: string,
   input: Record<string, unknown>,
 ): Used {
-  if (!FILE_TOOLS.has(tool) || typeof input.path !== "string") return used;
+  if (typeof input.path !== "string") return used;
   const path = posix.resolve("/workspace", input.path);
   const skill = SKILL_FILE.exec(path)?.[1];
   if (skill !== undefined)
@@ -71,8 +89,8 @@ function changed(before: Used, after: Used): Used {
 
 /** What rendering a checkpoint's block needs from the agent's computer. */
 export type CheckpointSources = {
-  /** A skill's `SKILL.md` as it is now, or null when it cannot be read. */
-  skill: (name: string) => Promise<string | null>;
+  /** Read enough to tell whether the current skill fits, or null if unavailable. */
+  skill: (name: string, characters: number) => Promise<string | null>;
   /** The chat ratio of the model that reads it, to cut a skill's text by tokens. */
   ratio: number;
 };
@@ -107,7 +125,7 @@ export async function stateForCheckpoint(
     ...(used.documents.length === 0
       ? []
       : [
-          `- The documents you work on, named here and not read again, one path a line as a JSON string:\n${documentBlock(used.documents)}`,
+          `- Files read or written in this chat, including references. Contents may have changed. One JSON path per line.\n${documentBlock(used.documents)}`,
         ]),
   ];
   return lines.length === 0
@@ -196,20 +214,22 @@ function cardLine({ id, request }: RequestItem, open: boolean): string {
 
 /**
  * The text of each skill used that a checkpoint puts back, newest first so the oldest are the ones
- * left out: at most 5,000 tokens each and 25,000 in all, with the length of the whole file.
+ * left out: at most 5,000 tokens each and 25,000 in all.
  */
 async function skillExcerpts(
   skills: string[],
   sources: CheckpointSources,
-): Promise<Map<string, { text: string; of: number }>> {
+): Promise<Map<string, { text: string; cut: boolean }>> {
   let left = SKILLS_TOKENS * sources.ratio;
-  const excerpts = new Map<string, { text: string; of: number }>();
+  const excerpts = new Map<string, { text: string; cut: boolean }>();
   for (const name of [...skills].reverse()) {
-    const file = await sources.skill(name);
-    const text = file?.slice(0, Math.min(SKILL_TOKENS * sources.ratio, left));
-    if (file === null || text === undefined || text === "") continue;
+    const limit = Math.floor(Math.min(SKILL_TOKENS * sources.ratio, left));
+    if (limit === 0) break;
+    const file = await sources.skill(name, limit);
+    if (!file) continue;
+    const text = file.slice(0, limit).toWellFormed();
     left -= text.length;
-    excerpts.set(name, { text, of: file.length });
+    excerpts.set(name, { text, cut: text.length < file.length });
   }
   return excerpts;
 }
@@ -217,13 +237,13 @@ async function skillExcerpts(
 /** A skill's line in a checkpoint: an excerpt says so, so the rest is read from the file. */
 function skillLine(
   name: string,
-  kept: { text: string; of: number } | undefined,
+  kept: { text: string; cut: boolean } | undefined,
 ): string {
   const path = skillFile(name);
   const used = `- The skill ${name} (${path}), which you used in this chat`;
   if (kept === undefined) return `${used}.`;
-  return kept.text.length < kept.of
-    ? `${used}, its first ${kept.text.length} of ${kept.of} characters as its file reads now (the rest is in the file):\n${outsideContent("skill", kept.text)}`
+  return kept.cut
+    ? `${used}, its first ${kept.text.length} characters as its file reads now (the rest is in the file):\n${outsideContent("skill", kept.text)}`
     : `${used}, as its file reads now:\n${outsideContent("skill", kept.text)}`;
 }
 
