@@ -12,14 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  afterAll,
-  afterEach,
-  beforeEach,
-  expect,
-  test,
-  vi,
-} from "vitest";
+import { afterAll, afterEach, beforeEach, expect, test, vi } from "vitest";
 import releaseKeys from "../../../../packages/protocol/src/release-key.json" with {
   type: "json",
 };
