@@ -3,7 +3,7 @@
 // application menu, whose commands reach the window. The thread pane beside the chat leaves it 300 px.
 import type { Locator } from "@playwright/test";
 import type { RunnerBridge, RunnerReply } from "../src/preload/bridge.ts";
-import { agentRow, expect, parts, test } from "./app.ts";
+import { agentRow, expect, parts, pressEscapeOnOpen, test } from "./app.ts";
 
 test("the first screen keeps the top bar with its menu button, and the address entered there connects", async ({
   profile,
@@ -180,6 +180,11 @@ test("zoomed menus, popovers and agent forms stay in reach below the title bar",
   const query = window.getByRole("combobox", { name: /Search agents/ });
   await expect(query).toBeFocused();
   expect((await query.boundingBox())?.y).toBeGreaterThanOrEqual(40);
+  // The application menu can open the drawer over Search.
+  await pressEscapeOnOpen(query, "Agents", () =>
+    profile.chooseMenuItem("Collapse agents list"),
+  );
+  await expect(query).toBeVisible();
   await window.keyboard.press("Escape");
 
   await window.setViewportSize({ width: 274, height: 274 });
@@ -191,9 +196,8 @@ test("zoomed menus, popovers and agent forms stay in reach below the title bar",
   await window.keyboard.press("Escape");
   await window.setViewportSize({ width: 274, height: 274 });
   await window.getByRole("button", { name: "Open sidebar" }).click();
-  await window
-    .getByRole("button", { name: "Actions for Assistant" })
-    .press("Enter");
+  const actions = window.getByRole("button", { name: "Actions for Assistant" });
+  await actions.press("Enter");
   const menu = window.getByRole("menu");
   await expect(menu).toBeInViewport({ ratio: 1 });
   expect((await menu.boundingBox())?.y).toBeGreaterThanOrEqual(40);
@@ -203,13 +207,24 @@ test("zoomed menus, popovers and agent forms stay in reach below the title bar",
   ).toBeInViewport({ ratio: 1 });
   await window.keyboard.press("Home");
   await menu.getByRole("menuitem", { name: "Agent settings…" }).click();
-  await window.getByRole("button", { name: "Model", exact: true }).click();
+  const model = window.getByRole("button", { name: "Model", exact: true });
+  await model.click();
   const search = window.getByRole("combobox", { name: "Search models" });
   await expect(search).toBeInViewport({ ratio: 1 });
   expect((await search.boundingBox())?.y).toBeGreaterThanOrEqual(40);
   await window.keyboard.press("Escape");
+  await model.click();
+  await pressEscapeOnOpen(
+    window.getByRole("button", { name: "Manage models…" }),
+    "Settings",
+  );
+  await expect(model).toBeFocused();
   await window.keyboard.press("Escape");
-  await window.getByRole("button", { name: "New agent" }).click();
+  await expect(actions).toBeFocused();
+  const create = window.getByRole("button", { name: "New agent" });
+  await pressEscapeOnOpen(create, "New agent");
+  await expect(create).toBeFocused();
+  await create.click();
   const dialog = window.getByRole("dialog", { name: "New agent" });
   await expect(dialog).toBeInViewport({ ratio: 1 });
   expect((await dialog.boundingBox())?.y).toBeGreaterThanOrEqual(40);

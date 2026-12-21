@@ -8,6 +8,7 @@ import {
   type Profile,
   parts,
   pick,
+  pressEscapeOnOpen,
   settled,
   test,
   toolbarOf,
@@ -171,6 +172,8 @@ test("memory and skills open in the viewer and start unsent requests without tak
   await chat.getByRole("tab", { name: "Threads" }).click();
   await details.click();
   await memory.click();
+  await pressEscapeOnOpen(openMemory, "MEMORY.md");
+  await expect(openMemory).toBeFocused();
   await openMemory.click();
   const viewer = window.getByRole("dialog", { name: "MEMORY.md" });
   await expect(viewer.getByRole("document")).toContainText("Use euros.");

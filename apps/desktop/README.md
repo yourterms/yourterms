@@ -937,6 +937,8 @@ Tooltips open on hover or when Tab moves focus. `tabFocusOnly` in [tooltip.ts](s
 
 [main.tsx](src/renderer/main.tsx) sets `data-pointer` after a press with pressure so scripted focus after a click stays quiet. A screen reader’s simulated press has no pressure. Any key clears the flag, including F10 before the application menu opens. Hover rules use `:hover` directly so remote displays that report no hover-capable pointer still respond.
 
+**Escape in a second dialog.** Radix can focus a new dialog while Escape still closes the one underneath. Give the new panel the ref from [useDialogEscape](src/renderer/useDialogEscape.ts) to route Escape to its own close handler from the moment it takes focus. A dialog waiting for a save can stay open, and the file viewer can close Find first. The hook leaves Escape inside a separate picker or dialog to that control.
+
 **Cursors and selection.** Enabled controls show the hand, disabled controls and labels the arrow, and splitters the resize cursor. Pending work keeps the cursor usable. Scrollbars use a contrasting thumb. Links have an underline that thickens on hover.
 
 Use `select-text` on copyable content such as messages, code, tool output, questions, answers and exact values. Keep surrounding controls and labels outside the selection. Fields, alerts, status lines and shared error boxes already support selection. Selected text uses the theme’s fog background.

@@ -29,6 +29,7 @@ import { ChevronDownIcon, Spinner, TrashIcon } from "../icons.tsx";
 import { dialogOverlay, primaryButton, secondaryButton } from "../look.ts";
 import { type MessageKey, t } from "../messages.ts";
 import { ConfirmDialog } from "../sidebar/ConfirmDialog.tsx";
+import { useDialogEscape } from "../useDialogEscape.ts";
 import {
   type Details,
   firstDetails,
@@ -279,6 +280,7 @@ function AliasEditor({
     setConfirm("discard");
   }
 
+  const content = useDialogEscape(close);
   const pending = busy || reading;
   const disabled = pending || !!warning || !dirty || !metadata.name || !pick;
   const { title, action, back } = labelsFor(
@@ -446,6 +448,7 @@ function AliasEditor({
       <Dialog.Portal>
         <Dialog.Overlay className={`${dialogOverlay} z-50`} />
         <Dialog.Content
+          ref={content}
           aria-describedby={undefined}
           onCloseAutoFocus={(event) => {
             event.preventDefault();

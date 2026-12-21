@@ -15,6 +15,7 @@ import {
   freePort,
   parts,
   pick,
+  pressEscapeOnOpen,
 } from "./app.ts";
 import {
   NEWER,
@@ -286,6 +287,9 @@ test("Cancel or Escape on the question asked from Settings gives focus back to i
   await expect(restart).toBeFocused();
   await window.keyboard.press("Enter");
   await ask.getByRole("button", { name: "Cancel" }).click();
+  await expect(restart).toBeFocused();
+  await pressEscapeOnOpen(restart, "Restart to update?");
+  await expect(ask).toBeHidden();
   await expect(restart).toBeFocused();
 });
 

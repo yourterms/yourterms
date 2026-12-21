@@ -858,6 +858,41 @@ export async function pick(
   await (await chooser).setFiles(files);
 }
 
+/** Send Escape as soon as the dialog takes focus. A round trip through Playwright
+ * misses the moment when the previous dialog can still take the key. */
+export async function pressEscapeOnOpen(
+  opener: Locator,
+  dialog: string,
+  open = () => opener.click(),
+): Promise<void> {
+  await opener.focus();
+  const result = await opener.evaluateHandle(() => {
+    const focus = Promise.withResolvers<FocusEvent>();
+    document.addEventListener("focusin", focus.resolve, { once: true });
+    const name = focus.promise.then(({ target }) => {
+      if (!(target instanceof Element) || target !== document.activeElement)
+        return;
+      const panel = target.closest('[role="dialog"]');
+      const id = panel?.getAttribute("aria-labelledby");
+      const title = id
+        ? document.getElementById(id)?.textContent
+        : panel?.getAttribute("aria-label");
+      target.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      return title;
+    });
+    return { name };
+  });
+  await open();
+  expect(await result.evaluate(({ name }) => name)).toBe(dialog);
+  await result.dispose();
+}
+
 /** Gives `target` files as a paste or a drop from another app would, by the DOM event `type`. */
 export async function deliver(
   target: Locator,

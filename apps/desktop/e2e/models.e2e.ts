@@ -1,5 +1,5 @@
 import { MAX_ALIAS_IMPACT } from "@yourterms/protocol";
-import { expect, parts, test } from "./app.ts";
+import { expect, parts, pressEscapeOnOpen, test } from "./app.ts";
 
 const alias = {
   name: "Reports",
@@ -101,7 +101,10 @@ test("sharing to a busy chat keeps its pending switch visible and the upgrade re
   await window.keyboard.press("Control+,");
   const settings = window.getByRole("dialog", { name: "Settings" });
   await settings.getByRole("tab", { name: "Models" }).click();
-  await settings.getByRole("button", { name: "Edit Reports" }).click();
+  const editReports = settings.getByRole("button", { name: "Edit Reports" });
+  await pressEscapeOnOpen(editReports, "Edit alias");
+  await expect(editReports).toBeFocused();
+  await editReports.click();
   const edit = window.getByRole("dialog", { name: "Edit alias" });
   await edit
     .getByRole("button", { name: "Model and reasoning effort" })

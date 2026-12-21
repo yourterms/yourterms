@@ -73,6 +73,7 @@ import { narrowWidth } from "../Shell.tsx";
 import type { AgentChange } from "../sidebar/AgentRow.tsx";
 import { ConfirmDialog } from "../sidebar/ConfirmDialog.tsx";
 import { useUpdates } from "../UpdateIcon.tsx";
+import { useDialogEscape } from "../useDialogEscape.ts";
 import { Aliases } from "./Aliases.tsx";
 
 export type SettingsSection =
@@ -178,6 +179,7 @@ export const Settings = memo(function Settings(props: SettingsProps) {
         : closeButton.current;
     setDiscarding(true);
   }
+  const panel = useDialogEscape(close, setDialog);
   // Model changes on their way and the host's refusals, kept while Settings shows other sections.
   const [changes, setChanges] = useState<Record<string, Change>>({});
   // Resolves whether the host took it.
@@ -245,7 +247,7 @@ export const Settings = memo(function Settings(props: SettingsProps) {
       <Dialog.Portal>
         <Dialog.Overlay className={`${dialogOverlay} z-40`} />
         <Dialog.Content
-          ref={setDialog}
+          ref={panel}
           aria-describedby={undefined}
           onOpenAutoFocus={(event) => {
             if (shown !== "models") return;
