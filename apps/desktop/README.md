@@ -246,7 +246,7 @@ While a message with files is on its way, its files uploading, Up, Use again and
 
 ### Updates
 
-How the Windows app checks for, downloads and installs a new version, and when it restarts, is in [releasing](../../docs/releasing.md#the-windows-app); this section is what the window shows of it (`window.updates`, [How it is built](#how-it-is-built)).
+How the app checks for, downloads and installs a new version on Windows and macOS, and when it restarts, is in [releasing](../../docs/releasing.md#what-the-updates-promise), with the Mac's install step in [installing on macOS](../../docs/releasing.md#installing-on-macos); this section is what the window shows of it (`window.updates`, [How it is built](#how-it-is-built)).
 
 **The update icon** sits at the rail's foot, directly above the member's picture, as ChatGPT's rail and sidebar footer put it beside the profile (`UpdateIcon.tsx`), and is absent while there is nothing to do. Below 760 px the rail is in the drawer, so the icon shows once the member opens it with Open sidebar. It takes a 36 × 32 px tile like the rail's items, without a label under it, as it is a status, not a destination; its words are its hover text, to the right as the rail's others, and its accessible name. A visually hidden live region (`UpdateAnnouncer`), mounted in the window outside the drawer, says each change of state, never each percent, with the drawer closed too. A click never opens Settings:
 
@@ -265,7 +265,7 @@ How the Windows app checks for, downloads and installs a new version, and when i
 
 Restart to update, the question's Restart and Cancel, and a failed update's Try again send back the version and the action the window shows (`status.action`, new each time the update moves on), so one sent for an earlier action does nothing ([what the updates promise](../../docs/releasing.md#what-the-updates-promise), rule 5). While a check runs, Settings shows Checking for updates… and no action, except on a ready update, which keeps its Restart to update. Try again after a failed check checks again; while the profile cannot be read, Settings keeps saying updates are paused, and Try again reads it again. The version and every status line can be selected and copied, as every line that tells the member what happened or what to do ([Look and text](#look-and-text)).
 
-Under it, Release channel, Claude's Stable (the default) or Latest, in the menu Assistant language uses, saying what the chosen one gets; and Automatic updates, a switch, off until the member turns it on. A choice the app cannot save stays as it was. A copy that does not update itself, such as a checkout or the Mac app, which a member replaces ([updating it](../../help/updating.md#the-app-on-a-mac)), shows its version and says so.
+Under it, Release channel, Claude's Stable (the default) or Latest, in the menu Assistant language uses, saying what the chosen one gets; and Automatic updates, a switch, off until the member turns it on. A choice the app cannot save stays as it was. A copy that does not update itself, such as a checkout, shows its version and says so; a Mac app that cannot replace its bundle says to move it to the Applications folder when it runs outside one, such as from its disk image, and to update it by hand or ask whoever manages the Mac when this account cannot change it ([where it runs](../../docs/releasing.md#installing-on-macos)).
 
 ### The agents list
 

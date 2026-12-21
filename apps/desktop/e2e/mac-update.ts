@@ -120,7 +120,13 @@ function offer(zip: Buffer): void {
 function launch(applications: string, profile: string): ChildProcess {
   return spawn(
     path.join(applications, "YourTerms.app/Contents/MacOS/YourTerms"),
-    [`--user-data-dir=${profile}`, "--remote-debugging-port=0"],
+    // An agent host's address, which no host answers: the window then shows its agents view, and
+    // with it the rail, rather than asking for one.
+    [
+      `--user-data-dir=${profile}`,
+      "--remote-debugging-port=0",
+      "--host=127.0.0.1:9",
+    ],
     { stdio: "inherit" },
   );
 }

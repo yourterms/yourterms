@@ -1,10 +1,11 @@
-// The app's own updater (docs/releasing.md#the-windows-app), Signal's pattern: it reads the
-// release list on GitHub Releases for the member's channel, downloads the installer of a newer
-// version whose SHA-256 list a key of that channel signed, checks it against that list, and hands
-// it over on the member's click, or by itself once they are away if they turned on automatic
-// updates. update-core.ts makes every decision; this file carries them out and turns what comes
-// back into the core's events, one at a time. Free of Electron, so it runs under test: main.ts
-// passes the fetch, the release list's address, the folders and what installing does.
+// The app's own updater on Windows and macOS (docs/releasing.md#what-the-updates-promise), Signal's
+// pattern: it reads the release list on GitHub Releases for the member's channel, downloads its
+// platform's file of a newer version whose SHA-256 list a key of that channel signed, checks it
+// against that list (on macOS, unpacks the app and checks it too, mac-update.ts), and hands it over
+// on the member's click, or by itself once they are away if they turned on automatic updates.
+// update-core.ts makes every decision; this file carries them out and turns what comes back into
+// the core's events, one at a time. Free of Electron, so it runs under test: main.ts passes the
+// fetch, the release list's address, the folders and what preparing and installing do.
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
