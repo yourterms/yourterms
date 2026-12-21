@@ -320,12 +320,19 @@ function UndoDialog({
   returnFocus: RefObject<HTMLElement | null>;
   onClose: () => void;
 }) {
+  const added = change.files.filter(({ before }) => before === null).length;
+  const action =
+    added === 0
+      ? "learning.restore"
+      : added === change.files.length
+        ? "learning.remove"
+        : "learning.mixed";
   return (
     <ConfirmDialog
       open
       onOpenChange={onClose}
       title={t("learning.title", { when: whenOf(change) })}
-      description={t("learning.effect")}
+      description={t("learning.effect", { action: t(action) })}
       cancel="learning.keep"
       confirm="learning.confirm"
       working="learning.working"

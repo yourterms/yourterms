@@ -67,6 +67,7 @@ test("chat links review and undo the exact requested or automatic save", async (
   await expect(changes.first()).toBeFocused();
   await undo.first().click();
   // Several saves can show the same time. Identify this one before committing.
+  await expect(confirmation).toContainText("Undo removes");
   await expect(confirmation).toContainText("memory/MEMORY.md");
   await expect(confirmation).toContainText("Use euros.");
   await expect(confirmation).not.toContainText("Use monthly reports.");
@@ -83,6 +84,8 @@ test("chat links review and undo the exact requested or automatic save", async (
   await expect(review).toContainText("Use monthly reports.");
   await expect(review).toContainText("Check totals by month.");
   await review.getByRole("button", { name: "Undo change…" }).click();
+  await expect(confirmation).toContainText("Undo restores");
+  await expect(confirmation).not.toContainText("removes");
   await expect(confirmation).toContainText("Use monthly reports.");
   await expect(confirmation).toContainText("skills/invoices/SKILL.md");
   await expect(confirmation).toContainText("Check totals.");

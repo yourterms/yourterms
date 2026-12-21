@@ -1151,8 +1151,12 @@ const en = {
   "learning.show": "Show changes",
   "learning.undo": "Undo change…",
   "learning.title": "Undo the change from {when}?",
+  "learning.restore": "Undo restores the previous version of each file.",
+  "learning.remove": "Undo removes only what this change added.",
+  "learning.mixed":
+    "Undo removes what this change added and restores the previous version of any file that was already there.",
   "learning.effect":
-    "This restores the previous versions and removes any skills or files this change added. Earlier messages stay in place. Until the agent summarises a chat or thread, it may still use the change you undo.",
+    "{action} Earlier messages stay in place. Until the agent summarises a chat or thread, it may still use the change you undo.",
   "learning.keep": "Keep change",
   "learning.confirm": "Undo change",
   "learning.working": "Undoing…",
