@@ -1,4 +1,4 @@
-import { expect, parts, sendFrom, settled, test } from "./app.ts";
+import { expect, type Profile, parts, sendFrom, settled, test } from "./app.ts";
 
 const remember = (line: string) => ({
   name: "memory",
@@ -9,9 +9,7 @@ const invoices = (method: string) => ({
   arguments: { name: "invoices", description: "Check invoices.", method },
 });
 
-test("chat links review and undo the exact requested or automatic save", async ({
-  profile,
-}) => {
+async function savedChanges(profile: Profile) {
   const host = await profile.startHost();
   const client = await profile.hostClient();
   const [agent] = (await client.request("agent/list", {})).agents;
@@ -23,6 +21,30 @@ test("chat links review and undo the exact requested or automatic save", async (
     { toolCalls: [remember("Use euros.")] },
     { toolCalls: [invoices("Check totals.")] },
     { text: "Saved both." },
+  );
+  await sendFrom(
+    client,
+    threadId,
+    "Remember euros and save the invoices skill.",
+  );
+  const window = await profile.launch({ host });
+  const { transcript } = parts(window);
+  const changes = transcript.getByRole("button", { name: "Show changes" });
+  const undo = transcript.getByRole("button", {
+    name: "Undo change…",
+    exact: true,
+  });
+  await expect(changes).toHaveCount(2);
+  return { window, client, agentId, changes, undo };
+}
+
+test("chat links review and undo the exact requested or automatic save", async ({
+  profile,
+}) => {
+  const { window, client, agentId, changes, undo } =
+    await savedChanges(profile);
+  const { transcript, editor, send } = parts(window);
+  profile.model.replies.push(
     // Ten tool steps make a background review due.
     ...Array.from({ length: 10 }, (_, i) => ({
       toolCalls: [
@@ -34,25 +56,12 @@ test("chat links review and undo the exact requested or automatic save", async (
     { toolCalls: [invoices("Check totals by month.")] },
     { text: "Saved." },
   );
-  await sendFrom(
-    client,
-    threadId,
-    "Remember euros and save the invoices skill.",
-  );
-  const window = await profile.launch({ host });
-  const { transcript, editor, send } = parts(window);
-  const changes = transcript.getByRole("button", { name: "Show changes" });
-  const undo = transcript.getByRole("button", {
-    name: "Undo change…",
-    exact: true,
-  });
   const confirm = window.getByRole("button", {
     name: "Undo change",
     exact: true,
   });
   const confirmation = window.getByRole("dialog").filter({ has: confirm });
   const keep = confirmation.getByRole("button", { name: "Keep change" });
-  await expect(changes).toHaveCount(2);
   await editor.fill("Check the last ten invoices by month.");
   await send.click();
   await expect(transcript).toContainText("updated the skill ‘invoices’");
@@ -64,7 +73,10 @@ test("chat links review and undo the exact requested or automatic save", async (
     await window.setViewportSize({ width: 320, height: 450 });
     await expect(window.getByText("Saved both.")).not.toBeInViewport();
   };
-  const restore = () => window.setViewportSize({ width: 1280, height: 820 });
+  const restore = async () => {
+    await window.setViewportSize({ width: 1280, height: 820 });
+    await settled(transcript);
+  };
   const holdUndo = async () => {
     const reply = await profile.holdReplies(["learning/undo"]);
     await confirm.click();
@@ -102,6 +114,7 @@ test("chat links review and undo the exact requested or automatic save", async (
   await expect(undo.first()).toBeFocused();
 
   await window.setViewportSize({ width: 480, height: 480 });
+  await settled(transcript);
   await changes.last().click();
   const review = window.getByRole("dialog", { name: "Memory and skills" });
   await expect(review).toContainText("Automatic learning");
@@ -138,5 +151,63 @@ test("chat links review and undo the exact requested or automatic save", async (
   await restore();
   await expect(undo).toHaveCount(1);
   expect((await client.request("skill/list", { agentId })).skills).toEqual([]);
+
+  // Another window undid the last save. A late reply must leave focus in the editor.
+  const { changes: saves } = await client.request("learning/list", { agentId });
+  const remaining = saves.find((save) => !save.undone);
+  if (!remaining) throw new Error("no remaining save");
+  await client.request("learning/undo", { agentId, id: remaining.id });
+  const reply = await profile.holdReplies(["learning/list"]);
+  await undo.click();
+  await expect.poll(reply.held).toBe(1);
+  await editor.click();
+  await expect(editor).toBeFocused();
+  await reply.release();
+  await expect(undo).toHaveCount(0);
+  await expect(editor).toBeFocused();
   await client.close();
+});
+
+test("a stale save link gives focus to Show changes or the expiry notice", async ({
+  profile,
+}) => {
+  const { window, client, agentId, changes, undo } =
+    await savedChanges(profile);
+  const { transcript } = parts(window);
+  const [skill] = (await client.request("learning/list", { agentId })).changes;
+  if (!skill) throw new Error("no skill save");
+  await client.request("learning/undo", { agentId, id: skill.id });
+  const reply = await profile.holdReplies(["learning/list"]);
+  await undo.last().click();
+  await expect.poll(reply.held).toBe(1);
+  await expect(undo.last()).toBeFocused();
+  await reply.release();
+  await expect(undo).toHaveCount(1);
+  await expect(changes.last()).toBeFocused();
+
+  // Fill the agent's history in another thread, leaving the old chat links visible.
+  profile.model.replies.push(
+    {
+      toolCalls: Array.from({ length: 50 }, (_, i) =>
+        remember(`Project ${i}.`),
+      ),
+    },
+    { text: "Saved." },
+  );
+  const { threadId, turnId } = await client.request("thread/start", {
+    submissionId: crypto.randomUUID(),
+    agentId,
+    text: "Remember all 50 projects separately.",
+  });
+  await client.request("thread/subscribe", { threadId, afterSeq: 0 });
+  await client.turnCompleted(turnId);
+  await client.close();
+  const gone = transcript
+    .getByRole("status")
+    .filter({ hasText: "no longer available" });
+  await changes.last().click();
+  await expect(gone).toBeFocused();
+  await undo.click();
+  await expect(gone).toHaveCount(2);
+  await expect(gone.first()).toBeFocused();
 });

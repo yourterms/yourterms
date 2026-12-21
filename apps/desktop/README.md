@@ -803,7 +803,9 @@ Sign in starts the browser flow via `window.host.startMcpSignIn` and refreshes t
 
 **Changes in conversation.** A `memoryChanged` item reads Memory updated and a `skillChanged` item names the skill created or updated. A `skillNotCleared` warning names a skill that may still hold something the member asked to forget. Requested saves appear below [their run](#a-turns-lines), automatic saves on the [review’s system line](#system-lines).
 
-[ToolCall.tsx](src/renderer/chat/ToolCall.tsx) and [Turn.tsx](src/renderer/chat/Turn.tsx) offer **Show changes** and **Undo change…** once per `learningId`. Older items without that ID have neither action. Either action reads one page of `learning/list` starting at that save and checks the ID before showing anything. A missing entry says the change is no longer available. A save already undone still opens for comparison.
+[ToolCall.tsx](src/renderer/chat/ToolCall.tsx) and [Turn.tsx](src/renderer/chat/Turn.tsx) offer **Show changes** and **Undo change…** once per `learningId`. Older items without that ID have neither action. Either action reads one page of `learning/list` starting at that save and checks the ID before showing anything. If the history no longer holds the save, selecting either link replaces the actions with a notice that the change is no longer available. The notice takes focus if a link still held it.
+
+If the save has already been undone, **Show changes** still opens the comparison. Selecting **Undo change…** replaces just that link with Undone without asking for confirmation. If the Undo link still held focus, Show changes takes it.
 
 ### Routines
 
