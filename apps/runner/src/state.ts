@@ -30,8 +30,22 @@ const MAX_PATH = 4096;
 const SKILL_TOKENS = 5_000;
 const SKILLS_TOKENS = 25_000;
 
-/** Strip the runner's stored skill lines, including pre-existing checkpoints. Summary text
- * cannot forge its closing tag and an excerpt cannot forge the end of its wrapper. */
+/** The runner puts the skill lines together, after the summary. Summary text cannot
+ * forge its closing tag and an excerpt cannot forge the end of its wrapper. */
+const CHECKPOINT_SKILLS =
+  /\n- The skill [a-z0-9-]+ \(\/home\/box\/skills\/[^\n]+(?:\n<outside_content source="skill">[\s\S]*?<\/outside_content>)?/g;
+
+export function checkpointSkillRange(checkpoint: string) {
+  const end = checkpoint.indexOf("</compacted-summary>");
+  if (end === -1) return;
+  const lines = [...checkpoint.slice(end).matchAll(CHECKPOINT_SKILLS)];
+  const first = lines[0];
+  const last = lines.at(-1);
+  if (first && last)
+    return { from: end + first.index, to: end + last.index + last[0].length };
+}
+
+/** Strip the runner's stored skill lines, including pre-existing checkpoints. */
 export function withoutCheckpointSkills(checkpoint: string): string {
   const end = checkpoint.indexOf("</compacted-summary>");
   if (end === -1) return checkpoint;
@@ -39,10 +53,7 @@ export function withoutCheckpointSkills(checkpoint: string): string {
     checkpoint.slice(0, end) +
     checkpoint
       .slice(end)
-      .replace(
-        /\n- The skill [a-z0-9-]+ \(\/home\/box\/skills\/[^\n]+(?:\n<outside_content source="skill">[\s\S]*?<\/outside_content>)?/g,
-        "",
-      )
+      .replace(CHECKPOINT_SKILLS, "")
       .replace(
         /\n\nWhat was live in this chat when this checkpoint was written:(?=\n\n|$)/,
         "",
