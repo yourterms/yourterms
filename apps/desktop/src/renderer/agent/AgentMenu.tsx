@@ -98,8 +98,8 @@ function routineSummary(routines: Routine[]) {
   return t("agentMenu.onAndOff", { on: String(on), off: String(off) });
 }
 
-// The agent's name and tabs stay in view. Below the drawer breakpoint the tabs
-// run across the top and the active one scrolls into view as it takes focus.
+// Below the drawer breakpoint the tabs wrap across the top so members
+// can see every label without scrolling sideways.
 function AgentNavigation({
   agent,
   model,
@@ -159,7 +159,7 @@ function AgentNavigation({
 
   return (
     <div className="flex min-h-0 flex-col overflow-y-auto border-line border-e bg-sidebar px-3 pt-5 pb-3 max-[760px]:grid max-[760px]:grid-cols-[auto_minmax(0,1fr)] max-[760px]:items-center max-[760px]:gap-x-2 max-[760px]:border-e-0 max-[760px]:border-b max-[760px]:p-2">
-      <div className="grid min-w-0 flex-none gap-1 px-3 max-[760px]:max-w-[30vw] max-[760px]:p-0 max-[760px]:ps-2 max-[320px]:col-span-2 max-[320px]:max-w-full">
+      <div className="grid min-w-0 flex-none gap-1 px-3 max-[760px]:max-w-[30vw] max-[760px]:p-0 max-[760px]:ps-2 max-[400px]:col-span-2 max-[400px]:max-w-full">
         <div className="flex min-w-0 items-center gap-2">
           {!narrow && (
             <Avatar name={agent.name} color={agent.color} kind="agent" />
@@ -208,7 +208,7 @@ function AgentNavigation({
         aria-label={t("agentMenu.tabs")}
         aria-orientation={narrow ? "horizontal" : "vertical"}
         onKeyDown={onTabKey}
-        className="mt-3 flex flex-none flex-col border-line border-t pt-3 max-[760px]:mt-0 max-[760px]:min-w-0 max-[760px]:flex-row max-[760px]:overflow-x-auto max-[760px]:border-0 max-[760px]:pt-0 max-[760px]:[scrollbar-width:none] max-[320px]:col-span-2"
+        className="mt-3 flex flex-none flex-col border-line border-t pt-3 max-[760px]:mt-0 max-[760px]:min-w-0 max-[760px]:flex-row max-[760px]:flex-wrap max-[760px]:border-0 max-[760px]:pt-0 max-[400px]:col-span-2"
       >
         {sections.map((each) => (
           <button
@@ -221,7 +221,7 @@ function AgentNavigation({
             aria-controls={`${id}-panel`}
             tabIndex={each.id === tab ? 0 : -1}
             onClick={() => onTab(each.id)}
-            className="control flex min-h-8 flex-none scroll-mx-2 items-center gap-2 rounded-row px-3 py-1 text-body hover:bg-hover focus-visible:-outline-offset-2 aria-selected:bg-selected aria-selected:font-medium max-[760px]:px-2"
+            className="control flex min-h-8 flex-none items-center gap-2 rounded-row px-3 py-1 text-body hover:bg-hover focus-visible:-outline-offset-2 aria-selected:bg-selected aria-selected:font-medium max-[760px]:px-2 max-[760px]:text-ui max-[760px]:font-medium max-[760px]:[&>svg]:hidden"
           >
             {each.icon}
             {t(each.label)}
@@ -318,7 +318,7 @@ export function AgentMenu({
             event.preventDefault();
             opener.focus();
           }}
-          className="fixed inset-x-3 top-12 bottom-3 z-50 m-auto grid max-h-[740px] max-w-[1240px] grid-cols-[220px_minmax(0,1fr)] overflow-hidden rounded-xl border border-line-strong bg-window text-fg shadow-xl max-[760px]:inset-x-2 max-[760px]:bottom-2 max-[760px]:grid-cols-[minmax(0,1fr)] short:overflow-y-auto max-[760px]:grid-rows-[auto_minmax(0,1fr)] short:max-[760px]:grid-rows-[max-content_minmax(320px,1fr)]"
+          className="fixed inset-x-3 top-12 bottom-3 z-50 m-auto grid max-h-[740px] max-w-[1240px] grid-cols-[220px_minmax(0,1fr)] overflow-hidden rounded-xl border border-line-strong bg-window text-fg shadow-xl max-[760px]:inset-x-2 max-[760px]:bottom-2 max-[760px]:grid-cols-[minmax(0,1fr)] short:overflow-y-auto max-[760px]:grid-rows-[max-content_minmax(320px,1fr)] max-[760px]:overflow-y-auto"
         >
           {agent && (
             <>

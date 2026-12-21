@@ -743,7 +743,7 @@ While Compacting context… shows, the line has no toolbar. Earlier messages sum
 
 The agent’s name in the chat header and Agent settings… in the [row menu](#the-agents-list) open Settings in the [agent dialog](src/renderer/agent/AgentMenu.tsx). Other menu choices, `/memory`, `/skills`, `/connections` and Open Connections on a Connect card open their corresponding tabs.
 
-The dialog opens over the agents view. Its 220 px tab column moves across the top below 760 px. Arrow keys move between tabs and Home and End go to the ends. The selected tab stays in view on resize.
+The dialog opens over the agents view. Arrow keys move between tabs and Home and End go to the ends. Below 760 px the 220 px tab column moves across the top. The labels wrap without icons, so the member can read them without scrolling sideways. If the tabs leave less than 320 px for the panel, the whole dialog scrolls to make room for the fields and any reason a save failed.
 
 The heading links to Connections when a sign-in is due. When the [routine list](#routines) is available, links show how many routines are on or off and how many have an unanswered request in their thread. These counts use the same list as the tab, bounded by `MAX_ROUTINES`. The totals follow the On and Off switches. A schedule can end with its switch still on. A run’s historical request can already be answered, so only a routine’s current `waiting` flag counts.
 
