@@ -306,15 +306,32 @@ async function evaluate(window: string, expression: string): Promise<unknown> {
   return result.result.value;
 }
 
-/** The update's status, once the window reports a settled one in `states`. */
-const settledStatus = (window: string, states: string[]) =>
-  evaluate(
-    window,
-    `new Promise((resolve) => window.updates.onChange((updates) => {
-      if (!updates.checking && ${JSON.stringify(states)}.includes(updates.status.state))
-        resolve(updates.status);
-    }))`,
-  ) as Promise<{ state: string; version?: string; reason?: string }>;
+/** The update's status, once the window reports a settled one in `states`; says the last one when not. */
+async function settledStatus(window: string, states: string[]) {
+  let last: unknown = null;
+  return until(
+    `a status in ${states.join(" or ")}`,
+    400,
+    async () => {
+      const updates = (await evaluate(
+        window,
+        "new Promise((resolve) => { const stop = window.updates.onChange((updates) => { stop(); resolve(updates); }); })",
+      )) as {
+        checking: boolean;
+        status: { state: string; version?: string; reason?: string };
+      };
+      last = updates;
+      return !updates.checking && states.includes(updates.status.state)
+        ? updates.status
+        : undefined;
+    },
+    2000,
+  ).catch((error: Error) => {
+    throw new Error(
+      `${error.message}; the window last showed ${JSON.stringify(last)}`,
+    );
+  });
+}
 
 /** Clicks the rail's Restart to update to B, as the member does; returns the time. */
 async function restartToUpdate(window: string): Promise<number> {

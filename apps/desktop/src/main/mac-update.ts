@@ -4,7 +4,7 @@
 // feed over HTTP only, so the feed is a server on 127.0.0.1, as electron-updater's MacUpdater
 // serves one: a JSON entry naming the zip, with its SHA-256 and size, which Squirrel.Mac checks
 // again before it unpacks it, and the zip. Free of Electron, so it runs under test.
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { accessSync, constants, createReadStream, statSync } from "node:fs";
 import { createServer } from "node:http";
@@ -48,17 +48,13 @@ export function macSupport(
   }
 }
 
-/** codesign's description of the signature on `bundle`, empty when it cannot tell. */
+/** codesign's description of the signature on `bundle`, which it writes to standard error. */
 export function signatureOf(bundle: string): string {
-  try {
-    // codesign writes its description to standard error.
-    return execFileSync("/usr/bin/codesign", ["-dvv", bundle], {
+  return (
+    spawnSync("/usr/bin/codesign", ["-dvv", bundle], {
       encoding: "utf8",
-      stdio: ["ignore", "ignore", "pipe"],
-    });
-  } catch (error) {
-    return String((error as { stderr?: string }).stderr ?? "");
-  }
+    }).stderr ?? ""
+  );
 }
 
 /**
