@@ -6,8 +6,10 @@ import {
   agentRow,
   deliver,
   expect,
+  expectBusyIcon,
   parts,
   pick,
+  pressEscapeOnOpen,
   sendFrom,
   settled,
   test,
@@ -63,6 +65,11 @@ test("in short windows Tab reveals the agent's colour, Instructions and connecti
   const args = window.getByRole("textbox", { name: "Arguments" });
   await expect(args).toBeFocused();
   await expect(args).toBeInViewport({ ratio: 1 });
+  const add = window.getByRole("button", { name: "Add connection…" });
+  await args.press("Escape");
+  await expect(add).toBeFocused();
+  await pressEscapeOnOpen(add, "Add connection");
+  await expect(add).toBeFocused();
 });
 
 test("returning to Settings keeps a new edit but waits for the previous save", async ({
@@ -244,9 +251,23 @@ test("an agent works on an attached file, shares the result, and is deleted with
   const saved = join(profile.root, "summary-downloaded.txt");
   await profile.answerDownload(saved);
   await settled(transcript);
-  await transcript
-    .getByRole("button", { name: "Download summary.txt" })
-    .click();
+  const releaseRead = await profile.holdSends("file/read");
+  const download = transcript.getByRole("button", {
+    name: "Download summary.txt",
+  });
+  // The card's actions fade in on hover. Click once the member can see Download.
+  await download.hover();
+  await expect
+    .poll(() =>
+      download.evaluate((button) =>
+        button.checkVisibility({ opacityProperty: true }),
+      ),
+    )
+    .toBe(true);
+  await download.click();
+  await expect(download).toBeDisabled();
+  await expectBusyIcon(download);
+  await releaseRead();
   await expect
     .poll(() => existsSync(saved) && readFileSync(saved, "utf8"))
     .toBe(notes);

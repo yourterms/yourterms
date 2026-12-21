@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import http.server
 import json
 import re
 import shutil
@@ -29,6 +30,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import traceback
 import uuid
@@ -50,6 +52,8 @@ throw new Error("machine test: this release stops as it starts");
 # The file BROKEN writes into the data, which must be set aside when the update goes back.
 BROKEN_MARK = "/var/lib/yourterms/runner/machine-test-broken"
 MACHINE = "### What the machine needs first"
+# Where the one command is served from, which the test reads from this checkout instead.
+COMMAND = "curl -fsSL https://raw.githubusercontent.com/yourterms/yourterms/main/apps/runner/release/bootstrap.sh"
 KEY = "/etc/yourterms/vault.key"
 # An owner's setting for a model, as `sudo systemctl edit yourterms-host` saves one: a key for the
 # development proxy's route and an address where nothing answers, so the host offers models and
@@ -318,6 +322,11 @@ def timer_off() -> None:
     expect(output("systemctl", "is-enabled", timer) == "disabled" and active(timer) == "inactive", "the nightly update's timer to be neither enabled nor active")
 
 
+def timer_on() -> None:
+    timer = "yourterms-host-update.timer"
+    expect(output("systemctl", "is-enabled", timer) == "enabled" and active(timer) == "active", "the nightly update's timer to be enabled and active")
+
+
 def build(work: Path, downloads: Path) -> None:
     """Both releases, built from this commit as release.yml builds one, in a worktree of their own
     so the version stamp leaves this checkout as it is."""
@@ -357,19 +366,83 @@ def broken(work: Path, downloads: Path) -> Path:
     return work / archive(BROKEN)
 
 
-def update(work: Path, version: str, release: Path) -> subprocess.CompletedProcess:
-    """The installed updater taking `release`, published as `version` with a list signed by the
-    test's key; its output is kept as update-<version>.txt."""
+def publish(work: Path, version: str, release: Path) -> Path:
+    """The folder of `release` published as `version`, as GitHub serves it: the archive and its
+    list, signed by the test's key as the Latest key."""
     folder = work / f"release-{version}"
     folder.mkdir()
     shutil.copy(release, folder / archive(version))
     digest = hashlib.sha256((folder / archive(version)).read_bytes()).hexdigest()
     (folder / "SHA256SUMS").write_text(f"{digest}  {archive(version)}\n")
     sh("ssh-keygen", "-q", "-Y", "sign", "-f", work / "key", "-n", "yourterms-latest", folder / "SHA256SUMS")
-    result = sudo("/opt/yourterms/current/node/bin/node", HERE / "machine-update.ts", version, folder, work / "key.pub", check=False)
+    return folder
+
+
+def updater(work: Path, version: str) -> list[str]:
+    """The installed updater offered the published `version` and checking it with the test's key
+    (machine-update.ts), in place of `yourterms-host-update --yes`."""
+    return ["/opt/yourterms/current/node/bin/node", str(HERE / "machine-update.ts"), version, str(work / f"release-{version}"), str(work / "key.pub")]
+
+
+def update(work: Path, version: str, release: Path) -> subprocess.CompletedProcess:
+    """The installed updater taking `release`, published as `version`; its output is kept as
+    update-<version>.txt."""
+    publish(work, version, release)
+    result = sudo(*updater(work, version), check=False)
     (LOGS / f"update-{version}.txt").write_text(result.stdout + result.stderr)
     return result
 
+
+class GitHub(http.server.ThreadingHTTPServer):
+    """GitHub's two addresses the one command asks, offering the release `offered` on Latest from
+    its published folder; nothing is on Stable."""
+
+    def __init__(self, work: Path):
+        self.offered = ""
+        github = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                tag = f"v{github.offered}"
+                file = work / f"release-{github.offered}" / self.path.rsplit("/", 1)[-1]
+                if self.path == "/api?per_page=1":
+                    body = json.dumps([{"tag_name": tag, "body": "", "prerelease": True}]).encode()
+                elif self.path.startswith(f"/download/{tag}/") and file.is_file():
+                    body = file.read_bytes()
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        super().__init__(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+
+def one_command(work: Path, github: GitHub, update: list[str] | None = None) -> subprocess.CompletedProcess:
+    """help/installing.md's one command on Latest as the page writes it, the script read from this
+    checkout instead of GitHub, asking `github` instead and trusting the test's key alone; where it
+    hands over to the updater, `update` runs instead, and without one the handover fails."""
+    wrapper = work / "updater"
+    wrapper.write_text("#!/bin/sh\n" + (f"exec {' '.join(update)}\n" if update else "echo 'machine test: no update expected' >&2; exit 1\n"))
+    wrapper.chmod(0o755)
+    base = f"http://127.0.0.1:{github.server_address[1]}"
+    text = (HERE / "bootstrap.sh").read_text()
+    # The values main() starts with, as test_bootstrap.py replaces them.
+    for name, value in (("api", f"{base}/api"), ("downloads", f"{base}/download"), ("updater", wrapper)):
+        text = re.sub(rf"^\t{name}=.*$", f"\t{name}={value}", text, flags=re.M)
+    signer = f'yourterms-latest namespaces="yourterms-latest" {(work / "key.pub").read_text()}'
+    text = re.sub(r"(?m)(^signers\(\) \{\n\tcat <<'EOF'\n)(?:.*\n)*?(EOF\n)", lambda found: found[1] + signer + found[2], text)
+    expect("api.github.com" not in text and "/usr/local/sbin" not in text, "the test's copy of bootstrap.sh to ask the test's server and run the test's updater")
+    (work / "bootstrap.sh").write_text(text)
+    command = [found for found in section("help/installing.md", "### Install it")[0] if COMMAND in found and "YOURTERMS_CHANNEL=latest" in found]
+    expect(len(command) == 1, f"help/installing.md, Install it, to show {COMMAND} on Latest once")
+    return sh("bash", "-ec", command[0].replace(COMMAND, f"cat {work / 'bootstrap.sh'}"), cwd=work, check=False)
 
 def run(work: Path) -> None:
     downloads = work / "downloads"
@@ -384,15 +457,30 @@ def run(work: Path) -> None:
     begin(f"build {FIRST} and {SECOND} as release.yml does")
     build(work, downloads)
     sh("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", work / "key")
+    github = GitHub(work)
+    publish(work, FIRST, downloads / archive(FIRST))
+    github.offered = FIRST
 
-    begin(f"install {FIRST} as help/installing.md says")
-    printed = page("help/installing.md", "### Install it", 0, downloads, **{"<version>": FIRST})
+    begin(f"install {FIRST} with the one command of help/installing.md")
+    result = one_command(work, github)
+    expect(result.returncode == 0, f"the one command to end with status 0, not {result.returncode}")
+    printed = result.stdout
+    expect(f"The list of v{FIRST}'s files carries a good latest signature." in printed, "the command to say the release's list is signed")
     expect(f"The YourTerms agent host {FIRST} runs as yourterms-host.service" in printed, "the installer to say the host runs")
     found = re.search(r"\((127\.0\.0\.1:\d+)\)|agent host's address: (\S+)", printed)
     expect(found is not None, "the installer to print the host's address")
     host = Host(next(group for group in found.groups() if group))
     host.check(FIRST)
     expect(output("systemctl", "is-enabled", "yourterms-host") == "enabled", "yourterms-host.service to start with the machine")
+    expect(output("cat", "/etc/yourterms/channel") == "latest", "/etc/yourterms/channel to say latest, the channel the command named")
+    # Nightly updates stay the owner's choice: off, with the line that turns them on printed.
+    timer_off()
+    turn_on = [line.strip() for line in printed.splitlines() if line.strip().startswith("sudo systemctl enable")]
+    expect(len(turn_on) == 1, "the command to print one line that turns nightly updates on")
+    sh("bash", "-ec", turn_on[0])
+    timer_on()
+    # Off with the page's command, so the real updater, which asks GitHub, never runs during the test.
+    sh("bash", "-ec", inline("help/updating.md", "### With the update command", "sudo systemctl disable"))
     timer_off()
     usage = sudo("yourterms-host-update", "--help", check=False)
     expect(usage.returncode == 2 and "usage: yourterms-host-update" in usage.stderr, "the update command to load and print its usage")
@@ -413,11 +501,16 @@ def run(work: Path) -> None:
     expect(f"({host.address})" in again or f"address: {host.address}" in again, f"the installer to print the same address, {host.address}")
     host.check(FIRST, kept=("machine test message one",))
     expect(status(host.address)["modelReady"], "the owner's setting kept")
+    timer_off()
 
-    begin(f"update {FIRST} to {SECOND} on Latest with the update command's own update")
+    begin(f"update {FIRST} to {SECOND} on Latest by running the one command again")
     sh("bash", "-ec", inline("help/updating.md", "### With the update command", "echo latest"))
     expect(output("cat", "/etc/yourterms/channel") == "latest", "/etc/yourterms/channel to say latest")
-    result = update(work, SECOND, downloads / archive(SECOND))
+    publish(work, SECOND, downloads / archive(SECOND))
+    github.offered = SECOND
+    result = one_command(work, github, update=updater(work, SECOND))
+    (LOGS / f"update-{SECOND}.txt").write_text(result.stdout + result.stderr)
+    expect(f"The agent host {FIRST} is installed here" in result.stdout, "the command to say which host it found and that its updater takes over")
     expect(result.returncode == 0 and f"update: the host runs {SECOND}" in result.stdout, f"the update to end with `update: the host runs {SECOND}` and status 0, not {result.returncode}")
     host.check(SECOND, kept=("machine test message one",))
     expect(output("ls", "/opt/yourterms").split() == sorted(["current", FIRST, SECOND]), f"/opt/yourterms to keep {FIRST} and {SECOND}")
@@ -462,7 +555,7 @@ def run(work: Path) -> None:
     begin(f"install {SECOND} over {FIRST} by hand, as help/updating.md says")
     copy = page("help/updating.md", "### By hand", 0, downloads).strip().splitlines()[-1]
     expect(succeeds("test", "-f", f"{copy}/runner/runner.db"), "the by-hand copy of the data")
-    page("help/installing.md", "### Install it", 0, downloads, **{"<version>": SECOND})
+    page("help/installing.md", "#### By hand", 0, downloads, **{"<version>": SECOND})
     host.check(SECOND, kept=("machine test message one",))
     send(host.address, "machine test message three")
     host.check(SECOND, kept=("machine test message one", "machine test message three"))
@@ -475,6 +568,8 @@ def run(work: Path) -> None:
 
     begin(f"go back to {FIRST} by hand, as help/updating.md says for an older release")
     heading = "### Going back to an older release"
+    # The one command unpacked it in a folder it deleted, so it is unpacked again, as the page says.
+    sh("tar", "xzf", archive(FIRST), cwd=downloads)
     page("help/updating.md", heading, 0, downloads, **{"<older version>": FIRST})
     host.check(FIRST, kept=("machine test message one", "machine test message three"))
     page("help/updating.md", heading, 1, downloads, **{"<older version>": FIRST, "<your copy>": copy})

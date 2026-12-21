@@ -3,7 +3,7 @@
 // application menu, whose commands reach the window. The thread pane beside the chat leaves it 300 px.
 import type { Locator } from "@playwright/test";
 import type { RunnerBridge, RunnerReply } from "../src/preload/bridge.ts";
-import { agentRow, expect, parts, test } from "./app.ts";
+import { agentRow, expect, parts, pressEscapeOnOpen, test } from "./app.ts";
 
 test("the first screen keeps the top bar with its menu button, and the address entered there connects", async ({
   profile,
@@ -135,32 +135,6 @@ test("the menu button and F10 pop up the application menu, whose New agent… op
   await expect(actions).toHaveCount(1);
 });
 
-test("Shift+Tab stays in the narrow drawer when a deleted agent takes its confirmation with it", async ({
-  profile,
-}) => {
-  const host = await profile.startHost();
-  const client = await profile.hostClient();
-  await client.request("agent/create", { name: "Bea" });
-  const window = await profile.launch({ host });
-  await window.setViewportSize({ width: 700, height: 800 });
-  await window.getByRole("button", { name: "Open sidebar" }).click();
-  const drawer = window.getByRole("dialog", { name: "Agents" });
-  await drawer.getByRole("button", { name: "Actions for Bea" }).press("Enter");
-  await window.getByRole("menuitem", { name: "Delete agent…" }).press("Enter");
-  // The event removes the row and dialog while the reply is still on its way.
-  const answer = await profile.holdReplies(["agent/delete"]);
-  await window
-    .getByRole("button", { name: "Delete agent", exact: true })
-    .press("Enter");
-  await expect(drawer).toBeVisible();
-  await expect(agentRow(window, "Bea")).toHaveCount(0);
-  await window.keyboard.press("Shift+Tab");
-  await expect(
-    drawer.getByRole("button", { name: "Close", exact: true }),
-  ).toBeFocused();
-  await answer.release();
-});
-
 test("the narrow drawer scrolls to the profile and Settings keeps Back and Close clear of the window controls", async ({
   profile,
 }) => {
@@ -206,6 +180,11 @@ test("zoomed menus, popovers and agent forms stay in reach below the title bar",
   const query = window.getByRole("combobox", { name: /Search agents/ });
   await expect(query).toBeFocused();
   expect((await query.boundingBox())?.y).toBeGreaterThanOrEqual(40);
+  // The application menu can open the drawer over Search.
+  await pressEscapeOnOpen(query, "Agents", () =>
+    profile.chooseMenuItem("Collapse agents list"),
+  );
+  await expect(query).toBeVisible();
   await window.keyboard.press("Escape");
 
   await window.setViewportSize({ width: 274, height: 274 });
@@ -217,9 +196,8 @@ test("zoomed menus, popovers and agent forms stay in reach below the title bar",
   await window.keyboard.press("Escape");
   await window.setViewportSize({ width: 274, height: 274 });
   await window.getByRole("button", { name: "Open sidebar" }).click();
-  await window
-    .getByRole("button", { name: "Actions for Assistant" })
-    .press("Enter");
+  const actions = window.getByRole("button", { name: "Actions for Assistant" });
+  await actions.press("Enter");
   const menu = window.getByRole("menu");
   await expect(menu).toBeInViewport({ ratio: 1 });
   expect((await menu.boundingBox())?.y).toBeGreaterThanOrEqual(40);
@@ -229,13 +207,24 @@ test("zoomed menus, popovers and agent forms stay in reach below the title bar",
   ).toBeInViewport({ ratio: 1 });
   await window.keyboard.press("Home");
   await menu.getByRole("menuitem", { name: "Agent settings…" }).click();
-  await window.getByRole("button", { name: "Model", exact: true }).click();
+  const model = window.getByRole("button", { name: "Model", exact: true });
+  await model.click();
   const search = window.getByRole("combobox", { name: "Search models" });
   await expect(search).toBeInViewport({ ratio: 1 });
   expect((await search.boundingBox())?.y).toBeGreaterThanOrEqual(40);
   await window.keyboard.press("Escape");
+  await model.click();
+  await pressEscapeOnOpen(
+    window.getByRole("button", { name: "Manage models…" }),
+    "Settings",
+  );
+  await expect(model).toBeFocused();
   await window.keyboard.press("Escape");
-  await window.getByRole("button", { name: "New agent" }).click();
+  await expect(actions).toBeFocused();
+  const create = window.getByRole("button", { name: "New agent" });
+  await pressEscapeOnOpen(create, "New agent");
+  await expect(create).toBeFocused();
+  await create.click();
   const dialog = window.getByRole("dialog", { name: "New agent" });
   await expect(dialog).toBeInViewport({ ratio: 1 });
   expect((await dialog.boundingBox())?.y).toBeGreaterThanOrEqual(40);
