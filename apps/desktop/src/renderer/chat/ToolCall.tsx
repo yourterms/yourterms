@@ -57,8 +57,8 @@ import { useRowState } from "./virtualRows.tsx";
 //
 // A call's line is its tool's row (toolRows.ts): the tool's icon, its verb in the call's tense
 // ("Reading a file", then "Read a file") and, in ink, what it worked on ("notes.md"), as Claude
-// sets the verb in grey and the target dark. The icon breathes while the call runs and stays the
-// tool's own in every state: a failure, an interruption or a Stop says so in the label's words,
+// sets the verb in grey and the target dark. The icon stays the tool's own in every state.
+// The label says whether the call failed, was interrupted or stopped,
 // never with a crimson mark (`RowMark`). Behind it, `·` and the
 // outcome in words (`outcomeOf`): the result's summary ("12 lines", "5 results") for a call that
 // succeeded; for a failure what went wrong in the tool's words ("Exit code 127", "No file at …"),
@@ -151,7 +151,7 @@ export function WorkRun({
           <CallNow call={now} servers={servers} />
         ) : (
           <>
-            <Breathing />
+            <RowMark status="running" icon={ThoughtIcon} />
             <span className="min-w-0 truncate">{t("reasoning.live")}</span>
           </>
         )}
@@ -328,9 +328,8 @@ function CallLine({
 }
 
 /**
- * A row's icon, the tool's own in every state, which breathes while the call runs; how it ended is
- * the row's grey words, as Codex desktop's: a step the agent dealt with is no failure the member
- * must fix, so it is never crimson. A connector's own icon is a small source mark.
+ * Opening a run can show the same call twice. Keep both marks still while the reply waits.
+ * A connector's own icon is a small source mark.
  */
 function RowMark({
   status,
@@ -341,7 +340,7 @@ function RowMark({
 }) {
   return (
     <span
-      className={`flex-none ${status === "running" ? "text-fg-2 motion-safe:animate-breathe" : "text-fg-3"}`}
+      className={`flex-none ${status === "running" ? "text-fg-2" : "text-fg-3"}`}
     >
       {typeof Icon === "string" ? (
         // A connector's own colours stay for a call that went well; one that did not is grey too.
@@ -624,18 +623,22 @@ export function Disclosure({ open }: { open: boolean }) {
   );
 }
 
-function Breathing() {
-  return (
-    <span className="grid size-4 flex-none place-items-center">
-      <span className="size-2 rounded-full bg-fg-2 motion-safe:animate-breathe" />
-    </span>
-  );
-}
-
-export function StatusMark({ status }: { status: ToolCall["status"] }) {
+export function StatusMark({
+  status,
+  pulse = false,
+}: {
+  status: ToolCall["status"];
+  pulse?: boolean;
+}) {
   switch (status) {
     case "running":
-      return <Breathing />;
+      return (
+        <span className="grid size-4 flex-none place-items-center">
+          <span
+            className={`size-2 rounded-full bg-fg-2 ${pulse ? "motion-safe:animate-breathe" : ""}`}
+          />
+        </span>
+      );
     case "failed":
     case "interrupted":
       return <ErrorIcon />;

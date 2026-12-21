@@ -148,6 +148,47 @@ test("a refusal on another tab explains the failure and lets reverted fields fol
   await client.close();
 });
 
+function waitingLoops(area: Element) {
+  return area
+    .getAnimations({ subtree: true })
+    .filter(
+      (animation) => animation.effect?.getTiming().iterations === Infinity,
+    ).length;
+}
+
+test("summarising earlier messages during a reply leaves one waiting indicator", async ({
+  profile,
+}) => {
+  const host = await profile.startHost();
+  const client = await profile.hostClient();
+  const [agent] = (await client.request("agent/list", {})).agents;
+  if (!agent) throw new Error("no first agent");
+  const threadId = agent.chatId;
+  await client.request("thread/subscribe", { threadId, afterSeq: null });
+  // Enough for the next turn to start with a summary at the new threshold.
+  await sendFrom(client, threadId, "A".repeat(100_000));
+  await sendFrom(client, threadId, "B".repeat(100_000));
+  await client.request("agent/update", {
+    agentId: agent.id,
+    compactAt: 50_000,
+  });
+  await client.close();
+  const window = await profile.launch({ host });
+  const { editor, transcript, stop } = parts(window);
+  await window.emulateMedia({
+    reducedMotion: "no-preference",
+    forcedColors: "none",
+  });
+  const summary = profile.model.stream();
+  await editor.fill("Which of the two briefs is more recent?");
+  await editor.press("Enter");
+  await expect(transcript.getByText("Compacting context…")).toBeVisible();
+  await expect(transcript.getByText("Working…", { exact: true })).toBeVisible();
+  expect(await transcript.evaluate(waitingLoops)).toBe(1);
+  await stop.click();
+  await summary.close();
+});
+
 // A read, search or command that succeeds, with its output streamed: one ordered call that streams
 // its output while it runs and opens on click, in a run of work whose one line says Worked for once
 // the reply is done, as in Codex's desktop app, and stays where it is; an agent created and deleted
@@ -216,6 +257,21 @@ test("an agent works on an attached file, shares the result, and is deleted with
     .getByRole("button", { name: /Read the notes/ })
     .nth(1);
   await expect(call).toContainText("Running");
+  // Opening the run must not add another waiting animation for the same reply.
+  await window.emulateMedia({
+    reducedMotion: "no-preference",
+    forcedColors: "none",
+  });
+  expect(await transcript.evaluate(waitingLoops)).toBe(1);
+  const waiting = transcript.getByText("Working…", { exact: true });
+  await expect(waiting).toBeVisible();
+  expect(await waiting.evaluate((label) => label.getAnimations().length)).toBe(
+    1,
+  );
+  await window.emulateMedia({ reducedMotion: "reduce" });
+  expect(await transcript.evaluate(waitingLoops)).toBe(0);
+  await expect(waiting).toBeVisible();
+  await window.emulateMedia({ reducedMotion: null, forcedColors: null });
   await settled(transcript);
   await call.click();
   await expect(call).toHaveAttribute("aria-expanded", "true");

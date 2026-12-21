@@ -103,7 +103,6 @@ import {
   type RunItem,
   runTime,
   startsRun,
-  toolRow,
 } from "./toolRows.ts";
 import type { JumpTarget } from "./useJump.ts";
 import { useRowState } from "./virtualRows.tsx";
@@ -187,13 +186,10 @@ export type UserItem = Extract<Item, { type: "userMessage" }>;
 // follows it as a system line, and a Compact turn is one. Every message has the floating toolbar:
 // Continue in thread, Copy text and More actions. A reply the member stopped says no outcome; an empty
 // Send goes on with it, as Codex's (`Composer`).
-/**
- * The running turn's (`turnId`'s) placeholder, its agent's status where its reply's words will
- * appear, made for what the agent is doing (`activity`, or null for working in general).
- */
+/** The running turn's status where the reply's first words will appear. */
 export const LiveStatus = createContext<{
   turnId: string;
-  placeholder: (activity: string | null) => ReactNode;
+  placeholder: ReactNode;
 } | null>(null);
 
 export const TurnGroup = memo(function TurnGroup({
@@ -303,7 +299,7 @@ export const TurnGroup = memo(function TurnGroup({
     live &&
     liveStatus?.turnId === turn.id &&
     shown.at(-1)?.type !== "agentMessage"
-      ? liveStatus.placeholder(activityOf(turn))
+      ? liveStatus.placeholder
       : null;
   return (
     <OpenLines.Provider value={lines}>
@@ -650,7 +646,7 @@ function CompactLine({
   );
   return (
     <SystemLine
-      icon={<StatusMark status={mark} />}
+      icon={<StatusMark status={mark} pulse />}
       at={turn.startedAt}
       details={
         reason && (
@@ -871,15 +867,6 @@ export function PendingReply({
       {placeholder}
     </AgentMessage>
   );
-}
-
-/** What a running turn is doing, as its running tool's line names it; null for working in general. */
-function activityOf(turn: Turn): string | null {
-  const call = turn.items.findLast(
-    (item): item is Extract<Item, { type: "toolCall" }> =>
-      item.type === "toolCall" && item.status === "running",
-  );
-  return call ? toolRow(call).label : null;
 }
 
 /**
@@ -1546,9 +1533,8 @@ function RoutineMark({
   );
 }
 
-// Where the runner condensed the chat's earlier part for the model during a turn, after a
-// breathing dot while the summary is written, then its outcome (`compactionWords`). The chat above
-// stays as it was.
+// Automatic compaction is part of the current reply. Its waiting words already
+// show progress, so this dot stays still. A manual Compact has its own line.
 function CompactionLine({
   status,
   nothing,
