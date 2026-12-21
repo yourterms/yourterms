@@ -98,7 +98,8 @@ test("an update downloads by itself, its ring following the bytes; the app stays
   const window = await launch();
   await agentRow(window, "Researcher").click();
   await expect(parts(window).title).toHaveText("Researcher");
-  const place = { x: 40, y: 30, width: 1100, height: 760 };
+  // Within a 1024 × 768 screen under macOS's menu bar, the smallest the flows run on (a CI Mac).
+  const place = { x: 40, y: 40, width: 900, height: 640 };
   await profile.placeWindow(place);
 
   const { downloading, ready } = icon(window);
@@ -262,7 +263,7 @@ test("Cancel or Escape on the question asked from Settings gives focus back to i
     { name: "plan.txt", mimeType: "text/plain", buffer: Buffer.from("Plan") },
   ]);
   await expect(parts(window).chat).toContainText("plan.txt");
-  await window.keyboard.press("Control+,");
+  await window.keyboard.press("ControlOrMeta+,");
   const settings = window.getByRole("dialog", { name: "Settings" });
   await settings.getByRole("tab", { name: "Updates" }).click();
   const restart = settings.getByRole("button", { name: "Restart to update" });
@@ -312,7 +313,7 @@ test("with Automatic updates on, a ready update restarts the app once the member
   letGo();
   await expect(icon(window).ready).toBeVisible();
 
-  await window.keyboard.press("Control+,");
+  await window.keyboard.press("ControlOrMeta+,");
   const settings = window.getByRole("dialog", { name: "Settings" });
   await settings.getByRole("tab", { name: "Updates" }).click();
   await expect(settings.getByRole("status")).toContainText(
@@ -342,7 +343,7 @@ test("Settings › Updates says each state of the update with the icon's action"
   const letGo = releases.hold();
   const window = await launch();
   await expect(icon(window).downloading).toBeVisible();
-  await window.keyboard.press("Control+,");
+  await window.keyboard.press("ControlOrMeta+,");
   const settings = window.getByRole("dialog", { name: "Settings" });
   await settings.getByRole("tab", { name: "Updates" }).click();
   const status = settings.getByRole("status");
@@ -384,7 +385,7 @@ for (const { place, section, line } of [
     const { launch } = await update();
     const window = await launch();
     await expect(icon(window).ready).toBeVisible();
-    await window.keyboard.press("Control+,");
+    await window.keyboard.press("ControlOrMeta+,");
     const settings = window.getByRole("dialog", { name: "Settings" });
     await settings.getByRole("tab", { name: section }).click();
     await settings.getByText(line).first().click({ clickCount: 3 });
