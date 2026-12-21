@@ -1,8 +1,8 @@
 # The full tier (docs/testing.md, "Tiers and time limits"), on demand for a branch
 # (`gh workflow run full.yml --ref <branch>`) and before a release: the fast tier's jobs (ci.yml),
-# the end-to-end flows, the builds of the Windows installer and the macOS disk image, the proof that
-# each check of the release gate has a test, the container tests and the machine test, so one run
-# gives the whole tier's result for its commit.
+# the end-to-end flows, the builds of the Windows installer and the macOS disk image, the Windows
+# app updating itself on Windows, the proof that each check of the release gate has a test, the
+# container tests and the machine test, so one run gives the whole tier's result for its commit.
 name: full
 
 on:
@@ -47,6 +47,14 @@ jobs:
           EOF
           sudo apparmor_parser -r /etc/apparmor.d/yourterms-electron
       - run: just e2e
+      # A failed or retried flow's error context and its apps' Playwright traces
+      # (`npx playwright show-trace <zip>`), since a flaky first attempt shows only in the log.
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-results
+          path: apps/desktop/e2e/test-results/
+          retention-days: 7
 
   # The desktop app's Windows installer, built on Linux as docs/releasing.md#the-windows-app says,
   # with NSIS from Ubuntu's archive; kept as the run's artifact so the build can be tried on Windows.
@@ -76,6 +84,41 @@ jobs:
           if-no-files-found: error
           # The installer itself, named as it is, rather than a zip holding it.
           archive: false
+      # Two more builds, versions A and B, for windows-update below.
+      - run: node apps/desktop/e2e/windows-update.ts build apps/desktop/out/windows-update
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-update
+          path: apps/desktop/out/windows-update/
+          if-no-files-found: error
+          retention-days: 1
+
+  # The Windows app updating itself on Windows (docs/releasing.md#installing-an-update): version A
+  # of the installer the job above built updates to B; comes back when Windows will not start B or
+  # the disk fills while B is written; and an installer cut off, or a second one, loses nothing
+  # (apps/desktop/e2e/windows-update.ts).
+  windows-update:
+    needs: windows-installer
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-update
+          path: apps/desktop/out/windows-update
+      - run: node apps/desktop/e2e/windows-update.ts run apps/desktop/out/windows-update
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-update-records
+          path: apps/desktop/out/windows-update/records/
 
   # The desktop app's macOS disk image, built on a Mac and started once as docs/releasing.md#the-macos-app
   # says, and kept as the run's artifact so the build can be tried on a Mac; then the app updating

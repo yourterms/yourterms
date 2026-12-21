@@ -37,14 +37,13 @@ export function useMenuCommands(
 
 // The window's own top bar, as Slack's and Claude's on Windows and Linux: 40 px on the rail's
 // ground, draggable, with the menu button (☰) and the list toggle at its leading edge, a debug
-// build's label, Slack's search field centred in the bar, and the update button at its trailing
-// end; the system's window controls sit over that end, which its padding keeps clear.
+// build's label and Slack's search field centred in the bar; the system's window controls sit over
+// its trailing end, which its padding keeps clear.
 // On macOS the menu stays in the system's menu bar and the traffic lights take the leading 78 px.
 export function TopBar({
   toggle,
   address,
   onSearch,
-  update = null,
 }: {
   /** The list toggle, placed after the menu button; null on the first screen, which has no list. */
   toggle: ReactNode;
@@ -52,8 +51,6 @@ export function TopBar({
   address: string | null;
   /** Opens Search across agents; null on the first screen, before there is a host to search. */
   onSearch: (() => void) | null;
-  /** The app's update button (UpdateButton.tsx), in the agents view. */
-  update?: ReactNode;
 }) {
   return (
     <header
@@ -79,7 +76,6 @@ export function TopBar({
       </div>
       {onSearch && <SearchField onSearch={onSearch} />}
       <div className="col-start-3 flex min-w-0 items-center justify-end gap-1">
-        {update}
         {onSearch && (
           <span className="min-[640px]:hidden">
             <IconButton

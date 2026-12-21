@@ -1,10 +1,12 @@
-// The app updater's decisions on Windows and macOS (docs/releasing.md#the-apps-updates), apart from
-// the work that carries them out (updates.ts, and on macOS mac-update.ts): `step` takes the state and one event and returns the next state and the
-// effects to perform, with no input or output of its own. Every result names the operation that
-// asked for it, a check by its generation and a download by its job, so a result whose operation
-// was dropped meanwhile changes nothing; the member's consent belongs to one attempt; and what the
-// window shows and which timers run are worked out from the state. update-core.test.ts walks every
-// order of events up to a fixed length and checks the rules on each.
+// The app updater's decisions (docs/releasing.md#the-windows-app), apart from the work that carries
+// them out (updates.ts): `step` takes the state and one event and returns the next state and the
+// effects to perform, with no input or output of its own. A version a check verifies downloads by
+// itself, and a finished download waits for the member's click, or for them to be away with
+// Automatic updates on. Every result names the operation that asked for it, a check by its
+// generation and a download by its job, so a result whose operation was dropped meanwhile changes
+// nothing; a click acts once, on the action the window shows; and what the window shows and which
+// timers run are worked out from the state. update-core.test.ts walks every order of events up to a
+// fixed length and checks the rules on each.
 import type {
   UpdateChannel,
   UpdateStatus,
@@ -57,52 +59,57 @@ export type Choices = { channel: UpdateChannel; automatic: boolean };
  */
 export type Saved = Choices & { unresolved: string[] };
 
-/** The platforms whose app updates itself, which differ in how a download is installed. */
-export type Platform = "win32" | "darwin";
-
 /**
- * Why the offer's update failed: `install` when its installer could not be started, or on macOS
- * its bundle not put in place, `unrecorded` when its version could not be written to the profile
- * first, so nothing was started, `unfinished` when an earlier install of it has not ended with the
- * app running as it, `prepare` when macOS's download could not be unpacked and checked.
+ * Why the offer's update failed: `install` when its installer could not be started, `unrecorded`
+ * when its version could not be written to the profile first, so nothing was started, `unfinished`
+ * when an earlier install of it has not ended with the app running as it.
  */
-type Failure =
-  | "download"
-  | "verify"
-  | "install"
-  | "unrecorded"
-  | "unfinished"
-  | "prepare";
+type Failure = "download" | "verify" | "install" | "unrecorded" | "unfinished";
 
 /**
  * Where the offer stands. `id` is new each time the phase changes: the window's action on it
- * (Update now, Restart now, Try again) names it, so a click meant for an earlier phase or offer
- * does nothing, and the download's job is the `id` it started with.
+ * (Restart to update, Try again) names it, so a click meant for an earlier phase or offer does
+ * nothing, and the download's job is the `id` it started with. A step that must come between the
+ * download and the install, such as unpacking and checking an app bundle, is part of the download
+ * for the core: its job ends `ready` only once that is done, or fails as `verify`.
  */
 type Phase =
-  | { kind: "available"; id: number }
-  /** `granted`: the member's consent, which the install of this download uses up. */
-  | { kind: "downloading"; id: number; granted: boolean }
+  /** `percent`: the whole percentage of the installer received, once its size is known. */
+  | { kind: "downloading"; id: number; percent: number | null }
   | { kind: "ready"; id: number; job: number }
   /**
-   * macOS only: the download is being unpacked beside the app and checked, which takes seconds and
-   * can still be called off; `granted` is the member's consent, which the handover uses up.
+   * Restart to update was clicked while an unsent message held attached files, which the restart
+   * removes: the window asks whether to restart anyway, and only a click on this phase's own action
+   * restarts. It ends with Cancel, once no files are held, or with the offer.
    */
-  | { kind: "preparing"; id: number; job: number; granted: boolean }
-  /** `added`: this handover added the version to `unresolved`, which taking it back undoes. */
-  | { kind: "handingOver"; id: number; job: number; added: boolean }
+  | { kind: "asking"; id: number; job: number }
+  /**
+   * `added`: this handover added the version to `unresolved`, which taking it back undoes.
+   * `by`: what started it, which decides at take-over whether the app may close: the member's
+   * Restart to update (`click`), their Restart on the question, which accepts losing attached
+   * files (`confirmation`), or Automatic updates while they were away (`away`).
+   */
+  | {
+      kind: "handingOver";
+      id: number;
+      job: number;
+      added: boolean;
+      by: HandedBy;
+    }
   | { kind: "failed"; id: number; reason: Failure };
 
 /**
- * A release on offer: the version the last check verified, with its installer's signed SHA-256.
- * `held`: its version is in `unresolved`, so Automatic updates leave it to the member; kept here so
- * the events of a waiting download do not read the record.
+ * A release on offer: the version the last check verified, with its installer's signed SHA-256,
+ * address and size in bytes (null when the release does not give it). `held`: its version is in
+ * `unresolved`, so it is downloaded and installed only on the member's click; kept here so the
+ * events of a waiting download do not read the record.
  */
 type Offer = {
   id: number;
   version: string;
   sum: string;
   url: string;
+  size: number | null;
   held: boolean;
   phase: Phase;
 };
@@ -119,17 +126,7 @@ type Check = {
 export type State = {
   /** The running version. */
   version: string;
-  /**
-   * The newest version known to be installed: the running one, or a newer one another copy put in
-   * place of this app's bundle on macOS, as its preparing found. Only a newer release is offered.
-   */
-  installed: string;
-  platform: Platform;
-  /**
-   * Whether this app updates itself; a Mac release that cannot replace its bundle says why:
-   * `location` outside an Applications folder, `permission` in one this account cannot change.
-   */
-  supported: boolean | "location" | "permission";
+  supported: boolean;
   /**
    * Where startup stands: reading `updates.json`; `unread` when that failed, so nothing it could
    * forbid happens and nothing is written until it is read; cleaning the download folder; then
@@ -175,37 +172,40 @@ export type Event =
       g: number;
       result: "unknown" | null | { version: string };
     }
-  /** What check `g`'s signed list gave for the candidate's installer. */
+  /** What check `g`'s signed list gave for the candidate's installer, with its size from the release. */
   | {
       type: "list";
       g: number;
-      result: "refused" | "unreadable" | { sum: string; url: string };
+      result:
+        | "refused"
+        | "unreadable"
+        | { sum: string; url: string; size: number | null };
     }
+  /** Download `job` has received this whole percentage of the installer. */
+  | { type: "progress"; job: number; percent: number }
   /** How download `job` ended: a checked installer, or why not. */
   | { type: "transfer"; job: number; result: "ready" | "download" | "verify" }
-  /** Update now, Restart now or Try again, on the version and action the window showed. */
+  /**
+   * Restart to update, its confirmation or Try again, on the version and action the window showed.
+   */
   | { type: "click"; version: string; action: number }
+  /** Cancel on the question whether to restart while files are held, for the action it showed. */
+  | { type: "cancel"; version: string; action: number }
   | { type: "filesHeld"; held: boolean }
-  /** The half-minute look whether a waiting download may install. */
+  /** The half-minute look whether a ready download may install by itself. */
   | { type: "poll" }
   /**
-   * macOS: how preparing job `job` went: `ready`, unpacked and checked beside the app; `failed`; or
-   * `installed`, a version no older than the download's already in place of the app's bundle.
-   */
-  | {
-      type: "prepared";
-      job: number;
-      result: "ready" | "failed" | { installed: string };
-    }
-  /**
-   * How handing over job `job`'s installer went: `started`, `failed` to start once its version was
-   * written, or `unrecorded` when the version could not be written, so nothing was started.
+   * How handing over job `job`'s installer went: `started`, which took over and waits for the app
+   * to close, `failed` to take over once its version was written, or `unrecorded` when the version
+   * could not be written, so nothing was started.
    */
   | {
       type: "handedOver";
       job: number;
       result: "started" | "failed" | "unrecorded";
-    };
+    }
+  /** The version job `job` recorded is no longer in `updates.json` (`takeBack`). */
+  | { type: "takenBack"; job: number };
 
 /** When an event happens, and how long the member has been away from the computer then. */
 export type Sample = { now: number; idle: number };
@@ -220,28 +220,35 @@ export type Effect =
   | { type: "fetchRelease"; g: number; channel: UpdateChannel }
   /** Read the signed list of the release check `g` just found. */
   | { type: "fetchList"; g: number; channel: UpdateChannel }
-  | { type: "download"; job: number; version: string; url: string; sum: string }
+  /**
+   * Get the installer: one this profile downloaded earlier whose SHA-256 is `sum`, else from `url`,
+   * reporting its progress against `size`; then `transfer`.
+   */
+  | {
+      type: "download";
+      job: number;
+      version: string;
+      url: string;
+      sum: string;
+      size: number | null;
+    }
   /** Stop job `job` and remove its files once it has ended. */
   | { type: "discard"; job: number }
-  /** macOS: unpack and check job `job`'s download beside the app, then report it with `prepared`. */
-  | { type: "prepare"; job: number; version: string }
-  /** macOS: remove what preparing job `job` unpacked, which is not to be put in place now. */
-  | { type: "unprepare"; job: number }
+  /** Write `Saved`, then start job `job`'s installer, which is not started if writing fails. */
+  | { type: "handOver"; job: number; saved: Saved }
+  /** Close the app, for the installer that took over. */
+  | { type: "quit" }
+  /** End job `job`'s installer, which took over and waits for the app to close; keep its file. */
+  | { type: "stop"; job: number }
   /**
-   * Write `Saved`, then start job `job`'s installer, which is not started if writing fails; on
-   * macOS, put its prepared bundle in place of the app's and relaunch.
+   * Write `Saved`, which no longer holds the version job `job` recorded when it was handed over;
+   * once written, the shell reports `takenBack`.
    */
-  | { type: "handOver"; job: number; saved: Saved };
+  | { type: "takeBack"; job: number; saved: Saved };
 
-export function initial(
-  version: string,
-  supported: State["supported"],
-  platform: Platform,
-): State {
+export function initial(version: string, supported: boolean): State {
   return {
     version,
-    installed: version,
-    platform,
     supported,
     run: "loading",
     channel: "stable",
@@ -262,7 +269,7 @@ const record = (s: State): Saved => ({
   unresolved: s.unresolved,
 });
 
-/** Whether Automatic updates may download and install the offer: not one recorded as unresolved. */
+/** Whether Automatic updates may install the offer: not one recorded as unresolved. */
 const automaticMay = (s: State, offer: Offer) => s.automatic && !offer.held;
 
 const handingOver = (s: State) => s.offer?.phase.kind === "handingOver";
@@ -276,46 +283,37 @@ function withdraw({ s, effects }: Draft): void {
   const phase = s.offer?.phase;
   if (phase?.kind === "downloading")
     effects.push({ type: "discard", job: phase.id });
-  if (phase?.kind === "ready" || phase?.kind === "preparing")
+  if (phase?.kind === "ready" || phase?.kind === "asking")
     effects.push({ type: "discard", job: phase.job });
   s.offer = null;
 }
 
-function download(d: Draft, offer: Offer, granted: boolean): void {
-  const job = fresh(d);
-  offer.phase = { kind: "downloading", id: job, granted };
-  const { version, url, sum } = offer;
-  d.effects.push({ type: "download", job, version, url, sum });
+/** The offer's download waits for a click, under a new action. */
+function ready(d: Draft, job: number): void {
+  const offer = d.s.offer;
+  if (offer) offer.phase = { kind: "ready", id: fresh(d), job };
 }
+
+function download(d: Draft, offer: Offer): void {
+  const job = fresh(d);
+  offer.phase = { kind: "downloading", id: job, percent: null };
+  const { version, url, sum, size } = offer;
+  d.effects.push({ type: "download", job, version, url, sum, size });
+}
+
+type HandedBy = "click" | "confirmation" | "away";
 
 // The last step before the installer runs: the check on its way is dropped, so nothing it finds
 // can touch the installer, and the version is recorded before anything starts it.
-function handOver(d: Draft, offer: Offer, job: number): void {
+function handOver(d: Draft, offer: Offer, job: number, by: HandedBy): void {
   const { s } = d;
   s.check = null;
   const added = !offer.held;
   if (added) s.unresolved = [...s.unresolved, offer.version];
   offer.held = true;
-  offer.phase = { kind: "handingOver", id: fresh(d), job, added };
+  offer.phase = { kind: "handingOver", id: fresh(d), job, added, by };
   d.effects.push({ type: "handOver", job, saved: record(s) });
 }
-
-// Installing, decided: Windows hands the installer over; macOS first unpacks and checks the app
-// beside its bundle, which can still be called off, and hands over once that is done
-// (`prepared`), if the member may still be restarted then.
-function install(d: Draft, offer: Offer, job: number, granted: boolean): void {
-  if (d.s.platform === "win32") {
-    handOver(d, offer, job);
-    return;
-  }
-  offer.phase = { kind: "preparing", id: fresh(d), job, granted };
-  d.effects.push({ type: "prepare", job, version: offer.version });
-}
-
-// Without the member's consent, the app restarts by itself only while Automatic updates are on,
-// the member has been away for 10 minutes and no unsent message holds attached files.
-const mayRestart = (d: Draft, offer: Offer) =>
-  automaticMay(d.s, offer) && !d.s.filesHeld && d.at.idle >= AWAY_S;
 
 // A check that would start while one is on its way does not start, so that one's answer stands.
 function startCheck(d: Draft, retry: Check["retry"] = null): void {
@@ -332,36 +330,50 @@ function endCheck({ s }: Draft, failed: boolean): void {
   s.checkFailed = failed;
 }
 
-/** Puts on offer what a check's signed list verified, unless the same is already on offer. */
-function offerVerified(d: Draft, version: string, sum: string, url: string) {
+/**
+ * Puts on offer what a check's signed list verified, unless the same is already on offer, and
+ * downloads it at once, whatever Automatic updates say, unless its install was tried before.
+ */
+function offerVerified(
+  d: Draft,
+  version: string,
+  verified: { sum: string; url: string; size: number | null },
+) {
   const { s } = d;
   // The same version with the same sum stays as it is, its download included.
-  if (s.offer && s.offer.sum === sum) return s.offer;
+  if (s.offer && s.offer.sum === verified.sum) return s.offer;
   withdraw(d);
   const held = s.unresolved.includes(version);
   const offer: Offer = {
     id: fresh(d),
     version,
-    sum,
-    url,
+    ...verified,
     held,
-    phase: held
-      ? { kind: "failed", id: fresh(d), reason: "unfinished" }
-      : { kind: "available", id: fresh(d) },
+    phase: { kind: "failed", id: fresh(d), reason: "unfinished" },
   };
   s.offer = offer;
-  if (automaticMay(s, offer)) download(d, offer, false);
+  // A version whose install was tried before waits for Try again; any other downloads at once.
+  if (!held) download(d, offer);
   return offer;
 }
 
-// Without the member's consent, a checked download installs only while Automatic updates are
-// on, the member has been away for 10 minutes and no unsent message holds attached files. The
-// events that can open this are the ones that look: the half-minute look, the files' release, the
-// download's end and Automatic updates turned on.
+// A finished download never restarts the app by itself: the member's click does, or Automatic
+// updates once the member has been away for 10 minutes and no unsent message holds attached
+// files. The events that can open this are the ones that look: the half-minute look, the files'
+// release, the download's end and Automatic updates turned on. It holds again when the installer
+// has taken over, the moment the app would close (`handedOver`).
+const mayRestartAlone = (d: Draft) =>
+  d.s.automatic && !d.s.filesHeld && d.at.idle >= AWAY_S;
+
 function autoInstall(d: Draft): void {
-  const offer = d.s.offer;
-  if (offer?.phase.kind === "ready" && mayRestart(d, offer))
-    install(d, offer, offer.phase.job, false);
+  const { s } = d;
+  const offer = s.offer;
+  if (
+    offer?.phase.kind === "ready" &&
+    automaticMay(s, offer) &&
+    mayRestartAlone(d)
+  )
+    handOver(d, offer, offer.phase.job, "away");
 }
 
 type Handlers = {
@@ -377,7 +389,7 @@ function load(d: Draft): void {
 
 const on: Handlers = {
   started(d) {
-    if (d.s.supported === true) d.effects.push({ type: "load" });
+    if (d.s.supported) d.effects.push({ type: "load" });
   },
   loaded(d, { saved }) {
     const { s } = d;
@@ -425,10 +437,6 @@ const on: Handlers = {
   },
   saved(d, { choices }) {
     const { s } = d;
-    // Restart now becomes Update now and back: a new action, so a click on the old one does nothing.
-    const phase = s.offer?.phase;
-    if (choices.automatic !== s.automatic && phase?.kind === "ready")
-      phase.id = fresh(d);
     s.automatic = choices.automatic;
     // Another channel drops everything of the old one, its check included, and checks at once.
     if (choices.channel !== s.channel) {
@@ -437,9 +445,6 @@ const on: Handlers = {
       endCheck(d, false);
       startCheck(d);
     }
-    const offer = s.offer;
-    if (offer?.phase.kind === "available" && automaticMay(s, offer))
-      download(d, offer, false);
     autoInstall(d);
   },
   release(d, { g, result }) {
@@ -448,7 +453,7 @@ const on: Handlers = {
     if (check?.g !== g || check.candidate !== null) return;
     // An answer that did not come tells nothing, so what is on offer stays.
     if (result === "unknown") return endCheck(d, true);
-    if (result === null || !isNewer(result.version, s.installed)) {
+    if (result === null || !isNewer(result.version, s.version)) {
       withdraw(d);
       return endCheck(d, false);
     }
@@ -464,21 +469,20 @@ const on: Handlers = {
       withdraw(d);
       return endCheck(d, result === "unreadable");
     }
-    // A version found installed in the app's place since the check began is no update.
-    if (!isNewer(check.candidate, d.s.installed)) {
-      withdraw(d);
-      return endCheck(d, false);
-    }
-    const offer = offerVerified(d, check.candidate, result.sum, result.url);
+    const offer = offerVerified(d, check.candidate, result);
     const phase = offer.phase;
     endCheck(d, false);
     if (phase.kind !== "failed") return;
     // Try again's check offers the same: it downloads, with the member's consent.
     if (check.retry?.offer === offer.id && check.retry.failure === phase.id)
-      download(d, offer, true);
-    // Automatic updates download again only after a check that started after the failure.
-    else if (phase.id < g && automaticMay(d.s, offer))
-      download(d, offer, false);
+      download(d, offer);
+    // By itself, it downloads again only after a check that started after the failure.
+    else if (phase.id < g && !offer.held) download(d, offer);
+  },
+  progress(d, { job, percent }) {
+    const phase = d.s.offer?.phase;
+    if (phase?.kind === "downloading" && phase.id === job)
+      phase.percent = percent;
   },
   transfer(d, { job, result }) {
     const offer = d.s.offer;
@@ -486,62 +490,97 @@ const on: Handlers = {
     if (result !== "ready") {
       offer.phase = { kind: "failed", id: fresh(d), reason: result };
       d.effects.push({ type: "discard", job });
-    } else if (offer.phase.granted) install(d, offer, job, true);
-    else {
-      offer.phase = { kind: "ready", id: fresh(d), job };
-      autoInstall(d);
+      return;
     }
+    offer.phase = { kind: "ready", id: fresh(d), job };
+    autoInstall(d);
   },
-  // A click acts only on the action the window offers now, and it offers none while it checks.
+  // A click acts only on the action the window offers now.
   click(d, { version, action }) {
     const shown = offered(d.s);
     const offer = d.s.offer;
     if (!offer || shown?.version !== version || shown.action !== action) return;
     const phase = offer.phase;
-    if (phase.kind === "available") download(d, offer, true);
-    else if (phase.kind === "ready") install(d, offer, phase.job, true);
+    // A restart that would remove attached files asks first, from what the updater knows of them
+    // now, whatever the window believed when it was clicked; only the question's own action
+    // confirms it.
+    if (phase.kind === "ready" && d.s.filesHeld)
+      offer.phase = { kind: "asking", id: fresh(d), job: phase.job };
+    else if (phase.kind === "ready") handOver(d, offer, phase.job, "click");
+    else if (phase.kind === "asking")
+      handOver(d, offer, phase.job, "confirmation");
     // Try again checks the release again first.
     else if (phase.kind === "failed")
       startCheck(d, { offer: offer.id, failure: phase.id });
   },
+  cancel(d, { version, action }) {
+    const shown = offered(d.s);
+    const phase = d.s.offer?.phase;
+    if (phase?.kind !== "asking" || shown?.version !== version) return;
+    if (shown.action !== action) return;
+    ready(d, phase.job);
+  },
+  // With no files held, the question has nothing left to ask: Restart to update restarts at once.
   filesHeld(d, { held }) {
     d.s.filesHeld = held;
+    const phase = d.s.offer?.phase;
+    if (!held && phase?.kind === "asking") ready(d, phase.job);
     autoInstall(d);
   },
   poll(d) {
     load(d);
     autoInstall(d);
   },
-  // The last point where the swap can still be called off: with the member's consent it goes on;
-  // without it, only if the member is still away and no files are held, as when it began. Else
-  // what was unpacked goes, and the download waits again.
-  prepared(d, { job, result }) {
+  // Only for the download still waiting from that handover: a later handover recorded it again.
+  takenBack(d, { job }) {
     const { s } = d;
     const offer = s.offer;
-    if (offer?.phase.kind !== "preparing" || offer.phase.job !== job) return;
-    if (result === "failed") {
-      offer.phase = { kind: "failed", id: fresh(d), reason: "prepare" };
-      d.effects.push({ type: "discard", job });
-    } else if (result !== "ready") {
-      // Another copy of the app already put this version or a newer one in place: nothing to do.
-      if (isNewer(result.installed, s.installed))
-        s.installed = result.installed;
-      withdraw(d);
-    } else if (offer.phase.granted || mayRestart(d, offer))
-      handOver(d, offer, job);
-    else {
-      offer.phase = { kind: "ready", id: fresh(d), job };
-      d.effects.push({ type: "unprepare", job });
-    }
+    const phase = offer?.phase;
+    if (phase?.kind !== "ready" && phase?.kind !== "asking") return;
+    if (phase.job !== job || !offer) return;
+    s.unresolved = s.unresolved.filter((each) => each !== offer.version);
+    offer.held = false;
   },
   handedOver(d, { job, result }) {
     const { s } = d;
     const offer = s.offer;
     if (offer?.phase.kind !== "handingOver" || offer.phase.job !== job) return;
     const phase = offer.phase;
-    // Started, the installer takes over and this app quits. Not started once recorded, the version
-    // waits for the member's Try again; not recorded, nothing was tried, so nothing is held back.
-    if (result === "started") return;
+    // Taken over, the installer waits for this app to close, which it does once the files held
+    // now allow it: on the member's confirmation that attached files go; on their plain click while
+    // no unsent message holds files; by itself while the member is still away with no files held.
+    // Otherwise files came, or the member came back, while the installer started: it stops, having
+    // changed nothing, the version it recorded is taken back, and the click's restart asks, as
+    // the click would have, while an automatic one waits as before.
+    if (result === "started") {
+      const closes =
+        phase.by === "confirmation" ||
+        (phase.by === "click" ? !s.filesHeld : mayRestartAlone(d));
+      if (closes) {
+        d.effects.push({ type: "quit" });
+        return;
+      }
+      // The version stays recorded, and held, until the write that takes it back succeeds; a write
+      // that fails leaves it recorded, on disk as here.
+      d.effects.push({ type: "stop", job });
+      if (phase.added)
+        d.effects.push({
+          type: "takeBack",
+          job,
+          saved: {
+            ...record(s),
+            unresolved: s.unresolved.filter((each) => each !== offer.version),
+          },
+        });
+      offer.phase = {
+        kind: phase.by === "click" ? "asking" : "ready",
+        id: fresh(d),
+        job,
+      };
+      return;
+    }
+    // Not started once recorded, the version waits for the member's Try again; not recorded,
+    // nothing was tried, so nothing is held back.
     if (result === "unrecorded" && phase.added) {
       s.unresolved = s.unresolved.filter((each) => each !== offer.version);
       offer.held = false;
@@ -576,16 +615,20 @@ export function checkDue(s: State): number | null {
 }
 
 /**
- * Whether the shell looks every 30 seconds: while a checked download waits for the member to be
- * away, and while `updates.json` could not be read.
+ * Whether the shell looks every 30 seconds: while a checked download waits, with Automatic updates
+ * on, for the member to be away, and while `updates.json` could not be read.
  */
 export const polls = (s: State) =>
   s.run === "unread" ||
   (s.offer?.phase.kind === "ready" && automaticMay(s, s.offer));
 
-/** The version and action the window offers now: none while it checks or starts. */
+/**
+ * The version and action the window offers now: none while it starts. A check under way changes
+ * none: a ready download keeps its Restart to update, as the rail shows it, and Try again only
+ * checks, which a check under way already does.
+ */
 function offered(s: State): { version: string; action: number } | null {
-  if (s.check || s.run !== "running") return null;
+  if (s.run !== "running") return null;
   const shown = status(s);
   return "action" in shown ? shown : null;
 }
@@ -600,16 +643,19 @@ function status(s: State): UpdateStatus {
       : { state: "current" };
   const { version, phase } = offer;
   switch (phase.kind) {
-    case "available":
-      return { state: "available", version, action: phase.id };
     case "downloading":
-    case "preparing":
-      return { state: "downloading", version };
+      return { state: "downloading", version, percent: phase.percent };
     case "ready":
-      // Automatic updates turned off since it came leave it to the member's consent.
-      return s.automatic
-        ? { state: "waiting", version, action: phase.id }
-        : { state: "available", version, action: phase.id };
+      // A version still recorded, as after Try again or a take-back that could not be written,
+      // waits for the member's click even with Automatic updates on.
+      return {
+        state: "ready",
+        version,
+        action: phase.id,
+        installsWhenAway: automaticMay(s, offer),
+      };
+    case "asking":
+      return { state: "asking", version, action: phase.id };
     case "handingOver":
       return { state: "installing", version };
     case "failed":
@@ -631,7 +677,7 @@ export function view(s: State): Updates {
     automatic: s.automatic,
     checking:
       s.check !== null ||
-      (s.supported === true && (s.run === "loading" || s.run === "cleaning")),
+      (s.supported && (s.run === "loading" || s.run === "cleaning")),
     filesHeld: s.filesHeld,
     status: status(s),
   };

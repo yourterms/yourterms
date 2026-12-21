@@ -1,9 +1,8 @@
-import { execFile } from "node:child_process";
-import { renameSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import originalFs from "node:original-fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { promisify } from "node:util";
 import buildStamp from "virtual:build-stamp";
 import {
   app,
@@ -14,7 +13,9 @@ import {
   Menu,
   type MenuItemConstructorOptions,
   nativeTheme,
+  net,
   powerMonitor,
+  type Rectangle,
   screen,
   session,
   shell,
@@ -35,18 +36,17 @@ import {
   saveHostAddress,
 } from "./host.ts";
 import { isWebLink } from "./links.ts";
-import {
-  bundleOf,
-  canReplace,
-  prepare,
-  removeLeftovers,
-  swap,
-  unprepare,
-} from "./mac-update.ts";
 import { mcpSignIn } from "./mcp-sign-in.ts";
 import { createRunnerLink } from "./runner-link.ts";
 import { isRelease } from "./update-core.ts";
-import { createUpdater, runInstaller } from "./updates.ts";
+import { updateStandIn } from "./update-stand-in.ts";
+import {
+  createUpdater,
+  RELEASES,
+  removeReplaced,
+  runInstaller,
+} from "./updates.ts";
+import { fitInto } from "./window-place.ts";
 
 // Set by Forge's Vite plugin: the dev server URL under `electron-forge start`, undefined when packaged.
 declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string | undefined;
@@ -84,27 +84,16 @@ function isAppPage(url: string | undefined): boolean {
 // Every renderer runs in Chromium's sandbox, whatever a window asks for.
 app.enableSandbox();
 
-/** The app's bundle on macOS, which an update replaces (mac-update.ts). */
-const bundle = bundleOf(process.execPath);
-
 /**
- * Whether this app updates itself (updates.ts): an installed release on Windows or macOS; a
- * checkout's version is 0.0.0, which no release carries. A Mac release that cannot replace its
- * bundle says why: "location" outside an Applications folder, such as on its disk image, and
- * "permission" in one this account cannot change.
+ * Whether this app updates itself (updates.ts): an installed release on Windows, the one platform
+ * with an installer; a checkout's version is 0.0.0, which no release carries.
  */
-function updatesSupport(): boolean | "location" | "permission" {
-  if (!isRelease(app.getVersion())) return false;
-  if (process.platform === "win32") return true;
-  if (process.platform !== "darwin") return false;
-  return canReplace(bundle, app.getPath("home"));
-}
-const updatesSupported = updatesSupport();
+const updatesSupported =
+  process.platform === "win32" && isRelease(app.getVersion());
 
-// A release that updates itself runs once per profile, as Slack's does: starting it again brings
-// the open window forward. So one process owns the profile, and with it the updater's download
-// folder. Copies on other profiles share a Mac app's bundle, which mac-update.ts locks.
-if (updatesSupported === true && !app.requestSingleInstanceLock()) app.exit();
+// An installed release runs once per profile, as Slack's does: starting it again brings the open
+// window forward. So one process owns the profile, and with it the updater's download folder.
+if (updatesSupported && !app.requestSingleInstanceLock()) app.exit();
 app.on("second-instance", () => {
   const [window] = BrowserWindow.getAllWindows();
   if (window?.isMinimized()) window.restore();
@@ -132,14 +121,38 @@ function permitted(permission: string, url: string | undefined): boolean {
   return permission === "clipboard-sanitized-write" && isAppPage(url);
 }
 
+/** Where the window was when it last closed, so it opens there again, as after an update. */
+const windowFile = () => path.join(app.getPath("userData"), "window.json");
+
+/**
+ * The window's last place and size, fitted into the work area of the display nearest it
+ * (window-place.ts), and whether it was maximized; null when none was saved or the file is not
+ * ours.
+ */
+function savedWindow(): { bounds: Rectangle; maximized: boolean } | null {
+  let saved: { bounds?: Partial<Rectangle>; maximized?: unknown };
+  try {
+    saved = JSON.parse(readFileSync(windowFile(), "utf8"));
+  } catch {
+    return null;
+  }
+  const { x, y, width, height } = saved?.bounds ?? {};
+  if (![x, y, width, height].every(Number.isSafeInteger)) return null;
+  const bounds = { x, y, width, height } as Rectangle;
+  const area = screen.getDisplayMatching(bounds).workArea;
+  return { bounds: fitInto(bounds, area), maximized: saved.maximized === true };
+}
+
 function createWindow(): void {
   // 1280 px holds the layout's rail, conversation and docked panel (248 + 440 + 360 px) with room
-  // to spare. The window opens centred on the primary screen, shrunk to fit a smaller one; the app
-  // keeps no window bounds between launches.
+  // to spare. The first window opens centred on the primary screen, shrunk to fit a smaller one;
+  // later ones where the last one closed, as Slack's does.
   const area = screen.getPrimaryDisplay().workAreaSize;
+  const saved = savedWindow();
   const window = new BrowserWindow({
     width: Math.min(1280, area.width),
     height: Math.min(820, area.height),
+    ...saved?.bounds,
     // Below 760 px the chats move into a drawer; at 480 px the conversation and composer still
     // fit with their labels whole.
     minWidth: 480,
@@ -170,7 +183,21 @@ function createWindow(): void {
       devTools,
     },
   });
-  window.once("ready-to-show", () => window.show());
+  window.once("ready-to-show", () => {
+    if (saved?.maximized) window.maximize();
+    window.show();
+  });
+  window.on("close", () => {
+    const state = {
+      bounds: window.getNormalBounds(),
+      maximized: window.isMaximized(),
+    };
+    try {
+      writeFileSync(windowFile(), JSON.stringify(state));
+    } catch (error) {
+      console.error("could not save the window's place", error);
+    }
+  });
   // Right-click where the window opens no menu of its own: text's.
   window.webContents.on("context-menu", (_event, params) => {
     const items = textMenu(window.webContents, params);
@@ -583,29 +610,29 @@ function stampBuild(): void {
   });
 }
 
-// The app's own updater (updates.ts), where `updatesSupported`. The window shows its state and takes
-// the member's choices and consent on the `updates` IPC channels.
+// The app's own updater (updates.ts), where `updatesSupported`, or on a stand-in's releases
+// (update-stand-in.ts) in a build that is not packaged. The window shows its state and takes the
+// member's choices and clicks on the `updates` IPC channels.
 function updateApp(): void {
-  const mac = process.platform === "darwin";
-  if (mac && updatesSupported === true)
-    void removeLeftovers(bundle, runCommand, renameSync);
+  const standIn = updateStandIn(app.isPackaged);
   const updater = createUpdater({
-    version: app.getVersion(),
-    platform: mac ? "darwin" : "win32",
-    supported: updatesSupported,
+    version: standIn?.version ?? app.getVersion(),
+    supported: standIn !== null || updatesSupported,
     settingsFile: path.join(app.getPath("userData"), "updates.json"),
     folder: path.join(app.getPath("userData"), "Updates"),
-    // An in-memory session, so the update's requests never wait for the default session's cookie
-    // store, which on macOS a new version holds until the member answers macOS's Keychain prompt
-    // (docs/releasing.md#installing-on-macos).
-    fetch: (url, init) => session.fromPartition("updates").fetch(url, init),
+    releases: standIn?.releases ?? RELEASES,
+    keys: standIn?.keys,
+    fetch: (url, init) => net.fetch(url, init),
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
-    install: mac
-      ? replaceBundle
-      : (installer) => runInstaller(installer, () => app.quit()),
-    prepare: (zip, version) =>
-      prepare({ zip, version, bundle, run: runCommand, rename: renameSync }),
-    unprepare: () => unprepare(bundle, runCommand),
+    install: standIn?.install ?? runInstaller,
+    quit: () => app.quit(),
+    // Electron's own fs reads app.asar as a folder, which rm cannot remove; original-fs does not.
+    removeEarlier: () =>
+      removeReplaced(
+        process.execPath,
+        path.join(process.env.LOCALAPPDATA ?? "", "Programs", "YourTerms"),
+        originalFs,
+      ),
     onChange: (updates) => {
       for (const window of BrowserWindow.getAllWindows())
         if (!window.webContents.isDestroyed())
@@ -627,26 +654,16 @@ function updateApp(): void {
     if (typeof version === "string" && typeof action === "number")
       updater.install(version, action);
   });
+  ipcMain.on("updates:cancel", (_event, version: unknown, action: unknown) => {
+    if (typeof version === "string" && typeof action === "number")
+      updater.cancel(version, action);
+  });
   ipcMain.on("updates:setFilesHeld", (_event, held: unknown) =>
     updater.setFilesHeld(held === true),
   );
   void updater.start();
   // A computer that slept may have missed releases; checking at once on waking, as VS Code does.
   powerMonitor.on("resume", () => updater.check());
-}
-
-// On macOS the app puts the prepared bundle in place of its own while it runs, as Tauri's updater
-// does, since a running program keeps the files it opened (docs/releasing.md#installing-on-macos),
-// then relaunches: Electron's relauncher waits for this process to end and starts the program at
-// its path, now the new version's, with the same arguments. The renames run at once, before
-// anything else can, right after the core's last check that the member may be restarted.
-const execFileAsync = promisify(execFile);
-const runCommand = async (command: string, args: string[]) =>
-  (await execFileAsync(command, args)).stdout;
-async function replaceBundle(): Promise<void> {
-  swap(bundle, renameSync);
-  app.relaunch();
-  app.quit();
 }
 
 app.on("window-all-closed", () => {

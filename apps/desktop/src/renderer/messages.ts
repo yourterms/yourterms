@@ -663,36 +663,28 @@ const en = {
   "appSettings.updates": "Updates",
   "update.version": "YourTerms {version}",
   "update.unsupported":
-    "This copy of YourTerms doesn’t update itself. The app installed from a release does.",
-  "update.location":
-    "YourTerms can’t update itself from here. Quit it, move it to the Applications folder and open it from there.",
-  "update.permission":
-    "This Mac account can’t change YourTerms, so it can’t update itself. Update it by hand, or ask whoever manages this Mac.",
+    "This copy of YourTerms doesn’t update itself. The app installed on Windows from a release does.",
   "update.checking": "Checking for updates…",
   "update.current": "No update available on this channel.",
   "update.check": "Check for updates",
-  "update.available": "YourTerms {version} is available.",
-  "update.availableHint":
-    "Installing restarts YourTerms; your agents keep working on the agent host meanwhile.",
-  "update.filesLost":
-    "Restarting removes the files attached to messages you haven’t sent.",
-  "update.install": "Update now",
   "update.downloading": "Downloading YourTerms {version} and checking it…",
-  "update.waitingAway":
-    "YourTerms {version} is ready. It installs once you’ve been away from the computer for 10 minutes and no message you haven’t sent, an earlier draft included, has files attached.",
-  "update.restartNow": "Restart now",
+  "update.downloadingPercent":
+    "Downloading YourTerms {version} and checking it… {percent}%",
+  "update.ready":
+    "YourTerms {version} is ready. Select Restart to update to install it; your agents keep working on the agent host meanwhile.",
+  "update.readyAway":
+    "YourTerms {version} is ready. Select Restart to update to install it now; otherwise it installs once you’ve been away from the computer for 10 minutes and no message you haven’t sent has files attached.",
+  "update.restart": "Restart to update",
   "update.installing": "Restarting to install YourTerms {version}…",
   "update.checkFailed":
     "Couldn’t check for updates. Check your internet connection and try again.",
   "update.downloadFailed": "Couldn’t download YourTerms {version}.",
   "update.installFailed":
-    "Couldn’t install YourTerms {version}, so you’re still on your current version.",
-  "update.prepareFailed":
-    "Couldn’t unpack and check YourTerms {version}, so it wasn’t installed.",
+    "Couldn’t start the installer for YourTerms {version}.",
   "update.unrecorded":
     "Couldn’t get YourTerms {version} ready to install, so nothing changed. Closing other programs that may be using YourTerms’ files can help; then select Try again.",
   "update.unfinished":
-    "The update to YourTerms {version} didn’t finish. YourTerms won’t try it again by itself: select Try again to install it.",
+    "The update to YourTerms {version} didn’t finish. YourTerms won’t try it again by itself: select Try again to download it again.",
   "update.unread":
     "Updates are paused because YourTerms can’t read its update settings. It keeps trying by itself; closing other programs that may be using YourTerms’ files can help.",
   "update.verifyFailed":
@@ -705,12 +697,16 @@ const en = {
   "update.latestHint": "Checks for the newest release, pre-releases included.",
   "update.automatic": "Automatic updates",
   "update.automaticHint":
-    "Installs new versions without asking, once you’ve been away from the computer for 10 minutes and no message you haven’t sent has files attached.",
-  "update.button.available": "Update available",
-  "update.button.downloading": "Updating…",
-  "update.button.waiting": "Update ready",
-  "update.button.installing": "Restarting…",
-  "update.button.failed": "Update failed",
+    "Restarts YourTerms to install a downloaded update once you’ve been away from the computer for 10 minutes and no message you haven’t sent has files attached.",
+  "update.icon.downloading": "Downloading update, {percent}%",
+  "update.icon.downloadingUnknown": "Downloading update…",
+  "update.icon.ready": "Restart to update to {version}",
+  "update.icon.installing": "Restarting to update…",
+  "update.icon.failed": "Couldn’t update to {version}. Click to try again.",
+  "update.confirm.title": "Restart to update?",
+  "update.confirm.description":
+    "Files attached to messages you haven’t sent will be removed.",
+  "update.confirm.restart": "Restart",
   "appSettings.name": "Your name",
   "appSettings.nameDescription":
     "Up to 64 characters. It names your messages and your picture.",
