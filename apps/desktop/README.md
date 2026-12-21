@@ -939,6 +939,8 @@ Tooltips open on hover or when Tab moves focus. `tabFocusOnly` in [tooltip.ts](s
 
 **Escape in a second dialog.** Radix can focus a new dialog while Escape still closes the one underneath. Give the new panel the ref from [useDialogEscape](src/renderer/useDialogEscape.ts) to route Escape to its own close handler from the moment it takes focus. A dialog waiting for a save can stay open, and the file viewer can close Find first. The hook leaves Escape inside a separate picker or dialog to that control.
 
+If a tooltip is showing, the first Escape hides the tooltip. The dialog keeps its fields and focus. `useDialogEscape` leaves the key to Radix while a button in the panel has `data-state` set to `delayed-open` or `instant-open`. The pointer can open a tooltip while the member types in a different field.
+
 **Cursors and selection.** Enabled controls show the hand, disabled controls and labels the arrow, and splitters the resize cursor. Pending work keeps the cursor usable. Scrollbars use a contrasting thumb. Links have an underline that thickens on hover.
 
 Use `select-text` on copyable content such as messages, code, tool output, questions, answers and exact values. Keep surrounding controls and labels outside the selection. Fields, alerts, status lines and shared error boxes already support selection. Selected text uses the theme’s fog background.

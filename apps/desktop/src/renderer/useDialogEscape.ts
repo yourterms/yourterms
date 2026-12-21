@@ -22,7 +22,12 @@ export function useDialogEscape(
           event.isComposing ||
           event.keyCode === 229 ||
           !(event.target instanceof Node) ||
-          !panel?.contains(event.target)
+          !panel?.contains(event.target) ||
+          // A tooltip stays in its own portal while focus remains in this panel.
+          // Leave Escape to Radix while a trigger here shows a tooltip.
+          panel.querySelector(
+            '[data-state="delayed-open"], [data-state="instant-open"]',
+          )
         )
           return;
         event.preventDefault();

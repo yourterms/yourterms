@@ -181,6 +181,43 @@ test("a thread deleted from the Threads page gives focus to the row next to it a
   await choiceSurvives(window, answer.release);
 });
 
+test("Escape dismisses the Close tooltip and keeps the new agent's name until a second Escape", async ({
+  profile,
+}) => {
+  const host = await profile.startHost();
+  const window = await profile.launch({ host });
+  await window.getByRole("button", { name: "New agent" }).click();
+  const dialog = window.getByRole("dialog", { name: "New agent" });
+  const name = dialog.getByRole("textbox", { name: "Name" });
+  await name.fill("Bookkeeper");
+  await name.press("Shift+Tab");
+  const tooltip = window.getByRole("tooltip", { name: "Close" });
+  await expect(tooltip).toBeVisible();
+  await window.keyboard.press("Escape");
+  await expect(tooltip).toBeHidden();
+  await expect(name).toHaveValue("Bookkeeper");
+  await window.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+});
+
+test("Escape dismisses the tooltip on hover before it closes Settings", async ({
+  profile,
+}) => {
+  const host = await profile.startHost();
+  const window = await profile.launch({ host });
+  await window.getByRole("button", { name: /profile and settings$/ }).click();
+  await window.getByRole("menuitem", { name: /^Settings…/ }).click();
+  const settings = window.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("button", { name: "Close settings" }).hover();
+  const tooltip = window.getByRole("tooltip", { name: "Close settings" });
+  await expect(tooltip).toBeVisible();
+  await window.keyboard.press("Escape");
+  await expect(tooltip).toBeHidden();
+  await expect(settings).toBeVisible();
+  await window.keyboard.press("Escape");
+  await expect(settings).toBeHidden();
+});
+
 test("in a narrow window's sidebar, an agent deleted or archived gives focus to New agent as its row goes", async ({
   profile,
 }) => {
