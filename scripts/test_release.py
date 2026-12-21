@@ -624,8 +624,13 @@ class Check(Gate):
         output = self.home / "output"
         self.assertEqual(self.gate("check", TAG, env={"GITHUB_OUTPUT": str(output)}), (0, ""))
         self.assertEqual(output.read_text(), "run=42\n")
-        self.assertEqual(self.gate("check", TAG), (0, ""))
         self.assertIn("from build run 42", self.stdout.getvalue())
+
+    def test_refuses_to_pass_without_a_place_to_give_the_build_run(self):
+        for name, env in [("unset", {}), ("empty", {"GITHUB_OUTPUT": ""})]:
+            with self.subTest(name), mock.patch.dict(os.environ):
+                os.environ.pop("GITHUB_OUTPUT", None)
+                self.assert_refused(self.gate("check", TAG, env=env), "GITHUB_OUTPUT is not set")
 
     def test_refuses_before_anything_is_signed(self):
         off_main = copy.deepcopy(self.github)

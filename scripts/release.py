@@ -381,15 +381,17 @@ def collect(tag: str) -> None:
 def check(tag: str) -> None:
     """The checks that need no built file, before the Developer ID certificate signs anything: the
     release rules, the tag's commit on main among them, and the one passed build of the tag, whose
-    run it gives publish.yml's next jobs in GITHUB_OUTPUT as `run`."""
+    run it gives publish.yml's next jobs in GITHUB_OUTPUT as `run`; without GITHUB_OUTPUT it
+    refuses, so no next job runs without that run."""
     repo = repository()
     _, commit, notes = resolve_tag(repo, tag)
     rules(repo, version_of(tag), commit, notes)
+    output = os.environ.get("GITHUB_OUTPUT", "")
+    if not output:
+        raise Refused("GITHUB_OUTPUT is not set, so the jobs after check would get no build run")
     run = build_run(repo, tag, commit)
-    output = os.environ.get("GITHUB_OUTPUT")
-    if output:
-        with open(output, "a", encoding="utf-8") as file:
-            file.write(f"run={run}\n")
+    with open(output, "a", encoding="utf-8") as file:
+        file.write(f"run={run}\n")
     print(f"check: {tag} may be signed and published from build run {run}")
 
 
