@@ -369,6 +369,9 @@ function AgentsView({
     onLanguage,
     agents: whenListed(state.agents, recipientList),
     models: state.models,
+    aliases: state.aliases,
+    onAlias: store.alias,
+    onRetirements: store.retirements,
     modelsVerified: state.modelsVerified,
     onUpdateAgent: store.updateAgent,
     onSetModelsShown: store.setModelsShown,
@@ -448,12 +451,8 @@ function AgentsView({
     {
       // Edit starts the message in the agent's chat, where focus goes as the details close.
       onEdit: (to, routine) => {
-        if (runnerId !== null)
-          startDraft(
-            runnerId,
-            to.chatId,
-            t("routines.editMessage", { name: routine.name }),
-          );
+        const text = t("routines.editMessage", { name: routine.name });
+        if (runnerId !== null) startDraft(runnerId, to.chatId, text);
         show(to.id);
         return editor;
       },
@@ -1544,6 +1543,7 @@ export function useAgentParts(
         menu={agentMenu}
         onUpdateAgent={store.updateAgent}
         models={state.models}
+        aliases={state.aliases}
         modelsVerified={state.modelsVerified}
         onManageModels={onManageModels}
         routineActions={{

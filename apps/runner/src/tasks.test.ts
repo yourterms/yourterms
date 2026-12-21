@@ -1087,7 +1087,10 @@ test("a model change made while a chat reset waits for its stops is kept, and th
   fake.control.stopsWait = stopsWait.promise;
   const resetting = client.request("agent/resetChat", { agentId });
   await poll(() => fake.control.stopAsks === 1);
-  await client.request("agent/update", { agentId, modelId: "small" });
+  await client.request("agent/update", {
+    agentId,
+    selection: { modelId: "small" },
+  });
   stopsWait.resolve();
   const { agent } = await resetting;
   expect(agent.modelId).toBe("small");

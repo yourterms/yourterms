@@ -50,7 +50,10 @@ async function start(
     {
       list: [
         testModel("scripted", "Scripted", HOST.contextWindow, HOST.maxTokens),
-        testModel("large", "Large", 10_000_000),
+        {
+          ...testModel("large", "Large", 10_000_000),
+          efforts: ["low", "high"],
+        },
         // A limit of 20,000 − 2,000 − (9,000 ÷ 2.4 − 9,000 ÷ 4 + 8,000) = 8,500 tokens.
         testModel("small", "Small", 20_000),
       ],
@@ -263,11 +266,16 @@ describe("a thread's fork of the chat", () => {
     const queued = await answer(nextCall, "Queued work");
     expect(messages(queued).at(-1)).toEqual(["user", "Owner only"]);
     await back.ended(String(resumed?.thread.activeTurnId));
+    await back.client.request("thread/setModel", {
+      threadId: owner.threadId,
+      selection: { modelId: "large", effort: "high" },
+    });
     await back.client.request("request/answer", {
       threadId: owner.threadId,
       ...option,
     });
     const wake = await answer(nextCall, "2025 it is.");
+    expect(wake.effort).toBe("high");
     expect(JSON.stringify(wake.prompt)).toContain(requestId);
     await back.client.request("thread/subscribe", {
       threadId: branch.threadId,
@@ -745,7 +753,7 @@ describe("a thread's fork of the chat", () => {
 
     await client.request("agent/update", {
       agentId: agent.id,
-      modelId: "small",
+      selection: { modelId: "small" },
     });
     const started = await reply(parent.id, "Compare them.");
     const forkCall = await answer(nextCall, "Compared.");
@@ -756,6 +764,71 @@ describe("a thread's fork of the chat", () => {
         .every(([, text]) => text.startsWith("[The output of read_file")),
     ).toBe(true);
     expect((await ended(started.turnId)).status).toBe("completed");
+  });
+
+  test("switching to a smaller model uses the previous model and effort to summarise earlier work", async () => {
+    const large = scriptedModel();
+    const small = scriptedModel();
+    const { client, agent, chatId, send, ended } = await start(small.model, {
+      large: large.model,
+    });
+    await client.request("agent/update", {
+      agentId: agent.id,
+      selection: { modelId: "large", effort: "high" },
+    });
+    for (const letter of ["a", "b"]) {
+      const turnId = await send(chatId, letter.repeat(16_000));
+      await answer(large.nextCall, "Read it.");
+      await ended(turnId);
+    }
+    await client.request("agent/update", {
+      agentId: agent.id,
+      selection: { modelId: "small" },
+    });
+    const turnId = await send(chatId, "Compare these.");
+    const earlier = await answer(large.nextCall, summary("Read both letters."));
+    expect(earlier.effort).toBe("high");
+    const received = await answer(small.nextCall, "Both are long.");
+    expect(received.effort).toBeUndefined();
+    expect(JSON.stringify(received.prompt)).toContain("Read both letters.");
+    expect((await ended(turnId)).modelId).toBe("small");
+  });
+
+  test("a smaller branch keeps its source intact and receives a summary from the earlier model when pointers are not enough", async () => {
+    const { model, nextCall } = scriptedModel();
+    const small = scriptedModel();
+    const { client, agent, chatId, send, ended } = await start(model, {
+      small: small.model,
+    });
+    const first = await send(chatId, "a".repeat(16_000));
+    await answer(nextCall, "Read a.");
+    await ended(first);
+    const second = await send(chatId, "b".repeat(16_000));
+    await answer(nextCall, "Read b.");
+    const parent = replyOf(await ended(second));
+    const started = await client.request("thread/start", {
+      agentId: agent.id,
+      submissionId: crypto.randomUUID(),
+      parent: { threadId: chatId, itemId: parent.id },
+      text: "Compare these.",
+      selection: { modelId: "small" },
+    });
+    await client.request("thread/subscribe", {
+      threadId: started.threadId,
+      afterSeq: null,
+    });
+    const summaryCall = await answer(nextCall, summary("Read both letters."));
+    expect(messages(summaryCall).map(([, text]) => text)).not.toContain(
+      "Compare these.",
+    );
+    const received = await answer(small.nextCall, "Both are long.");
+    expect(JSON.stringify(received.prompt)).toContain("Read both letters.");
+    expect((await ended(started.turnId)).modelId).toBe("small");
+    const next = await send(chatId, "Still there?");
+    expect(
+      messages(await answer(nextCall, "Yes.")).map(([, text]) => text),
+    ).toContain("a".repeat(16_000));
+    await ended(next);
   });
 
   test("a source must be a finished message of the same agent in the named conversation, and only a thread sends to the chat as well", async () => {
@@ -1084,79 +1157,161 @@ describe("between a thread and its chat", () => {
     await ended(next);
   });
 
-  // The model is the agent's setting, and every conversation of the agent runs on it.
-  test("the agent's model is its chat's and every thread's: a change moves them all from their next turn, their meters counted for it, and no conversation picks its own", async () => {
+  test("aliases survive restart and branches keep the resolved selection even after an alias is removed", async () => {
     const { model, nextCall } = scriptedModel();
-    // Its own provider, so a turn that reached the wrong one never gets its answer.
+    const first = await start(model);
+    const agentId = first.agent.id;
+    const target = { modelId: "large", effort: "high" } as const;
+    const details = {
+      name: "Careful",
+      description: "Use for the final draft.",
+    };
+    const { alias } = await first.client.request("model/createAlias", {
+      ...details,
+      ...target,
+    });
+    expect(first.client.modelLists.at(-1)?.aliases).toEqual([alias]);
+    await expect(
+      first.client.request("model/createAlias", {
+        ...details,
+        ...target,
+        name: " careful ",
+      }),
+    ).rejects.toMatchObject({ code: errorCodes.alias_name_taken });
+    const { alias: renamed } = await first.client.request("model/updateAlias", {
+      id: alias.id,
+      name: "Final",
+      description: "",
+    });
+    const selection = { ...target, aliasId: alias.id };
+    await expect(
+      first.client.request("agent/update", {
+        agentId,
+        selection: { ...selection, effort: "low" },
+      }),
+    ).rejects.toMatchObject({ code: errorCodes.model_unavailable });
+    await first.client.request("agent/update", { agentId, selection });
+    const fresh = await first.startThread("Proofread this.");
+    expect((await answer(nextCall, "Ready.")).effort).toBe("high");
+    const parent = replyOf(await first.ended(fresh.turnId));
+    await first.client.request("agent/update", {
+      agentId,
+      selection: { modelId: "scripted" },
+    });
+    await first.client.close();
+    await first.runner.close();
+
+    const back = await start(model);
+    expect((await back.client.request("model/list", {})).aliases).toEqual([
+      renamed,
+    ]);
+    expect(back.agent.aliasId).toBeUndefined();
+    const branch = await back.startThread("Now check this.", {
+      threadId: fresh.threadId,
+      itemId: parent.id,
+    });
+    expect((await answer(nextCall, "Also ready.")).effort).toBe("high");
+    expect(await back.ended(branch.turnId)).toMatchObject(selection);
+    await back.client.request("thread/setModel", {
+      threadId: fresh.threadId,
+      selection: { modelId: "small" },
+    });
+    await expect(
+      back.client.request("model/deleteAlias", { id: alias.id }),
+    ).rejects.toMatchObject({ code: errorCodes.alias_in_use });
+    await back.client.request("thread/setModel", {
+      threadId: branch.threadId,
+      selection: { modelId: "scripted" },
+    });
+    await back.client.request("model/deleteAlias", { id: alias.id });
+    expect(back.client.modelLists.at(-1)?.aliases).toEqual([]);
+    const { snapshot } = await back.client.request("thread/subscribe", {
+      threadId: branch.threadId,
+      afterSeq: null,
+    });
+    expect(snapshot?.turns[0]).toMatchObject(selection);
+    expect(snapshot?.thread.aliasId).toBeUndefined();
+    expect(snapshot?.thread.effort).toBeUndefined();
+    await expect(
+      back.client.request("thread/setModel", {
+        threadId: branch.threadId,
+        selection,
+      }),
+    ).rejects.toMatchObject({ code: errorCodes.model_unavailable });
+  });
+
+  test("changing the default leaves a running thread alone and switching that thread routes its queued turn", async () => {
+    const { model, nextCall } = scriptedModel();
     const large = scriptedModel();
     const { client, agent, chatId, send, reply, thread, ended } = await start(
       model,
       { large: large.model },
     );
-    expect(agent.modelId).toBe("scripted");
     const first = await send(chatId, "Hello.");
     await answer(nextCall, "Hi.");
     const parent = replyOf(await ended(first));
     const started = await reply(parent.id, "Think hard.");
-    expect(thread(started.threadId).modelId).toBe("scripted");
     const call = await nextCall();
 
-    // A change while the thread's turn runs: that turn keeps its model, the next takes the new one.
-    const { agent: moved } = await client.request("agent/update", {
+    await client.request("agent/update", {
       agentId: agent.id,
-      modelId: "large",
+      selection: { modelId: "large" },
     });
-    expect(moved.modelId).toBe("large");
-    // Each meter, counted for the old model, goes with the change, which writes only headers; the
-    // chat's is then counted for the new model in the background, from what its next request
-    // holds, while the thread's comes from its running turn.
-    for (const id of [chatId, started.threadId]) {
-      expect(thread(id).modelId).toBe("large");
-      const moved = client.events.find(
-        ({ event }) =>
-          event.type === "thread/updated" &&
-          event.thread.id === id &&
-          event.thread.modelId === "large",
-      );
-      expect(
-        moved?.event.type === "thread/updated" && moved.event.thread.context,
-      ).toBeUndefined();
-    }
+    expect(thread(chatId).modelId).toBe("large");
+    expect(thread(started.threadId).modelId).toBe("scripted");
     expect((await client.until(() => thread(chatId).context)).window).toBe(
       10_000_000,
     );
+
+    const inChat = await send(chatId, "And here?");
+    const main = await large.nextCall();
+    expect(main.effort).toBeUndefined();
+    await client.request("turn/start", {
+      ...started,
+      submissionId: crypto.randomUUID(),
+      queue: true,
+      text: "Continue.",
+    });
+    const selection = { modelId: "large", effort: "high" as const };
+    await client.request("thread/setModel", {
+      threadId: started.threadId,
+      selection,
+    });
+    expect(thread(started.threadId)).toMatchObject({
+      ...selection,
+      activeTurnId: started.turnId,
+    });
     call.text("Thinking.");
     call.finish("stop");
     expect((await ended(started.turnId)).modelId).toBe("scripted");
-    const next = await send(started.threadId, "Harder.");
-    await answer(large.nextCall, "Harder.");
-    expect((await ended(next)).modelId).toBe("large");
+    const queued = await client.otherTurn(started.threadId, [started.turnId]);
+    const continued = await answer(large.nextCall, "Done.");
+    expect(continued.effort).toBe("high");
+    expect(messages(continued).slice(-2)).toEqual([
+      ["assistant", "Thinking."],
+      ["user", "Continue."],
+    ]);
+    expect(await ended(queued)).toMatchObject(selection);
     expect(thread(started.threadId).context?.window).toBe(10_000_000);
-    const inChat = await send(chatId, "And here?");
-    await answer(large.nextCall, "Here too.");
-    expect((await ended(inChat)).modelId).toBe("large");
-    expect(thread(chatId).context?.window).toBe(10_000_000);
+    main.text("Here too.");
+    main.finish();
+    expect(await ended(inChat)).not.toHaveProperty("effort");
 
-    // Neither a new thread nor a thread's update chooses a model: a field threads no longer have is
-    // refused, not dropped. And the agent takes only a model the host has.
-    const other = replyOf(await ended(inChat));
-    const onSmall = {
-      submissionId: crypto.randomUUID(),
-      agentId: agent.id,
-      modelId: "small",
-      text: "On small?",
-      parent: { threadId: chatId, itemId: String(other?.id) },
-    };
-    await expect(client.request("thread/start", onSmall)).rejects.toMatchObject(
-      { code: errorCodes.invalid_params },
-    );
-    const toSmall = { threadId: started.threadId, modelId: "small" };
     await expect(
-      client.request("thread/update", toSmall),
+      client.request("thread/setModel", { threadId: chatId, selection }),
     ).rejects.toMatchObject({ code: errorCodes.invalid_params });
-    expect(thread(started.threadId).modelId).toBe("large");
     await expect(
-      client.request("agent/update", { agentId: agent.id, modelId: "missing" }),
+      client.request("thread/setModel", {
+        threadId: started.threadId,
+        selection: { modelId: "small", effort: "high" },
+      }),
+    ).rejects.toMatchObject({ code: errorCodes.model_unavailable });
+    expect(thread(started.threadId)).toMatchObject(selection);
+    await expect(
+      client.request("agent/update", {
+        agentId: agent.id,
+        selection: { modelId: "missing" },
+      }),
     ).rejects.toMatchObject({ code: errorCodes.model_unavailable });
     expect(thread(chatId).modelId).toBe("large");
 
@@ -1167,12 +1322,15 @@ describe("between a thread and its chat", () => {
     expect(plain.modelId).toBe("scripted");
     const { agent: small } = await client.request("agent/create", {
       name: "Small",
-      modelId: "small",
+      selection: { modelId: "small" },
     });
     expect(small.modelId).toBe("small");
     expect(thread(small.chatId).modelId).toBe("small");
     await expect(
-      client.request("agent/create", { name: "Lost", modelId: "missing" }),
+      client.request("agent/create", {
+        name: "Lost",
+        selection: { modelId: "missing" },
+      }),
     ).rejects.toMatchObject({ code: errorCodes.model_unavailable });
   });
 });
@@ -1582,7 +1740,7 @@ describe("deleting", () => {
     const long = `${"l".repeat(40_000)} the end`;
     await client.request("agent/update", {
       agentId: agent.id,
-      modelId: "large",
+      selection: { modelId: "large" },
     });
     const started = await client.request("thread/start", {
       submissionId: crypto.randomUUID(),
@@ -2205,6 +2363,30 @@ describe("thread titles", () => {
     await titled(client, threadId, "Brouwer BV déclaration TVA");
     await answer(nextCall, "Je m'en occupe.");
     await ended(second);
+  });
+
+  test("a title waiting behind another title stays on the route of the message it names", async () => {
+    const { model, nextCall, titles } = scriptedModel();
+    const other = scriptedModel();
+    const greeting = Promise.withResolvers<string>();
+    titles.push(greeting.promise, "Invoice due dates");
+    const { client, startThread, send, ended } = await start(model, {
+      large: other.model,
+    });
+    const { threadId, turnId } = await startThread("Hi.");
+    await answer(nextCall, "Hello.");
+    await ended(turnId);
+    const second = await send(threadId, "Check the invoice dates.");
+    await answer(nextCall, "Done.");
+    await ended(second);
+    await client.request("thread/setModel", {
+      threadId,
+      selection: { modelId: "large" },
+    });
+    greeting.resolve("Greeting");
+    await titled(client, threadId, "Invoice due dates");
+    expect(titleCalls(model)).toHaveLength(2);
+    expect(titleCalls(other.model)).toHaveLength(0);
   });
 
   // Steered and queued messages once skipped the count, and every send started its own call.

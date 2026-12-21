@@ -27,7 +27,7 @@ function liveFollowUps(store: Store, threadId: string): Waiting[] {
 }
 
 /** The thread's waiting follow-ups, each with the turn it was sent during, in the order sent. */
-function waitingFollowUps(store: Store, threadId: string): Waiting[] {
+export function waitingFollowUps(store: Store, threadId: string): Waiting[] {
   return liveFollowUps(store, threadId).filter(
     ({ item }) => item.status === "waiting",
   );

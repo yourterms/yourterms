@@ -8,7 +8,7 @@
 // publish), so a failed, cancelled or unsaved review changes nothing; the runner adds a line to the
 // reviewed turn for each change they confirmed (background-work.ts).
 
-import type { AgentFeatures } from "@yourterms/protocol";
+import type { AgentFeatures, ReasoningEffort } from "@yourterms/protocol";
 import {
   isStepCount,
   type LanguageModel,
@@ -102,6 +102,7 @@ export async function runReview(review: {
   model: LanguageModel;
   /** That model's entry, for its image rule and the estimate each call logs. */
   entry: ConfiguredModel;
+  effort?: ReasoningEffort;
   /** The chat's ID, for the log. */
   chatId: string;
   /** The characters of the tools' definitions, as the chat's last call sent them. */
@@ -185,7 +186,7 @@ export async function runReview(review: {
       instructions: first.instructions,
       messages: first.messages,
       allowSystemInMessages: true,
-      ...callSettings(review.entry),
+      ...callSettings(review.entry, review.effort),
       // The model's own retries are its caller's (`patient`), so the SDK does not retry around them.
       maxRetries: 0,
       abortSignal: signal,

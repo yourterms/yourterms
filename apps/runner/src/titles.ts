@@ -38,7 +38,7 @@ const FEWEST_WORDS = 3;
 
 /**
  * The model a thread's title is made with: its route's small model (`config.titleModels`) when the
- * runner offers it, else the agent's own.
+ * runner offers it, else the model of the turn that sent the message.
  */
 export function titleModelOf(model: ConfiguredModel, models: Models): string {
   const small =

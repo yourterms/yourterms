@@ -25,7 +25,7 @@ The base system prompt is the text every chat in YourTerms starts from: who the 
 | [`routine.en.md`](routine.en.md) | Identifies the routine’s thread, keeps clarifications there and explains how to report a run. The runner adds the name, ID, reporting choice and saved instruction. `reportsInChat` in `src/prompt.ts` also supplies the reporting choice to the tools. See [A routine’s runs](../README.md#a-routines-runs) for how the host handles each outcome. |
 | [`routine-run.en.md`](routine-run.en.md) | The notice that starts [a routine’s run](../README.md#a-routines-runs) and asks the agent to check earlier observations again. |
 | [`no-reply.en.md`](no-reply.en.md) | Follows `wake.en.md`, which says when a turn ends without a reply: how, with `NO_REPLY`, the runner's reserved signal. |
-| [`title.en.md`](title.en.md) | The instruction of a thread's title call: one call to the small model of the agent's route from the member's message, after the message the thread replies to for its first, both quoted as outside content, for a short title in the language its last line names ([the runner's thread titles](../README.md#thread-titles)). |
+| [`title.en.md`](title.en.md) | The instruction of a thread's title call: one call to the small model of the turn's route from the member's message, after the message the thread replies to for its first, both quoted as outside content, for a short title in the language its last line names ([the runner's thread titles](../README.md#thread-titles)). |
 | [`title-language.en.md`](title-language.en.md) | Ends the title text while the member has fixed no language: the title is in the language of the member's message. With a fixed language the runner shows the small-talk title `Greeting` in that language (`GREETINGS` in `src/titles.ts`). |
 | [`title-language-fixed.en.md`](title-language-fixed.en.md) | Takes `title-language.en.md`'s place when the member has fixed a language in the app, which `{{language}}` names. |
 
@@ -118,11 +118,30 @@ Use the smallest synthetic example of a specific runner risk. Record what went w
 
 Check the scorer offline against both a good and a bad result. Keep broad coding, office work and continuity across a model change for hands-on trials. Compare like work, change one variable at a time and record where access, context, model integration, latency or checking the result forced a switch to another tool.
 
-**Local runs today.** [The live script](../scripts/live.ts) runs the real runner with simulated effects. Its header gives the invocation. Choose a `--case` from its `CASES`, set `--max-calls` within the approved budget and check that the named case actually ran. A JSON fixture name can select zero cases and still return success. Get approval before spending money.
+### Local runs
 
-**Requirements for the case runner.** Run a named case on demand outside CI with an agreed call limit including retries. Reject unknown names, empty runs and unsupported checks. Separate setup errors from model failures. Record requested and confirmed settings for provider, model and effort separately, along with calls, tokens, cache use, time and background work. Keep synthetic evidence local so checks can run again without inference.
+Start offline with `just eval --replay apps/runner/evals/examples.json`. Expect one PASS per synthetic example. This checks the scorer. For a regression, add the smallest case and its checks in [eval.ts](../scripts/eval.ts), a good observation in [examples.json](../evals/examples.json) and a plausible failure in [eval.test.ts](../scripts/eval.test.ts).
 
-**Existing fixtures.** [The tasks](../evals/tasks/) are JSON files that Node and Python can read without dependencies. They use fictional people and firms. The following fields describe their intended checks. A field in a fixture alone does not mean a script checks it.
+Run one named case outside CI only after agreeing a call budget with the developer. Get approval before spending money. The commands below each allow three requests, including retries and background calls. A call limit cannot bound the price of one request.
+
+```sh
+just secret exec --env CLIPROXY_API_KEY=cliproxy/api_key -- just eval --case price-change --model gpt-6.3-astra --max-calls 3
+just secret exec --env OPENROUTER_API_KEY=openrouter/api_key -- just eval --case price-change --model deepseek/deepseek-v4.1-flash-1017@deepinfra --max-calls 3
+```
+
+Choose the ID of a proxy or OpenRouter model that agents can use from the [catalogue](../src/catalogue.ts). To compare revisions, run the same case on the same route. Changing both model and provider compares the combinations. The host starts empty with an in-memory computer. It scripts any starting history through the runner before switching to the provider for the member's message or card answer. A case's optional `language` sets the chat language through `runner/setLanguage`.
+
+The command prints the path under `.local/evals/`. Pass that file to `just eval --replay` to score it again offline. It holds the reply, attempted tools, resulting state and measurements. Each HTTP attempt records its kind, time, requested route, host pin, model and effort, and the settings and token counts the response reports. A missing confirmation or cache count stays `null`.
+
+PASS covers the automated checks. If the choice offered to the member matters, read `firstRequest` in the recorded file to check the question and its options.
+
+FAIL means a completed turn missed a check. UNSCORED means the turn failed, ended early or exhausted the budget. Both exit 1. SETUP exits 2 for problems such as missing keys, unknown names, empty runs and unsupported fields.
+
+For longer proxy conversations, [live.ts](../scripts/live.ts) takes its own `--case` names from `CASES`. Its header gives the invocation. Set `--max-calls` within the approved budget. Inconclusive checks also exit nonzero there.
+
+### Fixture format
+
+[The JSON fixtures](../evals/tasks/) give examples for hands-on trials with fictional people and firms. [The title check](../scripts/titles-eval.ts) runs the ones marked `title`. The table describes the intended checks, some of which need a person. For a new title check, add a `title-*.json` task. For a decision during a turn, add a case as described in [Local runs](#local-runs).
 
 | Field | Meaning |
 |---|---|

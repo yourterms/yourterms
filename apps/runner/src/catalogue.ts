@@ -2,6 +2,7 @@
 // counting works from (counting.ts). Some numbers were measured on our route, with
 // apps/runner/scripts/measure.ts, and the rest are published figures; change an entry with a new
 // measurement from that script.
+import type { ReasoningEffort } from "@yourterms/protocol";
 import type { ConfiguredModel } from "./counting.ts";
 
 export type CatalogueEntry = ConfiguredModel & {
@@ -124,12 +125,20 @@ const IMAGES = {
  */
 const OUTPUT_CAP = 32_000;
 
+// Fixed levels only. CLIProxyAPI lists these under each Codex model's thinking.levels
+// (https://github.com/router-for-me/CLIProxyAPI/blob/main/internal/registry/models/models.json).
+// The proxy maps Chat Completions' reasoning_effort to Codex's reasoning.effort.
+const LOW_TO_HIGH: ReasoningEffort[] = ["low", "medium", "high"];
+const LOW_TO_XHIGH: ReasoningEffort[] = [...LOW_TO_HIGH, "xhigh"];
+const LOW_TO_MAX: ReasoningEffort[] = [...LOW_TO_XHIGH, "max"];
+
 /** A GPT model through the proxy, which takes at most 922,000 input tokens: 1,050,000 − 128,000. */
 const proxy = (id: string, displayName: string): CatalogueEntry => ({
   id,
   displayName,
   provider: providerOf("proxy"),
   endpoint: "proxy",
+  efforts: LOW_TO_MAX,
   contextWindow: 1_050_000,
   maxTokens: 128_000,
   ratios: RATIOS.openai,
@@ -144,8 +153,8 @@ const proxy = (id: string, displayName: string): CatalogueEntry => ({
  * `host`): its window is that length, or `measured` where the route takes less. OpenRouter refuses
  * a request whose characters ÷ 4 pass the listed length, the reply's room included, before any
  * provider counts it (measured), so the entry also has that character limit (`characterTrigger`).
- * `reasoningOff` is false where OpenRouter's model list has `reasoning.mandatory`, which means the
- * model refuses effort `none`
+ * Effort choices are the model list's `reasoning.supported_efforts`, least first. A model
+ * whose list starts at `low` requires reasoning even for a title
  * (https://openrouter.ai/docs/guides/best-practices/reasoning-tokens#discovering-per-model-reasoning-options).
  */
 const openRouter = (
@@ -158,12 +167,12 @@ const openRouter = (
     readsImages = true,
     host,
     measured,
-    reasoningOff,
+    efforts,
   }: {
     readsImages?: boolean;
     host?: string;
     measured?: number;
-    reasoningOff?: false;
+    efforts?: ReasoningEffort[];
   } = {},
 ): CatalogueEntry => ({
   id: host === undefined ? model : `${model}@${host}`,
@@ -187,7 +196,8 @@ const openRouter = (
   // model's are kept by Claude's rule, the only one measured to pass on providers that bind them.
   continuation: /^google\/gemini/.test(model) ? "unbound" : "bound",
   ...(host !== undefined && { host }),
-  ...(reasoningOff !== undefined && { reasoningOff }),
+  efforts,
+  ...(efforts?.[0] === "low" && { reasoningOff: false }),
 });
 
 /**
@@ -200,6 +210,8 @@ const anthropic = (id: string, displayName: string): CatalogueEntry => ({
   displayName,
   provider: providerOf("anthropic"),
   endpoint: "anthropic",
+  // https://platform.claude.com/docs/en/build-with-claude/effort
+  efforts: LOW_TO_MAX,
   contextWindow: 1_000_000,
   maxTokens: OUTPUT_CAP,
   ratios: RATIOS.claude,
@@ -222,12 +234,19 @@ const direct = (
   displayName: string,
   contextWindow: number,
   family: "openai" | "gemini" | "mistral" | "mistralSmall",
-  publishedWindow?: number,
+  {
+    publishedWindow,
+    efforts,
+  }: {
+    publishedWindow?: number;
+    efforts?: ReasoningEffort[];
+  },
 ): CatalogueEntry => ({
   id,
   displayName,
   provider: providerOf(endpoint),
   endpoint,
+  efforts,
   contextWindow,
   ...(publishedWindow !== undefined && { publishedWindow }),
   maxTokens: OUTPUT_CAP,
@@ -259,7 +278,7 @@ export const catalogue: CatalogueEntry[] = [
     1_000_000,
     RATIOS.claude,
     IMAGES.claude,
-    { reasoningOff: false },
+    { efforts: LOW_TO_MAX },
   ),
   openRouter(
     "anthropic/claude-sonnet-5.5",
@@ -267,7 +286,7 @@ export const catalogue: CatalogueEntry[] = [
     1_000_000,
     RATIOS.claude,
     IMAGES.claude,
-    { reasoningOff: false },
+    { efforts: LOW_TO_MAX },
   ),
   openRouter(
     "anthropic/claude-haiku-5.5",
@@ -275,6 +294,7 @@ export const catalogue: CatalogueEntry[] = [
     1_000_000,
     RATIOS.claude,
     IMAGES.claude,
+    { efforts: ["none", ...LOW_TO_MAX] },
   ),
   anthropic("claude-opus-5-5", "Claude Opus 5.5"),
   anthropic("claude-sonnet-5-5", "Claude Sonnet 5.5"),
@@ -288,7 +308,7 @@ export const catalogue: CatalogueEntry[] = [
     "GPT-6 Luna",
     922_000 + OUTPUT_CAP,
     "openai",
-    1_050_000,
+    { publishedWindow: 1_050_000 },
   ),
   {
     ...direct(
@@ -297,7 +317,7 @@ export const catalogue: CatalogueEntry[] = [
       "GPT-6.3 Astra",
       922_000 + OUTPUT_CAP,
       "openai",
-      1_050_000,
+      { publishedWindow: 1_050_000 },
     ),
     // So no agent runs on it: every agent request has tools.
     forAgents: false,
@@ -310,7 +330,7 @@ export const catalogue: CatalogueEntry[] = [
       "GPT-6.2 Sol",
       922_000 + OUTPUT_CAP,
       "openai",
-      1_050_000,
+      { publishedWindow: 1_050_000 },
     ),
     // So no agent runs on it: every agent request has tools.
     forAgents: false,
@@ -318,13 +338,14 @@ export const catalogue: CatalogueEntry[] = [
   },
   // Published maximum input 1,048,576 (Google's models endpoint, `inputTokenLimit`), which is also
   // the window Google and OpenRouter publish: the reply comes on top of it on Google's own API.
+  // Efforts on the OpenAI-compatible route: https://ai.google.dev/gemini-api/docs/openai
   direct(
     "google",
     "gemini-3.8-flash",
     "Gemini 3.8 Flash",
     1_048_576 + OUTPUT_CAP,
     "gemini",
-    1_048_576,
+    { publishedWindow: 1_048_576, efforts: LOW_TO_HIGH },
   ),
   direct(
     "google",
@@ -332,15 +353,17 @@ export const catalogue: CatalogueEntry[] = [
     "Gemini 4 Neon",
     1_048_576 + OUTPUT_CAP,
     "gemini",
-    1_048_576,
+    { publishedWindow: 1_048_576, efforts: LOW_TO_XHIGH },
   ),
   // Published context lengths (Mistral's models endpoint, `max_context_length`).
+  // Efforts: https://docs.mistral.ai/inference/conversations/reasoning
   direct(
     "mistral",
     "mistral-small-2603",
     "Mistral Small",
     262_144,
     "mistralSmall",
+    { efforts: ["none", "high"] },
   ),
   direct(
     "mistral",
@@ -348,6 +371,7 @@ export const catalogue: CatalogueEntry[] = [
     "Mistral Large 4",
     1_048_576,
     "mistral",
+    { efforts: LOW_TO_HIGH },
   ),
   openRouter(
     "google/gemini-4-neon",
@@ -355,7 +379,7 @@ export const catalogue: CatalogueEntry[] = [
     1_048_576,
     RATIOS.gemini,
     IMAGES.unmeasured,
-    { reasoningOff: false },
+    { efforts: LOW_TO_XHIGH },
   ),
   openRouter(
     "google/gemini-3.8-flash",
@@ -363,7 +387,7 @@ export const catalogue: CatalogueEntry[] = [
     1_048_576,
     RATIOS.gemini,
     IMAGES.unmeasured,
-    { reasoningOff: false },
+    { efforts: LOW_TO_HIGH },
   ),
   // The one zero-retention endpoint (Azure) takes 922,000 input tokens (published), so its window
   // is that and the output cap, below the listed 1,050,000.
@@ -373,7 +397,7 @@ export const catalogue: CatalogueEntry[] = [
     1_050_000,
     RATIOS.openai,
     IMAGES.openai,
-    { measured: 922_000 + OUTPUT_CAP },
+    { measured: 922_000 + OUTPUT_CAP, efforts: ["none", ...LOW_TO_MAX] },
   ),
   // Its zero-retention endpoints (OpenAI's and Azure) take 922,000 input tokens (published,
   // https://openrouter.ai/api/v1/models/openai/gpt-6.3-astra/endpoints), so its window is that and
@@ -384,7 +408,7 @@ export const catalogue: CatalogueEntry[] = [
     1_050_000,
     RATIOS.openai,
     IMAGES.openai,
-    { measured: 922_000 + OUTPUT_CAP, reasoningOff: false },
+    { measured: 922_000 + OUTPUT_CAP, efforts: LOW_TO_MAX },
   ),
   openRouter(
     "openai/gpt-6.2-sol",
@@ -392,7 +416,7 @@ export const catalogue: CatalogueEntry[] = [
     1_050_000,
     RATIOS.openai,
     IMAGES.openai,
-    { measured: 922_000 + OUTPUT_CAP, reasoningOff: false },
+    { measured: 922_000 + OUTPUT_CAP, efforts: LOW_TO_MAX },
   ),
   openRouter(
     "deepseek/deepseek-v4.1-flash-1017",
@@ -400,6 +424,7 @@ export const catalogue: CatalogueEntry[] = [
     1_048_576,
     RATIOS.deepseek,
     IMAGES.unmeasured,
+    { efforts: ["none", "low", "high", "max"] },
   ),
   openRouter(
     "deepseek/deepseek-v4-pro-0813",
@@ -408,7 +433,7 @@ export const catalogue: CatalogueEntry[] = [
     RATIOS.deepseek,
     IMAGES.unmeasured,
     // Published: text only.
-    { readsImages: false },
+    { readsImages: false, efforts: ["none", "low", "high", "max"] },
   ),
   // Not reachable with our OpenRouter account, which takes only zero-retention endpoints (it has
   // none): its tokenizer is unmeasured, so it counts at the values for a family not measured.
@@ -418,6 +443,7 @@ export const catalogue: CatalogueEntry[] = [
     1_000_000,
     RATIOS.unmeasured,
     IMAGES.qwen,
+    { efforts: ["none", "low", "high", "xhigh"] },
   ),
   // Its one zero-retention endpoint (Featherless) lists 262,144, not the model's 1,000,000.
   openRouter(
@@ -433,6 +459,7 @@ export const catalogue: CatalogueEntry[] = [
     1_048_576,
     RATIOS.kimi,
     IMAGES.unmeasured,
+    { efforts: ["none", "low", "high", "max"] },
   ),
   openRouter(
     "z-ai/glm-5.3",
@@ -441,7 +468,7 @@ export const catalogue: CatalogueEntry[] = [
     RATIOS.glm,
     IMAGES.unmeasured,
     // Published: text only.
-    { readsImages: false, reasoningOff: false },
+    { readsImages: false, efforts: ["low", "high", "max"] },
   ),
   openRouter(
     "z-ai/glm-5.3-flash",
@@ -449,7 +476,7 @@ export const catalogue: CatalogueEntry[] = [
     1_048_576,
     RATIOS.glm,
     IMAGES.unmeasured,
-    { reasoningOff: false },
+    { efforts: ["low", "high", "max"] },
   ),
   openRouter(
     "mistralai/mistral-large-4-0",
@@ -457,6 +484,7 @@ export const catalogue: CatalogueEntry[] = [
     1_048_576,
     RATIOS.mistral,
     IMAGES.unmeasured,
+    { efforts: ["none", "high"] },
   ),
   openRouter(
     "x-ai/grok-4.7",
@@ -464,7 +492,7 @@ export const catalogue: CatalogueEntry[] = [
     500_000,
     RATIOS.grok,
     IMAGES.unmeasured,
-    { reasoningOff: false },
+    { efforts: LOW_TO_XHIGH },
   ),
   // Added 30 Nov 2026 from OpenRouter's published figures, none measured on our route yet.
   openRouter(
@@ -473,6 +501,7 @@ export const catalogue: CatalogueEntry[] = [
     1_000_000,
     RATIOS.grok,
     IMAGES.unmeasured,
+    { efforts: ["none", ...LOW_TO_HIGH] },
   ),
   // Qwen 3.8's tokenizer, as Qwen3.8 Flash's, carried.
   openRouter(
@@ -481,7 +510,7 @@ export const catalogue: CatalogueEntry[] = [
     1_000_000,
     RATIOS.qwen,
     IMAGES.qwen,
-    { host: "alibaba" },
+    { host: "alibaba", efforts: ["none", "low", "medium", "xhigh"] },
   ),
   openRouter(
     "qwen/qwen3.8-27b",
@@ -489,7 +518,7 @@ export const catalogue: CatalogueEntry[] = [
     262_144,
     RATIOS.qwen,
     IMAGES.qwen,
-    { host: "deepinfra" },
+    { host: "deepinfra", efforts: ["none", "low", "medium", "xhigh"] },
   ),
   openRouter(
     "deepseek/deepseek-v4.1-flash-1017",
@@ -497,6 +526,7 @@ export const catalogue: CatalogueEntry[] = [
     1_048_576,
     RATIOS.deepseek,
     IMAGES.unmeasured,
+    // No effort override until this host appears in OpenRouter's endpoints for this model.
     { host: "deepseek" },
   ),
   openRouter(
@@ -505,7 +535,7 @@ export const catalogue: CatalogueEntry[] = [
     1_048_576,
     RATIOS.deepseek,
     IMAGES.unmeasured,
-    { host: "deepinfra" },
+    { host: "deepinfra", efforts: ["none", "low", "high", "max"] },
   ),
   // OpenAI's tokenizer family, carried from the proxy's measurement; text only.
   openRouter(
@@ -514,7 +544,7 @@ export const catalogue: CatalogueEntry[] = [
     131_072,
     RATIOS.openai,
     IMAGES.unmeasured,
-    { readsImages: false, reasoningOff: false },
+    { readsImages: false, efforts: LOW_TO_HIGH },
   ),
   // Gemma shares Gemini's tokenizer.
   openRouter(
@@ -531,6 +561,7 @@ export const catalogue: CatalogueEntry[] = [
     // The same model's ratios, measured on Mistral's own API.
     RATIOS.mistralSmall,
     IMAGES.unmeasured,
+    { efforts: ["none", "high"] },
   ),
   // Calibrated on Parasail with `scripts/measure.ts calibrate`. Parasail's cap is 32,768.
   openRouter(

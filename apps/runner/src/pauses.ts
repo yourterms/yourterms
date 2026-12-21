@@ -20,7 +20,7 @@ import {
   summarise,
   summarizerOf,
 } from "./compaction.ts";
-import { fullness, measure } from "./counting.ts";
+import { fullness, measure, supportsEffort } from "./counting.ts";
 import type { Prompts } from "./prompt.ts";
 import type { Clock, Models } from "./runner.ts";
 import type { Store } from "./store.ts";
@@ -255,6 +255,7 @@ export function pauseSummaries({
         models,
         cacheKeyOf(threadId),
         clock,
+        thread.effort,
       ),
       tools: sdkTools(hostToolsFor(setup.features)),
       toolCharacters: usage.tools,
@@ -312,6 +313,7 @@ export function pauseSummaries({
       deleting.has(threadId) ||
       deleting.has(thread.agentId) ||
       model === undefined ||
+      !supportsEffort(model, thread.effort) ||
       usage?.calledAt == null ||
       usage.pauseSettled === true ||
       (clock.now() - usage.calledAt < IDLE_MS && !early.has(threadId)) ||

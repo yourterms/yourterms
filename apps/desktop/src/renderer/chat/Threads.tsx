@@ -56,6 +56,7 @@ import { ConfirmDialog } from "../sidebar/ConfirmDialog.tsx";
 import { useStable } from "../useStable.ts";
 import { dayLabel } from "./grouping.ts";
 import { Markdown } from "./Markdown.tsx";
+import { useThreadModel } from "./ModelChoice.tsx";
 import { createPager, type PagerState } from "./pager.ts";
 import { askedOf, cardOutcome, countCards } from "./RequestCard.tsx";
 import type { JumpTarget, LoadTurns } from "./useJump.ts";
@@ -198,6 +199,7 @@ export function ThreadLine({
   onOpen: () => void;
 }) {
   const status = statusOf(thread);
+  const model = useThreadModel(thread);
   return (
     <button
       type="button"
@@ -205,7 +207,10 @@ export function ThreadLine({
       className={`group/line control -ms-2 flex min-w-0 ${clearOfToolbar} items-center gap-2 justify-self-start rounded-lg px-2 py-1 text-start text-small tabular-nums hover:bg-hover @max-[520px]:max-w-full`}
     >
       <Repliers thread={thread} agent={agent} />
-      <span className="min-w-0 truncate font-medium">{thread.title}</span>
+      <span className="grid min-w-0">
+        <span className="truncate font-medium">{thread.title}</span>
+        {model?.label}
+      </span>
       {thread.unreadFrom !== null && (
         <span className="size-2 flex-none rounded-full bg-fg">
           <span className="sr-only">{t("thread.unread")}</span>
@@ -223,7 +228,7 @@ export function ThreadLine({
         {/* Last reply and View thread share one cell, as wide as the wider, so the line keeps
             its width and its chevron its place when one replaces the other (design review). */}
         <span
-          className={`grid min-w-0 [&>*]:col-start-1 [&>*]:row-start-1 ${status ? "@max-[520px]:hidden" : ""}`}
+          className={`grid min-w-0 [&>*]:col-start-1 [&>*]:row-start-1 ${status ? "@max-[641px]:hidden" : ""}`}
         >
           <span
             className={`truncate group-focus-visible/line:invisible group-hover/line:invisible ${status || thread.replies === 0 ? "invisible" : ""}`}
@@ -803,9 +808,14 @@ function CloseAll({
  * together, as the agent's row does (`describeRow`): title, failed, working, background work, how
  * many cards wait, unread, replies, time and preview.
  */
-export function describeThread(thread: Thread, now: number): string {
+export function describeThread(
+  thread: Thread,
+  now: number,
+  model?: string,
+): string {
   return [
     thread.title,
+    model,
     thread.failed && t("thread.failed"),
     thread.activeTurnId !== null && t("turn.working"),
     thread.runningTasks > 0 &&
@@ -863,6 +873,7 @@ function ThreadRow({
   const reason = useId();
   const away = !ready;
   const unread = thread.unreadFrom !== null;
+  const model = useThreadModel(thread);
   const menu = (
     <>
       {away && <MenuReason id={reason}>{t("agent.unavailable")}</MenuReason>}
@@ -906,7 +917,7 @@ function ThreadRow({
         <button
           type="button"
           data-thread={thread.id}
-          aria-label={describeThread(thread, Date.now())}
+          aria-label={describeThread(thread, Date.now(), model?.detail)}
           onClick={onOpen}
           className={listRowFrame(false)}
         >
@@ -914,13 +925,16 @@ function ThreadRow({
             name={thread.title}
             unread={unread}
             marks={
-              <LiveMarks
-                status={{
-                  failed: thread.failed,
-                  working: thread.activeTurnId !== null,
-                  runningTasks: thread.runningTasks,
-                }}
-              />
+              <>
+                <LiveMarks
+                  status={{
+                    failed: thread.failed,
+                    working: thread.activeTurnId !== null,
+                    runningTasks: thread.runningTasks,
+                  }}
+                />
+                {model?.label}
+              </>
             }
             trailing={
               <span className="group-focus-within:invisible group-hover:invisible group-has-[[aria-expanded=true]]:invisible">
@@ -949,7 +963,9 @@ function ThreadRow({
         trigger={
           <IconButton
             ref={actionsButton}
-            label={t("thread.actionsOf", { title: thread.title })}
+            label={t("thread.actionsOf", {
+              title: model ? `${thread.title}, ${model.detail}` : thread.title,
+            })}
             className="absolute end-1 top-0 opacity-0 focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 aria-expanded:opacity-100"
           >
             <MoreIcon />

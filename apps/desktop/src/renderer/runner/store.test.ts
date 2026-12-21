@@ -1370,8 +1370,9 @@ test("a Stop by submission that lands after its turn ended leaves nothing stoppi
   expect(pendingSend(runner.store.getState(), "t1")).toBeNull();
 });
 
-test("the model list counts as last known from a disconnect until the runner confirms it again", async () => {
+test("the model list and aliases count as last known from a disconnect until the runner confirms them again", async () => {
   const runner = fakeRunner();
+  const alias = { id: "a1", name: "Quick", description: "", modelId: "m1" };
   const models = {
     models: [
       {
@@ -1387,50 +1388,61 @@ test("the model list counts as last known from a disconnect until the runner con
       },
     ],
     defaultModelId: "m1",
+    providers: [],
   };
   const verified = () => runner.store.getState().modelsVerified;
   // Answers the model list loaded on each Ready.
-  const answerModels = (load: number) =>
+  const answerModels = (load: number, aliases: (typeof alias)[]) =>
     runner
       .sent("model/list")
-      [load]?.answer({ outcome: "result", result: models });
+      [load]?.answer({ outcome: "result", result: { ...models, aliases } });
   runner.ready();
-  answerModels(0);
+  answerModels(0, [alias]);
   await settle();
   expect(verified()).toBe(true);
 
   runner.lose();
   expect(verified()).toBe(false);
   expect(runner.store.getState().models).toEqual(models.models);
+  expect(runner.store.getState().aliases).toEqual([alias]);
   runner.ready();
   expect(verified()).toBe(false);
-  answerModels(1);
+  answerModels(1, []);
   await settle();
 
   expect(verified()).toBe(true);
+  expect(runner.store.getState().aliases).toEqual([]);
+  runner.notify({
+    method: "model/listChanged",
+    params: { ...models, aliases: [alias], modelReady: true },
+  });
+  expect(runner.store.getState().aliases).toEqual([alias]);
+});
+
+const entry = (id: string, shown: boolean) => ({
+  id,
+  displayName: id,
+  contextWindow: 200_000,
+  contextLimit: 150_000,
+  provider: { id: "test", name: "Test" },
+  readsImages: true,
+  retiresOn: null,
+  shown,
+  forAgents: true,
 });
 
 // A model switched on or off, here or in another window, takes its place in the list, once:
 // from model/updated, which the host sends before its reply.
 test("models switched on or off replace their entries in the list from model/updated, not from the reply", async () => {
   const runner = fakeRunner();
-  const entry = (id: string, shown: boolean) => ({
-    id,
-    displayName: id,
-    contextWindow: 200_000,
-    contextLimit: 150_000,
-    provider: { id: "test", name: "Test" },
-    readsImages: true,
-    retiresOn: null,
-    shown,
-    forAgents: true,
-  });
   runner.ready();
   runner.sent("model/list")[0]?.answer({
     outcome: "result",
     result: {
       models: [entry("a", true), entry("b", false)],
       defaultModelId: "a",
+      providers: [],
+      aliases: [],
     },
   });
   await settle();
@@ -1491,6 +1503,7 @@ test("a key saved or removed replaces the models, default and providers, and whe
       models: [model],
       defaultModelId: "claude",
       providers,
+      aliases: [],
       modelReady: true,
     },
   });
@@ -1545,7 +1558,7 @@ test("a notification that arrives after its list's reply survives the rest of th
   archived?.answer({ outcome: "result", result: { threads: [] } });
   runner.sent("model/list")[0]?.answer({
     outcome: "result",
-    result: { models: [], defaultModelId: null },
+    result: { models: [], defaultModelId: null, providers: [], aliases: [] },
   });
   await settle();
 
@@ -2025,22 +2038,85 @@ test("an agent the host will not delete while it works says why", async () => {
   expect(await deleting).toBe("agent.deleteBusy");
 });
 
-// A model the agent's Settings chose that the host refuses says why in the tab, pointing to
-// Settings for another, or that an answer waiting for the agent is longer than it reads.
+// The same host code covers a changed alias, a withdrawn effort and a model turned off.
+// The catalogue can change in another window while these requests are on the way.
+test("a refused model change uses the latest catalogue to explain why", async () => {
+  const host = fakeRunner();
+  host.ready();
+  const selection = { modelId: "small", effort: "high" as const };
+  const agentChange = host.store.updateAgent("a1", {
+    selection: { ...selection, aliasId: "reports" },
+  });
+  const threadChange = host.store.setThreadModel("t1", selection);
+  const aliasChange = host.store.alias("model/createAlias", {
+    name: "Drafts",
+    description: "",
+    modelId: "large",
+  });
+  host.notify({
+    method: "model/listChanged",
+    params: {
+      models: [entry("small", true), entry("large", false)],
+      defaultModelId: "small",
+      providers: [],
+      aliases: [],
+      modelReady: true,
+    },
+  });
+  const refused = {
+    outcome: "error",
+    error: { code: errorCodes.model_unavailable, message: "refused" },
+  } as const;
+  host.sent("agent/update")[0]?.answer(refused);
+  host.sent("thread/setModel")[0]?.answer(refused);
+  host.sent("model/createAlias")[0]?.answer(refused);
+  expect(await agentChange).toBe("alias.reselect");
+  expect(await threadChange).toBe("modelPicker.unavailableEffort");
+  expect(await aliasChange).toBe("settings.modelOff");
+});
+
 test.each([
-  [errorCodes.model_unavailable, "error.modelUnavailable"],
+  [errorCodes.alias_busy, "alias.busy"],
+  [errorCodes.submission_conflict, "alias.reviewAgain"],
+] as const)(
+  "a refused alias upgrade distinguishes a busy host from a stale review (%i)",
+  async (code, key) => {
+    const host = fakeRunner();
+    host.ready();
+    const change = host.store.alias("model/upgradeAlias", {
+      alias: { id: "a1", name: "Drafts", description: "", modelId: "m1" },
+      revision: "a".repeat(64),
+    });
+    host.sent("model/upgradeAlias")[0]?.answer({
+      outcome: "error",
+      error: { code, message: "refused" },
+    });
+    expect(await change).toBe(key);
+  },
+);
+
+test.each([
+  [errorCodes.model_unavailable, "alias.unavailable"],
   [errorCodes.text_too_long, "settings.modelReadsLess"],
 ] as const)(
   "a new model the host refuses with %i says why",
   async (code, key) => {
     const host = fakeRunner();
     host.ready("h1");
-    const changing = host.store.updateAgent("a1", { modelId: "small" });
+    const changing = host.store.updateAgent("a1", {
+      selection: { modelId: "small" },
+    });
     host.sent("agent/update")[0]?.answer({
       outcome: "error",
       error: { code, message: "refused" },
     });
     expect(await changing).toBe(key);
+    const switchThread = host.store.setThreadModel("t1", { modelId: "small" });
+    host.sent("thread/setModel")[0]?.answer({
+      outcome: "error",
+      error: { code, message: "refused" },
+    });
+    expect(await switchThread).toBe(key);
   },
 );
 

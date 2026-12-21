@@ -5,6 +5,7 @@ import {
   MAX_MEMORY_LENGTH,
   type McpServer,
   type Model,
+  type ModelAlias,
 } from "@yourterms/protocol";
 import {
   type KeyboardEvent,
@@ -187,6 +188,7 @@ export function AgentMenu({
   menu,
   onUpdateAgent,
   models,
+  aliases = [],
   modelsVerified,
   onManageModels,
   routineActions,
@@ -205,6 +207,7 @@ export function AgentMenu({
   menu: Menu;
   /** The host's models for the Settings tab; the last known ones until `modelsVerified`. */
   models: Model[];
+  aliases?: ModelAlias[];
   modelsVerified: boolean;
   /** Resolves the changed agent, or the catalogue key of why not. */
   onUpdateAgent: (
@@ -321,12 +324,14 @@ export function AgentMenu({
                       }
                       onSave={(change) => onUpdateAgent(agent.id, change)}
                       models={models}
+                      aliases={aliases}
                       modelsVerified={modelsVerified}
                       onManageModels={onManageModels}
                     />
                   )}
                   {tab === "routines" && (
                     <RoutinesTab
+                      catalogue={{ models, aliases, modelsVerified }}
                       key={`${agent.id} ${routineId}`}
                       agent={agent}
                       opened={routineId}

@@ -1,8 +1,74 @@
-// What the two live tests share (live.ts, continuation-live.ts): their command-line options, an
-// agent's computer that runs nothing, how a model request is told apart, and a check's verdict.
+// Shared by the local model evaluations. Commands and file changes stay in memory.
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Language } from "@yourterms/protocol";
 import type { Computer, ExecResult } from "../src/computer-types.ts";
 import { partOf } from "../src/computer-types.ts";
+import { config } from "../src/config.ts";
+import { Client } from "../src/fixtures/client.ts";
 import type { Prompts } from "../src/prompt.ts";
+import { type RunnerOptions, startRunner } from "../src/runner.ts";
+
+/** The real host and protocol on a disposable home. No search service or real computer. */
+export async function openChat(
+  options: Pick<RunnerOptions, "models" | "clock"> & {
+    modelId: string;
+    language?: Language;
+    computer: Computer;
+  },
+) {
+  const home = mkdtempSync(join(tmpdir(), "yt-eval-"));
+  const { modelId, computer, models, clock, language } = options;
+  let runner: Awaited<ReturnType<typeof startRunner>> | undefined;
+  let client: Client | undefined;
+  async function close() {
+    await client?.close();
+    await runner?.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+  try {
+    runner = await startRunner({
+      home,
+      models,
+      promptSlots: config.promptSlots,
+      idleTimeoutMs: null,
+      locale: "en-GB",
+      clock,
+      host: {
+        listen: { port: 0, addresses: ["127.0.0.1"] },
+        computers: { forAgent: async () => computer, remove: async () => {} },
+        searchUrl: "http://127.0.0.1:9/",
+        timeZone: "UTC",
+      },
+    });
+    client = await Client.connect(runner.socketPath);
+    // With only OpenRouter configured all models start hidden, so the host has no first agent.
+    await client.request("model/setShown", {
+      modelIds: [modelId],
+      shown: true,
+    });
+    const first = (await client.request("agent/list", {})).agents[0];
+    const { agent } = first
+      ? await client.request("agent/update", {
+          agentId: first.id,
+          selection: { modelId },
+        })
+      : await client.request("agent/create", {
+          name: "Assistant",
+          selection: { modelId },
+        });
+    if (language) await client.request("runner/setLanguage", { language });
+    await client.request("thread/subscribe", {
+      threadId: agent.chatId,
+      afterSeq: null,
+    });
+    return { client, agent, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
 
 const args = process.argv.slice(2);
 /** The value after `--<name>` on the command line, if given. */

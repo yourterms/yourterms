@@ -7,9 +7,12 @@ import {
   errorCodes,
   MAX_TEXT_LENGTH,
   type MessageRef,
+  type ModelSelection,
   type TurnError,
 } from "@yourterms/protocol";
 import type { RunnerReply } from "../preload/bridge.ts";
+import { selectionIssue } from "./agent/models.ts";
+import type { RunnerState } from "./runner/store.ts";
 
 // Keyboard hints use the platform's own notation.
 const isMac = navigator.userAgent.includes("Mac");
@@ -258,8 +261,8 @@ const en = {
   "tabs.messages": "Messages",
   "threads.title": "Threads",
   "threads.loading": "Loading threads…",
-  "threads.moreWaiting": "Show more waiting threads",
   "threads.more": "Show more threads",
+  "threads.moreWaiting": "Show more waiting threads",
   "threads.empty": "No threads yet",
   "threads.drafts": "Drafts",
   "threads.moreDrafts": "Show more drafts",
@@ -740,15 +743,20 @@ const en = {
   "appSettings.nameDescription":
     "Up to 64 characters. It names your messages and your picture.",
   "appSettings.modelHint":
-    "Select agents to change their model together. A change applies from each agent’s next reply.",
+    "Select agents to change their default model together. Existing threads keep their own model.",
   "appSettings.agentsUnavailable":
     "You can change the agents’ models once the agent host is connected again.",
   "appSettings.hidden": "Hidden",
   "appSettings.selectAll": "Select all",
   "appSettings.selected": "{count} selected",
   "appSettings.changeModel": "Change model…",
-  "appSettings.retiring": "{model} retires on {day}. {count} agents use it.",
-  "appSettings.retiringOne": "{model} retires on {day}. 1 agent uses it.",
+  "appSettings.retiring": "{model} ({provider}) retires on {day}.",
+  "appSettings.retiringOne": "1 agent uses it by default.",
+  "appSettings.retiringAgents": "{count} agents use it by default.",
+  "appSettings.retiringThreads":
+    "In threads that use this model, choose a replacement below the message box.",
+  "appSettings.retiringRoutines":
+    "For routines that use this model, choose a replacement under Routines in each agent’s details.",
   "appSettings.selectThem": "Select them",
   "appSettings.models": "Models",
   "appSettings.modelsHint":
@@ -789,13 +797,12 @@ const en = {
   "appSettings.keyRemoveFallback":
     "Agents on {provider} models then use the key set in the agent host’s environment.",
   "appSettings.keyRemoveConfirm": "Remove key",
-  "appSettings.pickerNote":
-    "{count} agents selected. Choosing a model saves it for these agents.",
+  "appSettings.pickerNote": "Change the default model for {count} agents.",
   "appSettings.pickerNoteOne":
-    "1 agent selected. Choosing a model saves it for this agent.",
+    "Change the default model for the selected agent.",
   "appSettings.bulkTitle": "Change {count} agents to {model}?",
   "appSettings.bulkDescription":
-    "{model} from {provider}. Each agent uses it from its next reply, in its chat and its threads.",
+    "{model}. Each agent uses it for the next reply in its chat and for new threads without earlier messages.",
   "appSettings.bulkConfirm": "Change models",
   "appSettings.bulkTargetsChanged":
     "Some of these agents were archived or deleted meanwhile. Check the count and confirm again.",
@@ -808,6 +815,81 @@ const en = {
   "appSettings.modelOn": "On",
   "appSettings.status": "Status",
   "appSettings.addressInUse": "Of the address in use:",
+
+  "alias.title": "Workspace aliases",
+  "alias.hint":
+    "Give a model, provider and reasoning effort a shared name. Edit it to update the agents, routines and threads that use it.",
+  "alias.add": "Add alias",
+  "alias.edit": "Edit alias",
+  "alias.editOf": "Edit {name}",
+  "alias.showAll": "Show all {count} aliases",
+  "alias.create": "Create alias",
+  "alias.name": "Alias name",
+  "alias.description": "When to use it (optional)",
+  "alias.model": "Model and reasoning effort",
+  "alias.remove": "Delete alias",
+  "alias.removeTitle": "Delete “{name}”?",
+  "alias.removeHint":
+    "This removes the name from the model picker for everyone in this workspace.",
+  "alias.review": "Review changes",
+  "alias.loading": "Checking what uses this alias…",
+  "alias.next": "Next page",
+  "alias.summary": "Back to summary",
+  "alias.details": "View details",
+  "alias.viewExceptions": "View exceptions",
+  "alias.exceptions": "Exceptions",
+  "alias.apply": "Apply changes",
+  "alias.back": "Back to editing",
+  "alias.from": "From",
+  "alias.to": "To",
+  "alias.timing":
+    "A reply in progress keeps its model. The new model takes over from the next reply. What the agent can access stays the same.",
+  "alias.work": "Work using this alias",
+  "alias.position": "{start} of {total}",
+  "alias.range": "{start}–{end} of {total}",
+  "alias.switch": "Will switch",
+  "alias.stay": "Will stay",
+  "alias.agentsCount": "Agents",
+  "alias.routinesCount": "Routines",
+  "alias.threadsCount": "Threads",
+  "alias.blockedOne":
+    "A queued message is too long for the new model. To keep this conversation on the alias, wait for the agent to read it and review again.",
+  "alias.blockedMany":
+    "The new model’s message limit blocks {count} changes. To keep that work on the alias, wait for the agents to read the queued messages and review again.",
+  "alias.adaptedOne":
+    "In 1 conversation, the new model can read a long answer to the agent’s question in parts. No need to resend it.",
+  "alias.adaptedMany":
+    "In {count} conversations, the new model can read long answers to agent questions in parts. No need to resend them.",
+  "alias.blockedInherited":
+    "This routine keeps the agent’s model because a queued message in the main chat is too long for the new model.",
+  "alias.threads": "Include existing threads",
+  "alias.exclusions":
+    "Excluded threads keep their current model and effort and stop following this alias.",
+  "alias.empty": "Nothing uses this alias yet.",
+  "alias.agent": "Agent",
+  "alias.thread": "Thread",
+  "alias.routine": "Routine",
+  "alias.inherited": "Uses agent default",
+  "alias.archived": "Archived",
+  "alias.excluded": "Excluded",
+  "alias.reference":
+    "A long answer to the agent’s question will be available to the new model in parts. You don’t need to send it again.",
+  "alias.blocked":
+    "A queued message is too long for the new model. Apply now to leave this conversation on its current model outside the alias, or wait for the agent to read the message and review again.",
+  "alias.limit":
+    "This workspace has reached its alias limit. Delete an unused alias to add another.",
+  "alias.nameTaken":
+    "This workspace already has an alias with that name. Choose another name.",
+  "alias.inUse":
+    "An agent, routine or thread still uses this alias. Change its model before deleting the alias.",
+  "alias.busy": "YourTerms can’t change this alias yet. Try again in a moment.",
+  "alias.changed":
+    "This alias changed while you were editing it. Close this window and open the alias again.",
+  "alias.reselect": "This alias changed or was removed. Choose a model again.",
+  "alias.reviewAgain":
+    "The work using this alias changed. Review the changes again.",
+  "alias.unavailable":
+    "That choice is no longer available. Choose a model again.",
   "settings.tab": "Settings",
   "settings.instructions": "Instructions (optional)",
   "settings.instructionsHint":
@@ -833,25 +915,73 @@ const en = {
     "Let the agent search its chat and threads by keyword. With search off, it can still use the current conversation.",
   "settings.save": "Save changes",
   "settings.model": "Model",
-  "settings.modelHint": "Its chat and threads use it from their next reply.",
+  "settings.modelHint":
+    "The default for this chat and new threads without earlier messages. Existing threads keep their own model.",
   "settings.modelGone": "{id} (no longer offered)",
   "newAgent.modelOff":
     "No model that can run an agent is turned on. Turn one on in Settings › Models, then try again.",
   "settings.modelOff":
     "That model was turned off on the Models page. Choose another.",
   "modelPicker.title": "Choose a model",
+  "modelPicker.use": "Use model",
+  "modelPicker.inherit": "Use agent default",
+  "modelPicker.aliases": "Workspace aliases",
+  "modelPicker.unavailableEffort":
+    "This model no longer offers the selected reasoning effort. Choose a different effort or model.",
+  "modelPicker.agentEffort":
+    "This model no longer offers the selected reasoning effort. Choose another effort or model in the agent’s Settings.",
+  "modelPicker.effort": "Reasoning effort",
+  "modelPicker.effort.default": "Default",
+  "modelPicker.effort.none": "Off",
+  "modelPicker.effort.low": "Low",
+  "modelPicker.effort.medium": "Medium",
+  "modelPicker.effort.high": "High",
+  "modelPicker.effort.xhigh": "Extra high",
+  "modelPicker.effort.max": "Maximum",
+  "modelPicker.providerChange": "Switch to {provider}?",
+  "modelPicker.freshHistory":
+    "The new thread starts without earlier messages. {provider} may receive the agent’s instructions, memory, skills and material the agent finds in chats, files or earlier routine results.",
+  "modelPicker.history":
+    "{provider} may receive earlier messages, the agent’s instructions, memory, skills and material the agent finds in chats, files or earlier routine results.",
+  "modelPicker.background":
+    "Your agent may also send this information to write titles and summaries or update its memory and skills.",
+  "modelPicker.summarise":
+    "This model has less room for context. The previous model may summarise earlier messages first.",
+  "modelPicker.lessContext":
+    "With less room for context, the agent may summarise messages sooner.",
+  "modelPicker.losesImages": "This model can’t read images.",
+  "modelPicker.earlierImages":
+    "This model can’t read images. Earlier images stay in the chat, but the model won’t see them.",
+  "modelPicker.largeImages":
+    "Earlier images that exceed this model’s limits stay in the chat. The model won’t see them.",
+  "modelPicker.main":
+    "Changing the model, effort or alias here moves your draft and files to a new thread. To change this chat’s model, use the agent’s Settings.",
+  "modelPicker.thread":
+    "The change applies to this thread from the next reply. A reply in progress keeps its model.",
+  "modelPicker.fresh": "Choose a model for this new thread.",
+  "modelPicker.branch":
+    "The new thread includes the conversation up to the selected message.",
+  "modelPicker.pending": "Next reply",
+  "modelPicker.threadOnly": "This thread",
+  "modelPicker.button": "Choose a model. {selection}",
+  "modelPicker.nextReply": "Current reply · {current}. Next reply · {next}.",
+  "modelPicker.routine":
+    "Change the model for this routine and its thread from the next reply.",
+  "modelPicker.routineDefault": "Agent default",
+  "modelPicker.routineThread":
+    "The next run uses the thread’s model ({selection}).",
   "modelPicker.search": "Search models",
   "modelPicker.option": "{name} · {size}, {provider}",
   "modelPicker.more": "{count} more models",
   "modelPicker.moreOne": "1 more model",
   "modelPicker.none": "No matching models",
   "modelPicker.noneManage":
-    "No models turned on match this search. Turn more on with Manage models…",
+    "No matching models are turned on. Choose Manage models… to turn more on.",
   "modelPicker.fewer": "Show fewer",
   "modelPicker.cap": "{count} more: search to narrow them",
   "modelPicker.notForAgents": "Not for agents",
   "modelPicker.notForAgentsWhy":
-    "Agents can’t use this model on this provider yet: it refuses the tools every agent request carries.",
+    "This model can’t use the tools your agent needs on this provider.",
   "modelPicker.manage": "Manage models…",
   "modelPicker.retiring": "Retiring",
   "modelPicker.context": "Context",
@@ -867,7 +997,7 @@ const en = {
   "settings.compactAtCapped":
     "This model compacts at {limit} tokens, before {chosen}. A lower limit summarises older messages sooner.",
   "settings.modelReadsLess":
-    "This model reads less at once than an answer of yours still waiting for the agent. Choose it once the agent has read that answer.",
+    "A queued message is too long for this model. Wait for the agent to read it or withdraw the message, then try again.",
   "discard.title": "Discard changes?",
   "discard.description": "Your changes haven’t been saved.",
   "discard.keepEditing": "Keep editing",
@@ -1276,6 +1406,23 @@ export function t(
   return text.replace(/\{(\w+)\}/g, (match, name: string) =>
     params[name] === undefined ? match : String(params[name]),
   );
+}
+
+/** The catalogue may have changed since the member chose. The host uses one code for all
+ * unavailable choices, so check the selection again before giving a general reason. */
+export function modelChangeFailure(
+  reply: Exclude<RunnerReply<ClientMethod>, { outcome: "result" }>,
+  selection: ModelSelection | undefined,
+  { models, aliases }: Pick<RunnerState, "models" | "aliases">,
+): MessageKey {
+  if (reply.outcome === "error") {
+    if (reply.error.code === errorCodes.model_unavailable)
+      return selectionIssue(selection, models, aliases) ?? "alias.unavailable";
+    // Card answers can travel by reference. A queued message must fit the chosen model.
+    if (reply.error.code === errorCodes.text_too_long)
+      return "settings.modelReadsLess";
+  }
+  return failure(reply);
 }
 
 /** Why a request that changes something did not: refused, not sent, or unanswered. */

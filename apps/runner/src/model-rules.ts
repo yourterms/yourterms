@@ -1,30 +1,64 @@
 // The rules for which model a thread, an agent or a member's text may use, which the protocol's
 // methods and the turns share.
 
-import type { Model } from "@yourterms/protocol";
+import type { Model, ModelSelection } from "@yourterms/protocol";
 import {
   type ConfiguredModel,
   contextLimit,
   stepAllowance,
+  supportsEffort,
 } from "./counting.ts";
+import { charactersOf, waitingFollowUps } from "./follow-ups.ts";
 import { RequestError } from "./request-error.ts";
 import type { Core } from "./runner.ts";
+import type { Store } from "./store.ts";
+
+export function sameSelection(a: ModelSelection, b: ModelSelection): boolean {
+  return (
+    a.modelId === b.modelId && a.effort === b.effort && a.aliasId === b.aliasId
+  );
+}
+
+/** A new thread can inherit from an assignment awaiting its upgrade. Keep that model directly. */
+export function inheritedSelection(
+  store: Store,
+  { aliasId, modelId, effort }: ModelSelection,
+): ModelSelection {
+  if (aliasId !== undefined) {
+    const alias = store.modelAlias(aliasId);
+    if (alias?.modelId !== modelId || alias.effort !== effort)
+      return { modelId, effort };
+  }
+  return { modelId, effort, aliasId };
+}
+
+/** Never send work to a target that changed since the member saw the picker. */
+export function checkAliasTarget(
+  store: Store,
+  selection: ModelSelection,
+): void {
+  if (selection.aliasId !== inheritedSelection(store, selection).aliasId)
+    throw new RequestError(
+      "model_unavailable",
+      "This alias changed or was removed. Choose a model again.",
+    );
+}
 
 export type ModelRules = ReturnType<typeof modelRules>;
 
 export function modelRules({ store, models }: Pick<Core, "store" | "models">) {
-  /**
-   * A model the runner has, which can read whole each answer of the member's still to reach the
-   * agent's conversations: an answer accepted for the model before stays readable, and the
-   * member can change the model once the agent has read it.
-   */
-  function requireAnswersFit(agentId: string, modelId: string): void {
-    const model = requireListed(modelId);
-    const longest = store.longestUnsentAnswer(store.agentThreads(agentId));
-    if (longest > stepAllowance(model))
+  /** Queued messages start their own turn. An answer can instead name its original card. */
+  function queueFits(threadId: string, allowance: number): boolean {
+    return waitingFollowUps(store, threadId).every(
+      ({ item }) => charactersOf(store, item) <= allowance,
+    );
+  }
+
+  function requireQueueFits(threadId: string, model: ConfiguredModel): void {
+    if (!queueFits(threadId, stepAllowance(model)))
       throw new RequestError(
         "text_too_long",
-        "An answer waiting for the agent is longer than that model reads at once. Change the model once the agent has read it.",
+        "A queued message is too long for this model. Wait for the agent to read it or withdraw the message, then try again.",
       );
   }
 
@@ -37,6 +71,7 @@ export function modelRules({ store, models }: Pick<Core, "store" | "models">) {
       contextWindow: model.publishedWindow ?? model.contextWindow,
       contextLimit: contextLimit(model),
       provider: model.provider,
+      efforts: model.efforts,
       readsImages: model.readsImages,
       retiresOn: model.retiresOn ?? null,
       shown: switched.get(model.id) ?? !model.startsHidden,
@@ -49,7 +84,7 @@ export function modelRules({ store, models }: Pick<Core, "store" | "models">) {
    * the Models page, also for a request held through a reconnect) and able to run an agent's
    * requests. Only a new model is checked: an agent keeps its own model when it is switched off.
    */
-  function requireAssignable(modelId: string): void {
+  function requireAssignable(modelId: string): ConfiguredModel {
     const model = requireListed(modelId);
     if (!(store.shownModel(modelId) ?? !model.startsHidden))
       throw new RequestError(
@@ -59,8 +94,26 @@ export function modelRules({ store, models }: Pick<Core, "store" | "models">) {
     if (model.forAgents === false)
       throw new RequestError(
         "model_unavailable",
-        "That model cannot run an agent on its route.",
+        "This model can’t use the tools your agent needs on this provider.",
       );
+    return model;
+  }
+
+  function requireSelection(selection: ModelSelection): ConfiguredModel {
+    checkAliasTarget(store, selection);
+    return requireEffort(requireAssignable(selection.modelId), selection);
+  }
+
+  function requireEffort(
+    model: ConfiguredModel,
+    { effort }: ModelSelection,
+  ): ConfiguredModel {
+    if (!supportsEffort(model, effort))
+      throw new RequestError(
+        "model_unavailable",
+        "This model no longer offers the selected reasoning effort. Select the model name and choose a different effort or model.",
+      );
+    return model;
   }
 
   /**
@@ -87,20 +140,21 @@ export function modelRules({ store, models }: Pick<Core, "store" | "models">) {
     if (model === undefined)
       throw new RequestError(
         "model_unavailable",
-        "That model is not on this runner.",
+        "This model isn’t available on the agent host. Choose another model.",
       );
     return model;
   }
 
-  function requireModel(id: string): ConfiguredModel {
-    const model = modelOf(id);
+  /** Existing choices can stay hidden from pickers, but must still be usable before accepting work. */
+  function requireModel(selection: ModelSelection): ConfiguredModel {
+    const model = modelOf(selection.modelId);
     if (!models.ready || model === undefined) {
       throw new RequestError(
         "model_unavailable",
         "That model cannot take a message now.",
       );
     }
-    return model;
+    return requireEffort(model, selection);
   }
 
   /**
@@ -120,9 +174,10 @@ export function modelRules({ store, models }: Pick<Core, "store" | "models">) {
       );
   }
   return {
-    requireAnswersFit,
+    queueFits,
+    requireQueueFits,
     listedModels,
-    requireAssignable,
+    requireSelection,
     newAgentModel,
     modelOf,
     requireListed,

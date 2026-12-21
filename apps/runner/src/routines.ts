@@ -276,7 +276,7 @@ export function routineLife({
   const timedOut = new Set<string>();
 
   const view = routineView({ store, clock, caps, notifyAll });
-  const { capOf, routineOf, notify, missedUntil } = view;
+  const { capOf, routineOf, requireRoutine, notify, missedUntil } = view;
   const { refused, turnEnded, reconcile } = runOutcomes({
     store,
     postRun,
@@ -469,6 +469,8 @@ export function routineLife({
         },
         missed,
       );
+      // The run first, then its time's line naming it, so a window that sees the line's Run now
+      // go already shows the run, whose line takes the focus Run now held.
       notify(routine.id, started);
       if (missed !== undefined)
         notify(routine.id, { ...missed, rerun: begun.id });
@@ -500,14 +502,6 @@ export function routineLife({
     )
       return;
     run(routine, line.at, undefined, undefined, line);
-  }
-
-  /** The routine `routineId`, or `not_found`. */
-  function requireRoutine(routineId: string): Routine {
-    const routine = routineOf(routineId);
-    if (routine === undefined)
-      throw new RequestError("not_found", "That routine no longer exists.");
-    return routine;
   }
 
   /** The agent's routines as clients get them (`routineOf`). */
@@ -557,6 +551,8 @@ export function routineLife({
       due();
     },
     turnEnded,
+    requireRoutine,
+    notify,
     /** The agent's connection signed in again: its routines run the times held for it. */
     signedIn(agentId: string): void {
       for (const routine of list(agentId)) resumeHeld(routine);
@@ -720,6 +716,14 @@ function routineView({
     };
   }
 
+  /** The routine `routineId`, or `not_found`. */
+  function requireRoutine(routineId: string): Routine {
+    const routine = routineOf(routineId);
+    if (routine === undefined)
+      throw new RequestError("not_found", "That routine no longer exists.");
+    return routine;
+  }
+
   /** Tells every client the routine changed, with `runs` when they are what changed. */
   function notify(routineId: string, ...runs: RoutineRun[]): void {
     const routine = routineOf(routineId);
@@ -749,7 +753,7 @@ function routineView({
     notify(routine.id, ...lines);
   }
 
-  return { capOf, routineOf, notify, missedUntil };
+  return { capOf, routineOf, requireRoutine, notify, missedUntil };
 }
 
 /**
@@ -1069,6 +1073,7 @@ function savedRoutine(
     id: before?.id ?? randomUUID(),
     agentId,
     threadId: before?.threadId ?? null,
+    selection: before?.selection,
     ...fields,
     timeZone,
     paused,

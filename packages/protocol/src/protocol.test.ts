@@ -8,9 +8,35 @@ import {
   MAX_TEXT_LENGTH,
   mcpServer,
   type RequestItem,
+  runnerNotifications,
   submissionPayload,
   whenLive,
 } from "./protocol.ts";
+
+// Silently dropping a misplaced model ID could send work to another provider.
+test.each([
+  ["agent/create", { name: "Assistant" }],
+  ["agent/update", { agentId: "a1" }],
+] as const)("%s rejects a model ID outside its selection", (method, params) => {
+  const schema = clientRequests[method].params;
+  expect(schema.safeParse({ ...params, modelId: "m1" }).success).toBe(false);
+  expect(
+    schema.safeParse({ ...params, selection: { modelId: "m1" } }).success,
+  ).toBe(true);
+});
+
+test("each model list must replace the aliases, even when none remain", () => {
+  const list = { models: [], defaultModelId: null, providers: [] };
+  expect(clientRequests["model/list"].result.safeParse(list).success).toBe(
+    false,
+  );
+  expect(
+    runnerNotifications["model/listChanged"].safeParse({
+      ...list,
+      modelReady: false,
+    }).success,
+  ).toBe(false);
+});
 
 describe("thread/start params", () => {
   const valid = {
@@ -109,6 +135,10 @@ describe("submissionPayload", () => {
 
   test.each([
     ["another agent", { agentId: "a2" }],
+    [
+      "a model choice",
+      { selection: { modelId: "m", effort: "high" as const } },
+    ],
     ["an attached file", { attachments: ["f1"] }],
     ["a message to hang on", { parent: { threadId: "c1", itemId: "i1" } }],
     ["also to the chat", { alsoToChat: true as const }],

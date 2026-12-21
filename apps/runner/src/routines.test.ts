@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { Item, Routine } from "@yourterms/protocol";
+import { errorCodes, type Item, type Routine } from "@yourterms/protocol";
 import { APICallError } from "ai";
 import { describe, expect, test } from "vitest";
 import { catalogue } from "./catalogue.ts";
@@ -9,6 +9,7 @@ import { config } from "./config.ts";
 import { Client, manualClock, NOW } from "./fixtures/client.ts";
 import {
   reply as answer,
+  callTool,
   home,
   poll,
   send,
@@ -345,8 +346,192 @@ describe("routines", () => {
     expect(later).not.toContain('"query":"invoices"');
   });
 
+  test("a missing model prevents Test, Run now and the scheduler from recreating a deleted routine thread", async () => {
+    const main = testModel("main", "Main", 400_000);
+    const first = await start({
+      models: [main, testModel("other", "Other", 400_000)],
+    });
+    const { id: routineId, threadId } = await saveRoutine(
+      first.client,
+      first.agentId,
+      first.nextCall,
+    );
+    await first.client.request("routine/setModel", {
+      routineId,
+      selection: { modelId: "other" },
+    });
+    await first.client.request("thread/delete", { threadId: threadId ?? "" });
+    await first.runner.close();
+    const { clock } = first;
+    clock.advance(MONDAY + 60 * MINUTE - clock.clock.now());
+    const { client, agentId, chatId } = await start({ clock, models: [main] });
+    await client.request("thread/subscribe", {
+      threadId: chatId,
+      afterSeq: null,
+    });
+    const [missed] = await runsOf(client, routineId);
+    await expect(
+      client.request("routine/run", { routineId }),
+    ).rejects.toMatchObject({ code: errorCodes.model_unavailable });
+    await expect(
+      client.request("routine/run", {
+        routineId,
+        missedRunId: missed?.id ?? "",
+      }),
+    ).rejects.toMatchObject({ code: errorCodes.model_unavailable });
+    expect(await runsOf(client, routineId)).toEqual([missed]);
+    const { routines } = await client.request("routine/list", { agentId });
+    expect(routines[0]?.threadId).toBeNull();
+
+    clock.advance(NEXT_MONDAY - clock.clock.now());
+    expect(await ended(client, routineId)).toMatchObject({
+      threadId: null,
+      lastRun: { status: "failed", threadId: null, turnId: null },
+    });
+    expect(client.startedTurns(chatId)).toEqual([]);
+    const { activities } = await client.request("activity/list", { limit: 10 });
+    expect(activities).toMatchObject([
+      { kind: "run", routine: { id: routineId } },
+    ]);
+  });
+
+  test("retirement notices distinguish a saved routine choice from its idle thread after the agent changes model", async () => {
+    const { client, agentId, nextCall } = await start({
+      models: [
+        { ...testModel("old", "Old", 400_000), retiresOn: "2027-01-12" },
+        testModel("new", "New", 400_000),
+      ],
+    });
+    const { id: routineId, threadId } = await saveRoutine(
+      client,
+      agentId,
+      nextCall,
+    );
+    if (!threadId) throw new Error("Missing routine thread");
+    const saved = () => client.request("model/retirements", {});
+    await client.request("agent/update", {
+      agentId,
+      selection: { modelId: "new" },
+    });
+    expect(await saved()).toEqual({ threads: ["old"], routines: [] });
+
+    await client.request("routine/setModel", {
+      routineId,
+      selection: { modelId: "old" },
+    });
+    expect(await saved()).toEqual({ threads: ["old"], routines: ["old"] });
+    await client.request("thread/setModel", {
+      threadId,
+      selection: { modelId: "new" },
+    });
+    expect(await saved()).toEqual({ threads: [], routines: ["old"] });
+
+    const { agent } = await client.request("agent/create", { name: "Other" });
+    await client.request("agent/update", { agentId: agent.id, primary: true });
+    await client.request("agent/update", { agentId, archived: true });
+    expect(await saved()).toEqual({ threads: [], routines: [] });
+  });
+
+  test("a routine reports an unavailable reasoning effort on manual and scheduled runs after a catalogue change", async () => {
+    const model = testModel("large", "Large", 400_000);
+    const first = await start({ models: [{ ...model, efforts: ["high"] }] });
+    const { id: routineId } = await saveRoutine(
+      first.client,
+      first.agentId,
+      first.nextCall,
+    );
+    const selection = { modelId: model.id, effort: "high" } as const;
+    await first.client.request("routine/setModel", { routineId, selection });
+    await first.client.request("agent/update", {
+      agentId: first.agentId,
+      selection,
+    });
+    await first.runner.close();
+    const { client, clock } = await start({
+      models: [{ ...model, efforts: ["low"] }],
+    });
+    await expect(
+      client.request("routine/setModel", { routineId, selection: null }),
+    ).rejects.toMatchObject({ code: errorCodes.model_unavailable });
+    await expect(
+      client.request("routine/run", { routineId }),
+    ).rejects.toMatchObject({ code: errorCodes.model_unavailable });
+    clock.advance(MONDAY - clock.clock.now());
+    const { lastRun } = await ended(client, routineId);
+    expect(lastRun).toMatchObject({
+      status: "failed",
+      result: expect.stringMatching(/reasoning effort.*choose/i),
+      turnId: null,
+    });
+  });
+
   // Cron takes "day of the month or weekday", so "0 9 1-7 * 1" is not the first Monday; the save's
   // result lists the next three times for the agent to see it.
+  test("a routine's existing thread chooses the next run, and its quote keeps the selection the run started on", async () => {
+    const { client, agentId, chatId, nextCall } = await start({
+      models: [
+        testModel("default", "Default", 400_000),
+        { ...testModel("second", "Second", 400_000), efforts: ["high", "low"] },
+      ],
+    });
+    const routine = await saveRoutine(client, agentId, nextCall);
+    const routineId = routine.id;
+    const selection = { modelId: "second", effort: "high" } as const;
+    const chosen = await client.request("routine/setModel", {
+      routineId,
+      selection,
+    });
+    expect(chosen.routine).toMatchObject({
+      selection,
+      threadSelection: selection,
+    });
+    const { run } = await client.request("routine/run", { routineId });
+    const call = await nextCall();
+    expect(call.effort).toBe("high");
+    const next = { modelId: "second", effort: "low" } as const;
+    await client.request("thread/setModel", {
+      threadId: String(run.threadId),
+      selection: next,
+    });
+    expect(client.routines.at(-1)).toMatchObject({
+      selection,
+      threadSelection: next,
+    });
+    call.text("No invoices due.");
+    call.finish();
+    await ended(client, routineId);
+    const { snapshot } = await client.request("thread/subscribe", {
+      threadId: chatId,
+      afterSeq: null,
+    });
+    expect(snapshot?.turns.at(-1)).toMatchObject(selection);
+    await client.request("routine/run", { routineId });
+    expect((await answer(nextCall, "Nothing new.")).effort).toBe("low");
+    await ended(client, routineId, 2);
+    const restored = await client.request("routine/setModel", {
+      routineId,
+      selection: null,
+    });
+    expect(restored.routine.selection).toBeUndefined();
+    expect(restored.routine.threadSelection).toEqual({ modelId: "default" });
+    await client.request("turn/start", {
+      threadId: String(run.threadId),
+      submissionId: crypto.randomUUID(),
+      text: "Please check again.",
+      alsoToChat: true,
+    });
+    const main = await client.request("thread/subscribe", {
+      threadId: chatId,
+      afterSeq: null,
+    });
+    expect(main.snapshot?.turns.at(-1)?.items[0]).toMatchObject({
+      type: "userMessage",
+      text: "Please check again.",
+      fromThread: { threadId: run.threadId },
+    });
+    expect((await answer(nextCall, "Checked again.")).effort).toBeUndefined();
+  });
+
   test("saving a routine names its next three times, against which the agent checks the user's words", async () => {
     const { client, agentId, nextCall } = await start();
     const { turnId } = await send(
@@ -1230,6 +1415,9 @@ describe("routines", () => {
       },
     );
     await saveRoutine(first.client, first.agentId, first.nextCall);
+    await first.client.request("thread/delete", {
+      threadId: failing.threadId ?? "",
+    });
     // Storage that fails as this routine's run starts, and only then.
     const { client, nextCall } = await relaunched(
       first,
@@ -1241,10 +1429,13 @@ describe("routines", () => {
 
     clock.advance(MONDAY - clock.clock.now());
     await answer(nextCall, "Nothing is overdue.");
-    expect((await ended(client, failing.id)).lastRun).toMatchObject({
-      at: MONDAY,
-      status: "failed",
-      result: "Not run: the disk is full",
+    expect(await ended(client, failing.id)).toMatchObject({
+      threadId: null,
+      lastRun: {
+        at: MONDAY,
+        status: "failed",
+        result: "Not run: the disk is full",
+      },
     });
     const { routines } = await client.request("routine/list", {
       agentId: first.agentId,
@@ -1963,6 +2154,53 @@ describe("routines", () => {
         ),
     ).toHaveLength(posts);
   });
+
+  test.each(["thread", "routine"] as const)(
+    "changing the %s model wakes a routine's thread for a reply waiting on an unavailable model",
+    async (change) => {
+      const { client, agentId, runner, nextCall } = await start();
+      const routine = await saveRoutine(client, agentId, nextCall);
+      const routineId = routine.id;
+      const { run } = await client.request("routine/run", { routineId });
+      const threadId = run.threadId ?? "";
+      await callTool(nextCall, "ask_user", {
+        questions: [
+          { header: "Reminder", question: "Send it?", options: ["Send"] },
+        ],
+      });
+      await nextCall();
+      const { requests } = await client.request("request/list", {
+        threadIds: [threadId],
+      });
+      const requestId = requests[0]?.item.id ?? "";
+      await client.request("request/answer", {
+        threadId,
+        requestId,
+        answer: { type: "option", optionId: "1" },
+      });
+      await runner.close();
+
+      const back = await start({ models: [testModel("new", "New", 400_000)] });
+      const selection = { modelId: "new" };
+      const switchModel = {
+        thread: () =>
+          back.client.request("thread/setModel", { threadId, selection }),
+        routine: () =>
+          back.client.request("routine/setModel", { routineId, selection }),
+      };
+      await switchModel[change]();
+      const { snapshot } = await back.client.request("thread/subscribe", {
+        threadId,
+        afterSeq: null,
+      });
+      const woken = snapshot?.thread.activeTurnId;
+      expect(woken).toEqual(expect.any(String));
+      await answer(back.nextCall);
+      expect((await back.client.endedTurn(String(woken))).woke).toEqual([
+        { turnId: run.turnId, itemId: requestId },
+      ]);
+    },
+  );
 
   // A card left open holds the routine; its answer wakes a
   // turn of the thread, which no run owns, so a wake carrying several runs' news changes none, and

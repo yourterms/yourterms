@@ -555,7 +555,10 @@ test("a thread's title and last message go by the message that gave them: a long
   const parent = replyOf(await ended(first));
   // Its title, from the whole message, holds words its saved preview leaves out.
   const long = `x${" ".repeat(40_000)}ocelot-title words`;
-  await client.request("agent/update", { agentId: agent.id, modelId: "large" });
+  await client.request("agent/update", {
+    agentId: agent.id,
+    selection: { modelId: "large" },
+  });
   const started = await reply(parent.id, long);
   await answer(nextCall, "Read.");
   const message = messageOf(await ended(started.turnId));

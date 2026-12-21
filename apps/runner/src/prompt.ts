@@ -616,7 +616,14 @@ export function leftOutOutput(
  * An image a tool call returned, as the model sees it: in a user message after the call's results,
  * because OpenAI-compatible providers take no image in a tool result.
  */
-function imageMessage(image: ToolImage): UserModelMessage {
+function imageMessage(image: ToolImage | null): UserModelMessage {
+  // Keep the message position stable for a compaction's cut and a later switch back.
+  if (image === null)
+    return {
+      role: "user",
+      content:
+        "The image returned by the tool above is omitted because this model cannot read it.",
+    };
   return {
     role: "user",
     content: [

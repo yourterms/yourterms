@@ -3,14 +3,14 @@
 import * as z from "zod";
 
 /** Raised on every change that an older client or runner could not safely ignore. */
-export const PROTOCOL_VERSION = 55;
+export const PROTOCOL_VERSION = 56;
 
 /**
  * The oldest protocol version this side still speaks: the app refuses a host older than it, and
- * the host an app (README, Versions). Older clients treat a fresh thread as the main
- * chat. Older hosts cannot start a second thread from the same message.
+ * the host an app (README, Versions). Older hosts can accept a model change and
+ * silently ignore the selection. Older clients expect threads to follow the agent’s model.
  */
-export const MIN_PROTOCOL_VERSION: number = 55;
+export const MIN_PROTOCOL_VERSION: number = 56;
 
 /** The longest message a user can send, in UTF-16 code units (about 1 MB of text). */
 export const MAX_TEXT_LENGTH = 1_000_000;
@@ -174,9 +174,21 @@ export const runnerStatus = z.object({
 /** A language the member can fix for the agent in the app: Dutch, French or English. */
 export const language = z.enum(["nl", "fr", "en"]);
 
+/** An explicit effort. Omit it for the provider's default. `none` asks to disable reasoning. */
+export const reasoningEffort = z.enum([
+  "none",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+]);
+
 export const model = z.object({
   id,
   displayName: z.string().min(1).max(200),
+  /** Efforts offered by this model on this route, least first. Absent for default only. */
+  efforts: z.array(reasoningEffort).optional(),
   /**
    * Its context window in tokens, as a thread's `context.window` and the size the app labels it
    * by: the maker's published window where the route's smaller figure is only how the provider
@@ -215,8 +227,66 @@ export const model = z.object({
   forAgents: z.boolean(),
 });
 
+/** A route includes its provider. Keep the resolved choice even when an alias later changes. */
+export const modelSelection = z.strictObject({
+  modelId: id,
+  effort: reasoningEffort.optional(),
+  aliasId: id.optional(),
+});
+
+export type ModelSelection = z.infer<typeof modelSelection>;
+
+/** Copy all three fields, clearing a former effort or alias on a switch. */
+export function selectionOf({
+  modelId,
+  effort,
+  aliasId,
+}: ModelSelection): ModelSelection {
+  return { modelId, effort, aliasId };
+}
+
+/** Keep the workspace picker and its updates bounded. */
+export const MAX_MODEL_ALIASES = 100;
+export const MAX_ALIAS_NAME = 64;
+export const MAX_ALIAS_DESCRIPTION = 1024;
+const aliasDetails = {
+  name: z.string().trim().min(1).max(MAX_ALIAS_NAME),
+  description: z.string().trim().max(MAX_ALIAS_DESCRIPTION),
+};
+const aliasTarget = modelSelection.omit({ aliasId: true });
+export const modelAlias = z.object({
+  id,
+  ...aliasDetails,
+  ...aliasTarget.shape,
+});
+export type ModelAlias = z.infer<typeof modelAlias>;
+
 /** The most models one `model/setShown` switches. */
 const MAX_SHOWN_MODELS = 1000;
+
+/** An agent includes its main chat. A routine can inherit the agent's default for new work. */
+const aliasImpact = z.object({
+  kind: z.enum(["agent", "thread", "routine"]),
+  id,
+  name: title,
+  agentId: id,
+  agentName: title,
+  inherited: z.boolean(),
+  archived: z.boolean(),
+  /** A pending answer will reach the model through a reference to its original card. */
+  adaptAnswer: z.boolean(),
+  /** The queued message cannot fit. Keep this choice, detached from the upgraded alias. */
+  blocked: z.boolean(),
+});
+export type AliasImpact = z.infer<typeof aliasImpact>;
+export const MAX_ALIAS_IMPACT = 25;
+const aliasRevision = z.string().regex(/^[0-9a-f]{64}$/);
+const aliasCursor = z.object({
+  source: z.enum(["thread", "routine"]),
+  id,
+  skip: z.int().min(0).max(MAX_ROUTINES),
+  revision: aliasRevision,
+});
 
 /**
  * A model provider whose API key the owner sets in the app (`provider/setKey`). `key` is the
@@ -230,6 +300,13 @@ export const modelProvider = z.object({
   name: z.string().min(1).max(200),
   key: z.enum(["saved", "environment"]).nullable(),
   environmentKey: z.boolean(),
+});
+
+const modelList = z.object({
+  models: z.array(model),
+  defaultModelId: id.nullable(),
+  providers: z.array(modelProvider),
+  aliases: z.array(modelAlias).max(MAX_MODEL_ALIASES),
 });
 
 /** The longest API key `provider/setKey` takes, in characters. */
@@ -288,11 +365,8 @@ export const agent = z.object({
   color: agentColor,
   /** The agent's chat: its one main thread, made with the agent and deleted with it. */
   chatId: id,
-  /**
-   * The model its chat and every thread of it run on: each conversation's next request uses
-   * it, so a change applies from there.
-   */
-  modelId: id,
+  /** The main chat's choice and the default for new work. */
+  ...modelSelection.shape,
   /**
    * The tokens at which its chat and threads compact on their own, when below their model's limit;
    * null compacts at the limit, which keeps the most context. A thread's `context.limit` is its
@@ -547,8 +621,8 @@ export const thread = z.object({
   title,
   /** The agent the thread belongs to. */
   agentId: id,
-  /** The model the thread's next turn runs on: its agent's `modelId`. */
-  modelId: id,
+  /** The selection for this thread's next turn, independent of any turn in progress. */
+  ...modelSelection.shape,
   pinned: z.boolean(),
   archived: z.boolean(),
   /** The turn in progress, if any; a thread runs one turn at a time. */
@@ -1126,8 +1200,8 @@ const turnFields = {
   id,
   /** The client's ID for the submission that created this turn. */
   submissionId: id,
-  /** The model this turn runs on, fixed when the turn is accepted. */
-  modelId: id,
+  /** The selection fixed when this turn was accepted. */
+  ...modelSelection.shape,
   startedAt: timestamp,
   /**
    * On a turn the runner started without a member's message to deliver what came (a wake): the
@@ -1395,6 +1469,10 @@ export const routineRun = z.object({
  * thread on its own line in the agent's chat, made and changed by the agent in chat.
  */
 export const routine = z.object({
+  /** The choice for new work, absent when the agent supplies the default. */
+  selection: modelSelection.optional(),
+  /** Its existing thread takes precedence while that thread exists. */
+  threadSelection: modelSelection.optional(),
   id,
   agentId: id,
   /** Its thread, on its own message in its agent's chat; null until it has one. */
@@ -1616,18 +1694,39 @@ export const clientRequests = {
     params: z.object({ language: language.nullable() }),
     result: empty,
   },
-  "model/list": {
-    params: empty,
-    result: z.object({
-      models: z.array(model),
-      defaultModelId: id.nullable(),
-      providers: z.array(modelProvider),
+  "model/createAlias": {
+    params: z.strictObject({ ...aliasDetails, ...aliasTarget.shape }),
+    result: z.object({ alias: modelAlias }),
+  },
+  /** Rename or describe an alias. Changing its target requires an upgrade. */
+  "model/updateAlias": {
+    params: z.strictObject({ id, ...aliasDetails }),
+    result: z.object({ alias: modelAlias }),
+  },
+  /** Fails if an agent, thread or routine is still assigned to the alias. */
+  "model/deleteAlias": { params: z.strictObject({ id }), result: empty },
+  /** A main chat's model is set by agent/update. */
+  "thread/setModel": {
+    params: z.strictObject({ threadId: id, selection: modelSelection }),
+    result: z.object({ thread }),
+  },
+  /** Apply to the routine and its thread. Null restores the agent's default. */
+  "routine/setModel": {
+    params: z.strictObject({
+      routineId: id,
+      selection: modelSelection.nullable(),
     }),
+    result: z.object({ routine }),
+  },
+  "model/list": { params: empty, result: modelList },
+  /** Retiring model IDs saved separately from agent defaults, excluding archived work. */
+  "model/retirements": {
+    params: empty,
+    result: z.object({ threads: z.array(id), routines: z.array(id) }),
   },
   /**
    * Saves the provider's API key in the host's vault in place of the one before, or removes it
-   * with null. Every connection hears the models, default, providers and `modelReady` as they are
-   * now as `model/listChanged`, before the answer.
+   * with null. Every connection hears `model/listChanged` before the answer.
    */
   "provider/setKey": {
     params: z.object({
@@ -1646,6 +1745,30 @@ export const clientRequests = {
       shown: z.boolean(),
     }),
     result: z.object({ models: z.array(model) }),
+  },
+  /** Review the next page of current assignments, including archived work. */
+  "model/previewAlias": {
+    params: z.strictObject({
+      alias: modelAlias.strict(),
+      after: aliasCursor.optional(),
+    }),
+    result: z.object({
+      items: z.array(aliasImpact).max(MAX_ALIAS_IMPACT),
+      next: aliasCursor.nullable(),
+      revision: aliasRevision,
+      providerChange: z.boolean(),
+      smallerContext: z.boolean(),
+      losesImages: z.boolean(),
+    }),
+  },
+  /** Pass the last preview page's revision. Existing matching threads move by default. */
+  "model/upgradeAlias": {
+    params: z.strictObject({
+      alias: modelAlias.strict(),
+      revision: aliasRevision,
+      includeThreads: z.boolean().optional(),
+    }),
+    result: z.object({ alias: modelAlias }),
   },
   /**
    * The main chats and the threads working, waiting on a card or running a background task.
@@ -1710,7 +1833,7 @@ export const clientRequests = {
     params: z.object({
       chatId: id,
       after: z.string().min(1).max(256).nullable(),
-      /** Only the threads that are `failed` and not archived (the chat's `failedThreads`). */
+      /** Only failed, unarchived threads outside routines (the chat's `failedThreads`). */
       failed: z.literal(true).optional(),
     }),
     result: z.object({
@@ -1730,12 +1853,13 @@ export const clientRequests = {
    * the member starts a thread by posting its opening message to the chat.
    */
   "thread/start": {
-    // Strict, so a field threads no longer have, such as their own `modelId`, is refused.
     params: withFiles(
       {
         submissionId: id,
         /** The agent the thread is for. */
         agentId: id,
+        /** Override the source thread's choice or, for a fresh thread, the agent default. */
+        selection: modelSelection.optional(),
         /**
          * Continue in thread from a message of this agent, through that message. Omit both this
          * and `chat` for fresh work, which starts without a transcript.
@@ -1822,7 +1946,6 @@ export const clientRequests = {
     result: submissionAccepted,
   },
   "thread/update": {
-    // Strict, so a field threads no longer have, such as their own `modelId`, is refused.
     params: z.strictObject({
       threadId: id,
       /** The member's title (Rename thread): the host never replaces it with one it makes. */
@@ -1899,7 +2022,7 @@ export const clientRequests = {
    * cannot be made.
    */
   "agent/create": {
-    params: z.object({
+    params: z.strictObject({
       name: title,
       instructions: instructions.optional(),
       /** The colour after the newest agent's when absent. */
@@ -1908,7 +2031,7 @@ export const clientRequests = {
        * When absent, the default if it is shown and can run an agent, else the first model in
        * `model/list` that is and can (the README's `agent/create`).
        */
-      modelId: id.optional(),
+      selection: modelSelection.optional(),
     }),
     result: z.object({ agent }),
   },
@@ -1917,7 +2040,7 @@ export const clientRequests = {
    * Hiding or archiving the primary agent fails.
    */
   "agent/update": {
-    params: z.object({
+    params: z.strictObject({
       agentId: id,
       /** Replace the standing document. An empty string clears it. */
       instructions: instructions.optional(),
@@ -1925,8 +2048,7 @@ export const clientRequests = {
       features: agentFeatures.partial().strict().optional(),
       name: title.optional(),
       color: agentColor.optional(),
-      /** Its chat's and threads' model, from each one's next request. */
-      modelId: id.optional(),
+      selection: modelSelection.optional(),
       /** Where its chat and threads compact on their own, from each one's next request. */
       compactAt: compactAt.nullable().optional(),
       pinned: z.boolean().optional(),
@@ -2281,13 +2403,10 @@ export const runnerNotifications = {
   /** Models were switched on or off (`model/setShown`), each as it is now; sent to every connection. */
   "model/updated": z.object({ models: z.array(model) }),
   /**
-   * A provider's key was saved or removed (`provider/setKey`): what `model/list` answers now, and
+   * A provider key or workspace alias changed. What `model/list` answers now, and
    * whether a model can take a turn; sent to every connection.
    */
-  "model/listChanged": z.object({
-    models: z.array(model),
-    defaultModelId: id.nullable(),
-    providers: z.array(modelProvider),
+  "model/listChanged": modelList.extend({
     modelReady: z.boolean(),
   }),
   /** An agent was deleted with its threads; sent to every connection. */
@@ -2350,6 +2469,10 @@ export const errorCodes = {
   key_refused: -32014,
   key_unchecked: -32015,
   learning_conflict: -32016,
+  alias_name_taken: -32017,
+  alias_in_use: -32018,
+  alias_limit: -32019,
+  alias_busy: -32020,
 } as const;
 
 /**
@@ -2375,6 +2498,10 @@ export function submissionPayload(
         params.parent ?? null,
         alsoToChat,
         params.chat ?? null,
+        // Keep receipts from before selections valid.
+        ...(params.selection === undefined
+          ? []
+          : [selectionOf(params.selection)]),
       ])
     : JSON.stringify([
         method,
@@ -2409,6 +2536,7 @@ function forwardPayload({
 export type RunnerStatus = z.infer<typeof runnerStatus>;
 export type Language = z.infer<typeof language>;
 export type Model = z.infer<typeof model>;
+export type ReasoningEffort = z.infer<typeof reasoningEffort>;
 export type ModelProvider = z.infer<typeof modelProvider>;
 export type Agent = z.infer<typeof agent>;
 export type AgentColor = z.infer<typeof agentColor>;

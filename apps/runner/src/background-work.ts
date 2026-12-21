@@ -1,11 +1,13 @@
 // Work that runs beside a thread's turns, each kept in `running` until it ends: the background
 // review after a turn, the thread's title calls and the counts of the meters the clients show.
 
-import type {
-  AgentFeatures,
-  Item,
-  Language,
-  Thread,
+import {
+  type AgentFeatures,
+  type Item,
+  type Language,
+  type ModelSelection,
+  selectionOf,
+  type Thread,
 } from "@yourterms/protocol";
 import {
   type ChatRequests,
@@ -18,7 +20,7 @@ import { measure } from "./counting.ts";
 import { withHistory } from "./learning.ts";
 import { changeLines } from "./loop.ts";
 import { failureOf, patient, RETRIES, StaleRequest } from "./model-call.ts";
-import type { ModelRules } from "./model-rules.ts";
+import { type ModelRules, sameSelection } from "./model-rules.ts";
 import { reviewDue, reviewEvidence, runReview } from "./review.ts";
 import type { Core, Lookups } from "./runner.ts";
 import {
@@ -53,6 +55,7 @@ export const workKey = (kind: Work["kind"], id: string) => `${kind} ${id}`;
 
 /** A title call `nameThread` decided on: from `message`, with the message the thread replies to. */
 type TitleAsked = {
+  modelId: string;
   /** The language of the turn the message joined, which a title in a fixed language takes. */
   language: Language | null;
   message: Extract<Item, { type: "userMessage" }>;
@@ -149,6 +152,7 @@ export function backgroundReviews({
           },
         ),
         entry: model,
+        effort: turn.effort,
         chatId: threadId,
         toolCharacters: store.usage(threadId)?.tools ?? 0,
         request: evidence,
@@ -231,32 +235,46 @@ export function threadNaming({
     if (tried === undefined || tried >= TITLE_TRIES) return;
     store.keepPlaceholder(threadId, tried + 1);
     if (message.text.trim() === "") return;
-    const parent = store.thread(threadId)?.parent;
-    // The thread's first message, unless it is the message the thread hangs on.
-    const repliedTo =
-      tried === 0 && parent != null && parent.itemId !== message.id
-        ? parentItem(store, parent).item
-        : undefined;
+    // A steer belongs to the running turn. Its title can wait behind another title call
+    // while the member changes the model for the next turn.
+    const thread = store.thread(threadId);
+    if (thread === undefined) return;
+    const { parent, activeTurnId } = thread;
+    const modelId =
+      activeTurnId === null
+        ? thread.modelId
+        : store.turnHeader(activeTurnId)?.turn.modelId;
+    if (modelId === undefined) return;
     const asked = {
+      modelId,
       language,
       message,
-      repliedTo:
-        repliedTo?.type === "userMessage" || repliedTo?.type === "agentMessage"
-          ? repliedTo
-          : undefined,
+      repliedTo: titleSource(parent, message.id, tried),
     };
     if (running.has(workKey("title", threadId)))
       waitingTitles.set(threadId, asked);
     else askTitle(threadId, asked);
   }
 
+  function titleSource(
+    parent: Thread["parent"],
+    messageId: string,
+    tried: number,
+  ) {
+    if (tried !== 0 || parent == null || parent.itemId === messageId)
+      return undefined;
+    const { item } = parentItem(store, parent);
+    return item.type === "userMessage" || item.type === "agentMessage"
+      ? item
+      : undefined;
+  }
+
   function askTitle(
     threadId: string,
-    { language, message, repliedTo }: TitleAsked,
+    { modelId, language, message, repliedTo }: TitleAsked,
   ): void {
-    const thread = store.thread(threadId);
-    const model = modelOf(thread?.modelId);
-    if (thread === undefined || model === undefined || closing()) return;
+    const model = modelOf(modelId);
+    if (model === undefined || closing()) return;
     // The member can delete a message or the entire source thread while the title runs.
     const sources = [message.id, ...(repliedTo ? [repliedTo.id] : [])];
     const fresh = () =>
@@ -330,16 +348,18 @@ export function meterCounting({
   Pick<ModelRules, "modelOf"> &
   Pick<ChatRequests, "requestOf">) {
   /**
-   * The thread selecting `modelId`. Its meter was counted for the model before, so it goes, and is
+   * The thread on its next selection. Its meter was counted for the model before, so it goes, and is
    * counted for the new one in the background (`countMeter`) while a client shows the thread; a
    * summary after a pause running for it stops, since it is sized for the old model.
    */
-  function withModel(thread: Thread, modelId: string): Thread {
-    if (modelId === thread.modelId) return thread;
+  function withModel(thread: Thread, selection: ModelSelection): Thread {
+    if (sameSelection(selection, thread)) return thread;
+    if (selection.modelId === thread.modelId)
+      return { ...thread, ...selectionOf(selection) };
     running.get(workKey("summary", thread.id))?.controller.abort();
     countMeter(thread.id);
     const { context: _, ...rest } = thread;
-    return { ...rest, modelId };
+    return { ...rest, ...selectionOf(selection) };
   }
 
   /** Shown threads whose meter `countMeters` is to count, in the order they were asked for. */

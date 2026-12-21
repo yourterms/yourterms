@@ -622,6 +622,9 @@ test("while a reply runs past a question its earlier text shows whole and the dr
   await expect(send).toBeInViewport({ ratio: 1 });
   await expect(stop).toBeInViewport({ ratio: 1 });
   await expect(editor).toBeInViewport({ ratio: 1 });
+  await expect(
+    window.getByRole("button", { name: /^Choose a model/ }),
+  ).toBeInViewport({ ratio: 1 });
   await reply.close();
 });
 

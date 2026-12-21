@@ -153,7 +153,7 @@ export async function setModel(
   if (agents.find(({ id }) => id === agentId)?.modelId === modelId) return;
   // Switched on first, as on the Models page: an OpenRouter model starts off.
   await client.request("model/setShown", { modelIds: [modelId], shown: true });
-  await client.request("agent/update", { agentId, modelId });
+  await client.request("agent/update", { agentId, selection: { modelId } });
 }
 
 /**

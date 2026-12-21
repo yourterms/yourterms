@@ -1,4 +1,4 @@
-# Adding a model key
+# Choosing and managing AI models
 
 Your agents think with an AI model from a provider such as Anthropic or OpenAI. YourTerms uses an account with the provider: the owner of the agent host, or an administrator, adds its API key once, and the provider bills that account for what every agent uses. For now anyone whose app is connected can add, replace or remove a key, because YourTerms has no roles yet; leave it to the owner. Until a key is added, the app says "No AI model is set up yet. Add a provider’s API key in Settings › Models."
 
@@ -20,6 +20,68 @@ If the app says "That isn’t an API key", or that the provider "didn’t accept
 
 Under a provider with a saved key, **Replace** lets you paste a new one, for example after you made a new key at the provider. **Remove** deletes the key from the agent host, after asking. Agents that use that provider's models cannot reply until a key is added again; their chats stay.
 
-## Choose the models
+## Choose which models appear in the list
 
-Each provider's models are listed under it on the same page, each with a switch. Turn off the ones your agents should not use; an agent already on a model you turn off keeps it until you change that agent's model.
+In **Settings › Models**, turn on the models you want to see when choosing one. Agents and threads already using a model keep it if you turn it off. A model marked **Not for agents** can’t use the tools your agent needs on that provider.
+
+## Change a model
+
+Select the model name below the message box. Choose a model, check the provider and select **Use model**. Where available, **Reasoning effort** lets you choose how much the model thinks before answering. **Default** leaves that choice to the provider.
+
+Where you choose the model determines which conversations use it.
+
+| Where | What changes |
+| --- | --- |
+| Main chat | Changing the model, effort or alias moves your draft and files to a [new thread without earlier messages](threads.md#start-a-fresh-thread). The main chat keeps its model. |
+| Thread | Only this thread changes model. It keeps its earlier messages. |
+| The agent’s **Settings** | Select the agent’s name above the chat. Choose a model, then **Save changes** to apply the new default to the main chat and new threads without earlier messages. Existing threads keep their model. |
+| Settings › Agents | Select several agents and choose **Change model…** to change their defaults together. |
+| Routines | Choose a model for the [routine](routines.md) and its thread together. **Use agent default** resets both to the agent’s current choice. |
+
+When you [continue from a message](threads.md#continue-from-a-message), the new thread starts with the original conversation’s current model. You can choose another before sending.
+
+A routine uses its thread’s model on the next run. Even with **Use agent default**, changing the agent’s default later leaves the existing thread on its current model. To update both the routine and its thread, choose the model in **Routines**.
+
+If you delete the thread, the next run opens a new one. It uses the model you chose in **Routines**, or the agent’s current default if you left that option on.
+
+## When the model changes
+
+When a model you use has a retirement date, **Settings › Agents** shows a notice with the model, provider and date. Notices exclude archived work. If the provider stops serving that model, choose another to get replies and run routines.
+
+Choose **Select them**, then **Change model…** to update the agents that use the retiring model by default. In **Threads**, look for the model or alias beside the thread title. It appears when the choice differs from the agent’s default. [Change a thread’s model](#change-a-model) below its message box.
+
+For a routine, select the agent’s name above the chat and open **Routines**. Choose a replacement model there for the routine and its thread.
+
+A reply in progress keeps its model. The new model takes over from the next reply, including queued messages and work that resumes automatically.
+
+If a queued message is too long for the new model, wait for the agent to read it or withdraw it. Then try the change again.
+
+If a model stops offering your reasoning effort, select the model again and use **Default** or another available effort. For the main chat, do this in the agent’s **Settings**.
+
+## Set up a workspace alias
+
+An alias gives a model, provider and reasoning effort a shared name, such as “Invoice checks”. Select the name in the model picker. When you change the model behind that name, the work using it can move together.
+
+In **Settings › Models**, choose **Add alias** under **Workspace aliases**. Enter a unique name, choose the model and effort, then select **Create alias**. You can have up to 100 aliases.
+
+To delete an alias, first change the model for every agent, thread and routine using it. You can see the list when you [review a model change](#change-the-model-behind-an-alias) and go **Back to editing** without applying it. When nothing uses the alias, open **Edit alias** and choose **Delete alias**.
+
+## Change the model behind an alias
+
+Changing an alias affects everyone in the workspace who uses it. Choose **Edit alias**, change the model or effort and select **Review changes**. The review shows which agents, routines and threads will switch and which will keep their current model.
+
+For longer lists, the review shows counts for agents, routines and threads. Choose **View details** to see their names.
+
+- Clear **Include existing threads** to leave them on their current model and effort. They’ll stop following the alias.
+- If a queued message is too long for the new model, applying the change leaves that conversation on its current model outside the alias. To include it, wait for the agent to read the message or withdraw it, then review again.
+- If an answer to the agent’s question is too long, the new model can read it in parts. You don’t need to send it again.
+
+When you see **View exceptions**, use it to find the conversations with messages or answers that are too long.
+
+Check [what a new provider may receive](#before-changing-providers), then choose **Apply changes**. If anything affecting the switch changed while the review was open, the app asks you to review it again.
+
+## Before changing providers
+
+The new provider may receive earlier messages, the agent’s instructions, memory, skills and earlier routine results. Even a thread started without earlier messages can include material the agent finds in files and other chats. Your agent may also send information to the provider to write titles and summaries or update its memory and skills.
+
+If the new model has less room for context, the previous model may summarise earlier messages first. Images the model can’t read stay in the chat.

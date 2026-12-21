@@ -30,6 +30,7 @@ function fakeHost() {
       new Promise<void>((resolve, reject) => {
         finishSignIn = (failed) => (failed ? reject(new Error()) : resolve());
       }),
+    () => ({ models: [], aliases: [] }),
   );
   return {
     menu,
@@ -699,6 +700,29 @@ test("Show more reads after the last page read, and keeps a run that came while 
     "r30",
     "r3",
   ]);
+});
+
+test("a routine explains when its chosen alias was removed before the switch", async () => {
+  const host = fakeHost();
+  const switching = host.menu.setRoutineModel("r1", {
+    modelId: "small",
+    aliasId: "reports",
+  });
+  host.sent("routine/setModel")[0]?.answer({
+    outcome: "error",
+    error: { code: errorCodes.model_unavailable, message: "refused" },
+  });
+  expect(await switching).toBe("alias.reselect");
+});
+
+test("a routine cannot switch models until a long queued message clears", async () => {
+  const host = fakeHost();
+  const switching = host.menu.setRoutineModel("r1", { modelId: "small" });
+  host.sent("routine/setModel")[0]?.answer({
+    outcome: "error",
+    error: { code: errorCodes.text_too_long, message: "Too long" },
+  });
+  expect(await switching).toBe("settings.modelReadsLess");
 });
 
 // QA of 8 Dec: Resume on a routine whose stored schedule no longer reads said only that something

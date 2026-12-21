@@ -15,8 +15,13 @@ import {
   type Skill,
 } from "@yourterms/protocol";
 import type { RunnerBridge, RunnerReply } from "../../preload/bridge.ts";
-import { failure as hostFailure, type MessageKey } from "../messages.ts";
+import {
+  failure as hostFailure,
+  type MessageKey,
+  modelChangeFailure,
+} from "../messages.ts";
 import { upsert } from "./projection.ts";
+import type { RunnerState } from "./store.ts";
 
 export type AgentMenuState = {
   /** Instructions are read on demand so the agents list stays small. */
@@ -46,6 +51,7 @@ export type AgentMenu = ReturnType<typeof createAgentMenu>;
 export function createAgentMenu(
   request: RunnerBridge["request"],
   startSignIn: (agentId: string, serverId: string) => Promise<void>,
+  catalogue: () => Pick<RunnerState, "models" | "aliases">,
 ) {
   let state: AgentMenuState = {
     instructions: {},
@@ -311,6 +317,16 @@ export function createAgentMenu(
     loadMoreRuns,
     /** Pause or Resume. */
     pauseRoutine,
+    async setRoutineModel(
+      routineId: string,
+      selection: ClientParams<"routine/setModel">["selection"],
+    ): Promise<MessageKey | null> {
+      const reply = await request("routine/setModel", { routineId, selection });
+      if (reply.outcome !== "result")
+        return modelChangeFailure(reply, selection ?? undefined, catalogue());
+      setRoutine(reply.result.routine);
+      return null;
+    },
     /** Test, or Run now: resolves the run the host started, or why not. */
     runRoutine,
     deleteRoutine,

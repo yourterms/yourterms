@@ -10,7 +10,7 @@ import {
   type Turn,
 } from "@yourterms/protocol";
 import type { MockLanguageModelV4 } from "ai/test";
-import { expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 import type { Computers } from "./computer-types.ts";
 import type { Client } from "./fixtures/client.ts";
 import {
@@ -477,18 +477,17 @@ test("a follow-up is checked against each model that may read it: a steer agains
   expect(followUpsOf(client, threadId)).toEqual([]);
   await setModel(client, agentId, "scripted");
   await follow(client, threadId, turnId, long, { queue: true });
-  // The agent moves to the small model before the queued message's turn starts: that model cannot
-  // read it whole, so it goes back to the member.
-  await setModel(client, agentId, "small");
+  // The accepted message needs its original model until it can start a turn of its own.
+  await expect(setModel(client, agentId, "small")).rejects.toMatchObject({
+    code: errorCodes.text_too_long,
+  });
   call.text("Done.");
   call.finish();
   await client.turnCompleted(turnId);
-  await vi.waitFor(() =>
-    expect(followUpsOf(client, threadId).at(-1)).toMatchObject({
-      text: long,
-      status: "returned",
-    }),
-  );
+  const own = await client.otherTurn(threadId, [turnId]);
+  expect(userTexts((await reply(nextCall)).prompt).at(-1)).toBe(long);
+  expect((await client.endedTurn(own)).modelId).toBe("scripted");
+  await setModel(client, agentId, "small");
 
   // A queued message sent now is read by the running turn's model, which reads less.
   const small = await client.request("turn/start", {
@@ -573,6 +572,34 @@ test("a steer's files are in the agent's computer when it joins, and the model r
     ),
   ).toBe("€ 12,50");
   await client.turnCompleted(turnId);
+});
+
+test("a queued message returns to the member when a restart removes the selected effort", async () => {
+  const entry = testModel("large", "Large", 400_000);
+  const before = scriptedModel();
+  const first = await host.startHost(before.model, {
+    models: [{ ...entry, efforts: ["high"] }],
+  });
+  await first.client.request("agent/update", {
+    agentId: first.agentId,
+    selection: { modelId: entry.id, effort: "high" },
+  });
+  const { threadId, turnId } = await send(first.client, first.agentId, "First");
+  await before.nextCall();
+  await follow(first.client, threadId, turnId, "Then the VAT", { queue: true });
+  await first.runner.close();
+  const { client } = await host.startHost(scriptedModel().model, {
+    models: [entry],
+  });
+  const snapshot = await snapshotOf(client, threadId);
+  expect(snapshot.turns).toHaveLength(1);
+  expect(snapshot.turns[0]?.items).toContainEqual(
+    expect.objectContaining({
+      type: "followUp",
+      status: "returned",
+      text: "Then the VAT",
+    }),
+  );
 });
 
 test("a follow-up waiting when the runner stops starts its turn once the runner starts again", async () => {

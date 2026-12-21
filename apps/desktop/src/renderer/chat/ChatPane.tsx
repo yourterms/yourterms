@@ -247,6 +247,8 @@ export type ChatPaneProps = {
   /** In a chat: its busy threads and what waits on the member, which the Threads tab marks and lists. */
   threadList?: ThreadList;
   threadDrafts?: ReactNode;
+  modelChoice?: (running: Turn | undefined) => ReactNode;
+  modelIssue?: MessageKey | null;
   /** In a chat: whether Messages shows the chat's live end, so what arrives counts as seen. */
   onMessagesShown?: (shown: boolean) => void;
   /** In the pane beside the chat: the thread's own parts. */
@@ -866,6 +868,7 @@ function MessagesPanel(
               }
               hint={draftHint(props, retried)}
               attach={attachOf(props)}
+              modelChoice={props.modelChoice?.(running)}
               tools={<ContextRing {...props} contextPanel={context} />}
               slash={unaddressed ? undefined : slashMenu(props, context)}
               placeholder={placeholderOf(props)}

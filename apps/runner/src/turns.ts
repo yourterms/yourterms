@@ -3,6 +3,7 @@
 
 import { randomUUID } from "node:crypto";
 import type {
+  Agent,
   AgentFile,
   ClientResult,
   Item,
@@ -12,6 +13,7 @@ import type {
   Thread,
   Turn,
 } from "@yourterms/protocol";
+import { selectionOf } from "@yourterms/protocol";
 import {
   type Meters,
   type Reviews,
@@ -20,18 +22,23 @@ import {
   workKey,
 } from "./background-work.ts";
 import type { ChatRequests } from "./chat-request.ts";
-import { type ConfiguredModel, stepAllowance } from "./counting.ts";
+import {
+  type ConfiguredModel,
+  stepAllowance,
+  supportsEffort,
+} from "./counting.ts";
 import {
   charactersOf,
   indexWhole,
   messageFiles,
   messageOf,
   nextFollowUp,
+  returnFollowUps,
   settleFollowUp,
   type Waiting,
 } from "./follow-ups.ts";
 import { finishTurn, runTurn } from "./loop.ts";
-import type { ModelRules } from "./model-rules.ts";
+import { inheritedSelection, type ModelRules } from "./model-rules.ts";
 import { outsideContent } from "./prompt.ts";
 import { RequestError } from "./request-error.ts";
 import { claimDeliveries } from "./requests.ts";
@@ -168,6 +175,7 @@ export function turnStarts({
             threadId: thread.id,
             turnId,
             modelId,
+            ...(thread.effort !== undefined && { effort: thread.effort }),
             models,
             compactAt: () => compactAtOf(agentId),
             request: (model) =>
@@ -221,7 +229,7 @@ export function turnStarts({
               ...(thread.ownerChatId !== undefined && {
                 post: (text: string, itemId: string) => {
                   if (runThread) return RUN_POSTS;
-                  sharing.post(thread.id, text, itemId);
+                  sharing.post(thread, text, itemId);
                   notifyAgent(agentId);
                   return null;
                 },
@@ -367,16 +375,16 @@ export function turnWakes({
   /**
    * Starts the thread's next turn when something waits for one and no turn runs: when a delivery or
    * a follow-up is stored while no turn runs, when a turn ends, by Stop too, when the chat is
-   * restored from the archive, when a queued message is sent now, and after a restart. A follow-up
-   * the member sent comes first, as a turn with its message (`nextFollowUp`), which claims the
-   * deliveries waiting as any message's turn does; with none, the agent wakes in a turn without a
-   * member message that claims every delivery waiting. It starts nothing while a turn runs,
+   * restored from the archive, after a model switch or a provider key is restored, when a queued
+   * message is sent now, and after a restart. A follow-up comes first, as a turn with its message
+   * (`nextFollowUp`) that claims waiting deliveries. Otherwise the agent wakes in a turn without a
+   * member message that claims the waiting deliveries. It starts nothing while a turn runs,
    * which claims them itself, in an archived chat or one being deleted, while the runner closes or
    * while no model can run; they then wait for the next turn. Only a stored delivery wakes the agent
    * and a turn claims each once, so nothing the agent does wakes it again: a card it opens or
    * withdraws stores none.
    */
-  function wake(threadId: string): void {
+  function wake(threadId: string, providerId?: string): void {
     const thread = store.thread(threadId);
     if (
       thread === undefined ||
@@ -388,18 +396,24 @@ export function turnWakes({
       deleting.has(thread.agentId)
     )
       return;
-    const next = nextFollowUp(store, threadId);
-    if (next !== undefined) {
-      startFollowUp(thread, next);
+    const model = modelOf(thread.modelId);
+    if (providerId !== undefined && model?.provider.id !== providerId) return;
+    if (model === undefined || !supportsEffort(model, thread.effort)) {
+      // Hand queued messages back to the member. Keep deliveries for a working selection.
+      store.transaction(() => returnFollowUps(store, threadId));
       return;
     }
-    const model = modelOf(thread.modelId);
+    const next = nextFollowUp(store, threadId);
+    if (next !== undefined) {
+      startFollowUp(thread, model, next);
+      return;
+    }
     const waiting = store.waitingDelivery(threadId);
-    if (model === undefined || waiting === undefined) return;
+    if (waiting === undefined) return;
     const turn: Turn = {
       id: randomUUID(),
       submissionId: randomUUID(),
-      modelId: thread.modelId,
+      ...selectionOf(thread),
       items: [],
       startedAt: clock.now(),
       status: "inProgress",
@@ -429,13 +443,16 @@ export function turnWakes({
   /**
    * A follow-up's own turn, as if its message were just sent: on the thread's model and in
    * the language its send chose, with the deliveries waiting before the message, as many as fit
-   * beside it. One that model can no longer read whole, or that is gone from the runner's models,
-   * goes back to the member instead, and the next waiting thing starts.
+   * beside it. One that model can no longer read whole goes back to the member instead,
+   * and the next waiting thing starts.
    */
-  function startFollowUp(thread: Thread, waiting: Waiting): void {
-    const model = modelOf(thread.modelId);
+  function startFollowUp(
+    thread: Thread,
+    model: ConfiguredModel,
+    waiting: Waiting,
+  ): void {
     const characters = charactersOf(store, waiting.item);
-    if (model === undefined || characters > stepAllowance(model)) {
+    if (characters > stepAllowance(model)) {
       store.transaction(() =>
         settleFollowUp(store, thread.id, waiting, "returned"),
       );
@@ -446,7 +463,7 @@ export function turnWakes({
     const turn: Turn = {
       id: randomUUID(),
       submissionId: randomUUID(),
-      modelId: model.id,
+      ...selectionOf(thread),
       items: [message],
       startedAt: clock.now(),
       status: "inProgress",
@@ -471,15 +488,22 @@ export function turnWakes({
   }
 
   /**
-   * Starts the next turn of each thread with deliveries or follow-ups stored before a restart and
-   * not yet claimed or sent.
+   * Finish recovery before starting the scheduler. When a provider comes back, yield between
+   * pages so saving its key need not wait for every chat that has work pending.
    */
-  function wakeWaiting(): void {
-    const threads = new Set([
-      ...store.threadsWithDeliveries(),
-      ...store.threadsWithFollowUps(),
-    ]);
-    for (const threadId of threads) wake(threadId);
+  function wakeWaiting(providerId?: string, after = ""): void {
+    const limit = 20;
+    while (!closing() && models.ready) {
+      const threads = store.waitingThreads(after, limit);
+      for (const threadId of threads) wake(threadId, providerId);
+      const last = threads.at(-1);
+      if (last === undefined || threads.length < limit) return;
+      after = last;
+      if (providerId !== undefined) {
+        setImmediate(wakeWaiting, providerId, after);
+        return;
+      }
+    }
   }
   return { wake, wakeWaiting };
 }
@@ -506,38 +530,25 @@ export function routineRuns({
   Pick<ChatRequests, "languageOf"> &
   Pick<TurnStarts, "acceptTurn">) {
   /**
-   * The routine's thread on its own line in its agent's chat: the one it has there, titled anew
-   * when the routine was `renamed`, so a title the member gave it stays until then; else, in the caller's transaction, a new one, on a new system line
-   * for the routine, added to the chat as a turn no model call answers (`toChat`, as Start a thread
-   * adds its message), which stores only the routine's ID and is worded at display. It starts clean,
-   * without the chat: it has a parent and no fork.
+   * Prepare the thread without writing it. Its line in the chat and the thread belong to the
+   * transaction that saves the routine or accepts the run. The line holds only the routine's ID.
+   * The thread starts clean, with a parent and no fork.
    */
-  function routineThread(routine: Routine, renamed = false): Thread {
-    const agent = requireAgent(routine.agentId);
+  function newRoutineThread(routine: Routine, agent: Agent) {
     const now = clock.now();
-    const title = titleOf(routine.name);
-    const kept =
-      routine.threadId === null ? undefined : store.thread(routine.threadId);
-    if (kept?.parent?.threadId === agent.chatId) {
-      if (!renamed || kept.title === title) return kept;
-      const titled = { ...kept, title };
-      store.append(kept.id, { type: "thread/updated", thread: titled });
-      return titled;
-    }
     const line: Extract<Item, { type: "routine" }> = {
       type: "routine",
       id: randomUUID(),
       routineId: routine.id,
     };
-    sharing.toChat(agent.chatId, line, now);
     const thread: Thread = {
       ...newThread(
         {
           id: randomUUID(),
-          title,
+          title: titleOf(routine.name),
           ownerChatId: agent.chatId,
           agentId: agent.id,
-          modelId: agent.modelId,
+          ...inheritedSelection(store, routine.selection ?? agent),
           archived: false,
           parent: { threadId: agent.chatId, itemId: line.id },
         },
@@ -545,13 +556,30 @@ export function routineRuns({
       ),
       routineId: routine.id,
     };
+    return { thread, addLine: () => sharing.toChat(agent.chatId, line, now) };
+  }
+
+  /** Saving a routine keeps the member's thread title until the routine itself is renamed. */
+  function routineThread(routine: Routine, renamed = false): Thread {
+    const agent = requireAgent(routine.agentId);
+    const kept =
+      routine.threadId === null ? undefined : store.thread(routine.threadId);
+    if (kept?.parent?.threadId === agent.chatId) {
+      const title = titleOf(routine.name);
+      if (!renamed || kept.title === title) return kept;
+      const titled = { ...kept, title };
+      store.append(kept.id, { type: "thread/updated", thread: titled });
+      return titled;
+    }
+    const { thread, addLine } = newRoutineThread(routine, agent);
+    addLine();
     store.append(thread.id, { type: "thread/updated", thread });
     return thread;
   }
 
   /**
    * Starts a run of the routine as a turn of its thread, which the routine gets again when it has
-   * none (`routineThread`): no member message, its notice kept with the turn (`runNotice`), so every
+   * none (`newRoutineThread`): no member message, its notice kept with the turn (`runNotice`), so every
    * later request sends the same bytes. A run that cannot start, such as while no model can run,
    * the agent is archived, its chat is being reset or a turn still goes on in the thread, throws
    * why.
@@ -568,9 +596,11 @@ export function routineRuns({
         "thread_busy",
         "Not run: the chat is being reset.",
       );
-    const model = requireModel(agent.modelId);
-    const { id: threadId } = store.transaction(() => routineThread(routine));
-    const thread = requireThread(threadId);
+    const { thread, addLine } =
+      routine.threadId === null
+        ? newRoutineThread(routine, agent)
+        : { thread: requireThread(routine.threadId) };
+    const model = requireModel(thread);
     if (thread.activeTurnId !== null)
       throw new RequestError(
         "thread_busy",
@@ -579,7 +609,7 @@ export function routineRuns({
     const turn: Turn = {
       id: randomUUID(),
       submissionId: randomUUID(),
-      modelId: model.id,
+      ...selectionOf(thread),
       items: [],
       startedAt: clock.now(),
       status: "inProgress",
@@ -588,12 +618,13 @@ export function routineRuns({
       ...begun,
       status: "running",
       result: null,
-      threadId,
+      threadId: thread.id,
       turnId: turn.id,
       message: null,
     };
     acceptTurn(thread, turn, {
       before: () => {
+        addLine?.();
         store.saveRunNotice(turn.id, runNotice(routine, begun, missed));
         commit(run, turn.id);
       },
@@ -712,7 +743,7 @@ export function routineRuns({
       undefined,
       work.filter((item) => item !== reply),
       // The quote's work line says how long the run worked, from when it started.
-      run?.startedAt,
+      run,
     );
     return { threadId: agent.chatId, itemId: message.id };
   };

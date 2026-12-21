@@ -25,6 +25,7 @@ import {
   type ActivityRead,
   type Agent,
   type AgentFile,
+  type AliasImpact,
   type EndedTurn,
   type FollowUpItem,
   type Item,
@@ -41,11 +42,14 @@ import {
   MAX_UNREAD_MESSAGES,
   type McpServer,
   type MessageRef,
+  type ModelAlias,
+  type ModelSelection,
   plainText,
   type Reaction,
   type RequestItem,
   type Routine,
   type RoutineRun,
+  selectionOf,
   type TaskItem,
   THREAD_PARENT_TYPES,
   type Thread,
@@ -374,6 +378,8 @@ export function digestOf(payload: string): string {
 type Delivery = {
   itemId: string;
   text: string;
+  /** A text answer's length before adding the question and any saved file's path. */
+  answerSize?: number;
   serverId: string | null;
   words: boolean;
   held: boolean;
@@ -422,8 +428,8 @@ export type ToolResult = {
    * which holds no call, and a `call_tool`, whose item holds the connector tool it ran (bridge.ts).
    */
   call?: { tool: string; input: unknown };
-  /** An image the call returned, which the model sees after the call's results. */
-  image?: ToolImage;
+  /** An image after the call's results. Null preserves its place when this reader cannot use it. */
+  image?: ToolImage | null;
 };
 
 export type ToolImage = { mediaType: string; data: Uint8Array };
@@ -840,6 +846,15 @@ function locked(path: string, setup = ""): DatabaseSync {
 
 /** A model provider's key's ID in the vault, which no MCP server's (a UUID) or the check row can take. */
 const modelKeyId = (provider: string) => `model-key:${provider}`;
+
+/** Only explicit choices move. A routine inheriting its agent's model follows it as before. */
+export type AliasMove = Pick<AliasImpact, "id" | "kind"> & { detach: boolean };
+
+export type AliasUpgrade = {
+  alias: ModelAlias;
+  from: ModelSelection;
+  allowance: number;
+};
 
 export class Store {
   /**
@@ -2582,19 +2597,6 @@ export class Store {
   }
 
   /**
-   * The threads with a follow-up live, waiting or returned, from the same index: a restarted runner
-   * starts the next turn of each that has one waiting.
-   */
-  threadsWithFollowUps(): string[] {
-    const rows = this.#db
-      .prepare(
-        "SELECT DISTINCT thread_id FROM items WHERE live = 1 AND type = 'followUp'",
-      )
-      .all() as { thread_id: string }[];
-    return rows.map((row) => row.thread_id);
-  }
-
-  /**
    * The follow-ups the turn holds, whatever their status, each in its first form, as it was sent;
    * found by the turn's ID.
    */
@@ -3751,7 +3753,7 @@ export class Store {
   saveDelivery(threadId: string, delivery: Delivery): void {
     this.#db
       .prepare(
-        "INSERT INTO deliveries (thread_id, item_id, text, server_id, words, held, language) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO deliveries (thread_id, item_id, text, server_id, words, held, language, answer_size) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .run(
         threadId,
@@ -3761,6 +3763,7 @@ export class Store {
         delivery.words ? 1 : 0,
         delivery.held ? 1 : 0,
         delivery.language,
+        delivery.words ? (delivery.answerSize ?? delivery.text.length) : null,
       );
   }
 
@@ -3825,8 +3828,7 @@ export class Store {
   /**
    * Records that a request of the thread went to the model, carrying every delivery claimed in it
    * so far: the turn's own, and one a turn that failed before its request had claimed, which later
-   * requests read in its history (code review of 4 Dec 2026), so a model change waits for it no
-   * longer.
+   * requests read in its history (code review of 4 Dec 2026).
    */
   markSent(threadId: string): void {
     this.#db
@@ -3902,26 +3904,31 @@ export class Store {
   }
 
   /**
-   * The longest of the member's answers waiting in the threads, or claimed and not yet sent, in
-   * characters: what a turn's model must still read whole. 0 when there is none.
+   * An upgrade may need to point at a pending answer. Read its length from the index, including
+   * answers claimed but not yet sent, without reading any body.
    */
-  longestUnsentAnswer(threadIds: string[]): number {
-    const { length } = this.#db
+  longestUnsentAnswer(threadId: string): number {
+    const row = this.#db
       .prepare(
-        `SELECT coalesce(max(length(text)), 0) AS length FROM deliveries
-         WHERE sent = 0 AND words = 1 AND thread_id IN (SELECT value FROM json_each(?))`,
+        `SELECT answer_size FROM deliveries WHERE sent = 0 AND words = 1 AND thread_id = ?
+         ORDER BY answer_size DESC LIMIT 1`,
       )
-      .get(JSON.stringify(threadIds)) as { length: number };
-    return length;
+      .get(threadId) as { answer_size: number } | undefined;
+    return row?.answer_size ?? 0;
   }
 
-  /** The threads with a delivery waiting, which a restarted runner wakes. */
-  threadsWithDeliveries(): string[] {
+  /** Merge the two live indexes in thread order. Claiming work can remove a thread between pages. */
+  waitingThreads(after: string, limit: number): string[] {
     const rows = this.#db
       .prepare(
-        "SELECT DISTINCT thread_id FROM deliveries WHERE turn_id IS NULL AND held = 0",
+        `SELECT thread_id FROM deliveries INDEXED BY deliveries_claimable
+         WHERE turn_id IS NULL AND held = 0 AND thread_id > ?
+         UNION
+         SELECT thread_id FROM items INDEXED BY items_live
+         WHERE live = 1 AND type = 'followUp' AND thread_id > ?
+         ORDER BY thread_id LIMIT ?`,
       )
-      .all() as { thread_id: string }[];
+      .all(after, after, limit) as { thread_id: string }[];
     return rows.map((row) => row.thread_id);
   }
 
@@ -3945,11 +3952,15 @@ export class Store {
    * The deliveries the thread's turns claimed, by turn in the order claimed, for the turns from
    * `from` on, or of every turn.
    */
-  claimedDeliveries(threadId: string, from?: string): Map<string, Claimed[]> {
+  claimedDeliveries(
+    threadId: string,
+    from?: string,
+    allowance?: number,
+  ): Map<string, Claimed[]> {
     const rows = this.#db
       .prepare(
         `${HISTORY}
-         SELECT turn_id, item_id, text, words, after_item FROM history
+         SELECT turn_id, item_id, iif(answer_size > $room, NULL, text) AS text, words, after_item FROM history
            JOIN deliveries ON deliveries.turn_id = history_id
          WHERE cut IS NULL OR after_item IS NULL
            OR (SELECT n FROM items WHERE id = after_item) < cut
@@ -3958,10 +3969,11 @@ export class Store {
       .all({
         thread: threadId,
         from: from ?? null,
+        room: allowance ?? null,
       }) as {
       turn_id: string;
       item_id: string;
-      text: string;
+      text: string | null;
       words: number;
       after_item: string | null;
     }[];
@@ -3969,7 +3981,9 @@ export class Store {
     for (const row of rows) {
       const delivery = {
         itemId: row.item_id,
-        text: row.text,
+        text:
+          row.text ??
+          `The user's answer is too long to include here. Read the full answer with read_chat_item using ID ${row.item_id}, following its page offsets.`,
         words: row.words === 1,
         after: row.after_item,
       };
@@ -3984,13 +3998,17 @@ export class Store {
    * What the thread's tool calls returned to the model, by item ID, for the calls of the turns from
    * `from` on, or of every turn.
    */
-  toolResults(threadId: string, from?: string): Map<string, ToolResult> {
+  toolResults(
+    threadId: string,
+    from?: string,
+    readImages = true,
+  ): Map<string, ToolResult> {
     const rows = this.#db
       .prepare(
         `${HISTORY}
          SELECT tool_results.item_id, coalesce(fork_pointers.content, tool_results.content) AS content,
            step, iif(fork_pointers.content IS NULL, form, 'pointer') AS form, size, call_id, call,
-           image, image_type
+           iif($images, image, NULL) AS image, image_type
          FROM history CROSS JOIN tool_results ON tool_results.thread_id = source_id AND tool_results.turn_id = history_id
            LEFT JOIN fork_pointers ON fork_pointers.rowid = ${POINTER}
          WHERE history.cut IS NULL OR (SELECT n FROM items WHERE id = tool_results.item_id) <= history.cut`,
@@ -3998,6 +4016,7 @@ export class Store {
       .all({
         thread: threadId,
         from: from ?? null,
+        images: readImages ? 1 : 0,
       }) as {
       item_id: string;
       content: string;
@@ -4021,10 +4040,12 @@ export class Store {
             }),
           callId: row.call_id,
           ...(row.call !== null && { call: JSON.parse(row.call) }),
-          ...(row.image !== null &&
-            row.image_type !== null && {
-              image: { mediaType: row.image_type, data: row.image },
-            }),
+          ...(row.image_type !== null && {
+            image:
+              row.image === null
+                ? null
+                : { mediaType: row.image_type, data: row.image },
+          }),
         },
       ]),
     );
@@ -5081,6 +5102,239 @@ export class Store {
       this.saveCompaction(threadId, JSON.parse(row.compaction));
   }
 
+  /** Check only current selections. One index probe per kind stops at the first match. */
+  retiringModels(modelIds: string[]) {
+    const uses = this.#db.prepare(`
+      SELECT EXISTS (SELECT 1 FROM threads WHERE thread ->> '$.modelId' = $id
+        AND thread ->> '$.ownerChatId' IS NOT NULL AND NOT (thread ->> '$.archived')) AS inThread,
+        EXISTS (SELECT 1 FROM routines WHERE routine ->> '$.selection.modelId' = $id
+          AND archived = 0) AS inRoutine`);
+    const threads: string[] = [];
+    const routines: string[] = [];
+    for (const id of modelIds) {
+      const row = uses.get({ id });
+      if (row?.inThread) threads.push(id);
+      if (row?.inRoutine) routines.push(id);
+    }
+    return { threads, routines };
+  }
+
+  /** The workspace's aliases, bounded by MAX_MODEL_ALIASES. */
+  modelAliases(): ModelAlias[] {
+    const rows = this.#db
+      .prepare(
+        "SELECT alias FROM model_aliases ORDER BY alias ->> '$.name' COLLATE NOCASE",
+      )
+      .all() as { alias: string }[];
+    return rows.map(({ alias }) => JSON.parse(alias));
+  }
+
+  modelAlias(id: string): ModelAlias | undefined {
+    const row = this.#db
+      .prepare("SELECT alias FROM model_aliases WHERE id = ?")
+      .get(id) as { alias: string } | undefined;
+    return row === undefined ? undefined : JSON.parse(row.alias);
+  }
+
+  saveModelAlias(
+    alias: ModelAlias,
+    upgrade?: Omit<AliasUpgrade, "alias">,
+  ): void {
+    this.#db
+      .prepare(
+        "INSERT OR REPLACE INTO model_aliases (id, alias, upgrade) VALUES (?, ?, ?)",
+      )
+      .run(
+        alias.id,
+        JSON.stringify(alias),
+        upgrade ? JSON.stringify(upgrade) : null,
+      );
+  }
+
+  /** One upgrade at a time. The allowance survives even if the host restarts without the model. */
+  pendingAliasUpgrade(): AliasUpgrade | undefined {
+    const row = this.#db
+      .prepare(
+        "SELECT alias, upgrade FROM model_aliases WHERE upgrade IS NOT NULL",
+      )
+      .get() as { alias: string; upgrade: string } | undefined;
+    if (row)
+      return { alias: JSON.parse(row.alias), ...JSON.parse(row.upgrade) };
+  }
+
+  stageAliasPage(choices: AliasMove[]): void {
+    this.#db
+      .prepare("INSERT INTO alias_upgrade_pages (choices) VALUES (?)")
+      .run(JSON.stringify(choices));
+  }
+
+  hasAliasPages(): boolean {
+    return !!this.#db
+      .prepare("SELECT 1 FROM alias_upgrade_pages LIMIT 1")
+      .get();
+  }
+
+  /** Remove a page in the same transaction that applies it, so a restart never replays it. */
+  takeAliasPage(): AliasMove[] | undefined {
+    const row = this.#db
+      .prepare(
+        "DELETE FROM alias_upgrade_pages WHERE n = (SELECT min(n) FROM alias_upgrade_pages) RETURNING choices",
+      )
+      .get() as { choices: string } | undefined;
+    if (row) return JSON.parse(row.choices);
+  }
+
+  /**
+   * During verification a change behind the cursor would escape the digest. Watch the inputs
+   * only while yielding between pages, so ordinary messages pay nothing for alias upgrades.
+   * Remember owners as we go so a rename never has to scan an agent's threads. Only an
+   * unassigned routine inherits its agent's alias.
+   */
+  watchAlias(id: string, allowance: number) {
+    const threadAlias =
+      "(SELECT thread ->> '$.aliasId' FROM threads WHERE id = NEW.thread_id)";
+    const followUpStatus = (row: "OLD" | "NEW") =>
+      `(SELECT event ->> '$.item.status' FROM events WHERE thread_id = ${row}.thread_id AND seq = ${row}.seq)`;
+    const routineAlias = (row: "OLD" | "NEW") =>
+      `CASE WHEN ${row}.routine ->> '$.selection' IS NULL
+         THEN (SELECT agent ->> '$.aliasId' FROM agents WHERE id = ${row}.agent_id)
+         ELSE ${row}.routine ->> '$.selection.aliasId' END`;
+    this.#db.exec(`
+      CREATE TEMP TABLE reviewing (id TEXT PRIMARY KEY, allowance INTEGER);
+      CREATE TEMP TABLE review_owners (id TEXT PRIMARY KEY);
+      CREATE TEMP TRIGGER review_added AFTER INSERT ON threads BEGIN
+        DELETE FROM reviewing WHERE id = NEW.thread ->> '$.aliasId';
+      END;
+      CREATE TEMP TRIGGER review_thread AFTER UPDATE OF thread ON threads
+        WHEN OLD.thread ->> '$.aliasId' IS NOT NEW.thread ->> '$.aliasId'
+          OR OLD.thread ->> '$.archived' IS NOT NEW.thread ->> '$.archived'
+          OR (NEW.thread ->> '$.ownerChatId' IS NOT NULL
+              AND OLD.thread ->> '$.title' IS NOT NEW.thread ->> '$.title')
+      BEGIN
+        DELETE FROM reviewing WHERE id IN (OLD.thread ->> '$.aliasId', NEW.thread ->> '$.aliasId');
+      END;
+      CREATE TEMP TRIGGER review_removed AFTER DELETE ON threads BEGIN
+        DELETE FROM reviewing WHERE id = OLD.thread ->> '$.aliasId';
+      END;
+      CREATE TEMP TRIGGER review_queued AFTER INSERT ON items
+        WHEN NEW.type = 'followUp' AND NEW.live AND ${followUpStatus("NEW")} = 'waiting'
+      BEGIN
+        DELETE FROM reviewing WHERE id = ${threadAlias};
+      END;
+      -- A live follow-up is waiting or returned. Deletion rewrites the old event as withdrawn.
+      CREATE TEMP TRIGGER review_settled AFTER UPDATE OF seq ON items
+        WHEN OLD.type = 'followUp' AND OLD.live
+          AND ${followUpStatus("OLD")} != 'returned' AND ${followUpStatus("NEW")} != 'waiting'
+      BEGIN
+        DELETE FROM reviewing WHERE id = ${threadAlias};
+      END;
+      CREATE TEMP TRIGGER review_answer AFTER INSERT ON deliveries WHEN NEW.words BEGIN
+        DELETE FROM reviewing WHERE NEW.answer_size > allowance AND id = ${threadAlias};
+      END;
+      CREATE TEMP TRIGGER review_sent AFTER UPDATE OF sent ON deliveries WHEN NEW.words BEGIN
+        DELETE FROM reviewing WHERE NEW.answer_size > allowance AND id = ${threadAlias};
+      END;
+      CREATE TEMP TRIGGER review_owner AFTER UPDATE ON agents
+        WHEN OLD.agent ->> '$.name' != NEW.agent ->> '$.name'
+          OR OLD.agent ->> '$.archived' != NEW.agent ->> '$.archived'
+        BEGIN DELETE FROM reviewing WHERE EXISTS (SELECT 1 FROM review_owners WHERE id = NEW.id); END;
+      CREATE TEMP TRIGGER review_saved AFTER INSERT ON routines BEGIN
+        DELETE FROM reviewing WHERE id = ${routineAlias("NEW")};
+      END;
+      CREATE TEMP TRIGGER review_routine AFTER UPDATE OF routine ON routines
+        WHEN OLD.routine ->> '$.name' IS NOT NEW.routine ->> '$.name'
+          OR OLD.routine -> '$.selection' IS NOT NEW.routine -> '$.selection'
+      BEGIN
+        DELETE FROM reviewing WHERE id IN (${routineAlias("OLD")}, ${routineAlias("NEW")});
+      END;
+      CREATE TEMP TRIGGER review_deleted AFTER DELETE ON routines BEGIN
+        DELETE FROM reviewing WHERE id = ${routineAlias("OLD")};
+      END;
+    `);
+    this.#db.prepare("INSERT INTO reviewing VALUES (?, ?)").run(id, allowance);
+    const owner = this.#db.prepare(
+      "INSERT OR IGNORE INTO review_owners VALUES (?)",
+    );
+    return {
+      watchOwners: (items: AliasImpact[]) => {
+        for (const { agentId } of items) owner.run(agentId);
+      },
+      changed: () => !this.#db.prepare("SELECT 1 FROM reviewing").get(),
+      close: () =>
+        this.#db.exec(`
+        DROP TRIGGER review_added;
+        DROP TRIGGER review_thread;
+        DROP TRIGGER review_removed;
+        DROP TRIGGER review_queued;
+        DROP TRIGGER review_settled;
+        DROP TRIGGER review_answer;
+        DROP TRIGGER review_sent;
+        DROP TRIGGER review_owner;
+        DROP TRIGGER review_saved;
+        DROP TRIGGER review_routine;
+        DROP TRIGGER review_deleted;
+        DROP TABLE review_owners;
+        DROP TABLE reviewing;
+      `),
+    };
+  }
+
+  /** Only current choices keep an alias in use. A historical turn keeps its resolved selection. */
+  modelAliasInUse(id: string): boolean {
+    return (
+      this.#db
+        .prepare(
+          `SELECT 1 WHERE EXISTS (SELECT 1 FROM routines WHERE routine ->> '$.selection.aliasId' = $id)
+         OR EXISTS (SELECT 1 FROM threads WHERE thread ->> '$.aliasId' = $id)`,
+        )
+        .get({ id }) !== undefined
+    );
+  }
+
+  deleteModelAlias(id: string): void {
+    this.#db.prepare("DELETE FROM model_aliases WHERE id = ?").run(id);
+  }
+
+  /** One indexed page of current assignments. Each main chat represents its agent as well. */
+  aliasUses(
+    aliasId: string,
+    source: "thread" | "routine",
+    first: string,
+    limit: number,
+  ) {
+    return this.#db
+      .prepare(
+        source === "thread"
+          ? `SELECT threads.id, thread ->> '$.title' AS name, agents.id AS agentId,
+                  agent ->> '$.name' AS agentName, thread ->> '$.archived' AS archived,
+                  threads.id = (agent ->> '$.chatId') AS main
+           FROM threads JOIN agents ON agents.id = (thread ->> '$.agentId')
+           WHERE thread ->> '$.aliasId' = ? AND threads.id >= ?
+           ORDER BY threads.id LIMIT ?`
+          : `SELECT routines.id, routine ->> '$.name' AS name, agents.id AS agentId,
+                  agent ->> '$.name' AS agentName, agent ->> '$.archived' AS archived, 0 AS main
+           FROM routines JOIN agents ON agents.id = routines.agent_id
+           WHERE routine ->> '$.selection.aliasId' = ? AND routines.id >= ?
+           ORDER BY routines.id LIMIT ?`,
+      )
+      .all(aliasId, first, limit) as {
+      id: string;
+      name: string;
+      agentId: string;
+      agentName: string;
+      archived: number;
+      main: number;
+    }[];
+  }
+
+  /** An agent has at most MAX_ROUTINES. Preview only their names, without instructions or runs. */
+  inheritedRoutines(agentId: string) {
+    return this.#db
+      .prepare(`SELECT id, routine ->> '$.name' AS name FROM routines
+                WHERE agent_id = ? AND routine ->> '$.selection' IS NULL ORDER BY id`)
+      .all(agentId) as { id: string; name: string }[];
+  }
+
   // ---- Models switched on or off ----
 
   /** The models the member switched on (true) or off (false), by ID; others are as they start. */
@@ -5496,7 +5750,7 @@ export class Store {
     // a reset chat leaves the routine without a thread until its next run.
     const thread = this.#db
       .prepare(
-        `SELECT newest.id FROM (
+        `SELECT newest.id, newest.thread FROM (
            SELECT id, thread FROM threads INDEXED BY threads_by_routine
            WHERE thread ->> '$.routineId' = ? ORDER BY rowid DESC LIMIT 1
          ) AS newest
@@ -5504,10 +5758,13 @@ export class Store {
          JOIN items ON items.id = newest.thread ->> '$.parent.itemId'
          WHERE items.type = 'routine' AND items.thread_id = agents.agent ->> '$.chatId'`,
       )
-      .get(kept.id) as { id: string } | undefined;
+      .get(kept.id) as { id: string; thread: string } | undefined;
     return {
       ...kept,
       threadId: thread?.id ?? null,
+      ...(thread && {
+        threadSelection: selectionOf(JSON.parse(thread.thread)),
+      }),
       nextRunAt: next_at,
       lastRun: last === undefined ? null : JSON.parse(last.run),
     };
@@ -5677,6 +5934,7 @@ function storedOf(routine: StoredRoutine): StoredRoutine {
   const {
     id,
     agentId,
+    selection,
     name,
     instruction,
     when,
@@ -5689,6 +5947,7 @@ function storedOf(routine: StoredRoutine): StoredRoutine {
   return {
     id,
     agentId,
+    selection,
     name,
     instruction,
     when,

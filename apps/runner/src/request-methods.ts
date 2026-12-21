@@ -80,7 +80,7 @@ export function requestMethods({
         ? undefined
         : store.turnHeader(thread.activeTurnId)?.turn.modelId;
     return [
-      requireModel(thread.modelId),
+      requireModel(thread),
       ...models.list.filter(({ id }) => id === running),
     ];
   }

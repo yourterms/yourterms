@@ -26,6 +26,7 @@ export const host = createRunnerStore(
 export const agentMenu = createAgentMenu(
   window.host.request,
   (agentId, serverId) => window.host.startMcpSignIn(agentId, serverId),
+  host.getState,
 );
 window.host.onEvent(agentMenu.onNotification);
 // Each Ready reads the routines held again, which a notification missed while away leaves stale.

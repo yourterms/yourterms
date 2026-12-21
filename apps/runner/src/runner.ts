@@ -20,6 +20,7 @@ import type {
 import type { LanguageModel } from "ai";
 import { agentMethods } from "./agent-methods.ts";
 import { agentLife } from "./agents.ts";
+import { aliasUpgrades } from "./alias-upgrades.ts";
 import {
   backgroundReviews,
   meterCounting,
@@ -380,16 +381,23 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
 
   // ---- The protocol's methods ----
 
-  // Only the methods of agents, memory and skills wait, on the agent's computer, as does an answer
-  // long enough to be saved as a file there, a model key that makes the host's first agent, and the
-  // MCP methods that connect to a server; every other method is answered in one step.
+  // Some methods wait on the agent's computer or an external server. An alias upgrade
+  // yields between pages so those requests and the chats keep moving.
+  const assignments = {
+    ...core,
+    ...parts,
+    ...look,
+    ...rules,
+    ...meters,
+    ...wakes,
+    notifyAll,
+  };
+  const sending = { ...core, ...look, ...rules, ...checks, ...turns };
+  const upgrades = aliasUpgrades(assignments);
   const handlers: Handlers = {
+    ...upgrades.methods,
     ...agentMethods({
-      ...core,
-      ...parts,
-      ...look,
-      ...rules,
-      notifyAll,
+      ...assignments,
       runnerId: store.runnerId(),
       processId,
       firstAgent: () => prepareHost(store, agents, rules.newAgentModel),
@@ -402,24 +410,9 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
       ...wakes,
       notifyAll,
     }),
-    ...threadStartMethod({
-      ...core,
-      ...look,
-      ...rules,
-      ...checks,
-      ...turns,
-      ...naming,
-      sharing,
-    }),
-    ...turnStartMethod({ ...core, ...look, ...rules, ...checks, ...turns }),
-    ...followUpMethods({
-      ...core,
-      ...look,
-      ...rules,
-      ...request,
-      ...checks,
-      ...turns,
-    }),
+    ...threadStartMethod({ ...sending, ...naming, sharing }),
+    ...turnStartMethod(sending),
+    ...followUpMethods({ ...sending, ...request }),
     ...answers.methods,
   };
   const { attach } = requestAnswering({
@@ -534,6 +527,7 @@ export async function startRunner(options: RunnerOptions): Promise<Runner> {
   // Commands a runner before this one left running are picked up again, or stopped and reported
   // lost, before the agents wake for what waits.
   await tasks.settleLost();
+  await upgrades.resume();
   recovering = false;
   wakes.wakeWaiting();
   // Each routine's time that passed while no host ran gets its "didn't run" line.
@@ -701,7 +695,7 @@ async function prepareHost(
   const modelId = newAgentModel();
   if (modelId !== undefined) {
     await agents
-      .createAgent({ name: FIRST_AGENT_NAME, modelId })
+      .createAgent({ name: FIRST_AGENT_NAME, selection: { modelId } })
       .catch((error: unknown) => {
         throw new Error(
           "The host has no agent and could not create the first agent's computer; the reason is logged above.",

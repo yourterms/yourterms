@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "YourTerms desktop-runner protocol",
   "description": "JSON-RPC 2.0 messages, one per line. x-clientRequests and x-runnerNotifications map each method to the $defs entries of its params and result. Generated from packages/protocol/src/protocol.ts by `pnpm --filter @yourterms/protocol schema`.",
-  "x-protocolVersion": 55,
+  "x-protocolVersion": 56,
   "x-clientRequests": {
     "runner/status": {
       "params": {
@@ -20,12 +20,60 @@
         "$ref": "#/$defs/Empty"
       }
     },
+    "model/createAlias": {
+      "params": {
+        "$ref": "#/$defs/ModelCreateAliasParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ModelCreateAliasResult"
+      }
+    },
+    "model/updateAlias": {
+      "params": {
+        "$ref": "#/$defs/ModelUpdateAliasParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ModelUpdateAliasResult"
+      }
+    },
+    "model/deleteAlias": {
+      "params": {
+        "$ref": "#/$defs/ModelDeleteAliasParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    "thread/setModel": {
+      "params": {
+        "$ref": "#/$defs/ThreadSetModelParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ThreadSetModelResult"
+      }
+    },
+    "routine/setModel": {
+      "params": {
+        "$ref": "#/$defs/RoutineSetModelParams"
+      },
+      "result": {
+        "$ref": "#/$defs/RoutineSetModelResult"
+      }
+    },
     "model/list": {
       "params": {
         "$ref": "#/$defs/Empty"
       },
       "result": {
         "$ref": "#/$defs/ModelListResult"
+      }
+    },
+    "model/retirements": {
+      "params": {
+        "$ref": "#/$defs/Empty"
+      },
+      "result": {
+        "$ref": "#/$defs/ModelRetirementsResult"
       }
     },
     "provider/setKey": {
@@ -42,6 +90,22 @@
       },
       "result": {
         "$ref": "#/$defs/ModelSetShownResult"
+      }
+    },
+    "model/previewAlias": {
+      "params": {
+        "$ref": "#/$defs/ModelPreviewAliasParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ModelPreviewAliasResult"
+      }
+    },
+    "model/upgradeAlias": {
+      "params": {
+        "$ref": "#/$defs/ModelUpgradeAliasParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ModelUpgradeAliasResult"
       }
     },
     "thread/list": {
@@ -684,6 +748,20 @@
           "minLength": 1,
           "maxLength": 200
         },
+        "efforts": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "none",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ]
+          }
+        },
         "contextWindow": {
           "type": "integer",
           "exclusiveMinimum": 0,
@@ -785,6 +863,22 @@
           "maxLength": 128
         },
         "modelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "effort": {
+          "type": "string",
+          "enum": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
+        },
+        "aliasId": {
           "type": "string",
           "minLength": 1,
           "maxLength": 128
@@ -936,6 +1030,22 @@
           "maxLength": 128
         },
         "modelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "effort": {
+          "type": "string",
+          "enum": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
+        },
+        "aliasId": {
           "type": "string",
           "minLength": 1,
           "maxLength": 128
@@ -2523,6 +2633,22 @@
               "minLength": 1,
               "maxLength": 128
             },
+            "effort": {
+              "type": "string",
+              "enum": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            "aliasId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
             "startedAt": {
               "type": "integer",
               "minimum": 0,
@@ -2633,6 +2759,22 @@
               "maxLength": 128
             },
             "modelId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "effort": {
+              "type": "string",
+              "enum": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            "aliasId": {
               "type": "string",
               "minLength": 1,
               "maxLength": 128
@@ -2789,6 +2931,22 @@
               "minLength": 1,
               "maxLength": 128
             },
+            "effort": {
+              "type": "string",
+              "enum": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            "aliasId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
             "startedAt": {
               "type": "integer",
               "minimum": 0,
@@ -2909,6 +3067,22 @@
               "maxLength": 128
             },
             "modelId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "effort": {
+              "type": "string",
+              "enum": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            "aliasId": {
               "type": "string",
               "minLength": 1,
               "maxLength": 128
@@ -3162,6 +3336,22 @@
                       "minLength": 1,
                       "maxLength": 128
                     },
+                    "effort": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "low",
+                        "medium",
+                        "high",
+                        "xhigh",
+                        "max"
+                      ]
+                    },
+                    "aliasId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
                     "startedAt": {
                       "type": "integer",
                       "minimum": 0,
@@ -3272,6 +3462,22 @@
                       "minLength": 1,
                       "maxLength": 128
                     },
+                    "effort": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "low",
+                        "medium",
+                        "high",
+                        "xhigh",
+                        "max"
+                      ]
+                    },
+                    "aliasId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
                     "startedAt": {
                       "type": "integer",
                       "minimum": 0,
@@ -3350,6 +3556,22 @@
                       "maxLength": 128
                     },
                     "modelId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "effort": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "low",
+                        "medium",
+                        "high",
+                        "xhigh",
+                        "max"
+                      ]
+                    },
+                    "aliasId": {
                       "type": "string",
                       "minLength": 1,
                       "maxLength": 128
@@ -4814,6 +5036,632 @@
       ],
       "additionalProperties": false
     },
+    "ModelCreateAliasParams": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "modelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "effort": {
+          "type": "string",
+          "enum": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "modelId"
+      ],
+      "additionalProperties": false
+    },
+    "ModelCreateAliasResult": {
+      "type": "object",
+      "properties": {
+        "alias": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "description": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "modelId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "effort": {
+              "type": "string",
+              "enum": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "description",
+            "modelId"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "alias"
+      ],
+      "additionalProperties": false
+    },
+    "ModelUpdateAliasParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1024
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "description"
+      ],
+      "additionalProperties": false
+    },
+    "ModelUpdateAliasResult": {
+      "type": "object",
+      "properties": {
+        "alias": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "description": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "modelId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "effort": {
+              "type": "string",
+              "enum": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "description",
+            "modelId"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "alias"
+      ],
+      "additionalProperties": false
+    },
+    "ModelDeleteAliasParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "ThreadSetModelParams": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "selection": {
+          "type": "object",
+          "properties": {
+            "modelId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "effort": {
+              "type": "string",
+              "enum": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            "aliasId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "required": [
+            "modelId"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "threadId",
+        "selection"
+      ],
+      "additionalProperties": false
+    },
+    "ThreadSetModelResult": {
+      "type": "object",
+      "properties": {
+        "thread": {
+          "$ref": "#/$defs/Thread"
+        }
+      },
+      "required": [
+        "thread"
+      ],
+      "additionalProperties": false
+    },
+    "RoutineSetModelParams": {
+      "type": "object",
+      "properties": {
+        "routineId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "selection": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "modelId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "effort": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max"
+                  ]
+                },
+                "aliasId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              },
+              "required": [
+                "modelId"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "routineId",
+        "selection"
+      ],
+      "additionalProperties": false
+    },
+    "RoutineSetModelResult": {
+      "type": "object",
+      "properties": {
+        "routine": {
+          "type": "object",
+          "properties": {
+            "selection": {
+              "type": "object",
+              "properties": {
+                "modelId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "effort": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max"
+                  ]
+                },
+                "aliasId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              },
+              "required": [
+                "modelId"
+              ],
+              "additionalProperties": false
+            },
+            "threadSelection": {
+              "type": "object",
+              "properties": {
+                "modelId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "effort": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max"
+                  ]
+                },
+                "aliasId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              },
+              "required": [
+                "modelId"
+              ],
+              "additionalProperties": false
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "agentId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "threadId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "instruction": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "when": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "schedule": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "timeZone": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "report": {
+              "type": "string",
+              "enum": [
+                "every",
+                "attention"
+              ]
+            },
+            "paused": {
+              "type": "boolean"
+            },
+            "createdAt": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "nextRunAt": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "lastRun": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "routineId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "at": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "manual": {
+                      "type": "string",
+                      "enum": [
+                        "test",
+                        "runNow"
+                      ]
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "running",
+                        "completed",
+                        "failed",
+                        "missed"
+                      ]
+                    },
+                    "quiet": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "asked": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "end": {
+                      "type": "string",
+                      "enum": [
+                        "stopped",
+                        "timeLimit",
+                        "hostStopped",
+                        "stepLimit",
+                        "outputLimit",
+                        "noReply"
+                      ]
+                    },
+                    "missed": {
+                      "type": "string",
+                      "enum": [
+                        "off",
+                        "busy",
+                        "waiting",
+                        "archived",
+                        "signIn"
+                      ]
+                    },
+                    "rerun": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "capped": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "until": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "result": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "maxLength": 200
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "threadId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "turnId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "threadId": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 128
+                            },
+                            "itemId": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 128
+                            }
+                          },
+                          "required": [
+                            "threadId",
+                            "itemId"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "routineId",
+                    "at",
+                    "status",
+                    "result",
+                    "threadId",
+                    "turnId",
+                    "message"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "capped": {
+              "type": "boolean",
+              "const": true
+            },
+            "finished": {
+              "type": "boolean",
+              "const": true
+            },
+            "failing": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "waiting": {
+              "type": "boolean",
+              "const": true
+            }
+          },
+          "required": [
+            "id",
+            "agentId",
+            "threadId",
+            "name",
+            "instruction",
+            "when",
+            "schedule",
+            "timeZone",
+            "report",
+            "paused",
+            "createdAt",
+            "nextRunAt",
+            "lastRun"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "routine"
+      ],
+      "additionalProperties": false
+    },
     "ModelListResult": {
       "type": "object",
       "properties": {
@@ -4876,12 +5724,85 @@
             ],
             "additionalProperties": false
           }
+        },
+        "aliases": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "description": {
+                "type": "string",
+                "maxLength": 1024
+              },
+              "modelId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "effort": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "description",
+              "modelId"
+            ],
+            "additionalProperties": false
+          }
         }
       },
       "required": [
         "models",
         "defaultModelId",
-        "providers"
+        "providers",
+        "aliases"
+      ],
+      "additionalProperties": false
+    },
+    "ModelRetirementsResult": {
+      "type": "object",
+      "properties": {
+        "threads": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "routines": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        }
+      },
+      "required": [
+        "threads",
+        "routines"
       ],
       "additionalProperties": false
     },
@@ -4947,6 +5868,328 @@
       },
       "required": [
         "models"
+      ],
+      "additionalProperties": false
+    },
+    "ModelPreviewAliasParams": {
+      "type": "object",
+      "properties": {
+        "alias": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "description": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "modelId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "effort": {
+              "type": "string",
+              "enum": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "description",
+            "modelId"
+          ],
+          "additionalProperties": false
+        },
+        "after": {
+          "type": "object",
+          "properties": {
+            "source": {
+              "type": "string",
+              "enum": [
+                "thread",
+                "routine"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "skip": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 50
+            },
+            "revision": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          },
+          "required": [
+            "source",
+            "id",
+            "skip",
+            "revision"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "alias"
+      ],
+      "additionalProperties": false
+    },
+    "ModelPreviewAliasResult": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "maxItems": 25,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "agent",
+                  "thread",
+                  "routine"
+                ]
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000
+              },
+              "agentId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "agentName": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000
+              },
+              "inherited": {
+                "type": "boolean"
+              },
+              "archived": {
+                "type": "boolean"
+              },
+              "adaptAnswer": {
+                "type": "boolean"
+              },
+              "blocked": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "name",
+              "agentId",
+              "agentName",
+              "inherited",
+              "archived",
+              "adaptAnswer",
+              "blocked"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "next": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "enum": [
+                    "thread",
+                    "routine"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "skip": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 50
+                },
+                "revision": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              },
+              "required": [
+                "source",
+                "id",
+                "skip",
+                "revision"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "providerChange": {
+          "type": "boolean"
+        },
+        "smallerContext": {
+          "type": "boolean"
+        },
+        "losesImages": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "items",
+        "next",
+        "revision",
+        "providerChange",
+        "smallerContext",
+        "losesImages"
+      ],
+      "additionalProperties": false
+    },
+    "ModelUpgradeAliasParams": {
+      "type": "object",
+      "properties": {
+        "alias": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "description": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "modelId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "effort": {
+              "type": "string",
+              "enum": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "description",
+            "modelId"
+          ],
+          "additionalProperties": false
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "includeThreads": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "alias",
+        "revision"
+      ],
+      "additionalProperties": false
+    },
+    "ModelUpgradeAliasResult": {
+      "type": "object",
+      "properties": {
+        "alias": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "description": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "modelId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "effort": {
+              "type": "string",
+              "enum": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "description",
+            "modelId"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "alias"
       ],
       "additionalProperties": false
     },
@@ -5296,6 +6539,36 @@
               "minLength": 1,
               "maxLength": 128
             },
+            "selection": {
+              "type": "object",
+              "properties": {
+                "modelId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "effort": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max"
+                  ]
+                },
+                "aliasId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              },
+              "required": [
+                "modelId"
+              ],
+              "additionalProperties": false
+            },
             "parent": {
               "type": "object",
               "properties": {
@@ -5360,6 +6633,36 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 128
+            },
+            "selection": {
+              "type": "object",
+              "properties": {
+                "modelId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "effort": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max"
+                  ]
+                },
+                "aliasId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              },
+              "required": [
+                "modelId"
+              ],
+              "additionalProperties": false
             },
             "parent": {
               "type": "object",
@@ -6292,10 +7595,35 @@
             "orchid"
           ]
         },
-        "modelId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
+        "selection": {
+          "type": "object",
+          "properties": {
+            "modelId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "effort": {
+              "type": "string",
+              "enum": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            "aliasId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "required": [
+            "modelId"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [
@@ -6370,10 +7698,35 @@
             "orchid"
           ]
         },
-        "modelId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
+        "selection": {
+          "type": "object",
+          "properties": {
+            "modelId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "effort": {
+              "type": "string",
+              "enum": [
+                "none",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            "aliasId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "required": [
+            "modelId"
+          ],
+          "additionalProperties": false
         },
         "compactAt": {
           "anyOf": [
@@ -7045,6 +8398,66 @@
           "items": {
             "type": "object",
             "properties": {
+              "selection": {
+                "type": "object",
+                "properties": {
+                  "modelId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "effort": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ]
+                  },
+                  "aliasId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  }
+                },
+                "required": [
+                  "modelId"
+                ],
+                "additionalProperties": false
+              },
+              "threadSelection": {
+                "type": "object",
+                "properties": {
+                  "modelId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "effort": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ]
+                  },
+                  "aliasId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  }
+                },
+                "required": [
+                  "modelId"
+                ],
+                "additionalProperties": false
+              },
               "id": {
                 "type": "string",
                 "minLength": 1,
@@ -7532,6 +8945,66 @@
         "routine": {
           "type": "object",
           "properties": {
+            "selection": {
+              "type": "object",
+              "properties": {
+                "modelId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "effort": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max"
+                  ]
+                },
+                "aliasId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              },
+              "required": [
+                "modelId"
+              ],
+              "additionalProperties": false
+            },
+            "threadSelection": {
+              "type": "object",
+              "properties": {
+                "modelId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "effort": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max"
+                  ]
+                },
+                "aliasId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              },
+              "required": [
+                "modelId"
+              ],
+              "additionalProperties": false
+            },
             "id": {
               "type": "string",
               "minLength": 1,
@@ -9007,6 +10480,52 @@
             "additionalProperties": false
           }
         },
+        "aliases": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "description": {
+                "type": "string",
+                "maxLength": 1024
+              },
+              "modelId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "effort": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "description",
+              "modelId"
+            ],
+            "additionalProperties": false
+          }
+        },
         "modelReady": {
           "type": "boolean"
         }
@@ -9015,6 +10534,7 @@
         "models",
         "defaultModelId",
         "providers",
+        "aliases",
         "modelReady"
       ],
       "additionalProperties": false
@@ -9039,6 +10559,66 @@
         "routine": {
           "type": "object",
           "properties": {
+            "selection": {
+              "type": "object",
+              "properties": {
+                "modelId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "effort": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max"
+                  ]
+                },
+                "aliasId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              },
+              "required": [
+                "modelId"
+              ],
+              "additionalProperties": false
+            },
+            "threadSelection": {
+              "type": "object",
+              "properties": {
+                "modelId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "effort": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max"
+                  ]
+                },
+                "aliasId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              },
+              "required": [
+                "modelId"
+              ],
+              "additionalProperties": false
+            },
             "id": {
               "type": "string",
               "minLength": 1,

@@ -320,6 +320,7 @@ test("New message holds Send while a recipient is typed, Backspace removes the c
   const { chat, editor, send, transcript, pane } = parts(window);
   const to = window.getByRole("group", { name: "To:" });
   const find = window.getByRole("combobox", { name: "Find an agent" });
+  const model = chat.getByRole("button", { name: /^Choose a model/ });
 
   await window.getByRole("button", { name: /New message/ }).click();
   await expect(to).toContainText("Assistant");
@@ -332,6 +333,8 @@ test("New message holds Send while a recipient is typed, Backspace removes the c
   await expect(editor).toBeFocused();
   await find.fill("Res");
   await expect(send).toHaveAttribute("aria-disabled", "true");
+  // Choosing a model also moves the draft into a thread of the recipient.
+  await expect(model).toBeDisabled();
   // Forced, since Playwright waits for a button marked aria-disabled; the mouse still presses it.
   await send.click({ force: true });
   await find.press("Enter");
@@ -347,6 +350,7 @@ test("New message holds Send while a recipient is typed, Backspace removes the c
     to.getByRole("button", { name: "Remove Researcher" }),
   ).toHaveCount(0);
   await expect(transcript).not.toContainText("First for Researcher");
+  await expect(model).toBeHidden();
   await editor.press("Control+f");
   await expect(chat.getByRole("searchbox")).toBeHidden();
   await editor.fill("/memory");
@@ -359,6 +363,7 @@ test("New message holds Send while a recipient is typed, Backspace removes the c
   await find.press("Enter");
   await expect(transcript).toContainText("First for Researcher");
   await expect(editor).toHaveValue("For whoever");
+  await expect(model).toBeEnabled();
 });
 
 test("a file send that finishes after To is cleared leaves the unaddressed draft open", async ({

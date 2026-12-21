@@ -8,11 +8,14 @@ import {
   type AgentFeatures,
   agentColor,
   DEFAULT_AGENT_FEATURES,
+  type ModelSelection,
   type RunnerNotification,
+  selectionOf,
   type Thread,
 } from "@yourterms/protocol";
 import { oneAtATime } from "./home.ts";
 import type { mcpServers } from "./mcp.ts";
+import { checkAliasTarget } from "./model-rules.ts";
 import type { Pauses } from "./pauses.ts";
 import { keyedQueue } from "./queue.ts";
 import { RequestError } from "./request-error.ts";
@@ -126,7 +129,7 @@ function saveChat(store: Store, agent: Agent, at = agent.createdAt): void {
       id: agent.chatId,
       title: agent.name,
       agentId: agent.id,
-      modelId: agent.modelId,
+      ...selectionOf(agent),
       archived: agent.archived,
       parent: null,
     },
@@ -190,6 +193,21 @@ function cancelStaleWork(
   }
 }
 
+function changeChatModel(
+  store: Store,
+  agent: Agent,
+  withModel: (thread: Thread, selection: ModelSelection) => Thread,
+): boolean {
+  // A reset can be waiting for tasks to stop. Update the old chat until the
+  // transaction replaces it, so even a failed reset keeps the new selection.
+  const chat = store.thread(agent.chatId);
+  if (!chat) throw new Error("Missing main chat");
+  const moved = withModel(chat, agent);
+  if (moved !== chat)
+    store.append(chat.id, { type: "thread/updated", thread: moved });
+  return chat.modelId !== moved.modelId || chat.effort !== moved.effort;
+}
+
 export function agentLife({
   store,
   clock,
@@ -227,8 +245,8 @@ export function agentLife({
   notifyActivity: () => void;
   /** Wakes an idle agent in the thread for what waits there. */
   wake: (threadId: string) => void;
-  /** The thread on `modelId`, its meter to be counted for it (`withModel` in background-work.ts). */
-  withModel: (thread: Thread, modelId: string) => Thread;
+  /** The thread on `selection`, its meter to be counted for it (`withModel` in background-work.ts). */
+  withModel: (thread: Thread, selection: ModelSelection) => Thread;
   stopAndSettle: (
     going: string[],
     threadIds: string[],
@@ -296,6 +314,24 @@ export function agentLife({
     notArchived();
   }
 
+  async function archiveAgent(current: Agent, threads: Thread[]) {
+    if (threads.some((thread) => thread.activeTurnId !== null))
+      throw new RequestError(
+        "thread_busy",
+        "The agent is still replying in its chat or a thread. Wait for the reply or stop it, then archive the agent.",
+      );
+    store.transaction(() => {
+      store.saveAgent({ ...current, archived: true });
+      for (const thread of threads)
+        store.append(thread.id, { type: "thread/updated", thread });
+    });
+    notifyAgent(current.id);
+    await stopArchived(
+      threads.map(({ id }) => id),
+      current.id,
+    );
+  }
+
   /**
    * Saves the `change` to the agent. Archiving or restoring it, and only that, does the same to every
    * one of its threads, its chat included: an archived agent's threads take no message and start
@@ -303,12 +339,10 @@ export function agentLife({
    * meanwhile. Fails with `thread_busy` while a turn runs in one of them. An archive sets only the
    * archive flags until the stops are done, so when one could not be stopped it puts back just those
    * flags and fails, and the rest of the change and the primary move only on success. The primary
-   * agent cannot be hidden or archived, nor an archived agent made primary (`primary_agent`). A new
-   * model goes to every thread of the agent in the same transaction, each without the meter of the
-   * old model, which is counted for the new one in the background; a running turn keeps its
-   * own, and each thread's next turn takes the new one.
+   * agent cannot be hidden or archived, nor an archived agent made primary (`primary_agent`). Changing
+   * the default moves only its main chat. Other threads already have their own selections.
    */
-  async function saveAgentChange(
+  async function saveAgent(
     agentId: string,
     {
       features,
@@ -331,62 +365,27 @@ export function agentLife({
             .map((id) => requireThread(id))
             .filter((thread) => thread.archived !== archived)
             .map((thread) => ({ ...thread, archived }));
-    if (archived && threads.some((thread) => thread.activeTurnId !== null))
-      throw new RequestError(
-        "thread_busy",
-        "The agent is still replying in its chat or a thread. Wait for the reply or stop it, then archive the agent.",
-      );
-    if (archived && !current.archived) {
-      store.transaction(() => {
-        store.saveAgent({ ...current, archived });
-        for (const thread of threads)
-          store.append(thread.id, { type: "thread/updated", thread });
-      });
-      notifyAgent(agentId);
-      await stopArchived(
-        threads.map(({ id }) => id),
-        agentId,
-      );
-    }
+    if (archived && !current.archived) await archiveAgent(current, threads);
     let primaries: string[] = [];
+    let routeChanged = false;
     store.transaction(() => {
       const latest = requireAgent(agentId);
       const before =
         change.primary && !latest.primary ? takePrimary(store, agentId) : [];
-      saveSetup(store, { ...latest, ...change }, features, instructions);
+      const updated = { ...latest, ...change };
+      saveSetup(store, updated, features, instructions);
       if (!archived)
         for (const thread of threads)
           store.append(thread.id, { type: "thread/updated", thread });
-      if (change.modelId !== undefined && change.modelId !== latest.modelId)
-        moveThreads(agentId, change.modelId);
+      if (change.modelId !== undefined)
+        routeChanged = changeChatModel(store, updated, withModel);
       primaries = [...before, ...settlePrimary(store, change)];
     });
     cancelStaleWork(store, running, agentId, features, instructions);
     for (const id of new Set([agentId, ...primaries])) notifyAgent(id);
     for (const thread of threads) wake(thread.id);
-  }
-
-  /** Saves the change (`saveAgentChange`); an agent restored from the archive tells its routines. */
-  async function saveAgent(
-    agentId: string,
-    change: Parameters<typeof saveAgentChange>[1],
-  ): Promise<void> {
-    const wasArchived = requireAgent(agentId).archived;
-    await saveAgentChange(agentId, change);
-    if (wasArchived && change.archived === false) restored(agentId, "archive");
-  }
-
-  /**
-   * Puts every thread of the agent on `modelId`, those a reset is deleting too, whose replacement
-   * chat takes the agent's model; in a transaction.
-   */
-  function moveThreads(agentId: string, modelId: string): void {
-    for (const id of store.agentThreads(agentId)) {
-      const thread = store.thread(id);
-      const moved = thread && withModel(thread, modelId);
-      if (moved !== thread && moved !== undefined)
-        store.append(id, { type: "thread/updated", thread: moved });
-    }
+    if (current.archived && !archived) restored(agentId, "archive");
+    else if (routeChanged) wake(current.chatId);
   }
 
   /** Saves the thread as it now is, in a transaction of its own. */
@@ -410,15 +409,15 @@ export function agentLife({
     name,
     instructions,
     color,
-    modelId,
+    selection,
   }: {
     name: string;
     instructions?: string;
     color?: AgentColor;
-    modelId?: string;
+    selection?: ModelSelection;
   }): Promise<Agent> {
     // Checked before the computer is made, so a host without a model makes none.
-    if (modelId === undefined)
+    if (selection === undefined)
       throw new RequestError(
         "model_unavailable",
         "No AI model is available on the agent host yet. Ask whoever manages your YourTerms setup to add one.",
@@ -436,7 +435,7 @@ export function agentLife({
             : agentColor.options.indexOf(newest.color) + 1,
         ),
       chatId: randomUUID(),
-      modelId,
+      ...selectionOf(selection),
       compactAt: null,
       features: DEFAULT_AGENT_FEATURES,
       // Decided in the transaction below, so two agents made at once cannot both be the primary.
@@ -451,6 +450,8 @@ export function agentLife({
     };
     try {
       await host.computers.forAgent(agent.id);
+      // The alias may have changed or disappeared while the computer was being created.
+      checkAliasTarget(store, selection);
     } catch (error) {
       console.error(`computer not created for ${agent.id}:`, error);
       await host.computers
@@ -458,6 +459,7 @@ export function agentLife({
         .catch((error: unknown) =>
           console.error(`computer not removed for ${agent.id}:`, error),
         );
+      if (error instanceof RequestError) throw error;
       throw new RequestError(
         "internal_error",
         "The agent's computer could not be created.",

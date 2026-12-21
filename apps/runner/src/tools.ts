@@ -1163,7 +1163,7 @@ const viewImage = hostTool({
     }
     if (call.image === null)
       return failed("The model in this chat does not read images.");
-    const larger = tooLarge(part.data, call.image);
+    const larger = imageTooLarge(part.data, call.image);
     if (larger !== null) {
       return failed(
         `${posix.basename(file)} is ${larger.width} × ${larger.height} pixels, more than this model takes in one image; shrink it to at most ${larger.fit.width} × ${larger.fit.height} pixels first.`,
@@ -1182,7 +1182,7 @@ const viewImage = hostTool({
  * pass the cap, at which the provider refuses it), with the largest size of the same shape that
  * fits; null when it fits or its size cannot be read, which then counts as the cap.
  */
-function tooLarge(
+export function imageTooLarge(
   data: Uint8Array,
   rule: ConfiguredModel["image"],
 ): {

@@ -1,7 +1,13 @@
 // What the model picker and the Models page show of the host's models: a section per provider,
 // each with its first models and the rest folded, a search across every provider, only the models
 // switched on, and one model change for several agents at once.
-import type { Agent, Model } from "@yourterms/protocol";
+import type {
+  Agent,
+  ClientResult,
+  Model,
+  ModelAlias,
+  ModelSelection,
+} from "@yourterms/protocol";
 import { matchesAll, searchWords } from "../search.ts";
 
 /**
@@ -74,32 +80,128 @@ export function folded(
   return { rows, more: models.length - rows.length };
 }
 
-/** The selected agents that `modelId` changes: those on another model, in the list's order. */
-export function bulkTargets(
-  agents: Agent[],
-  selected: ReadonlySet<string>,
-  modelId: string,
-): Agent[] {
-  return agents.filter(
-    (agent) => selected.has(agent.id) && agent.modelId !== modelId,
+/** A direct choice and an alias for the same model differ when the alias is upgraded. */
+export function sameSelection(a: ModelSelection, b: ModelSelection): boolean {
+  return (
+    a.modelId === b.modelId && a.effort === b.effort && a.aliasId === b.aliasId
   );
 }
 
-/**
- * Each model the host marks retiring that one of `agents` runs on, soonest first, with those
- * agents' IDs, for the notice that selects them.
- */
+/** A draft keeps the selection the member saw, even when another window changes an alias. */
+export function staleAlias(
+  selection: ModelSelection | null,
+  aliases: ModelAlias[],
+) {
+  if (!selection?.aliasId) return false;
+  const alias = aliases.find(({ id }) => id === selection.aliasId);
+  return (
+    alias?.modelId !== selection.modelId || alias.effort !== selection.effort
+  );
+}
+
+/** A saved or inherited selection may outlive a provider's support for that effort. */
+export function effortIssue(
+  selection: ModelSelection,
+  model: Model | undefined,
+) {
+  return model && selection.effort && !model.efforts?.includes(selection.effort)
+    ? ("modelPicker.unavailableEffort" as const)
+    : null;
+}
+
+export function selectionIssue(
+  selection: ModelSelection | undefined,
+  models: Model[],
+  aliases: ModelAlias[],
+) {
+  if (!selection) return null;
+  if (staleAlias(selection, aliases)) return "alias.reselect";
+  return modelIssue(
+    selection,
+    models.find(({ id }) => id === selection.modelId),
+  );
+}
+
+/** A new assignment and a new target for an alias need the same checks. */
+export function modelIssue(
+  selection: ModelSelection,
+  model: Model | undefined,
+) {
+  if (!model) return "alias.unavailable";
+  if (!model.shown) return "settings.modelOff";
+  if (!model.forAgents) return "modelPicker.notForAgentsWhy";
+  return effortIssue(selection, model);
+}
+
+/** Do not carry effort between models, or from an alias to a direct choice. */
+export function selectionOf(
+  model: Model,
+  saved: ModelSelection | null,
+  alias?: ModelAlias,
+): ModelSelection {
+  const effort = alias
+    ? alias.effort
+    : saved?.modelId === model.id &&
+        !saved.aliasId &&
+        saved.effort &&
+        model.efforts?.includes(saved.effort)
+      ? saved.effort
+      : undefined;
+  return {
+    modelId: model.id,
+    ...(alias && { aliasId: alias.id }),
+    ...(effort && { effort }),
+  };
+}
+
+/** A missing previous provider (for example after removing its key) still needs disclosure. */
+export function switchWarnings(
+  models: Model[],
+  from: ModelSelection[],
+  to: Model,
+) {
+  const previous = new Set(from.map(({ modelId }) => modelId));
+  const known = models.filter(({ id }) => previous.has(id));
+  return {
+    provider:
+      known.length < previous.size ||
+      known.some((model) => model.provider.id !== to.provider.id)
+        ? to.provider.name
+        : undefined,
+    smallerContext: known.some((model) => model.contextLimit > to.contextLimit),
+    losesImages: !to.readsImages && known.some((model) => model.readsImages),
+  };
+}
+
+/** The selected agents this choice changes, in the list's order. */
+export function bulkTargets(
+  agents: Agent[],
+  selected: ReadonlySet<string>,
+  selection: ModelSelection,
+): Agent[] {
+  return agents.filter(
+    (agent) => selected.has(agent.id) && !sameSelection(agent, selection),
+  );
+}
+
+/** Saved work keeps its notice after a default changes. Only defaults can be selected here. */
 export function retiring(
   models: Model[],
   agents: Agent[],
-): { model: Model; retiresOn: string; agentIds: string[] }[] {
+  saved?: ClientResult<"model/retirements">,
+) {
+  const defaults = Map.groupBy(agents, ({ modelId }) => modelId);
+  const inThreads = new Set(saved?.threads);
+  const inRoutines = new Set(saved?.routines);
   return models
     .flatMap((model) => {
-      const agentIds = agents
-        .filter((agent) => agent.modelId === model.id)
-        .map(({ id }) => id);
-      return model.retiresOn !== null && agentIds.length > 0
-        ? [{ model, retiresOn: model.retiresOn, agentIds }]
+      const { id, retiresOn } = model;
+      if (!retiresOn) return [];
+      const agentIds = defaults.get(id)?.map((agent) => agent.id) ?? [];
+      const threads = inThreads.has(id);
+      const routines = inRoutines.has(id);
+      return agentIds.length || threads || routines
+        ? [{ model, retiresOn, agentIds, threads, routines }]
         : [];
     })
     .sort((a, b) => a.retiresOn.localeCompare(b.retiresOn));

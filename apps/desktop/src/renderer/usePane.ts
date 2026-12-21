@@ -4,6 +4,7 @@
 import type {
   Item,
   MessageRef,
+  ModelSelection,
   Thread,
   ThreadParentItem,
   Turn,
@@ -24,6 +25,7 @@ type Pane = {
   threadId: string | null;
   draft?: ThreadDraft;
   parent?: ThreadParentItem;
+  source?: Thread;
   // Which connection last supplied this draft's original, or the error reading it.
   checked?: number;
   lookupError?: MessageKey;
@@ -112,7 +114,10 @@ export function usePane(
   );
   const openDraft = useStable(
     (draft: ThreadDraft, message?: ThreadParentItem) => {
-      const { id: key, chatId } = draft;
+      const { id: key, chatId, parentRef } = draft;
+      const source = parentRef
+        ? (state.open[parentRef.threadId]?.thread ?? undefined)
+        : undefined;
       openPane(
         {
           chatId,
@@ -120,15 +125,31 @@ export function usePane(
           threadId: null,
           draft,
           parent: message,
+          source,
           checked: message && state.readies,
         },
         true,
       );
     },
   );
-  // A local branch draft stores just a reference. Refresh it on reopen and reconnect.
+  // A local branch draft stores just a reference. Refresh it on reopen and reconnect, and follow
+  // model changes on its source even when the pane now covers that conversation.
   const sourceRef = shownPane?.draft?.parentRef;
   const readies = state.readies;
+  useEffect(() => {
+    if (!sourceRef || !readies) return;
+    const { threadId } = sourceRef;
+    const heard = (source?: Thread) => {
+      if (source?.id === threadId)
+        setPane((current) =>
+          current?.draft?.parentRef === sourceRef
+            ? { ...current, source }
+            : current,
+        );
+    };
+    void store.threadHeader(threadId).then(heard);
+    return store.onHeader(heard);
+  }, [store, sourceRef, readies]);
   useEffect(() => {
     if (!sourceRef || !readies || issue !== "thread.checkingSource") return;
     const { threadId, itemId } = sourceRef;
@@ -278,7 +299,15 @@ export function usePane(
             ? { type: "userMessage", id: parent.id, text: "", deleted: true }
             : parent,
         parentRef,
+        source: shownPane.source,
         draft,
+        selection: draft?.selection,
+        onSelect: (selection: ModelSelection) =>
+          setPane((current) =>
+            current?.draft && current.key === shownPane.key
+              ? { ...current, draft: { ...current.draft, selection } }
+              : current,
+          ),
         sourceIssue: draft &&
           issue && {
             reason: issue,

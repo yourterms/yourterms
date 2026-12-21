@@ -13,6 +13,8 @@ import {
   type Language,
   MAX_BODY_LENGTH,
   type MessageRef,
+  type ModelSelection,
+  selectionOf,
   submissionPayload,
   type Thread,
   type Turn,
@@ -30,7 +32,7 @@ import {
   type Waiting,
 } from "./follow-ups.ts";
 import { type Forward, forwardOf, quotedLength } from "./forward.ts";
-import type { ModelRules } from "./model-rules.ts";
+import { inheritedSelection, type ModelRules } from "./model-rules.ts";
 import { RequestError } from "./request-error.ts";
 import { claimDeliveries } from "./requests.ts";
 import type { Core, Lookups, Parts } from "./runner.ts";
@@ -103,7 +105,7 @@ export function sendChecks({
    */
   function newTurn(
     submissionId: string,
-    modelId: string,
+    selection: ModelSelection,
     text: string,
     attachments: AgentFile[] | undefined,
     now: number,
@@ -115,7 +117,7 @@ export function sendChecks({
     const turn: Turn = {
       id: randomUUID(),
       submissionId,
-      modelId,
+      ...selectionOf(selection),
       items: [
         {
           type: "userMessage",
@@ -186,6 +188,7 @@ export function threadStartMethod({
   requireThread,
   requireAgent,
   requireModel,
+  requireSelection,
   requireFits,
   nameThread,
   acceptTurn,
@@ -196,22 +199,33 @@ export function threadStartMethod({
 }: Pick<Core, "store" | "clock" | "deleting"> &
   Pick<Parts, "sharing"> &
   Pick<Lookups, "requireThread" | "requireAgent"> &
-  Pick<ModelRules, "requireModel" | "requireFits"> &
+  Pick<ModelRules, "requireModel" | "requireSelection" | "requireFits"> &
   Pick<ThreadNaming, "nameThread"> &
   Pick<TurnStarts, "acceptTurn"> &
   Pick<
     SendChecks,
     "attachmentsOf" | "repeatedSubmission" | "newTurn" | "keepMessage"
   >) {
-  /** The model a new thread runs on: its agent's, which must not be archived. */
-  function newThreadModel(agentId: string): ConfiguredModel {
+  /** Inherit the choice once, so a later change to the source leaves this work alone. */
+  function newThreadSelection({
+    agentId,
+    parent,
+    selection,
+  }: ClientParams<"thread/start">): ModelSelection {
     const agent = requireAgent(agentId);
     if (agent.archived)
       throw new RequestError(
         "thread_archived",
         "The agent is archived. Restore the agent first, then try again.",
       );
-    return requireModel(agent.modelId);
+    if (selection !== undefined) {
+      requireSelection(selection);
+      return selection;
+    }
+    return inheritedSelection(
+      store,
+      parent === undefined ? agent : requireThread(parent.threadId),
+    );
   }
 
   /** Without a source, the first message stays in this thread. */
@@ -331,14 +345,14 @@ export function threadStartMethod({
       const { agentId } = params;
       const ownerChatId = requireAgent(agentId).chatId;
       requireThread(ownerChatId);
-      const model = newThreadModel(agentId);
-      const modelId = model.id;
+      const selection = newThreadSelection(params);
+      const model = requireModel(selection);
       requireFits(params.text.length, model, "That message");
       const attachments = attachmentsOf(agentId, params.attachments);
       const now = clock.now();
       const { turn, saved } = newTurn(
         params.submissionId,
-        modelId,
+        selection,
         params.text,
         attachments,
         now,
@@ -355,7 +369,7 @@ export function threadStartMethod({
           title: titleOf(params.text),
           ownerChatId,
           agentId,
-          modelId,
+          ...selection,
           archived: false,
           parent,
         },
@@ -487,7 +501,7 @@ export function turnStartMethod({
     kept: Pick<FollowUpItem, "mode" | "status">,
     { forward, attachments, characters }: Sent,
   ): ClientResult<"turn/start"> {
-    const model = requireModel(current.modelId);
+    const model = requireModel(current);
     const running = store.turnHeader(turnId)?.turn.modelId;
     const steers = kept.mode === "steer" && kept.status === "waiting";
     for (const reader of [
@@ -603,13 +617,13 @@ export function turnStartMethod({
           followUp.kept,
           sent,
         );
-      const model = requireModel(thread.modelId);
+      const model = requireModel(thread);
       requireFits(characters, model, "That message");
       requireAgent(thread.agentId);
       const now = clock.now();
       const { turn, saved } = newTurn(
         params.submissionId,
-        model.id,
+        thread,
         params.text,
         attachments,
         now,
@@ -672,7 +686,7 @@ export function followUpMethods({
       throw new RequestError("thread_archived", "The thread is archived.");
     if (current.activeTurnId !== null)
       throw new RequestError("thread_busy", "The thread is still answering.");
-    const model = requireModel(current.modelId);
+    const model = requireModel(current);
     requireAgent(current.agentId);
     return { current, model };
   }
@@ -778,7 +792,7 @@ export function followUpMethods({
       const turn: Turn = {
         id: randomUUID(),
         submissionId: randomUUID(),
-        modelId: current.modelId,
+        ...selectionOf(current),
         items: [],
         startedAt: now,
         status: "inProgress",
@@ -808,7 +822,7 @@ export function followUpMethods({
       const turn: Turn = {
         id: randomUUID(),
         submissionId: randomUUID(),
-        modelId: current.modelId,
+        ...selectionOf(current),
         items: [],
         startedAt: clock.now(),
         status: "inProgress",
