@@ -215,20 +215,20 @@ export function pauseSummaries({
       return false;
     }
     const prepared = { ...snapshot, setup, language, builtAt: store.deletions };
-    const request = () =>
+    const reread = () =>
       requestOf(thread, model.id, false, undefined, prepared);
     // Past three quarters of the point a summary is due whatever the pointer pass removed; a cold
     // routine's thread, due at once too, gets one only when it is worth one.
-    const passed = passAfterPause(store, threadId, {
-      request,
+    const { request, passed, worth } = passAfterPause(store, threadId, {
+      reread,
       model,
       toolCharacters: usage.tools,
       baseline: usage.baseline ?? undefined,
       due: early.get(threadId) === "near",
     });
-    if (!passed.worth) {
+    if (!worth) {
       settlePause(threadId);
-      if (passed.passed > 0) showContext(threadId);
+      if (passed > 0) showContext(threadId);
       return false;
     }
     const ended = Promise.withResolvers<void>();
@@ -245,8 +245,8 @@ export function pauseSummaries({
       store,
       threadId,
       turnId,
-      request: request(),
-      reread: request,
+      request,
+      reread,
       model,
       summarizer: summarizerOf(
         store,

@@ -303,6 +303,8 @@ export type ChatRequest = Request & {
   repeated?: number;
   /** Whether its first message is a compaction's checkpoint. */
   checkpoint: boolean;
+  /** The learning revision when the checkpoint's skill files were read, if known. */
+  checkpointRevision?: number;
   /**
    * The member's latest input, a message or an answer to a question, or null when the request holds
    * none: where it is in `messages`, its item's ID (a message's, or the question's for an answer),
@@ -395,6 +397,7 @@ export function assembleRequest(
     positions: [],
     results: [],
     checkpoint: compaction !== undefined,
+    checkpointRevision: compaction?.checkpointRevision,
     latest: null,
     dates: new Map(turns.map(({ turn }) => [turn.id, turn.startedAt])),
   };
