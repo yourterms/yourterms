@@ -81,10 +81,14 @@ jobs:
             apps/desktop/out/make/squirrel.windows/x64/YourTerms-*-full.nupkg
           if-no-files-found: error
 
-  # Temporary proof of Squirrel.Windows' behaviour (apps/desktop/e2e/squirrel-proof.ts).
+  # The Windows app updating itself on Windows (docs/releasing.md#installing-an-update): versions A
+  # and B built with the Squirrel maker, A installed by its Setup and updated to B by the member's
+  # click, what a download alone, a restart held back and a second profile do, what Squirrel leaves
+  # when B's folder is cut off, damaged or will not start, and the move from the releases NSIS
+  # installed (apps/desktop/e2e/windows-update.ts).
   windows-update:
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -95,8 +99,15 @@ jobs:
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm install --frozen-lockfile
-      - run: node apps/desktop/e2e/squirrel-proof.ts build proof
-      - run: node apps/desktop/e2e/squirrel-proof.ts prove proof
+      - run: node apps/desktop/e2e/windows-update.ts build apps/desktop/out/windows-update
+      - run: node apps/desktop/e2e/windows-update.ts run apps/desktop/out/windows-update
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-update-log
+          path: apps/desktop/out/windows-update/SquirrelSetup.log
+          if-no-files-found: ignore
+          retention-days: 7
 
   # The desktop app's macOS disk image, built on a Mac and started once as docs/releasing.md#the-macos-app
   # says; kept as the run's artifact so the build can be tried on a Mac.

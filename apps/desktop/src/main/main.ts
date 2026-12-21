@@ -59,7 +59,8 @@ declare const YOURTERMS_DEBUG_BUILD: string | null;
  * The switch with which Squirrel's install, update or uninstall runs this version once on Windows
  * and waits for it (docs/releasing.md#the-windows-app), or null for any other start. That run makes
  * or removes the Start menu and desktop shortcuts, as Electron Forge's electron-squirrel-startup
- * does, and quits: it opens no window and takes no profile, so a running app is left alone.
+ * does, gives the uninstall entry the app's icon, and quits: it opens no window, takes no profile,
+ * connects to no host and writes no update record, so a running app is left alone.
  */
 const squirrelEvent =
   process.platform === "win32" &&
@@ -68,13 +69,29 @@ const squirrelEvent =
     : null;
 if (squirrelEvent === "--squirrel-obsolete") app.exit();
 else if (squirrelEvent) {
-  const shortcut =
-    squirrelEvent === "--squirrel-uninstall" ? "--removeShortcut" : "--createShortcut";
-  spawn(
-    path.resolve(path.dirname(process.execPath), "..", "Update.exe"),
-    [`${shortcut}=${path.basename(process.execPath)}`],
-    { detached: true },
-  ).on("close", () => app.exit());
+  const root = path.resolve(path.dirname(process.execPath), "..");
+  const exe = path.basename(process.execPath);
+  const runs =
+    squirrelEvent === "--squirrel-uninstall"
+      ? [[path.join(root, "Update.exe"), `--removeShortcut=${exe}`]]
+      : [
+          [path.join(root, "Update.exe"), `--createShortcut=${exe}`],
+          [
+            "reg",
+            "add",
+            "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\YourTerms",
+            "/v",
+            "DisplayIcon",
+            "/d",
+            path.join(root, exe),
+            "/f",
+          ],
+        ];
+  let left = runs.length;
+  for (const [program, ...args] of runs)
+    spawn(program as string, args, { detached: true }).on("close", () => {
+      if (--left === 0) app.exit();
+    });
 }
 
 // A debug build keeps its user data beside a release's, under its own name, unless a

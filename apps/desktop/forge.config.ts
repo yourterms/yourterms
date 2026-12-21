@@ -34,18 +34,25 @@ export default {
     download: { checksums: electronChecksums },
   },
   // The Windows installer and update package (docs/releasing.md#the-windows-app), with the names
-  // release.py gives them. `name` is Squirrel's id: the install folder under %LOCALAPPDATA% and the
-  // package's name, so it never changes. The icon at `iconUrl` is what Settings › Apps shows, which
-  // Squirrel downloads once when it installs.
+  // release.py gives them. `name` is Squirrel's package id: the install folder under %LOCALAPPDATA%,
+  // the uninstall entry and the package's name, so it never changes. No icon address, which
+  // Squirrel would download when it installs: the app's own start sets the uninstall entry's icon
+  // (main.ts). Chromium's licences go into the package beside Electron's `LICENSE`, which is the
+  // only licence Squirrel's package template takes.
   makers: [
     new MakerSquirrel({
       name: "YourTerms",
+      exe: "YourTerms.exe",
       authors: "YourTerms",
       description: "YourTerms",
       setupExe: `YourTerms-Setup-${desktop.version}-x64.exe`,
       setupIcon: "icon/icon.ico",
-      iconUrl:
-        "https://raw.githubusercontent.com/yourterms/yourterms/main/apps/desktop/icon/icon.ico",
+      iconUrl: "",
+      noMsi: true,
+      noDelta: true,
+      additionalFiles: [
+        { src: "LICENSES.chromium.html", target: "lib\\net45" },
+      ],
     }),
   ],
   hooks: {
