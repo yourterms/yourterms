@@ -1,11 +1,13 @@
 // The Mac app's update on a real Mac (docs/releasing.md#installing-on-macos), which only macOS's
-// ditto, codesign, renames and Electron's relaunch can show: it builds the app twice from this
+// ditto, codesign, open and its rules for running apps can show: it builds the app twice from this
 // checkout, as version A and version B, installs A in an Applications folder of its own and lets
-// it update itself to B, served by a local stand-in for GitHub with a throwaway Stable key built in
-// for the real one, as the updater's tests put theirs; then once more with a B whose bundle was
-// changed after signing, which A must refuse while it keeps running. `just desktop-mac-update`
-// runs it, on an Apple silicon Mac; the full tier's macos-app job does. The checkout's files it
-// changes for the builds are put back when it ends.
+// it download B by itself, served by a local stand-in for GitHub with a throwaway Stable key built
+// in for the real one, as the updater's tests put theirs; then clicks the rail's Restart to update,
+// as the member does, and from there drives nothing: B must come up in A's place, on A's profile,
+// and remove A. Then once more with a B whose bundle was changed after signing, which A must
+// refuse as its download is checked, offering no restart. `just desktop-mac-update` runs it, on
+// an Apple silicon Mac; the full tier's macos-app job does. The checkout's files it changes for
+// the builds are put back when it ends.
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -55,6 +57,8 @@ async function until<T>(
 
 // The stand-in for GitHub: Stable's request for the release GitHub marks latest, and its files.
 let release: { json: object; files: Map<string, Buffer> } | null = null;
+/** The apps this script started, stopped when it ends. */
+const started: ChildProcess[] = [];
 /** Every path the stand-in was asked for, in order. */
 const asked: string[] = [];
 const server = createServer((request, response) => {
@@ -210,20 +214,29 @@ function installA(name: string) {
   return { applications, profile: path.join(work, name, "profile") };
 }
 
-/**
- * Lets A in `applications` update itself to the offered B, by the member's consent; returns A's
- * process and the time of Update now.
- */
-async function updateA(applications: string, profile: string) {
+/** Starts A in `applications` on `profile`, and waits for it to download B by itself. */
+async function readyA(applications: string, profile: string) {
   const app = launch(applications, profile);
+  started.push(app);
   const window = await windowOf(profile, A);
-  expect(await settledStatus(window, ["available"]), {
-    state: "available",
-    version: B,
-  });
-  const consented = Date.now();
-  await evaluate(window, `window.updates.install(${JSON.stringify(B)})`);
-  return { app, consented };
+  return { app, window };
+}
+
+/** Clicks the rail's Restart to update to B in `window`, as the member does; returns the time. */
+async function restartToUpdate(window: string): Promise<number> {
+  const name = `Restart to update to ${B}`;
+  const clicked = await evaluate(
+    window,
+    `(() => {
+      const rail = document.querySelector('nav[aria-label="Main"]');
+      const button = rail && [...rail.querySelectorAll("button")].find(
+        (each) => each.getAttribute("aria-label") === ${JSON.stringify(name)});
+      button?.click();
+      return Boolean(button);
+    })()`,
+  );
+  if (!clicked) throw new Error(`no "${name}" on the rail`);
+  return Date.now();
 }
 
 function expect(actual: unknown, wanted: unknown): void {
@@ -244,7 +257,6 @@ const changed = [
 const saved = new Map(
   changed.map((file) => [file, readFileSync(path.join(root, file))]),
 );
-const started: ChildProcess[] = [];
 try {
   writeFileSync(
     path.join(root, "packages/protocol/src/release-key.json"),
@@ -275,42 +287,55 @@ try {
     `${zipName}: ${(zip.length / 1e6).toFixed(0)} MB, the app unpacked ${(Number(unpacked) / 1e3).toFixed(0)} MB`,
   );
 
-  // A updates itself to B: the app that comes up is B, in A's place, and nothing else is left.
+  // A downloads B by itself and waits; the member's click restarts it as B, in A's place, on
+  // A's profile, and B's start removes A.
   offer(zip);
   const first = installA("good");
   const bundle = path.join(first.applications, "YourTerms.app");
-  const note = path.join(first.profile, "update-installed");
-  const { app: appA, consented } = await updateA(
+  const { app: appA, window: windowA } = await readyA(
     first.applications,
     first.profile,
   );
-  started.push(appA);
-  // A notes the version it installed for B, which reads and removes it as it starts: seen while
-  // B starts, gone once it has.
-  const noted = until(
-    "A noting the version it installed",
-    60,
-    () => (existsSync(note) ? readFileSync(note, "utf8") : undefined),
-    10,
-  );
+  const ready = (await settledStatus(windowA, ["ready", "failed"])) as {
+    state: string;
+    version: string;
+  };
+  expect([ready.state, ready.version], ["ready", B]);
+  // A records B before it hands over, so B, once running, can clear it.
+  const consented = await restartToUpdate(windowA);
   const windowB = await windowOf(first.profile, B);
   log(
-    `A gave its place to B, which opened its window, ${seconds(consented)} after Update now (the zip served from this Mac)`,
+    `A gave its place to B, which opened its window, ${seconds(consented)} after Restart to update`,
   );
-  expect(await noted, B);
   expect(appA.exitCode !== null || appA.signalCode !== null, true);
   expect(info(bundle, "CFBundleShortVersionString"), B);
   run("codesign", ["--verify", "--deep", "--strict", bundle]);
   // A file the app downloads itself carries no quarantine, so macOS asks nothing of the new version.
   expect(run("xattr", [bundle]).includes("com.apple.quarantine"), false);
-  await until("the old bundle being removed", 30, () =>
+  await until("B removing the version it replaced", 30, () =>
     readdirSync(first.applications).join() === "YourTerms.app"
       ? true
       : undefined,
   );
-  // B read the note, and confirmed it is the version A installed: nothing failed after a check
-  // of its own, which found nothing newer.
-  expect(existsSync(note), false);
+  const records = readFileSync(
+    path.join(first.profile, "Updates", "update.log"),
+    "utf8",
+  );
+  for (const line of [
+    "the installer took over",
+    `macOS started ${B}`,
+    `app ${B}: removed the version it replaced`,
+  ])
+    if (!records.includes(line))
+      throw new Error(`the record lacks "${line}":\n${records}`);
+  log(`the record of the update:\n${records}`);
+  // B's start cleared what A recorded, and B checked for itself: nothing newer, nothing failed.
+  await until("B clearing the version A recorded", 30, () =>
+    JSON.parse(readFileSync(path.join(first.profile, "updates.json"), "utf8"))
+      .unresolved.length === 0
+      ? true
+      : undefined,
+  );
   await until("B checking for updates", 60, () =>
     asked
       .slice(asked.lastIndexOf(`/files/${zipName}`))
@@ -322,7 +347,8 @@ try {
     state: "current",
   });
 
-  // A refuses a B whose bundle was changed after signing, and keeps running as A.
+  // A refuses a B whose bundle was changed after signing as its download is checked, offers no
+  // restart, and keeps running as A.
   const damaged = path.join(work, "damaged");
   run("ditto", [
     path.join(work, "B/YourTerms.app"),
@@ -341,14 +367,19 @@ try {
   ]);
   offer(readFileSync(`${damaged}.zip`));
   const second = installA("damaged");
-  const { app: kept } = await updateA(second.applications, second.profile);
-  started.push(kept);
-  const windowA = await windowOf(second.profile, A);
-  expect(await settledStatus(windowA, ["failed"]), {
-    state: "failed",
-    version: B,
-    reason: "install",
-  });
+  const { app: kept, window: windowKept } = await readyA(
+    second.applications,
+    second.profile,
+  );
+  const refused = (await settledStatus(windowKept, ["ready", "failed"])) as {
+    state: string;
+    version: string;
+    reason?: string;
+  };
+  expect(
+    [refused.state, refused.version, refused.reason],
+    ["failed", B, "verify"],
+  );
   expect(kept.exitCode, null);
   expect(
     info(
@@ -358,12 +389,12 @@ try {
     A,
   );
   expect(readdirSync(second.applications), ["YourTerms.app"]);
-  log("A refused the damaged B and kept running");
+  log("A refused the damaged B as it downloaded it, and kept running");
 } finally {
   for (const [file, bytes] of saved)
     writeFileSync(path.join(root, file), bytes);
   for (const app of started) app.kill();
-  // B was started by Electron's relauncher, not by this script: found by its own profile.
+  // B was started by A's installer, not by this script: found by its own profile.
   try {
     for (const pid of run("pgrep", ["-f", work]).split("\n").filter(Boolean))
       process.kill(Number(pid));

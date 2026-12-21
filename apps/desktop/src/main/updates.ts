@@ -612,7 +612,53 @@ type Job = {
   discarded: boolean;
 };
 
-export function createUpdater(options: {
+// Of an earlier start's downloads, only the one `READY` names stays, if it is newer than this
+// version, for the next download of its version, so a ready update is not downloaded twice; the
+// others go unread. An installer it handed over stays while its version is recorded and newer
+// than this one, as it may still be waiting for the app to close when the app is opened again,
+// with what macOS's preparing unpacked from it. The record of attempts stays. What cannot be
+// listed is not removed.
+async function cleanUp(
+  options: UpdaterOptions,
+  stored: ReturnType<typeof keptDownload>,
+  remove: (folder: string) => Promise<void>,
+  keep: string[],
+): Promise<void> {
+  const removed = await options
+    .removeEarlier()
+    .catch(
+      (error: NodeJS.ErrnoException) =>
+        `could not remove the version it replaced (${error.code}); the next start tries again`,
+    );
+  if (removed) {
+    await mkdir(options.folder, { recursive: true });
+    note(
+      path.join(options.folder, RECORD),
+      `app ${options.version}: ${removed}`,
+    );
+  }
+  const kept = new Set(
+    keep
+      .map((version) => installerName(version, options.platform))
+      .flatMap((name) => [name, unpacked(name)]),
+  );
+  const ready = readReady(options.folder, options.platform);
+  const readyFolder =
+    ready && stored.keep(ready.version, path.join(options.folder, ready.folder))
+      ? ready.folder
+      : null;
+  for (const entry of await readdir(options.folder).catch(() => [])) {
+    if (["handover", RECORD, READY, readyFolder].includes(entry)) continue;
+    await remove(path.join(options.folder, entry));
+  }
+  const handover = path.join(options.folder, "handover");
+  for (const file of await readdir(handover).catch(() => [...kept])) {
+    if (!kept.has(file)) await remove(path.join(handover, file));
+  }
+}
+
+/** What the updater needs from the app (main.ts), and what it carries out the core's decisions with. */
+export type UpdaterOptions = {
   /** This app's version. */
   version: string;
   /** Which file of a release it takes. */
@@ -661,7 +707,9 @@ export function createUpdater(options: {
    */
   removeEarlier: () => Promise<string | null>;
   onChange: (updates: Updates) => void;
-}) {
+};
+
+export function createUpdater(options: UpdaterOptions) {
   let state: State = initial(options.version, options.supported === true);
   const fileName = (version: string) =>
     installerName(version, options.platform);
@@ -749,7 +797,7 @@ export function createUpdater(options: {
         dispatch({ type: "saved", choices: effect.saved });
         break;
       case "cleanUp":
-        void cleanUp(effect.keep)
+        void cleanUp(options, stored, remove, effect.keep)
           .catch((error) => console.error("updates: could not clean up", error))
           .then(() => dispatch({ type: "cleanedUp" }));
         break;
@@ -795,46 +843,6 @@ export function createUpdater(options: {
         ? "unknown"
         : release && { version: release.version };
     dispatch({ type: "release", g, result });
-  }
-
-  // Of an earlier start's downloads, only the one `READY` names stays, if it is newer than this
-  // version, for the next download of its version, so a ready update is not downloaded twice; the
-  // others go unread. An installer it handed over stays while its version is recorded and newer
-  // than this one, as it may still be waiting for the app to close when the app is opened again.
-  // The record of attempts stays. What cannot be listed is not removed.
-  async function cleanUp(keep: string[]): Promise<void> {
-    const removed = await options
-      .removeEarlier()
-      .catch(
-        (error: NodeJS.ErrnoException) =>
-          `could not remove the version it replaced (${error.code}); the next start tries again`,
-      );
-    if (removed) {
-      await mkdir(options.folder, { recursive: true });
-      note(
-        path.join(options.folder, RECORD),
-        `app ${options.version}: ${removed}`,
-      );
-    }
-    const kept = new Set(
-      keep.flatMap((version) => [
-        fileName(version),
-        unpacked(fileName(version)),
-      ]),
-    );
-    const ready = readReady(options.folder, options.platform);
-    const readyFolder =
-      ready &&
-      stored.keep(ready.version, path.join(options.folder, ready.folder))
-        ? ready.folder
-        : null;
-    for (const entry of await readdir(options.folder).catch(() => [])) {
-      if (["handover", RECORD, READY, readyFolder].includes(entry)) continue;
-      await remove(path.join(options.folder, entry));
-    }
-    for (const file of await readdir(handover).catch(() => [...kept])) {
-      if (!kept.has(file)) await remove(path.join(handover, file));
-    }
   }
 
   async function listed(g: number, channel: UpdateChannel): Promise<void> {
@@ -886,30 +894,22 @@ export function createUpdater(options: {
     jobs.set(effect.job, job);
     const progress = (percent: number) =>
       dispatch({ type: "progress", job: effect.job, percent });
-    const file = path.join(job.folder, fileName(effect.version));
+    const name = fileName(effect.version);
     void (async () => {
-      const checked =
-        reused && (await hasSum(file, effect.sum))
-          ? file
-          : await (async () => {
-              if (reused) await remove(job.folder);
-              return fetchChecked(
-                options.fetch,
-                effect,
-                fileName(effect.version),
-                job.folder,
-                job.abort.signal,
-                progress,
-              );
-            })();
-      // On macOS the download ends ready only once the app in it is unpacked and checked.
-      await options
-        .prepare?.(checked, effect.version)
-        .catch((error: unknown) => {
-          console.error(`updates: ${effect.version} did not pass`, error);
-          throw new UpdateFailure("verify");
-        });
-      return checked;
+      const file = path.join(job.folder, name);
+      if (!reused || !(await hasSum(file, effect.sum))) {
+        if (reused) await remove(job.folder);
+        await fetchChecked(
+          options.fetch,
+          effect,
+          name,
+          job.folder,
+          job.abort.signal,
+          progress,
+        );
+      }
+      await prepared(file, effect.version);
+      return file;
     })()
       .then(
         (file) => {
@@ -927,6 +927,14 @@ export function createUpdater(options: {
         else if (result === "ready") noteReady(effect.version, job.folder);
         dispatch({ type: "transfer", job: effect.job, result });
       });
+  }
+
+  // On macOS the download ends ready only once the app in it is unpacked and checked.
+  async function prepared(file: string, version: string): Promise<void> {
+    await options.prepare?.(file, version).catch((error: unknown) => {
+      console.error(`updates: ${version} did not pass its checks`, error);
+      throw new UpdateFailure("verify");
+    });
   }
 
   // A download dropped while under way may still be writing: its folder goes once it has ended,

@@ -15,7 +15,6 @@ import {
   Menu,
   type MenuItemConstructorOptions,
   nativeTheme,
-  net,
   powerMonitor,
   type Rectangle,
   screen,
