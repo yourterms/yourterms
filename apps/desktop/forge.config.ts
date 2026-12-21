@@ -28,6 +28,9 @@ export default {
       ? "be.yourterms.desktop.debug"
       : "be.yourterms.desktop",
     appCategoryType: "public.app-category.productivity",
+    // Windows shows the publisher from here, and Squirrel names the Start menu's folder after it,
+    // which would otherwise be Electron's.
+    win32metadata: { CompanyName: "YourTerms" },
     // Electron's download is checked against the checksums the lockfile-pinned `electron` package
     // ships, not against a list fetched from the same release as the download
     // (docs/releasing.md#the-supply-chain-rule).

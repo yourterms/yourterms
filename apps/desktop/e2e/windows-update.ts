@@ -314,8 +314,18 @@ async function check(): Promise<void> {
         ps(
           "@(Get-CimInstance Win32_Process -Filter \"Name='YourTerms.exe'\" | Select-Object ProcessId, ExecutablePath, CommandLine) | ConvertTo-Json -Compress",
         ) || "[]",
-      ) as { ProcessId: number; ExecutablePath: string; CommandLine: string }[]
-    ).filter((each) => !each.CommandLine.includes("--type="));
+      ) as {
+        ProcessId: number;
+        ExecutablePath: string | null;
+        CommandLine: string | null;
+      }[]
+    )
+      // A process that is ending can have neither.
+      .flatMap(({ ProcessId, ExecutablePath, CommandLine }) =>
+        ExecutablePath && CommandLine && !CommandLine.includes("--type=")
+          ? [{ ProcessId, ExecutablePath, CommandLine }]
+          : [],
+      );
   /** The app on `on`, a profile's folder, or on the default profile when null. */
   const appOn = (on: string | null) =>
     apps().find((each) =>
@@ -348,8 +358,15 @@ async function check(): Promise<void> {
   /** A fresh install of A with a fresh profile, as a first install makes it. */
   async function installA(): Promise<void> {
     stopAll();
-    await sleep(1000);
-    rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+    // The processes taskkill ended can hold the profile for a moment.
+    await until("the earlier profile to go", 30, () => {
+      try {
+        rmSync(profile, { recursive: true, force: true });
+        return true;
+      } catch {
+        return undefined;
+      }
+    });
     await setup(A);
     stopAll();
     expect([folders(), registered()], [[`app-${A}`], A]);
@@ -631,11 +648,15 @@ async function check(): Promise<void> {
         await installA();
         const { window, pid } = await readyOn(null);
         await evaluate(window, "window.updates.setFilesHeld(true)");
+        writeFileSync(path.join(profile, "kept"), "");
         await setup(B);
         fact(
-          `Setup of B while A ran with files held: A ${apps().some((each) => each.ProcessId === pid) ? "still runs" : "was ended"}; folders ${folders()}; profile kept: ${existsSync(path.join(profile, "updates.json"))}`,
+          `Setup of B while A ran with files held: A ${apps().some((each) => each.ProcessId === pid) ? "still runs" : "was ended"}; folders ${folders()}; profile kept: ${existsSync(path.join(profile, "kept"))}`,
         );
-        expect(folders(), [`app-${B}`]);
+        expect(
+          [folders(), existsSync(path.join(profile, "kept"))],
+          [[`app-${B}`], true],
+        );
       },
     ],
     [
