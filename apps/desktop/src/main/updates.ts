@@ -19,7 +19,7 @@ import { copyFile, mkdir, open, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { type Channel, readSignedSums } from "@yourterms/protocol/release";
-import type { UpdateChannel, Updates } from "../preload/bridge.ts";
+import type { Unsupported, UpdateChannel, Updates } from "../preload/bridge.ts";
 import {
   CHECK_EVERY_MS,
   checkDue,
@@ -60,12 +60,13 @@ export type Platform = {
   /**
    * The feed for the checked files at `files` (in the order `files` names them), which this updater
    * wrote; `folder` is a new empty folder of the app's own for it. Gives the address the built-in
-   * updater reads, and what ends serving it once the built-in updater is done.
+   * updater reads, and `close`, which ends serving it and removes what it made, once the built-in
+   * updater's work on it has ended, whatever it came to.
    */
   feed: (
     files: string[],
     folder: string,
-  ) => Promise<{ url: string; close: () => void }>;
+  ) => Promise<{ url: string; close: () => Promise<void> }>;
 };
 
 /**
@@ -84,20 +85,78 @@ export const windows: Platform = {
       const as = name.endsWith("-RELEASES") ? "RELEASES" : name;
       await copyFile(file, path.join(folder, as));
     }
-    return { url: folder, close: () => {} };
+    return {
+      url: folder,
+      close: () => rm(folder, { recursive: true, force: true }),
+    };
   },
 };
 
-/** Electron's built-in updater (`autoUpdater`), as this updater drives it. */
+/**
+ * Electron's built-in updater, as this updater drives it: one operation at a time, which the shell
+ * keeps to (`createUpdater`).
+ */
 export type BuiltIn = {
   /**
    * Reads the feed at `url` and gets its update ready (`update-downloaded`); rejects when it fails
-   * or the feed offers nothing it would install.
+   * or the feed offers nothing it would install. It settles only on the built-in updater's own end.
    */
   prepare: (url: string) => Promise<void>;
   /** Closes the app and opens the version it got ready (`quitAndInstall`); throws when it has none. */
   restart: () => void;
 };
+
+/** What `builtIn` uses of Electron's `autoUpdater`. */
+export type AutoUpdater = {
+  on(event: string, listener: (error?: Error) => void): unknown;
+  off(event: string, listener: (error?: Error) => void): unknown;
+  setFeedURL(options: { url: string }): void;
+  checkForUpdates(): unknown;
+  quitAndInstall(): void;
+};
+
+/**
+ * `BuiltIn` on Electron's `autoUpdater`, whose every call answers with events on the one object:
+ * getting an update ready ends with `update-downloaded`, `error`, or `update-not-available` when
+ * the feed offers nothing newer than what it installed; `quitAndInstall` tells of having nothing to
+ * restart into only by an `error` at once. Its listeners stay until that end, so an operation the
+ * shell stopped waiting for still takes its own end, never the next operation's.
+ */
+export function builtIn(updater: AutoUpdater): BuiltIn {
+  return {
+    prepare: (url) =>
+      new Promise((resolve, reject) => {
+        const settle = (error?: Error) => {
+          updater.off("update-downloaded", ready);
+          updater.off("update-not-available", none);
+          updater.off("error", settle);
+          if (error) reject(error);
+          else resolve();
+        };
+        const ready = () => settle();
+        const none = () => settle(new Error("the feed offers no update"));
+        updater.on("update-downloaded", ready);
+        updater.on("update-not-available", none);
+        updater.on("error", settle);
+        try {
+          updater.setFeedURL({ url });
+          void updater.checkForUpdates();
+        } catch (error) {
+          settle(error as Error);
+        }
+      }),
+    restart: () => {
+      let refused: Error | undefined;
+      const refuse = (error?: Error) => {
+        refused = error ?? new Error("the built-in updater refused");
+      };
+      updater.on("error", refuse);
+      updater.quitAndInstall();
+      updater.off("error", refuse);
+      if (refused) throw refused;
+    },
+  };
+}
 
 /** A release from GitHub's release JSON, or null for a draft or a tag that is not a version. */
 function readRelease(json: unknown): Release | null {
@@ -406,6 +465,28 @@ async function hasSum(file: string, sum: string): Promise<boolean> {
   return hash.digest("hex") === sum;
 }
 
+/**
+ * What hears each chunk's bytes of a download of `files` and tells `told` the whole percentage of
+ * their size received each time it changes, so at most 101 times; nothing while a file's size is
+ * unknown.
+ */
+function progressOf(files: Verified[], told: (percent: number) => void) {
+  const sizes = files.map((each) => each.size);
+  const size = sizes.every((each) => each !== null)
+    ? sizes.reduce((a, b) => a + b, 0)
+    : null;
+  let received = 0;
+  let last = -1;
+  return (bytes: number) => {
+    received += bytes;
+    if (!size) return;
+    const percent = Math.min(100, Math.floor((received * 100) / size));
+    if (percent === last) return;
+    last = percent;
+    told(percent);
+  };
+}
+
 /** How often a download waiting for the member to be away looks whether they are. */
 const POLL_MS = 30_000;
 
@@ -425,8 +506,7 @@ type Job = {
   abort: AbortController;
   /** The checked files, once there, in the order the platform names them. */
   files?: string[];
-  /** The built-in updater got this download's update ready. */
-  prepared?: boolean;
+  version: string;
   ended: boolean;
   /** The core dropped it: its folder goes once it has ended. */
   discarded: boolean;
@@ -435,8 +515,8 @@ type Job = {
 export function createUpdater(options: {
   /** This app's version. */
   version: string;
-  /** False where the app does not update itself; it then never checks or touches `folder`. */
-  supported: boolean;
+  /** Why this copy does not update itself, or null when it does: it then never checks or touches `folder`. */
+  unsupported: Unsupported | null;
   /** Where the member's choices and unresolved installs are saved. */
   settingsFile: string;
   /** The release list's address: GitHub's (`RELEASES`), or a stand-in's. */
@@ -458,7 +538,7 @@ export function createUpdater(options: {
   builtIn: BuiltIn;
   onChange: (updates: Updates) => void;
 }) {
-  let state: State = initial(options.version, options.supported);
+  let state: State = initial(options.version, options.unsupported);
   const queue: Event[] = [];
   let busy = false;
   let published = "";
@@ -466,6 +546,8 @@ export function createUpdater(options: {
   let found: Release | null = null;
   const jobs = new Map<number, Job>();
   const stored = keptDownload(options.version, remove);
+  /** The built-in updater's operation under way, or the last one's end: one at a time. */
+  let native: Promise<void> = Promise.resolve();
   const { platform } = options;
   let timer: { at: number; handle: ReturnType<typeof setTimeout> } | null =
     null;
@@ -620,27 +702,15 @@ export function createUpdater(options: {
     const reused = stored.take(effect.version);
     const job: Job = {
       folder: reused ?? path.join(options.folder, randomUUID()),
+      version: effect.version,
       abort: new AbortController(),
       ended: false,
       discarded: false,
     };
     jobs.set(effect.job, job);
-    // The progress is the whole percentage of the files' size received, told each time it changes,
-    // so at most 101 times; unknown while a file's size is.
-    const sizes = effect.files.map((each) => each.size);
-    const size = sizes.every((each) => each !== null)
-      ? sizes.reduce((a, b) => a + b, 0)
-      : null;
-    let received = 0;
-    let told = -1;
-    const progress = (bytes: number) => {
-      received += bytes;
-      const percent =
-        size && Math.min(100, Math.floor((received * 100) / size));
-      if (!size || percent === told) return;
-      told = percent as number;
-      dispatch({ type: "progress", job: effect.job, percent: told });
-    };
+    const progress = progressOf(effect.files, (percent) =>
+      dispatch({ type: "progress", job: effect.job, percent }),
+    );
     void (async () => {
       if (reused) {
         const paths = effect.files.map((each) =>
@@ -702,10 +772,13 @@ export function createUpdater(options: {
   }
 
   // The version is recorded before the built-in updater sees the update, so one that fails, or
-  // that the app never sees running, waits for the member's Try again, after a restart too. The
-  // built-in updater gets a new folder of its own holding copies of the checked files alone, and
-  // has `PREPARE_MS` to get them ready; a download it already got ready, when the member's return
-  // held the restart back, is not handed over again.
+  // that the app never sees running, waits for the member's Try again, after a restart too. Then
+  // the built-in updater works on it, one operation at a time: a hand-over that comes while an
+  // earlier operation is still under way, as after the app stopped waiting for it, waits for that
+  // one to end first, and has nothing left to do when it installed this version. Each operation
+  // gets a new feed, `Updates/feed-<id>`, holding copies of the checked files alone, which goes when
+  // the operation ends; one a closed app left goes at the next start. The app waits `PREPARE_MS`
+  // for it: that ends the wait, not the operation, whose end still tells what it installed.
   function handOver(id: number, saved: Saved): void {
     const job = jobs.get(id);
     const handed = (result: "started" | "failed" | "unrecorded") =>
@@ -715,42 +788,43 @@ export function createUpdater(options: {
       handed("unrecorded");
       return;
     }
-    if (job.prepared) {
-      handed("started");
-      return;
-    }
-    void (async () => {
-      const folder = path.join(job.folder, `feed-${randomUUID()}`);
-      await mkdir(folder);
+    const { version } = job;
+    const operation = native.then(async () => {
+      if (state.installed === version) return;
+      const folder = path.join(options.folder, `feed-${randomUUID()}`);
+      await mkdir(folder, { recursive: true });
       const feed = await platform.feed(files, folder);
-      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        await Promise.race([
-          options.builtIn.prepare(feed.url),
-          new Promise((_, reject) => {
-            timer = setTimeout(
-              () => reject(new Error("the built-in updater took too long")),
-              PREPARE_MS,
-            );
-          }),
-        ]);
+        await options.builtIn.prepare(feed.url);
       } finally {
-        clearTimeout(timer);
-        feed.close();
+        await feed
+          .close()
+          .catch((error) =>
+            console.error("updates: could not remove the feed", error),
+          );
       }
-    })().then(
-      () => {
-        job.prepared = true;
-        handed("started");
-      },
-      (error: unknown) => {
-        console.error(
-          "updates: the built-in updater could not get it ready",
-          error,
-        );
-        handed("failed");
-      },
-    );
+      dispatch({ type: "installed", version });
+    });
+    native = operation.catch(() => {});
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const waited = new Promise((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error("the built-in updater took too long")),
+        PREPARE_MS,
+      );
+    });
+    Promise.race([operation, waited])
+      .finally(() => clearTimeout(timer))
+      .then(
+        () => handed("started"),
+        (error: unknown) => {
+          console.error(
+            "updates: the built-in updater could not get it ready",
+            error,
+          );
+          handed("failed");
+        },
+      );
   }
 
   function restart(id: number): void {

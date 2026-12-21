@@ -1397,15 +1397,15 @@ function UpdatesSection() {
             <span className="select-text font-medium">
               {t("update.version", { version: updates.version })}
             </span>
-            {updates.supported ? (
-              <UpdateState updates={updates} />
-            ) : (
+            {updates.unsupported ? (
               <p role="status" className="text-fg-2">
-                {t("update.unsupported")}
+                {t(unsupportedWords[updates.unsupported])}
               </p>
+            ) : (
+              <UpdateState updates={updates} />
             )}
           </div>
-          {updates.supported && (
+          {!updates.unsupported && (
             <>
               <SelectMenu
                 label="update.channel"
@@ -1449,6 +1449,13 @@ type UpdateLine = {
   words: string;
   action: { label: MessageKey; run: () => void } | null;
 };
+
+const unsupportedWords = {
+  copy: "update.unsupported",
+  unsigned: "update.unsupportedUnsigned",
+  notWritable: "update.unsupportedNotWritable",
+  readOnly: "update.unsupportedReadOnly",
+} as const;
 
 const failedWords = {
   download: "update.downloadFailed",

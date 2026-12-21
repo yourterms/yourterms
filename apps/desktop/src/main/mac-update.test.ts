@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -10,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { mac, macSupport } from "./mac-update.ts";
+import { mac, macUnsupported } from "./mac-update.ts";
 
 let home = "";
 beforeEach(() => {
@@ -21,6 +22,11 @@ afterEach(() => {
   for (const folder of [
     home,
     ...readdirSync(home).map((each) => join(home, each)),
+    ...readdirSync(home).flatMap((each) =>
+      existsSync(join(home, each, "YourTerms.app"))
+        ? [join(home, each, "YourTerms.app")]
+        : [],
+    ),
   ])
     chmodSync(folder, 0o700);
   rmSync(home, { recursive: true, force: true });
@@ -31,8 +37,13 @@ test("the feed offers the checked zip with its SHA-256 and size, and nothing els
   const zip = join(home, "YourTerms-2027.1.2-mac-arm64.zip");
   const bytes = "the checked zip of 2027.1.2";
   writeFileSync(zip, bytes);
-  expect(mac.files("2027.1.2")).toEqual(["YourTerms-2027.1.2-mac-arm64.zip"]);
-  const feed = await mac.feed([zip], join(home, "feed"));
+  const platform = mac(app("Applications"));
+  expect(platform.files("2027.1.2")).toEqual([
+    "YourTerms-2027.1.2-mac-arm64.zip",
+  ]);
+  const folder = join(home, "feed");
+  mkdirSync(folder);
+  const feed = await platform.feed([zip], folder);
   try {
     const entry = new URL(feed.url);
     expect(entry.hostname).toBe("127.0.0.1");
@@ -56,59 +67,83 @@ test("the feed offers the checked zip with its SHA-256 and size, and nothing els
     expect((await fetch(`${entry.origin}${entry.pathname}x`)).status).toBe(404);
     expect((await fetch(json.url, { method: "POST" })).status).toBe(404);
   } finally {
-    feed.close();
+    await feed.close();
   }
   await expect(fetch(feed.url)).rejects.toThrow();
+  expect(existsSync(folder)).toBe(false);
 });
+
+// Write access can go while the app runs; Squirrel.Mac would then ask for an administrator.
+test("no feed is made for an app this account can no longer write", async () => {
+  const zip = join(home, "YourTerms-2027.1.2-mac-arm64.zip");
+  writeFileSync(zip, "the checked zip of 2027.1.2");
+  const bundle = app("Applications");
+  chmodSync(join(home, "Applications"), 0o500);
+  await expect(mac(bundle).feed([zip], join(home, "feed"))).rejects.toThrow(
+    /cannot write .* \(notWritable\)/,
+  );
+});
+
+/** An empty `YourTerms.app` in `folder` under the test's home. */
+function app(folder: string): string {
+  const bundle = join(home, folder, "YourTerms.app");
+  mkdirSync(bundle, { recursive: true });
+  return bundle;
+}
 
 const signed =
   "Executable=…\nAuthority=Developer ID Application: A (TEAMID1234)\nTeamIdentifier=TEAMID1234\n";
 const adHoc = "Executable=…\nSignature=adhoc\nTeamIdentifier=not set\n";
 
 // Squirrel.Mac takes only an update that meets the running app's designated requirement, which
-// for an ad hoc signature names that build alone; and replaces the app where it is.
+// for an ad hoc signature names that build alone; and replaces the app where it is, wherever that
+// is, if this account can write the app and its folder.
 test.each([
   {
     case: "signed, in Applications it can change",
     signature: signed,
     folder: "Applications",
-    mode: 0o700,
-    answer: true,
+    mode: { folder: 0o700, app: 0o700 },
+    answer: null,
+  },
+  {
+    case: "signed, in another folder it can change",
+    signature: signed,
+    folder: "Downloads",
+    mode: { folder: 0o700, app: 0o700 },
+    answer: null,
   },
   {
     case: "signed ad hoc",
     signature: adHoc,
     folder: "Applications",
-    mode: 0o700,
+    mode: { folder: 0o700, app: 0o700 },
     answer: "unsigned",
   },
   {
     case: "unsigned",
     signature: "code object is not signed at all",
     folder: "Applications",
-    mode: 0o700,
+    mode: { folder: 0o700, app: 0o700 },
     answer: "unsigned",
   },
   {
-    case: "in an Applications folder it cannot change",
+    case: "in a folder it cannot change",
     signature: signed,
     folder: "Applications",
-    mode: 0o500,
-    answer: "permission",
+    mode: { folder: 0o500, app: 0o700 },
+    answer: "notWritable",
   },
   {
-    case: "in a read-only folder elsewhere",
+    case: "that it cannot change, in a folder it can",
     signature: signed,
-    folder: "Downloads",
-    mode: 0o500,
-    answer: "location",
+    folder: "Applications",
+    mode: { folder: 0o700, app: 0o500 },
+    answer: "notWritable",
   },
-])(
-  "an app $case updates itself: $answer",
-  ({ signature, folder, mode, answer }) => {
-    const bundle = join(home, folder, "YourTerms.app");
-    mkdirSync(bundle, { recursive: true });
-    chmodSync(join(home, folder), mode);
-    expect(macSupport(bundle, home, signature)).toBe(answer);
-  },
-);
+])("an app $case: $answer", ({ signature, folder, mode, answer }) => {
+  const bundle = app(folder);
+  chmodSync(bundle, mode.app);
+  chmodSync(join(home, folder), mode.folder);
+  expect(macUnsupported(bundle, signature)).toBe(answer);
+});

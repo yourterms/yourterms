@@ -101,6 +101,19 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm install --frozen-lockfile
       - run: node apps/desktop/e2e/windows-update.ts build apps/desktop/out/windows-update
+      # The Setups of the two releases NSIS installed, which the test moves from, fetched here so
+      # the test itself stays offline, each checked against its release's published SHA256SUMS.
+      - name: Fetch the releases NSIS installed
+        shell: bash
+        working-directory: apps/desktop/out/windows-update
+        run: |
+          mkdir nsis
+          for version in 2026.12.1 2026.12.2; do
+            setup="YourTerms-Setup-$version-x64.exe"
+            url="https://github.com/yourterms/yourterms/releases/download/v$version"
+            curl -fsSL -o "nsis/$setup" "$url/$setup"
+            curl -fsSL "$url/SHA256SUMS" | grep "  $setup\$" | sed "s|  |  nsis/|" | sha256sum -c --strict -
+          done
       - run: node apps/desktop/e2e/windows-update.ts run apps/desktop/out/windows-update
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -252,16 +252,18 @@ async function check(): Promise<void> {
       return undefined; // no entry
     }
   };
-  // It kills every YourTerms, replaces the installed app with test builds and deletes its
-  // profile, so it runs only where nothing of a person's is at stake.
+  // It kills every YourTerms, replaces the installed app with test builds and deletes the default
+  // profile, so it runs only where nothing of a person's is at stake: no install and no profile,
+  // which an uninstall keeps.
   if (
     process.env.CI !== "true" ||
     registered() ||
     existsSync(home) ||
-    existsSync(nsisHome)
+    existsSync(nsisHome) ||
+    existsSync(profile)
   )
     throw new Error(
-      "windows-update.ts run refuses to run outside CI or where YourTerms is installed (docs/testing.md#tiers-and-time-limits)",
+      "windows-update.ts run refuses to run outside CI or where YourTerms is installed or has a profile (docs/testing.md#tiers-and-time-limits)",
     );
 
   // A second profile's path, with a space and a letter outside ASCII.
@@ -312,7 +314,7 @@ async function check(): Promise<void> {
     (
       JSON.parse(
         ps(
-          "@(Get-CimInstance Win32_Process -Filter \"Name='YourTerms.exe'\" | Select-Object ProcessId, ExecutablePath, CommandLine) | ConvertTo-Json -Compress",
+          "ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process -Filter \"Name='YourTerms.exe'\" | Select-Object ProcessId, ExecutablePath, CommandLine)",
         ) || "[]",
       ) as {
         ProcessId: number;
@@ -398,20 +400,83 @@ async function check(): Promise<void> {
       apps().some((each) => each.ProcessId === pid) ? undefined : true,
     );
 
-  /** What the stub opens now: the version folder of the app that runs after it, or "nothing". */
+  /**
+   * The version folder of the app on `on` (the default profile when null) that shows a top-level
+   * window, or undefined while none does.
+   */
+  const windowFrom = (on: string | null = null) => {
+    const shown = new Set(
+      [
+        JSON.parse(
+          ps(
+            "ConvertTo-Json -Compress -InputObject @(Get-Process -Name YourTerms -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object Id)",
+          ) || "[]",
+        ),
+      ].flat(),
+    );
+    const app = appOn(on);
+    return app && shown.has(app.ProcessId)
+      ? app.ExecutablePath.split(path.sep).at(-2)
+      : undefined;
+  };
+  const unresolved = (): string[] => {
+    try {
+      return JSON.parse(
+        readFileSync(path.join(profile, "updates.json"), "utf8"),
+      ).unresolved;
+    } catch {
+      return [];
+    }
+  };
+  /** The packages Squirrel's own RELEASES lists, the newest last. */
+  const listed = (): string[] =>
+    readFileSync(path.join(home, "packages", "RELEASES"), "utf8").match(
+      /\S+\.nupkg/g,
+    ) ?? [];
+  const squirrelLog = () =>
+    existsSync(path.join(home, "SquirrelSetup.log"))
+      ? readFileSync(path.join(home, "SquirrelSetup.log"), "utf8")
+      : "";
+  const shortcutsOf = () =>
+    [
+      path.join(
+        process.env.APPDATA ?? "",
+        "Microsoft",
+        "Windows",
+        "Start Menu",
+        "Programs",
+        "YourTerms",
+        "YourTerms.lnk",
+      ),
+      path.join(process.env.USERPROFILE ?? "", "Desktop", "YourTerms.lnk"),
+    ].filter((link) => existsSync(link));
+  const target = (link: string) =>
+    ps(
+      `(New-Object -ComObject WScript.Shell).CreateShortcut('${link}').TargetPath`,
+    );
+
+  /**
+   * What a start opens now, through the launcher the shortcuts start or through Update.exe: the
+   * version folder of the app whose window comes up, or "nothing". A start that opens nothing sends
+   * no event to wait for, so "nothing" means no window within 30 seconds, many times the second or
+   * two a working start takes here.
+   */
   async function whatOpens(through: "stub" | "Update.exe"): Promise<string> {
     stopAll();
-    await sleep(1000);
+    await until("every YourTerms to end", 30, () =>
+      apps().length === 0 ? true : undefined,
+    );
     if (through === "stub")
       spawn(stub, [], { detached: true, stdio: "ignore" }).unref();
     else
       ps(
         `Start-Process -FilePath '${updateExe}' -ArgumentList '--processStart','YourTerms.exe'`,
       );
-    await sleep(15_000);
-    const started = runningFrom(null) ?? "nothing";
+    const opened = await until("a window", 30, () => windowFrom()).catch(
+      () => "nothing",
+    );
     stopAll();
-    return started;
+    return opened;
   }
 
   /** B's package and list as a feed, as the app hands them to the built-in updater. */
@@ -420,12 +485,19 @@ async function check(): Promise<void> {
   copyFileSync(path.join(folder, packageOf(B)), path.join(feed, packageOf(B)));
   copyFileSync(path.join(folder, listOf(B)), path.join(feed, "RELEASES"));
 
-  /** After B's folder went wrong: Setup run again repairs it, and opens B. */
+  /** After B's folder went wrong: Setup run again repairs it, and B's window opens. */
   async function repairs(): Promise<void> {
     await setup(B);
     expect(folders(), [`app-${B}`]);
     expect(await whatOpens("stub"), `app-${B}`);
   }
+
+  /** Restart to update on A's window, once A shows B ready. */
+  const click = (window: string, offer: Status) =>
+    evaluate(
+      window,
+      `window.updates.install(${JSON.stringify(B)}, ${offer.action})`,
+    );
 
   /** Each case, run in turn; every failure is reported, then the run fails. */
   const cases: [string, () => Promise<void>][] = [
@@ -440,9 +512,6 @@ async function check(): Promise<void> {
         await evaluate(window, "window.close()");
         await gone(pid);
         const again = await readyOn(null);
-        fact(
-          `quit with B ready and opened again: ${runningFrom(null)}, B downloaded ${downloads()} times`,
-        );
         expect([runningFrom(null), downloads()], [`app-${A}`, 1]);
         await evaluate(again.window, `window.updates.setChannel("latest")`);
         expect(
@@ -454,49 +523,51 @@ async function check(): Promise<void> {
         rmSync(path.join(profile, "DevToolsActivePort"), { force: true });
         launch();
         await windowOf(profile, A);
-        fact(
-          `switched to a channel without B, quit and opened again: ${runningFrom(null)}`,
-        );
         expect([runningFrom(null), folders()], [`app-${A}`, [`app-${A}`]]);
       },
     ],
     [
-      // A updates itself to B on the member's click: B opens on A's profile, from its own folder,
-      // beside A's, and its start clears the version A recorded.
+      // A updates itself to B on the member's click: A records B, B opens its window from its own
+      // folder, beside A's, on A's profile, with none of A's arguments, and clears the record.
       "an update",
       async () => {
         await installA();
         const { window, offer, pid } = await readyOn(null);
+        const checks = asked.length;
         const clicked = Date.now();
-        await evaluate(
-          window,
-          `window.updates.install(${JSON.stringify(B)}, ${offer.action})`,
+        await click(window, offer);
+        await until("A recording B", 30, () =>
+          unresolved().includes(B) ? true : undefined,
         );
         await gone(pid);
         fact(
-          `from Restart to update to A closed (the built-in updater getting B ready included): ${seconds(clicked)}`,
+          `from Restart to update to A closed (Squirrel getting B ready included): ${seconds(clicked)}`,
         );
-        await until("B starting", 60, () => runningFrom(null) ?? undefined);
-        fact(
-          `from Restart to update to B running: ${seconds(clicked)}; B runs from ${runningFrom(null)} with ${JSON.stringify(apps().map((each) => each.CommandLine.split('" ').slice(1).join('" ')))}`,
+        expect(await until("B's window", 60, () => windowFrom()), `app-${B}`);
+        fact(`from Restart to update to B's window: ${seconds(clicked)}`);
+        expect(
+          [
+            runningFrom(null),
+            (appOn(null)?.CommandLine.split('" ')[1] ?? "").trim(),
+          ],
+          [`app-${B}`, ""],
         );
-        expect(runningFrom(null), `app-${B}`);
         await until("B clearing the version A recorded", 60, () =>
-          JSON.parse(readFileSync(path.join(profile, "updates.json"), "utf8"))
-            .unresolved.length === 0
-            ? true
-            : undefined,
+          unresolved().length === 0 ? true : undefined,
         );
-        fact(
-          `after the update: folders ${folders()}, entry ${registered()} with icon ${registered("DisplayIcon")}`,
+        await until("B checking for updates", 60, () =>
+          asked.slice(checks).includes("/releases/latest") ? true : undefined,
         );
-        expect([folders().sort(), registered()], [[`app-${A}`, `app-${B}`], B]);
+        expect(
+          [folders().sort(), registered(), registered("DisplayIcon")],
+          [[`app-${A}`, `app-${B}`], B, stub],
+        );
       },
     ],
     [
-      // Files attached while the built-in updater gets B ready hold the restart back: the window
-      // asks, B is installed meanwhile, and the question's Restart then restarts at once. The
-      // profile's path has a space and a letter outside ASCII, and the restart leaves it behind.
+      // Files attached while Squirrel gets B ready hold the restart back: B is installed by then,
+      // and the window asks; the question's Restart restarts with no second hand-over. The
+      // profile's path has a space and a letter outside ASCII; the restart leaves it behind.
       "a restart held back, then given",
       async () => {
         await installA();
@@ -507,88 +578,143 @@ async function check(): Promise<void> {
           `window.updates.install(${JSON.stringify(B)}, ${offer.action}); window.updates.setFilesHeld(true)`,
         );
         const asking = await settledStatus(window, ["asking", "failed"]);
-        fact(
-          `files attached during the native step: ${asking.state}, folders then ${folders()}`,
+        expect(
+          [
+            asking.state,
+            folders().sort(),
+            listed().includes(packageOf(B)),
+            runningFrom(second),
+          ],
+          ["asking", [`app-${A}`, `app-${B}`], true, `app-${A}`],
         );
-        expect([asking.state, runningFrom(second)], ["asking", `app-${A}`]);
         const confirmed = Date.now();
-        await evaluate(
-          window,
-          `window.updates.install(${JSON.stringify(B)}, ${asking.action})`,
-        );
+        await click(window, asking);
         await gone(pid);
-        await until("B starting", 60, () => runningFrom(null) ?? undefined);
-        fact(
-          `the question's Restart to B running: ${seconds(confirmed)}; B on the second profile: ${runningFrom(second) ?? "no"}, on the default one: ${runningFrom(null)}`,
+        expect(await until("B's window", 60, () => windowFrom()), `app-${B}`);
+        fact(`the question's Restart to B's window: ${seconds(confirmed)}`);
+        expect(
+          [runningFrom(second), runningFrom(null)],
+          [undefined, `app-${B}`],
         );
-        expect(runningFrom(null), `app-${B}`);
       },
     ],
     [
-      // Two profiles run A; one updates to B. The other keeps running A from A's folder, and its
-      // own Restart to update then finds B installed already.
+      // Two profiles run A; the default one updates to B. The other keeps running A from A's
+      // folder, and its own Restart to update fails: Squirrel, reading its feed, finds B
+      // installed already and nothing to install (docs/releasing.md: two profiles).
       "an update while a second profile runs",
       async () => {
         await installA();
         const second = path.join(work, "second");
         const other = await readyOn(second);
         const { window, offer, pid } = await readyOn(null);
-        await evaluate(
-          window,
-          `window.updates.install(${JSON.stringify(B)}, ${offer.action})`,
-        );
+        await click(window, offer);
         await gone(pid);
-        await until("B starting", 60, () => runningFrom(null) ?? undefined);
-        expect(
-          [runningFrom(null), runningFrom(second)],
-          [`app-${B}`, `app-${A}`],
-        );
-        await evaluate(
-          other.window,
-          `window.updates.install(${JSON.stringify(B)}, ${other.offer.action})`,
-        );
+        expect(await until("B's window", 60, () => windowFrom()), `app-${B}`);
+        expect(runningFrom(second), `app-${A}`);
+        const before = squirrelLog().length;
+        await click(other.window, other.offer);
         const then = await settledStatus(other.window, ["failed"]);
-        fact(
-          `the second profile's Restart to update with B installed by the first: ${then.state} (${then.reason}), still ${runningFrom(second)}`,
+        // Squirrel's log is not UTF-8, so the profile's folder is matched by its plain name.
+        const read = squirrelLog()
+          .slice(before)
+          .split("\n")
+          .some(
+            (line) =>
+              line.includes("Reading RELEASES file from") &&
+              line.includes(
+                `${path.sep}second${path.sep}Updates${path.sep}feed-`,
+              ),
+          );
+        expect(
+          [then.state, then.reason, read, runningFrom(second)],
+          ["failed", "install", true, `app-${A}`],
         );
       },
     ],
     [
-      // Squirrel's --update cut off at a few points, then what a start opens.
-      "an update cut off",
+      // A close the window cancels while the app restarts for B: an observation of what
+      // quitAndInstall does when the app does not quit, which nothing in the app does by itself.
+      "a close cancelled during the restart",
       async () => {
-        for (const after of [300, 1500, 4000]) {
-          await installA();
-          const update = spawn(updateExe, ["--update", feed], {
-            stdio: "ignore",
-          });
-          await sleep(after);
-          try {
-            run("taskkill", ["/F", "/T", "/PID", String(update.pid)]);
-          } catch {}
-          const releases = readFileSync(
-            path.join(home, "packages", "RELEASES"),
-            "utf8",
-          );
-          const left = folders().map(
-            (name) =>
-              `${name} (${readdirSync(path.join(home, name)).length} entries)`,
-          );
-          fact(
-            `--update cut off after ${after} ms: ${left.join(", ")}; RELEASES names ${releases.match(/\S+\.nupkg/g)}; the stub opens ${await whatOpens("stub")}, Update.exe opens ${await whatOpens("Update.exe")}`,
-          );
-          await repairs();
-        }
+        await installA();
+        const { window, offer, pid } = await readyOn(null);
+        await evaluate(
+          window,
+          "window.addEventListener('beforeunload', (event) => { event.preventDefault(); event.returnValue = false; }); true",
+        );
+        await click(window, offer);
+        const closed = await until("A closing", 30, () =>
+          apps().some((each) => each.ProcessId === pid) ? undefined : true,
+        ).catch(() => false);
+        const status = closed
+          ? null
+          : await evaluate(
+              window,
+              "new Promise((resolve) => window.updates.onChange((updates) => resolve(updates.status.state)))",
+            );
+        const waiting = ps(
+          "@(Get-CimInstance Win32_Process -Filter \"Name='Update.exe'\" | ForEach-Object CommandLine) -join ' | '",
+        );
+        fact(
+          `a close cancelled during the restart: A ${closed ? "closed" : `stayed open, showing ${status}`}; Update.exe running: ${waiting || "none"}`,
+        );
+        if (closed) return;
+        // A alone, not the Update.exe it started, which waits for A to end.
+        run("taskkill", ["/F", "/PID", String(pid)]);
+        const after = await until(
+          "a window after A was ended",
+          30,
+          windowFrom,
+        ).catch(() => "nothing");
+        fact(`once A was ended, the waiting Update.exe opened: ${after}`);
       },
     ],
+    ...(
+      [
+        [
+          "Squirrel's copy of the package",
+          () => existsSync(path.join(home, "packages", packageOf(B))),
+        ],
+        ["B's folder", () => existsSync(path.join(home, `app-${B}`))],
+        [
+          "B's program",
+          () => existsSync(path.join(home, `app-${B}`, "YourTerms.exe")),
+        ],
+      ] as const
+    ).map(([point, reached]): [string, () => Promise<void>] => [
+      // Squirrel's --update ended as soon as `point` appears, as a shutdown or an antivirus can
+      // end it: the cut must happen while Update.exe still runs, or the case fails. What a start
+      // opens then is an observation; Setup repairing it is what the case asserts.
+      `an update cut off once ${point} appears`,
+      async () => {
+        await installA();
+        const update = spawn(updateExe, ["--update", feed], {
+          stdio: "ignore",
+        });
+        const ended = new Promise((resolve) => update.once("exit", resolve));
+        await until(point, 60, () => (reached() ? true : undefined), 5);
+        run("taskkill", ["/F", "/T", "/PID", String(update.pid)]);
+        await ended;
+        const left = folders().map(
+          (name) =>
+            `${name} (${readdirSync(path.join(home, name)).length} entries)`,
+        );
+        fact(
+          `--update cut off once ${point} appeared: ${left.join(", ")}; RELEASES lists ${listed()}; the launcher opens ${await whatOpens("stub")}, Update.exe opens ${await whatOpens("Update.exe")}`,
+        );
+        await repairs();
+      },
+    ]),
     [
       // A higher folder with nothing in it, as an extraction cut off just after it began.
       "a higher empty folder",
       async () => {
         await installA();
         mkdirSync(path.join(home, "app-2099.1.1"));
-        fact(
-          `an empty app-2099.1.1 beside A: the stub opens ${await whatOpens("stub")}, Update.exe opens ${await whatOpens("Update.exe")}`,
+        expect(
+          [await whatOpens("stub"), await whatOpens("Update.exe")],
+          ["nothing", `app-${A}`],
         );
         await repairs();
       },
@@ -600,8 +726,9 @@ async function check(): Promise<void> {
         await installA();
         run(updateExe, ["--update", feed]);
         rmSync(path.join(home, `app-${B}`, "YourTerms.exe"));
-        fact(
-          `B without YourTerms.exe: the stub opens ${await whatOpens("stub")}, Update.exe opens ${await whatOpens("Update.exe")}`,
+        expect(
+          [await whatOpens("stub"), await whatOpens("Update.exe")],
+          ["nothing", "nothing"],
         );
         await repairs();
       },
@@ -616,8 +743,9 @@ async function check(): Promise<void> {
           path.join(home, `app-${B}`, "resources", "app.asar"),
           4096,
         );
-        fact(
-          `B with a damaged app.asar: the stub opens ${await whatOpens("stub")}`,
+        expect(
+          [await whatOpens("stub"), await whatOpens("Update.exe")],
+          ["nothing", "nothing"],
         );
         await repairs();
       },
@@ -632,8 +760,9 @@ async function check(): Promise<void> {
         const appB = path.join(home, `app-${B}`);
         run("icacls", [appB, "/deny", `${user}:(OI)(CI)(X)`]);
         try {
-          fact(
-            `B that Windows will not start: the stub opens ${await whatOpens("stub")}, Update.exe opens ${await whatOpens("Update.exe")}`,
+          expect(
+            [await whatOpens("stub"), await whatOpens("Update.exe")],
+            ["nothing", "nothing"],
           );
         } finally {
           run("icacls", [appB, "/remove:d", user]);
@@ -642,7 +771,8 @@ async function check(): Promise<void> {
       },
     ],
     [
-      // Setup run again while the app runs, with files attached to a message not sent.
+      // Setup run again while the app runs, with files attached to a message not sent: it ends
+      // the app and installs afresh, keeping the profile.
       "Setup while the app runs",
       async () => {
         await installA();
@@ -650,53 +780,61 @@ async function check(): Promise<void> {
         await evaluate(window, "window.updates.setFilesHeld(true)");
         writeFileSync(path.join(profile, "kept"), "");
         await setup(B);
-        fact(
-          `Setup of B while A ran with files held: A ${apps().some((each) => each.ProcessId === pid) ? "still runs" : "was ended"}; folders ${folders()}; profile kept: ${existsSync(path.join(profile, "kept"))}`,
-        );
         expect(
-          [folders(), existsSync(path.join(profile, "kept"))],
-          [[`app-${B}`], true],
+          [
+            apps().some((each) => each.ProcessId === pid),
+            folders(),
+            existsSync(path.join(profile, "kept")),
+          ],
+          [false, [`app-${B}`], true],
         );
       },
     ],
     [
-      // Squirrel's uninstall: the program and its entry go, the profile stays.
+      // Squirrel's uninstall, as Settings › Apps runs it: the app ends, its shortcuts and entry
+      // go, and the profile stays; a folder it cannot delete is left marked.
       "an uninstall",
       async () => {
         await installA();
+        expect(shortcutsOf().map(target), [stub, stub]);
         launch();
         await windowOf(profile, A);
         run(updateExe, ["--uninstall"]);
-        await sleep(5000);
-        fact(
-          `after --uninstall: the app ${apps().length ? "still runs" : "was ended"}; ${existsSync(home) ? `left ${readdirSync(home)}` : "its folder is gone"}; entry ${registered() ?? "gone"}; profile kept: ${existsSync(profile)}`,
+        await until("the app ending", 30, () =>
+          apps().length === 0 ? true : undefined,
         );
-        expect([registered(), existsSync(profile)], [undefined, true]);
-        stopAll();
+        fact(
+          `after the uninstall, the install folder ${existsSync(home) ? `holds ${readdirSync(home)}` : "is gone"}`,
+        );
+        expect(
+          [registered(), shortcutsOf(), existsSync(profile)],
+          [undefined, [], true],
+        );
         rmSync(home, { recursive: true, force: true, maxRetries: 5 });
       },
     ],
     ...NSIS.map((version): [string, () => Promise<void>] => [
       // A member on a release NSIS installed closes it, uninstalls it and runs the new Setup:
-      // their profile stays, and the new shortcuts open the new app.
+      // their profile and both update choices stay, and the new shortcuts open the new app.
       `moving from ${version}`,
       async () => {
         stopAll();
         rmSync(home, { recursive: true, force: true, maxRetries: 5 });
-        rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
-        const old = path.join(work, setupOf(version));
-        const response = await fetch(
-          `https://github.com/yourterms/yourterms/releases/download/v${version}/${setupOf(version)}`,
-        );
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        writeFileSync(old, Buffer.from(await response.arrayBuffer()));
-        run(old, ["/S"]);
+        await until("the earlier profile to go", 30, () => {
+          try {
+            rmSync(profile, { recursive: true, force: true });
+            return true;
+          } catch {
+            return undefined;
+          }
+        });
+        run(path.join(folder, "nsis", setupOf(version)), ["/S"]);
         expect(registered(), version);
         spawn(path.join(nsisHome, "YourTerms.exe"), [], {
           detached: true,
           stdio: "ignore",
         }).unref();
-        await until("the old app writing its profile", 60, () =>
+        await until("the old app making its profile", 60, () =>
           existsSync(profile) ? true : undefined,
         );
         writeFileSync(
@@ -704,33 +842,29 @@ async function check(): Promise<void> {
           `${JSON.stringify({ channel: "latest", automatic: true, unresolved: [] })}\n`,
         );
         stopAll();
-        await sleep(1000);
+        await until("the old app ending", 30, () =>
+          apps().length === 0 ? true : undefined,
+        );
         run(path.join(nsisHome, "Uninstall YourTerms.exe"), ["/S"]);
         await until("the old app's uninstall", 60, () =>
           existsSync(nsisHome) || registered() ? undefined : true,
         );
         await setup(A);
-        const link = ps(
-          "(Get-ChildItem -LiteralPath ([Environment]::GetFolderPath('Programs')) -Recurse -Filter 'YourTerms.lnk' | Select-Object -First 1).FullName",
-        );
-        const shortcut = ps(
-          `(New-Object -ComObject WScript.Shell).CreateShortcut('${link}').TargetPath`,
-        );
-        fact(`the Start menu shortcut: ${link}`);
+        const links = shortcutsOf();
         rmSync(path.join(profile, "DevToolsActivePort"), { force: true });
-        spawn(shortcut, ["--remote-debugging-port=0"], {
+        spawn(target(links[0] ?? ""), ["--remote-debugging-port=0"], {
           detached: true,
           stdio: "ignore",
         }).unref();
         const window = await windowOf(profile, A);
-        const channel = await evaluate(
+        const choices = await evaluate(
           window,
-          "new Promise((resolve) => window.updates.onChange((updates) => resolve(updates.channel)))",
+          "new Promise((resolve) => window.updates.onChange((updates) => resolve([updates.channel, updates.automatic])))",
         );
-        fact(
-          `from ${version}: uninstalled, then Setup: entry ${registered()}, Start menu shortcut ${shortcut}, the profile's channel ${channel}`,
+        expect(
+          [registered(), links.map(target), choices],
+          [A, [stub, stub], ["latest", true]],
         );
-        expect([registered(), shortcut, channel], [A, stub, "latest"]);
         stopAll();
       },
     ]),

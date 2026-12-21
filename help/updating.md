@@ -106,7 +106,7 @@ Your chats from after the update stay only in the `yourterms.after-update-…` f
 
 If you run YourTerms 2026.12.1 or 2026.12.2, update by hand once, because those two versions install differently from the ones after them:
 
-1. Close YourTerms.
+1. Send or save any message you haven't sent that has files attached, and close YourTerms.
 2. Open Windows Settings › Apps, find YourTerms and choose **Uninstall**. Your agents, chats and app settings stay.
 3. Download `YourTerms-Setup-<version>-x64.exe` from the newest release on the [releases page](https://github.com/yourterms/yourterms/releases) and run it, as [installing the app](installing.md#the-app-on-windows) shows.
 
@@ -114,16 +114,22 @@ YourTerms opens with your settings as they were. From then on, updates download 
 
 ### How it updates
 
-When a newer version is out, YourTerms downloads it in the background, whether or not **Automatic updates** is on, and checks that the files match the release. The update is about 160 megabytes, downloaded on any connection, metered ones included; if no data comes for a minute the download stops, and the next try starts over. Once downloaded it stays on disk across launches until it is installed, replaced by a newer version, or removed because a check no longer offers it. A download alone changes nothing: closing and opening YourTerms opens the same version. Select **Restart to update** to install it.
+When a newer version is out, YourTerms downloads it in the background, whether or not **Automatic updates** is on, and checks that the files match the release. The update is about 160 megabytes, downloaded on any connection, metered ones included; if no data comes for a minute the download stops, and the next try starts over. Once downloaded it normally stays on disk across launches until it is installed, replaced by a newer version, or removed because a check no longer offers it; if YourTerms can't keep it, it downloads it again. A download alone changes nothing: closing and opening YourTerms opens the same version. Select **Restart to update** to install it.
 
 Meanwhile a small icon at the bottom of the bar on the left, above your picture, fills a circle as the download comes in; point at it to see how far it is. In a narrow window that bar is in the sidebar: select **Open sidebar** to see it. Once the update is ready, pointing at the icon says **Restart to update to** the new version: select it, and the icon spins for about ten seconds while YourTerms installs the new version beside the one you have; then YourTerms closes and opens again on the new version by itself, with its window where it was and the agent you had open. If your screens changed meanwhile, the window is moved onto one; if that agent is gone, YourTerms opens on your primary agent. Nothing closes because a download finished: YourTerms waits for you, or, with **Automatic updates** on, until you have been away. Your agents keep working on the agent host meanwhile, and a reply in progress goes on when YourTerms is back. Your app data and your saved draft text stay.
 
-Restarting removes the files attached to messages you haven't sent, earlier drafts included, so while there are some, YourTerms asks **Restart to update?** first: send them, or attach them again afterwards, and select **Restart**, or **Cancel** to keep them. It also asks if you attach a file while it installs, before it closes; by then the new version is installed, so if you close YourTerms yourself instead, it opens on the new version next time. If a newer version turns up while it asks, the question closes, and you choose again for the new one.
+Restarting removes the files attached to messages you haven't sent, earlier drafts included, so while there are some, YourTerms asks **Restart to update?** first: send them, or attach them again afterwards, and select **Restart**, or **Cancel** to keep them. If a newer version turns up while it asks, the question closes, and you choose again for the new one. While the icon spins, YourTerms has begun installing, and then:
 
-If an update fails, the icon turns red and says **Couldn't update** to that version. Selecting it, or **Try again** in Settings › Updates, checks for the release afresh: if it finds the same version, as signed before, it gets it ready again; if the release changed, or a newer one is out, that is what you see next, and a version that failed to install may need **Try again** once more. What happens without it depends on whether YourTerms had started installing that version:
+- if you selected **Restart to update** and attach a file meanwhile, it asks **Restart to update?** before it closes;
+- if you already answered **Restart**, it closes whatever files you attach meanwhile;
+- if it began by itself while you were away and you come back, or attach a file, it stays open and shows the update ready again: it restarts when you select **Restart to update**, or the next time you are away with no files attached.
+
+Once it has installed the new version, closing and opening YourTerms yourself opens the new version too.
+
+If an update fails, the icon turns red and says **Couldn't update** to that version. Selecting it, or **Try again** in Settings › Updates, checks for the release afresh: if it finds the same version, as signed before, it gets it ready again, downloading it again unless the earlier download is still there and still matches; if the release changed, or a newer one is out, that is what you see next, and a version that failed to install may need **Try again** once more. What happens without it depends on whether YourTerms had started installing that version:
 
 - If it hadn't, because the download failed or didn't match what YourTerms signed, or YourTerms couldn't note the update in its settings, nothing changed, and YourTerms downloads that version again by itself at its next check. If YourTerms couldn't note it, closing other programs that may be using YourTerms' files can help; then select **Try again**.
-- Once YourTerms has gone on to install a version, it never tries that version again by itself, even with Automatic updates on and after a restart: if it couldn't install it, the update didn't finish, or a later try of that version fails in any way, it waits for **Try again**, and then it installs only when you select **Restart to update**, not by itself while you are away. A newer version still downloads as usual.
+- Once YourTerms has gone on to install a version, it never tries that version again by itself, even with Automatic updates on and after a restart: if it couldn't install it, the update didn't finish, or a later try of that version fails in any way, it waits for **Try again**, and then it installs only when you select **Restart to update**, not by itself while you are away, unless it had already installed the new version, which then restarts the next time you are away. A newer version still downloads as usual.
 
 Settings › Updates also has:
 
@@ -136,9 +142,9 @@ If Settings says updates are paused because YourTerms can't read its update sett
 
 ### If YourTerms doesn't open after an update
 
-If YourTerms closed to install an update and its window doesn't come back within a minute, open YourTerms from the Start menu. If it still doesn't open, or a message says it can't start, run Setup again: download `YourTerms-Setup-<version>-x64.exe` from the newest release on the [releases page](https://github.com/yourterms/yourterms/releases) and run it. It closes YourTerms if it runs, removes the installed app and installs it afresh, and opens it; your agents, chats and app settings stay, but files attached to messages you haven't sent are lost.
+If YourTerms closed to install an update and its window doesn't come back within a minute, open YourTerms from the Start menu. If it still doesn't open, a message says it can't start, or it keeps opening on the old version after **Try again**, run Setup again: download `YourTerms-Setup-<version>-x64.exe` from the newest release on the [releases page](https://github.com/yourterms/yourterms/releases) and run it. It closes YourTerms if it runs, removes the installed app and installs it afresh, and opens it; your agents, chats and app settings stay, but files attached to messages you haven't sent are lost.
 
-**By hand:** you can always update by running a newer release's Setup the same way.
+**By hand:** you can always update by running a newer release's Setup the same way; send or save unsent attached files first, as [installing the app](installing.md#the-app-on-windows) says.
 
 ## The app on a Mac
 

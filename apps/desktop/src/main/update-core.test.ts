@@ -154,7 +154,7 @@ const pendingOn = (saved: Saved) =>
   saved.unresolved.filter((each) => isNewer(each, RUNNING));
 
 function seed(saved: Saved, supported = true): Node {
-  const state = initial(RUNNING, supported);
+  const state = initial(RUNNING, supported ? null : "copy");
   const ghost: Ghost = {
     supported,
     loaded: false,
@@ -1704,7 +1704,7 @@ test("an event that does not change the record does not read it", () => {
     },
   });
   const running: State = {
-    ...initial(RUNNING, true),
+    ...initial(RUNNING, null),
     run: "running",
     unresolved,
   };
@@ -1778,7 +1778,7 @@ test("a waiting download's looks and file changes do not read the record", () =>
     },
   });
   const waiting: State = {
-    ...initial(RUNNING, true),
+    ...initial(RUNNING, null),
     run: "running",
     automatic: true,
     unresolved,
@@ -1800,4 +1800,105 @@ test("a waiting download's looks and file changes do not read the record", () =>
   checkDue(held);
   view(held);
   expect(reads).toBe(0);
+});
+
+// The walk does not send `installed`, the built-in updater's report of what it installed, so these
+// tests cover the paths that turn on it.
+const at = (node: Node) => ({ now: node.t, idle: node.away ? AWAY : 0 });
+const send = (state: State, event: Event, idle = 0) =>
+  step(state, event, { now: 0, idle });
+
+test("a version the built-in updater installed, offered again after a switch of channel, waits ready with no download and restarts on a click without a second hand-over", () => {
+  const handed = replay(OFF, [
+    ...FOUND,
+    "download: ready",
+    `Restart to update on ${A}`,
+    "files attached",
+  ]);
+  let state = send(last(handed).state, { type: "installed", version: A }).state;
+  const phase = state.offer?.phase;
+  if (phase?.kind !== "handingOver") throw new Error("not handed over");
+  state = send(state, {
+    type: "handedOver",
+    job: phase.job,
+    result: "started",
+  }).state;
+  expect(view(state).status).toMatchObject({ state: "asking", version: A });
+  state = send(state, { type: "filesHeld", held: false }).state;
+  // The member's return or files held kept the app open; then they switch channel.
+  state = send(state, { type: "choose", choice: { channel: "latest" } }).state;
+  const switched = send(state, {
+    type: "saved",
+    choices: { channel: "latest", automatic: false },
+  });
+  const g = switched.effects.find((each) => each.type === "fetchRelease");
+  if (g?.type !== "fetchRelease") throw new Error("no check");
+  state = send(switched.state, {
+    type: "release",
+    g: g.g,
+    result: { version: A },
+  }).state;
+  const listed = send(state, {
+    type: "list",
+    g: g.g,
+    result: {
+      files: [{ name: A, sum: `${A} sum 1`, url: A, size: 100 }],
+    },
+  });
+  expect(listed.effects.map((each) => each.type)).toEqual([]);
+  const ready = view(listed.state).status;
+  expect(ready).toMatchObject({ state: "ready", version: A });
+  if (!("action" in ready)) throw new Error("no action");
+  const clicked = send(listed.state, {
+    type: "click",
+    version: A,
+    action: ready.action,
+  });
+  expect(clicked.effects.map((each) => each.type)).toEqual(["restart"]);
+});
+
+test("a version the built-in updater installed whose restart the member's return held back restarts by itself once they are away again", () => {
+  const nodes = replay(ON, [
+    ...FOUND,
+    "download: ready",
+    "member leaves",
+    "30-second look",
+  ]);
+  let state = last(nodes).state;
+  state = send(state, { type: "installed", version: A }).state;
+  const phase = state.offer?.phase;
+  if (phase?.kind !== "handingOver") throw new Error("not handed over");
+  // Back at the computer as it got ready: the app stays open.
+  const back = send(state, {
+    type: "handedOver",
+    job: phase.job,
+    result: "started",
+  });
+  expect(back.effects).toEqual([]);
+  expect(view(back.state).status).toMatchObject({
+    state: "ready",
+    installsWhenAway: true,
+  });
+  const away = send(back.state, { type: "poll" }, AWAY);
+  expect(away.effects.map((each) => each.type)).toEqual(["restart"]);
+});
+
+test("Try again is used up once accepted: sent again after its check failed, it starts no second check", () => {
+  const failed = replay(OFF, [...FOUND, "download: download"]);
+  const before = view(last(failed).state).status;
+  if (!("action" in before)) throw new Error("no action");
+  const retried = replay(last(failed), [
+    `Try again on ${A}`,
+    "release list: unknown",
+  ]);
+  const again = step(
+    last(retried).state,
+    { type: "click", version: A, action: before.action },
+    at(last(retried)),
+  );
+  expect(again.effects).toEqual([]);
+  expect(view(last(retried).state).status).toMatchObject({
+    state: "failed",
+    version: A,
+  });
 });

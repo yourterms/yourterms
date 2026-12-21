@@ -45,7 +45,9 @@ const pdfjs = path.dirname(
 // packages it finds (README: Third-party licences): Tailwind, whose generated CSS (its preflight)
 // the style sheet holds, and the third-party code and data PDF.js bundles beyond its own licence,
 // through the `pdfjs-data` modules below. PDF.js's Liberation fonts (GPL with a font exception)
-// are not bundled at all (src/renderer/viewer/pdf.ts).
+// are not bundled at all (src/renderer/viewer/pdf.ts). Squirrel.Windows, whose Update.exe and
+// launcher the Windows install carries, comes from Forge's Squirrel maker after this build, and
+// electron-winstaller ships no copy of its licence, so the repository keeps one (notices/).
 const notices: Notice[] = [
   [
     "tailwindcss",
@@ -82,6 +84,10 @@ const notices: Notice[] = [
       path.join(pdfjs, "wasm/LICENSE_QCMS"),
       path.join(pdfjs, "wasm/LICENSE_PDFJS_QCMS"),
     ],
+  ],
+  [
+    "Squirrel.Windows 2.0.1 (the Windows installer and updater)",
+    [path.join(import.meta.dirname, "notices/Squirrel.Windows-COPYING")],
   ],
 ];
 

@@ -209,12 +209,20 @@ export type UpdateStatus =
       action: number;
     };
 
+/**
+ * Why a copy of the app cannot update itself, each with its words in Settings: `copy`, a build
+ * that is not an installed release (a checkout says 0.0.0); on a Mac, `unsigned`, an app not
+ * signed with a certificate, `notWritable`, an app in a folder the account cannot write, and
+ * `readOnly`, an app running from a read-only place such as its disk image.
+ */
+export type Unsupported = "copy" | "unsigned" | "notWritable" | "readOnly";
+
 /** The app's own updates, as the window shows them. */
 export type Updates = {
   /** This app's version: a release's `YYYY.M.N`, or `0.0.0` from a checkout. */
   version: string;
-  /** Whether this app updates itself: an installed release on Windows does; a checkout does not. */
-  supported: boolean;
+  /** Why this app does not update itself, or null when it does. */
+  unsupported: Unsupported | null;
   channel: UpdateChannel;
   /** Restart to install a ready update once the member has been away for 10 minutes. */
   automatic: boolean;

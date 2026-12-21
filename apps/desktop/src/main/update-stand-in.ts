@@ -5,7 +5,7 @@
 // that folder gives. A packaged app ignores it (main.ts), so an installed app only ever takes
 // GitHub's releases, signed with release-key.json's keys.
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { copyFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { Channel } from "@yourterms/protocol/release";
 import type { BuiltIn } from "./updates.ts";
@@ -37,29 +37,31 @@ export function updateStandIn(
     readFileSync(path.join(folder, "stand-in.json"), "utf8"),
   ) as { releases: string; keys: StandIn["keys"]; reopen: string[] };
   const version = readFileSync(path.join(folder, "version"), "utf8").trim();
-  let feed: string | null = null;
+  /** The package the stand-in took from the last feed, as Squirrel copies it into `packages`. */
+  const taken = path.join(folder, "installed.sh");
+  let ready = false;
   return {
     version,
     releases,
     keys,
     builtIn: {
-      // The feed is a folder holding the checked update, a shell script here, as on Windows.
-      // While the stand-in's folder holds `hold`, it is not ready yet, as a built-in updater slow
-      // to unpack, so a flow can act meanwhile.
+      // The feed is a folder holding the checked update, a shell script here, as on Windows; the
+      // stand-in takes its package, as Squirrel does, before the feed goes. While the stand-in's
+      // folder holds `hold`, it is not ready yet, as a built-in updater slow to unpack, so a flow
+      // can act meanwhile.
       prepare: async (url) => {
         while (existsSync(path.join(folder, "hold")))
           await new Promise((resolve) => setTimeout(resolve, 100));
-        feed = url;
+        const update = readdirSync(url).find((name) => name.endsWith(".nupkg"));
+        if (!update) throw new Error("the feed holds no package");
+        copyFileSync(path.join(url, update), taken);
+        ready = true;
       },
       // As the built-in updater's restart: a detached shell waits for this process to end, runs
       // the update, and opens the app again with `reopen`: the new version, or, when the script
       // failed, the one that was there.
       restart: () => {
-        if (!feed) throw new Error("no update is ready");
-        const update = readdirSync(feed).find((name) =>
-          name.endsWith(".nupkg"),
-        );
-        if (!update) throw new Error("the feed holds no package");
+        if (!ready) throw new Error("no update is ready");
         const script = [
           'while kill -0 "$YOURTERMS_PID" 2>/dev/null; do sleep 0.1; done',
           'sh "$YOURTERMS_UPDATE"',
@@ -71,7 +73,7 @@ export function updateStandIn(
           env: {
             ...process.env,
             YOURTERMS_PID: String(process.pid),
-            YOURTERMS_UPDATE: path.join(feed, update),
+            YOURTERMS_UPDATE: taken,
           },
         }).unref();
         quit();

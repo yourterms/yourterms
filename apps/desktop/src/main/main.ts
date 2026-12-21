@@ -14,7 +14,6 @@ import {
   Menu,
   type MenuItemConstructorOptions,
   nativeTheme,
-  net,
   powerMonitor,
   type Rectangle,
   screen,
@@ -27,6 +26,7 @@ import {
   type MenuCommand,
   opensAsProgram,
   type RunnerReply,
+  type Unsupported,
 } from "../preload/bridge.ts";
 import { copyName, inFolder, saveCopy } from "./files.ts";
 import {
@@ -37,18 +37,12 @@ import {
   saveHostAddress,
 } from "./host.ts";
 import { isWebLink } from "./links.ts";
-import {
-  bundleOf,
-  type MacSupport,
-  mac,
-  macSupport,
-  signatureOf,
-} from "./mac-update.ts";
+import { bundleOf, mac, macUnsupported, signatureOf } from "./mac-update.ts";
 import { mcpSignIn } from "./mcp-sign-in.ts";
 import { createRunnerLink } from "./runner-link.ts";
 import { isRelease } from "./update-core.ts";
 import { updateStandIn } from "./update-stand-in.ts";
-import { type BuiltIn, createUpdater, RELEASES, windows } from "./updates.ts";
+import { builtIn, createUpdater, RELEASES, windows } from "./updates.ts";
 import { fitInto } from "./window-place.ts";
 
 // Set by Forge's Vite plugin: the dev server URL under `electron-forge start`, undefined when packaged.
@@ -129,29 +123,30 @@ function isAppPage(url: string | undefined): boolean {
 app.enableSandbox();
 
 /**
- * Whether this app updates itself (updates.ts): a release on Windows, installed by its Setup, or on
- * macOS, signed with a certificate and where it can replace itself, else why not (mac-update.ts); a
- * checkout's version is 0.0.0, which no release carries.
+ * Why this app does not update itself (updates.ts), or null when it does: a release on Windows,
+ * installed by its Setup, or on macOS, signed with a certificate where this account can write it
+ * (mac-update.ts); a checkout's version is 0.0.0, which no release carries.
  */
-function updatesSupport(): boolean | Exclude<MacSupport, true> {
-  if (!isRelease(app.getVersion())) return false;
-  if (process.platform === "win32") return true;
-  if (process.platform !== "darwin") return false;
+function updatesUnsupported(): Unsupported | null {
+  if (!isRelease(app.getVersion())) return "copy";
+  if (process.platform === "win32") return null;
+  if (process.platform !== "darwin") return "copy";
   const bundle = bundleOf(process.execPath);
-  return macSupport(bundle, app.getPath("home"), signatureOf(bundle));
+  return macUnsupported(bundle, signatureOf(bundle));
 }
-const updatesSupported = updatesSupport();
+const unsupported = updatesUnsupported();
+const updatesSupported = unsupported === null;
 
 // An installed release runs once per profile, as Slack's does: starting it again brings the open
 // window forward. So one process owns the profile, and with it the updater's download folder.
 if (
   !squirrelEvent &&
-  updatesSupported === true &&
+  updatesSupported &&
   !app.requestSingleInstanceLock()
 )
   app.exit();
 // The taskbar groups the window with the shortcuts Squirrel made, which carry this id.
-if (updatesSupported === true && process.platform === "win32")
+if (updatesSupported && process.platform === "win32")
   app.setAppUserModelId("com.squirrel.YourTerms.YourTerms");
 app.on("second-instance", () => {
   const [window] = BrowserWindow.getAllWindows();
@@ -677,15 +672,19 @@ function updateApp(): void {
   const standIn = updateStandIn(app.isPackaged, () => app.quit());
   const updater = createUpdater({
     version: standIn?.version ?? app.getVersion(),
-    supported: standIn !== null || updatesSupported === true,
+    unsupported: standIn ? null : unsupported,
     settingsFile: path.join(app.getPath("userData"), "updates.json"),
     folder: path.join(app.getPath("userData"), "Updates"),
     releases: standIn?.releases ?? RELEASES,
     keys: standIn?.keys,
-    fetch: (url, init) => net.fetch(url, init),
+    // An in-memory session of its own, which keeps no cookies on disk: on a Mac a new version's
+    // default cookie store can wait on a Keychain prompt at its first signed start. It takes the
+    // system's proxy settings as the default session does, which sets none of its own.
+    fetch: (url, init) => session.fromPartition("updates").fetch(url, init),
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
-    platform: process.platform === "darwin" ? mac : windows,
-    builtIn: standIn?.builtIn ?? builtInUpdater(),
+    platform:
+      process.platform === "darwin" ? mac(bundleOf(process.execPath)) : windows,
+    builtIn: standIn?.builtIn ?? builtIn(autoUpdater),
     onChange: (updates) => {
       for (const window of BrowserWindow.getAllWindows())
         if (!window.webContents.isDestroyed())
@@ -717,46 +716,6 @@ function updateApp(): void {
   void updater.start();
   // A computer that slept may have missed releases; checking at once on waking, as VS Code does.
   powerMonitor.on("resume", () => updater.check());
-}
-
-// Electron's autoUpdater, one feed at a time (updates.ts): getting an update ready ends with its
-// `update-downloaded`, or with its `error`, or with `update-not-available` when the feed offers
-// nothing newer than what it installed; restarting into it is `quitAndInstall`, which tells of
-// having nothing to restart into only by an `error` event, at once.
-function builtInUpdater(): BuiltIn {
-  return {
-    prepare: (url) =>
-      new Promise((resolve, reject) => {
-        const settle = (error?: Error) => {
-          autoUpdater.off("update-downloaded", ready);
-          autoUpdater.off("update-not-available", none);
-          autoUpdater.off("error", settle);
-          if (error) reject(error);
-          else resolve();
-        };
-        const ready = () => settle();
-        const none = () => settle(new Error("the feed offers no update"));
-        autoUpdater.on("update-downloaded", ready);
-        autoUpdater.on("update-not-available", none);
-        autoUpdater.on("error", settle);
-        try {
-          autoUpdater.setFeedURL({ url });
-          void autoUpdater.checkForUpdates();
-        } catch (error) {
-          settle(error as Error);
-        }
-      }),
-    restart: () => {
-      let refused: Error | undefined;
-      const refuse = (error: Error) => {
-        refused = error;
-      };
-      autoUpdater.once("error", refuse);
-      autoUpdater.quitAndInstall();
-      autoUpdater.off("error", refuse);
-      if (refused) throw refused;
-    },
-  };
 }
 
 app.on("window-all-closed", () => {
