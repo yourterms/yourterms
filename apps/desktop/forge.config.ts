@@ -35,10 +35,8 @@ export default {
   },
   // The Windows installer and update package (docs/releasing.md#the-windows-app), with the names
   // release.py gives them. `name` is Squirrel's package id: the install folder under %LOCALAPPDATA%,
-  // the uninstall entry and the package's name, so it never changes. No icon address, which
-  // Squirrel would download when it installs: the app's own start sets the uninstall entry's icon
-  // (main.ts). Chromium's licences go into the package beside Electron's `LICENSE`, which is the
-  // only licence Squirrel's package template takes.
+  // the uninstall entry and the package's name, so it never changes. The manifest is our own
+  // (squirrel.nuspec), which names no icon address and carries Chromium's licences.
   makers: [
     new MakerSquirrel({
       name: "YourTerms",
@@ -47,12 +45,9 @@ export default {
       description: "YourTerms",
       setupExe: `YourTerms-Setup-${desktop.version}-x64.exe`,
       setupIcon: "icon/icon.ico",
-      iconUrl: "",
+      nuspecTemplate: path.join(import.meta.dirname, "squirrel.nuspec"),
       noMsi: true,
       noDelta: true,
-      additionalFiles: [
-        { src: "LICENSES.chromium.html", target: "lib\\net45" },
-      ],
     }),
   ],
   hooks: {
