@@ -371,14 +371,20 @@ export function ErrorIcon() {
   );
 }
 
-// The busy mark appears after a delay so brief waits do not flash.
-// With reduced motion it shows at once and stands still. 14 px, or 12 px `small` after a name.
-export function Spinner({ small = false }: { small?: boolean }) {
+// Delay motion for brief waits. Show the mark at once if the control would
+// otherwise look empty. Reduced motion keeps the mark still.
+export function Spinner({
+  small = false,
+  standalone = false,
+}: {
+  small?: boolean;
+  standalone?: boolean;
+}) {
   return (
     <svg
       viewBox="0 0 16 16"
       aria-hidden="true"
-      className={`${small ? "size-3" : "size-3.5"} flex-none fill-none stroke-current stroke-2 motion-safe:animate-spinner motion-safe:opacity-0`}
+      className={`${small ? "size-3" : "size-3.5"} flex-none fill-none stroke-current stroke-2 motion-safe:animate-spinner ${standalone ? "" : "motion-safe:opacity-0"}`}
     >
       <circle cx="8" cy="8" r="6" className="opacity-25" />
       <path d="M8 2a6 6 0 0 1 6 6" className="[stroke-linecap:round]" />

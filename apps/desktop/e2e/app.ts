@@ -623,6 +623,24 @@ export const test = base.extend<{ profile: Profile }>({
 
 export { expect };
 
+/** An icon on its own must be visible even before the spinner starts moving. */
+export async function expectBusyIcon(control: Locator): Promise<void> {
+  const visible = await control.evaluate((element) => {
+    const icon = element.querySelector("svg");
+    if (!icon) return false;
+    for (const animation of icon.getAnimations()) {
+      animation.pause();
+      animation.currentTime = 0;
+    }
+    return icon.checkVisibility({
+      opacityProperty: true,
+      visibilityProperty: true,
+    });
+  });
+  // Let the flow release the waiting operation even when the icon was blank.
+  expect.soft(visible, "busy icon visible from the first frame").toBe(true);
+}
+
 /** The parts of the window the flows use, found by role and accessible name. */
 export function parts(window: Page) {
   // The chat is the window's main part; a thread opens beside it, in the pane.

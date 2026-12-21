@@ -852,6 +852,8 @@ Disclosure chevrons and switch thumbs move in place, and status text can fade in
 
 Pending text appears at once. A spinner reserves its space immediately and starts after a second, so short waits never flash. A running tool’s icon can pulse in place after the same delay.
 
+If a control would otherwise look empty, the spinner appears at once and stays still for that first second. The Download button on a file card and the rail’s [update icon](#updates) both do this.
+
 With reduced motion, indicators stay still and spinners appear immediately. [Streamed replies](#scrolling-and-the-streamed-reveal) and [jump highlights](#search) also respect this preference.
 
 Tooltips open on hover or when Tab moves focus. `tabFocusOnly` in [tooltip.ts](src/renderer/tooltip.ts) prevents one from opening when a menu, dialog or popover restores focus. Place tooltips clear of the text they describe, above message actions, to the left of Copy code or beside the collapsed list.
