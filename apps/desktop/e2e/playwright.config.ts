@@ -16,6 +16,9 @@ export default defineConfig({
   retries: process.env.CI ? 1 : 0,
   failOnFlakyTests: !!process.env.CI,
   reporter: "list",
-  // A failed test leaves its error context here.
+  // A failed attempt leaves its error context here, and in CI its apps' traces (app.ts). CI keeps
+  // only failed attempts, as every launch there records one; elsewhere a trace asked for with
+  // `--trace on` stays for a passing flow too.
   outputDir: "test-results",
+  preserveOutput: process.env.CI ? "failures-only" : "always",
 });
