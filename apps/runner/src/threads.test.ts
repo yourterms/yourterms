@@ -1137,6 +1137,42 @@ describe("between a thread and its chat", () => {
     ]);
   });
 
+  test("a steer shared with the chat and a result posted there keep the thread turn's conversation search setting", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, agent, chatId, startThread, ended } = await start(model);
+    const setSearch = (conversationSearch: boolean) =>
+      client.request("agent/update", {
+        agentId: agent.id,
+        features: { conversationSearch },
+      });
+    await setSearch(false);
+    const { threadId, turnId } = await startThread("Check the dates.");
+    const call = await nextCall();
+    await setSearch(true);
+    await client.request("turn/start", {
+      submissionId: crypto.randomUUID(),
+      threadId,
+      turnId,
+      text: "Check Friday afternoon too.",
+      alsoToChat: true,
+    });
+    call.toolCall("post_to_chat", { text: "Friday morning works." });
+    call.finish("tool-calls");
+    await answer(nextCall, "Checked.");
+    await ended(turnId);
+
+    const { matches } = await client.request("message/search", {
+      query: "Friday",
+      limit: 5,
+    });
+    expect(matches.filter((hit) => hit.threadId === chatId)).toHaveLength(2);
+    const fresh = await startThread("When can we meet?");
+    await callTool(nextCall, "search_chats", { query: "Friday" });
+    const found = await answer(nextCall);
+    await ended(fresh.turnId);
+    expect(messages(found).at(-1)?.[1]).toContain("Nothing matched");
+  });
+
   test("the chat's agent finds a thread's messages with search_chats and reads them with read_chat_item", async () => {
     const { model, nextCall } = scriptedModel();
     const { chatId, send, reply, ended } = await start(model);

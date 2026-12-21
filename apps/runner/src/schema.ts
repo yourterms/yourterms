@@ -258,6 +258,7 @@ WHERE chat.thread ->> '$.ownerChatId' IS NULL;
   ANSWER_SIZES,
   SAVED_MODELS,
   inspectionSchema(),
+  "ALTER TABLE turns ADD COLUMN conversation_search INTEGER NOT NULL DEFAULT 1;",
 ];
 
 // Each attempt has a small header and a list of page keys. Unchanged pages and tool
@@ -427,7 +428,8 @@ CREATE INDEX threads_failed ON threads (
 CREATE TABLE turns (
   id TEXT PRIMARY KEY,
   thread_id TEXT NOT NULL,
-  turn TEXT NOT NULL
+  turn TEXT NOT NULL,
+  conversation_search INTEGER NOT NULL DEFAULT 1
 ) STRICT;
 CREATE INDEX turns_by_thread ON turns (thread_id);
 
@@ -470,8 +472,8 @@ CREATE INDEX items_shown ON items (thread_id, n)
 CREATE INDEX items_agent_replies ON items (thread_id, n)
   WHERE type = 'agentMessage' AND link IS NULL;
 
--- The search index: each message's text and each tool output's under its chat's agent,
--- with rowid the item's n, and each chat's title as one row, with rowid the thread's rowid.
+-- The agent's search covers messages and tool outputs from turns with search on (rowid is
+-- the item's n) and titles set with search on (rowid is the thread's rowid).
 CREATE VIRTUAL TABLE search USING fts5(
   agent, message, output,
   content = '', contentless_delete = 1, tokenize = 'unicode61 remove_diacritics 2'

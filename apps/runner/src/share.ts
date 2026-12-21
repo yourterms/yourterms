@@ -22,6 +22,13 @@ export function chatSharing({
   clock: Clock;
   requireThread: (threadId: string) => Thread;
 }) {
+  /** A shared message or routine report keeps the search setting of its original turn. */
+  function copiedTurn(item: Item): string | undefined {
+    if ("fromThread" in item && item.fromThread !== undefined)
+      return store.turnIdOf(item.fromThread.threadId, item.fromThread.itemId);
+    return item.type === "agentMessage" ? item.routine?.turnId : undefined;
+  }
+
   /**
    * Adds a message to the chat `chatId`, as a turn of the chat's own that no model call
    * answers, so the chat's context holds it from its next request on: `item`, the member's reply
@@ -49,7 +56,7 @@ export function chatSharing({
       startedAt: source?.startedAt ?? now,
       status: "inProgress",
     };
-    store.append(chat.id, { type: "turn/started", turn });
+    store.append(chat.id, { type: "turn/started", turn }, copiedTurn(item));
     for (const each of item.type === "userMessage" ? [] : [...work, item]) {
       store.append(chat.id, {
         type: "item/started",

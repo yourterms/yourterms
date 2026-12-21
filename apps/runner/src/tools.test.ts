@@ -1944,6 +1944,127 @@ describe("host tools", () => {
     await runner.close();
   });
 
+  test("conversation search follows the setting at turn start for messages and tool output, and at rename for titles", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, agentId } = await startHost(model);
+    const setSearch = (conversationSearch: boolean) =>
+      client.request("agent/update", {
+        agentId,
+        features: { conversationSearch },
+      });
+    const parent = await chatOnce(client, nextCall, agentId, "Plants", "Yes.");
+    const { threadId, turnId } = await sendInThread(
+      client,
+      agentId,
+      parent.id,
+      "Daffodils",
+    );
+    const ask = (text: string) =>
+      client.request("turn/start", {
+        submissionId: crypto.randomUUID(),
+        threadId,
+        text,
+      });
+
+    await setSearch(false);
+    await client.request("thread/update", { threadId, title: "Tulips" });
+    await reply(nextCall, "Daisies");
+    const first = await client.endedTurn(turnId);
+    await client.request("message/delete", {
+      threadId,
+      itemId: String(first.items[0]?.id),
+    });
+
+    const middle = await ask("Orchids");
+    const call = await nextCall();
+    expect(call.tools).not.toContain("search_chats");
+    expect(call.tools).toEqual(
+      expect.arrayContaining([
+        "read_chat_item",
+        "memory",
+        "skill",
+        "search_skills",
+      ]),
+    );
+    expect(
+      await client.request("message/search", { query: "orchids", limit: 5 }),
+    ).toMatchObject({ total: 1 });
+    expect(
+      await client.request("thread/search", { query: "tulips", limit: 5 }),
+    ).toMatchObject({ threads: [{ id: threadId }] });
+    await setSearch(true);
+    call.toolCall("shell", { command: "echo violets", description: "List" });
+    call.finish("tool-calls");
+    await reply(nextCall, "Lilies");
+    expect(
+      toolItems(await client.endedTurn(middle.turnId))[0]?.output,
+    ).toContain("violets");
+
+    const last = await ask("Roses");
+    await reply(nextCall);
+    await client.endedTurn(last.turnId);
+    const [found, skipped] = await searchFrom(client, nextCall, agentId, [
+      "daisies roses",
+      "daffodils tulips orchids violets lilies",
+    ]);
+    expect(found).toContain("Daisies");
+    expect(found).toContain("Roses");
+    expect(found).not.toContain("Tulips");
+    expect(skipped).toContain("Nothing matched");
+  });
+
+  test("a searchable thread title cannot stand for a message that skipped the index, or the reverse", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, agentId } = await startHost(model);
+    const setSearch = (conversationSearch: boolean) =>
+      client.request("agent/update", {
+        agentId,
+        features: { conversationSearch },
+      });
+    const start = async (text: string, chat: string) => {
+      const { threadId, turnId } = await client.request("thread/start", {
+        submissionId: crypto.randomUUID(),
+        agentId,
+        chat,
+        text,
+      });
+      await client.request("thread/subscribe", { threadId, afterSeq: null });
+      await reply(nextCall);
+      await client.endedTurn(turnId);
+      return threadId;
+    };
+
+    // The opening message lives in the main chat. Its label comes from the thread.
+    const { agent } = await setSearch(true);
+    const shown = await start("Overtime", agent.chatId);
+    await setSearch(false);
+    await client.request("thread/update", {
+      threadId: shown,
+      title: "Payroll",
+    });
+    const hidden = await start("Raises", agent.chatId);
+    await setSearch(true);
+    await client.request("thread/update", { threadId: hidden, title: "Costs" });
+
+    const { threadId, turnId } = await client.request("thread/start", {
+      submissionId: crypto.randomUUID(),
+      agentId,
+      text: "Look back",
+    });
+    await client.request("thread/subscribe", { threadId, afterSeq: null });
+    const call = await nextCall();
+    for (const query of ["overtime", "costs", "assistant"])
+      call.toolCall("search_chats", { query });
+    call.finish("tool-calls");
+    await reply(nextCall);
+    const [message, title, main] = toolItems(await client.endedTurn(turnId));
+    expect(title?.output).toContain("Nothing matched");
+    expect(message?.output).toContain("Overtime");
+    expect(message?.output).not.toContain("Payroll");
+    expect(main?.output).toContain("Chat “Assistant” (its title matches)");
+    expect(main?.output).not.toContain("Payroll");
+  });
+
   test("search_chats leaves out what this chat's request shows whole, the question that asked included, and finds an output sent as a pointer", async () => {
     const { model, nextCall } = scriptedModel();
     const { runner, client, agentId } = await startHost(model);
