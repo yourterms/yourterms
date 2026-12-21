@@ -643,9 +643,15 @@ Mark all as read appears in the header while any rows are unread. In a narrow li
 
 [Notifications](#notifications) determines which events add rows. The [protocol’s event kind](../../packages/protocol/README.md#activity) determines the headline. A multi-question card includes the question count. The app sends the member’s profile name with each answer or close so a settled row can name them.
 
-`actionOf` adds a button below a row when one action can address the cause. Reconnect starts browser sign-in as Connections does. Pause routine appears from the third consecutive failure.
+`actionOf` adds a button below a row when one action can address the cause. Reconnect starts browser sign-in as Connections does. Pause routine appears from the third scheduled failure in a row. Choosing an action moves focus to the row before its button can disappear.
 
-**Read.** The Activity badge counts unread rows. Reading a request leaves it waiting on the member until someone settles it. Opening a chat or thread reads the rows that lead to it, whether the member came from the list, a row, a thread's line, the Threads tab or a search. A sign-in or a run failure opens the agent's details. Opening its row reads it, as does Mark all as read. [Settling a request](../../packages/protocol/README.md#activity) also reads its row, including when someone signs in again or removes the connection.
+Pausing replaces the button with Routine paused. A run already in progress can finish. Resuming brings back the button if the failures still continue. After a successful run the earlier buttons stay gone, even if the routine fails again.
+
+Deleting the routine shows Routine deleted on any failure that remains in Activity. Opening that row takes the member to the missing routine’s notice, even if another routine has the same name.
+
+The count on a failure describes what happened then. The [routine’s current state](../../packages/protocol/README.md#activity) determines whether the button can act now. The window updates the rows it holds from `routine/updated` and `routine/deleted`, even when the member has another agent open.
+
+**Read.** The Activity badge counts unread rows. Reading a request leaves it waiting on the member until someone settles it. Opening a chat or thread reads the rows that lead to it, whether the member came from the list, a row, a thread's line, the Threads tab or a search. A sign-in or a run failure opens the agent's details. Opening its row reads it, as does Mark all as read. Pausing from a failure reads that row alone. [Settling a request](../../packages/protocol/README.md#activity) also reads its row, including when someone signs in again or removes the connection.
 
 **In view.** The chat counts as in view only on its Messages tab at its live end: an earlier page a search opened does not read what arrives meanwhile. Only what is visible counts: the chat while its Messages tab shows, unless the thread pane covers it in a window narrower than 1,100 px, and the thread in the pane (`showing` in `runner/threads.ts`), so a card asked in the chat while Threads or Background work shows stays unread until Messages shows or the card is opened. A row that arrives for a conversation in view, also one still opening, such as a new thread whose first reply ends before it opens, joins read, and the host is told of that row alone (`activity/read` with its `id`), so what the member is looking at as it happens is never counted, and it never reads an older row. The read state lives on the host, one for every app the member runs, and survives restarts; each app hears every change as `activity/updated`. Earlier unread marks showed the pitfalls, so a read is tied to what the member saw: a row a reconnect brings for what is already shown stays unread until the member opens it again (a conversation the member has open stays opened while a reconnect's replay takes it out of view, `openedNow` in `sidebar/Activity.tsx`, and the thread pane reads its rows once its header is in), and opening a conversation or Mark all as read reads only up to the newest row the window holds, so one arriving meanwhile stays unread.
 
@@ -797,7 +803,7 @@ Sign in starts the browser flow via `window.host.startMcpSignIn` and refreshes t
 
 Members create and change routines by asking the agent in chat, so the tab has no Add button. With no routines it shows **No routines yet** and an example to try. Turning off **Manage routines in chat** hides the example and **Edit in chat**. The schedule controls and history remain available.
 
-**Routines** in [the agent's details](#the-agents-details) opens the selected routine or the oldest one in the list. Activity selects the routine it names. The heading’s waiting link selects the first routine with an unanswered request.
+**Routines** in [the agent's details](#the-agents-details) opens the selected routine or the oldest one in the list. Activity selects the routine it names. If a selected routine disappears, the details say so until the member chooses another. This also covers a failure that remains in Activity after deletion because the run never started. The heading’s waiting link selects the first routine with an unanswered request.
 
 `agent/RoutinesTab.tsx` shows the list beside the selected routine, or above it below 960 px. Times use the routine's time zone.
 

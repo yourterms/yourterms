@@ -4,6 +4,8 @@ import {
   type Activity,
   type ActivityRead,
   MAX_ACTIVITY_PAGE,
+  PAUSE_AFTER_FAILURES,
+  type Routine,
   type RunnerNotificationParams,
   type Thread,
 } from "@yourterms/protocol";
@@ -42,6 +44,18 @@ function isRead(row: Activity, read: ActivityRead): boolean {
     (read.threadId === null ||
       (row.threadId === read.threadId && row.turnId !== null))
   );
+}
+
+function inactiveReason(
+  named: NonNullable<Activity["routine"]>,
+  current: Routine | undefined,
+) {
+  if (!current) return "deleted";
+  if (named.inRow < PAUSE_AFTER_FAILURES || named.inactive === "past")
+    return named.inactive;
+  if ((current.failing ?? 0) < PAUSE_AFTER_FAILURES) return "past";
+  if (current.paused) return "paused";
+  return current.nextRunAt === null ? "past" : undefined;
 }
 
 /**
@@ -155,9 +169,26 @@ export function createActivity(
       });
   }
 
+  // Failure counts describe the run. The offer to pause follows this routine even when
+  // its settings are closed. A new string of failures cannot revive an earlier offer.
+  function onRoutine(id: string, current?: Routine): void {
+    const held = get().activity.rows;
+    let rows: Activity[] | undefined;
+    for (const [index, row] of held.entries()) {
+      const named = row.routine;
+      if (named?.id !== id) continue;
+      const inactive = inactiveReason(named, current);
+      if (inactive === named.inactive) continue;
+      rows ??= held.slice();
+      rows[index] = { ...row, routine: { ...named, inactive } };
+    }
+    if (rows) setActivity({ rows });
+  }
+
   return {
     loadActivity,
     onActivity,
+    onRoutine,
     retitleActivity,
     /** The rows `keep` keeps; the host sends the count after. */
     keepRows(keep: (row: Activity) => boolean): void {

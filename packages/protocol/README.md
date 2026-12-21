@@ -320,12 +320,15 @@ A row has:
 | `thread` | For a thread, its title as it is when the row is sent, which a client keeps current from the thread's `thread/updated`; null for the chat. |
 | `text` | On one line, cut to 200 characters: the reply or posted result as plain text without its Markdown marks, the question (a card of several: its questions in order, one row for the card), the proposed server's or the signed-out connection's name, the work's title, or a run's failure with its cause and fix. |
 | `questions` | On a `question` row of a card of several questions: how many it asks, 2 to 4; absent otherwise. |
-| `routine` | On a `run` row, the routine's ID and name and `inRow`, its `failing` count when the host made the row, at least 1. A failed Test or Run now uses the existing count without increasing it. See [Notifications](../../apps/desktop/README.md#notifications) for when the desktop offers Pause. |
+| `routine` | On a `run` row, the routine's ID and name and `inRow`, its `failing` count when the host made the row, at least 1. A failed Test or Run now uses the existing count without increasing it. The optional `inactive` field names why the [Pause button](../../apps/desktop/README.md#activity) no longer applies. |
 | `serverId` | On a `signIn` row: the connection to sign in to again, which Reconnect does. |
 | `by` | On a settled card's row: who answered or closed it, as the card's `by`; absent when the app named no one. |
 | `status` | A task's end: `failed`, `stopped` (at a limit), `interrupted` (a stopped task whose cause the runner does not know; the app shows it as Stopped) or `lost`; a card's once it is settled: `answered`, `closed` (skipped or declined) or `withdrawn`; a sign-in's once its connection connected again: `answered`, or `closed` once it was removed; null for a reply, a run and an open request. |
 | `at`, `read` | When it happened, and whether the member has read it since. |
 
+- **Pausing from a failure.** Offer Pause on a `run` row when `inRow` is at least `PAUSE_AFTER_FAILURES` and `inactive` is absent. For rows at or above that threshold the host sets `inactive` to `past` when the host can no longer place the run in the current streak or the schedule has ended. A failure still in the streak while the routine is paused gets `paused`. The host sets `deleted` on every surviving `run` row of a deleted routine, even below the threshold. A failed start can leave such a row in the chat. When the member opens it, show that the routine is gone. Never open a different routine in its place.
+
+  Keep loaded rows current from `routine/updated` and `routine/deleted` by routine ID. Resuming can restore Pause on the same streak. Once a run succeeds, earlier failures stay past.
 - **Read state** belongs to the host and is shared by every app. `activity/read` with `id` marks one row read. With `threadId` and `through`, it marks rows that open in that conversation up to and including `through`. With `threadId: null` and `through`, it marks all rows up to that ID (Mark all as read).
 
   Set `through` to the newest row the app held so later arrivals stay unread. `signIn` and `run` rows open the agent's details, so only `id` and Mark all as read reach them. Settling a sign-in or card also reads its row, whoever settled it. Only a call that changes a row sends `activity/updated`, with `read` set to the call's params.

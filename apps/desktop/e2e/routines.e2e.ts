@@ -176,3 +176,50 @@ test("a run waiting on its card holds its routine and its Test until the card is
     actions.getByRole("button", { name: /Continue in thread|View thread/ }),
   ).toHaveCount(0);
 });
+
+test("removing the selected routine does not switch its controls to another schedule", async ({
+  profile,
+}) => {
+  const host = await profile.startHost();
+  const save = (name: string) => ({
+    name: "call_tool",
+    arguments: {
+      id: "save_routine",
+      input: {
+        name,
+        instruction: `Check ${name}.`,
+        when: "Every Monday at 9:00",
+        schedule: "0 9 * * 1",
+        report: "every",
+      },
+    },
+  });
+  profile.model.replies.push(
+    { toolCalls: [save("Invoices"), save("Stock")] },
+    { text: "Scheduled both checks." },
+  );
+  const window = await profile.launch({ host });
+  const { editor, transcript, title } = parts(window);
+  await editor.fill("Check invoices and stock separately every Monday at 9.");
+  await editor.press("Enter");
+  await expect(transcript).toContainText("Scheduled both checks.");
+  await title.getByRole("button").click();
+  const details = window.getByRole("dialog");
+  await details.getByRole("tab", { name: "Routines" }).click();
+  await details.getByRole("button", { name: /^Stock / }).click();
+  await expect(details).toContainText("Check Stock.");
+  const other = await profile.hostClient();
+  const [agent] = (await other.request("agent/list", {})).agents;
+  const { routines } = await other.request("routine/list", {
+    agentId: agent?.id ?? "",
+  });
+  const stock = routines.find(({ name }) => name === "Stock");
+  await other.request("routine/delete", { routineId: stock?.id ?? "" });
+  await other.close();
+  await expect(details).toContainText("This routine was deleted");
+  await expect(
+    details.getByRole("button", { name: "Test", exact: true }),
+  ).toHaveCount(0);
+  await details.getByRole("button", { name: /^Invoices / }).click();
+  await expect(details).toContainText("Check Invoices.");
+});

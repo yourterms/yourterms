@@ -9,6 +9,7 @@ import {
   MAX_TEXT_LENGTH,
   MAX_TITLE_LENGTH,
   type RequestItem,
+  type Routine,
   type RunnerNotification,
   type Thread,
   type ThreadEvent,
@@ -3031,6 +3032,71 @@ test("Activity: a row that opens the agent's details stays unread as it arrives 
     read: false,
   });
   expect(runner.sent("activity/read")).toEqual([]);
+});
+
+// The menu only watches a few agents. Failure rows must follow another window's changes
+// even while the member is chatting with a different agent.
+test("Activity: Pause follows the same failing routine and never returns for an earlier streak", async () => {
+  const runner = await openThread(idleSnapshot);
+  const routine: Routine = {
+    id: "stock",
+    agentId: "a2",
+    threadId: null,
+    name: "Stock",
+    instruction: "Check supplies.",
+    when: "Every five minutes",
+    schedule: "*/5 * * * *",
+    timeZone: "UTC",
+    report: "attention",
+    paused: false,
+    createdAt: 1,
+    nextRunAt: 100,
+    lastRun: null,
+    failing: 3,
+  };
+  const failed = (id: number, inRow: number): Activity => ({
+    ...activityRow(id, "t2", false, "a2"),
+    kind: "run",
+    itemId: null,
+    turnId: null,
+    text: "Stock sheet missing",
+    routine: { id: routine.id, name: routine.name, inRow },
+  });
+  const update = (change: Partial<Routine>) =>
+    runner.notify({
+      method: "routine/updated",
+      params: { routine: { ...routine, ...change } },
+    });
+  const states = () =>
+    runner.store.getState().activity.rows.map((row) => row.routine?.inactive);
+  runner.sent("activity/list")[0]?.answer({
+    outcome: "result",
+    result: {
+      activities: [failed(4, 4), failed(3, 3), failed(2, 2)],
+      next: null,
+      unread: 3,
+    },
+  });
+  await settle();
+  update({ id: "other", paused: true, nextRunAt: null });
+  expect(states()).toEqual([undefined, undefined, undefined]);
+  update({ paused: true, nextRunAt: null });
+  expect(states()).toEqual(["paused", "paused", undefined]);
+  update({});
+  expect(states()).toEqual([undefined, undefined, undefined]);
+  update({ failing: undefined });
+  update({ failing: 3 });
+  runner.notify({
+    method: "activity/updated",
+    params: { unread: 4, added: failed(7, 3) },
+  });
+  expect(states()).toEqual([undefined, "past", "past", undefined]);
+  runner.notify({
+    method: "routine/deleted",
+    params: { agentId: "a2", routineId: "stock" },
+  });
+  update({ id: "replacement" });
+  expect(states()).toEqual(["deleted", "deleted", "deleted", "deleted"]);
 });
 
 test("Activity: arrivals keep at most two pages of rows and the cursor reaches the rest; leaving the tab keeps one; an agent's deletion takes its rows", async () => {

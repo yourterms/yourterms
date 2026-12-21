@@ -250,6 +250,8 @@ const en = {
   "activity.run": "Routine failed",
   "activity.reconnect": "Reconnect",
   "activity.pause": "Pause routine",
+  "activity.paused": "Routine paused",
+  "activity.routineDeleted": "Routine deleted",
   "activity.connectionRemoved": "Connection removed",
   "activity.inThread": "in thread: {title}",
   "activity.taskFailed": "Failed",
