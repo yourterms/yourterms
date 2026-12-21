@@ -1,57 +1,40 @@
-// Focus the app moves once the host answers an action leaves alone what the member chose since:
-// the answer can come seconds after what held focus went, and the member may have clicked or
-// tabbed somewhere meanwhile. Only the member's own input counts, a pointer press or a key whose
-// handling moved focus (Tab, an arrow in a menu or a list), never where focus happens to be, as the
-// app itself parks focus on a tab or a dialog while the answer is on its way.
-
-/** The member's focus moves so far. */
-let moves = 0;
-/** While a key the member pressed is handled: focus that moves meanwhile is theirs. */
-let keyHandled = false;
-let listening = false;
-
-function listen() {
-  if (listening) return;
-  listening = true;
-  window.addEventListener(
-    "pointerdown",
-    (event) => {
-      if (event.isTrusted) moves++;
-    },
-    true,
-  );
-  window.addEventListener(
-    "keydown",
-    (event) => {
-      if (!event.isTrusted || keyHandled) return;
-      keyHandled = true;
-      // A key's default action, such as Tab's, moves focus in the same task as its handlers.
-      setTimeout(() => {
-        keyHandled = false;
-      });
-    },
-    true,
-  );
-  window.addEventListener(
-    "focusin",
-    () => {
-      if (keyHandled) moves++;
-    },
-    true,
-  );
-}
+// The app moves focus when the thing that held it disappears, in the same update that removes it,
+// and never because the host's answer arrived: an action's dialog, row or pane can go on the
+// host's event well before its answer, and focus moved at the answer would take it from wherever
+// the member, the keyboard or a screen reader has put it since.
+import { type FocusEvent, useCallback, useLayoutEffect, useRef } from "react";
 
 /**
- * Called as the member confirms an action whose answer moves focus; what it returns says, when the
- * answer arrives, whether the member has moved focus themselves since, so the app does not.
+ * Props for an element that, as it leaves the window with focus inside it, gives focus to what
+ * `to` returns once that update is done, so a destination the update adds counts. Inside counts
+ * what it opened too, a menu or a dialog in a portal, as React's focus events reach the element
+ * from them; React detaches the ref while the element and its focus are still in the document.
  */
-export function watchMemberFocus(): () => boolean {
-  listen();
-  let mark = moves;
-  // Confirmed with a key: focus its own handling moves (a menu closing on Enter) is the action's.
-  if (keyHandled)
-    setTimeout(() => {
-      mark = moves;
-    });
-  return () => moves !== mark;
+export function useHandOnFocus(to: () => HTMLElement | null | undefined): {
+  ref: (node: HTMLElement | null) => void;
+  onFocus: (event: FocusEvent) => void;
+} {
+  const target = useRef(to);
+  useLayoutEffect(() => {
+    target.current = to;
+  });
+  const element = useRef<HTMLElement | null>(null);
+  // The last element inside that took focus, in a portal too.
+  const focused = useRef<EventTarget | null>(null);
+  const ref = useCallback((node: HTMLElement | null) => {
+    const active = document.activeElement;
+    if (
+      node === null &&
+      active !== null &&
+      (element.current?.contains(active) || focused.current === active)
+    )
+      // Once the element is gone: moved while it is still there, focus would be taken back by a
+      // dialog's focus trap that goes with it.
+      queueMicrotask(() => target.current()?.focus());
+    element.current = node;
+  }, []);
+  const onFocus = useCallback((event: FocusEvent) => {
+    focused.current = event.target;
+  }, []);
+  return { ref, onFocus };
 }

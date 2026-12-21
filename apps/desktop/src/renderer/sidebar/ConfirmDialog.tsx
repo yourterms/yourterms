@@ -1,6 +1,6 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
-import { watchMemberFocus } from "../focus.ts";
+import { useHandOnFocus } from "../focus.ts";
 import { ErrorIcon, Spinner } from "../icons.tsx";
 import {
   dangerButton,
@@ -46,21 +46,22 @@ export function ConfirmDialog({
   /** Where focus goes when the dialog closes without it. */
   returnFocus: RefObject<HTMLElement | null>;
   /**
-   * Where focus goes once it is done, as the trigger may go with it: read as the dialog has closed,
-   * also when what it acted on took the dialog with it, so it can be set as the action ends. Focus
-   * goes there only if the member has not moved it themselves since confirming (`focus.ts`).
+   * Where focus goes once it is confirmed, as the trigger may go with it, read as the dialog goes:
+   * when the host answers, or before, when what it acted on takes the dialog with it.
    */
-  afterConfirm?: RefObject<HTMLElement | null>;
+  afterConfirm?: () => HTMLElement | null | undefined;
   /** What it acts on, one by one, under the description, such as Close all's cards. */
   children?: ReactNode;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<MessageKey | null>(null);
-  // Once the last confirm was done, whether the member has moved focus since: focus then goes to
-  // `afterConfirm` unless they have; null while not done. A ref, as the close's focus is moved
-  // after the dialog may have unmounted with what it deleted.
-  const confirmed = useRef<(() => boolean) | null>(null);
-  const content = useRef<HTMLDivElement>(null);
+  // Whether the dialog was confirmed since it opened: focus then goes to `afterConfirm`. A ref, as
+  // it is read as the dialog goes, also with what it acted on.
+  const confirmed = useRef(false);
+  // Focus inside the dialog moves on as the dialog goes (`focus.ts`), never on the host's answer.
+  const handOn = useHandOnFocus(() =>
+    confirmed.current && afterConfirm ? afterConfirm() : returnFocus.current,
+  );
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
     setWasOpen(open);
@@ -75,18 +76,11 @@ export function ConfirmDialog({
       <Dialog.Portal>
         <Dialog.Overlay className={`${dialogOverlay} z-50`} />
         <Dialog.Content
-          ref={content}
+          {...handOn}
           onOpenAutoFocus={() => {
-            confirmed.current = null;
+            confirmed.current = false;
           }}
-          // Focus moves once the dialog has let go of it, as a move while it is open is taken
-          // back into the dialog.
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
-            const moved = confirmed.current;
-            if (moved === null) returnFocus.current?.focus();
-            else if (!moved()) (afterConfirm ?? returnFocus).current?.focus();
-          }}
+          onCloseAutoFocus={(event) => event.preventDefault()}
           className="fixed top-1/2 left-1/2 z-50 grid w-[min(420px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl border border-line bg-card p-5 text-fg shadow-xl data-[state=closed]:animate-fade-out data-[state=open]:animate-fade-in"
         >
           <div className="grid gap-1">
@@ -120,18 +114,12 @@ export function ConfirmDialog({
               onClick={async () => {
                 if (busy) return;
                 setBusy(true);
-                const moved = watchMemberFocus();
+                confirmed.current = true;
                 const failed = await onConfirm();
                 setBusy(false);
                 setError(failed);
-                if (failed === null) {
-                  confirmed.current = moved;
-                  onOpenChange(false);
-                  // What it acted on took the dialog with it before the host's answer, as a
-                  // deleted row does: its close has moved focus nowhere.
-                  if (content.current === null && !moved())
-                    afterConfirm?.current?.focus();
-                }
+                if (failed === null) onOpenChange(false);
+                else confirmed.current = false;
               }}
               className={danger ? dangerButton : primaryButton}
             >

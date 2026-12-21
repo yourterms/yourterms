@@ -1,6 +1,6 @@
 import type { Agent, Routine, RoutineRun } from "@yourterms/protocol";
-import { useId, useRef, useState } from "react";
-import { watchMemberFocus } from "../focus.ts";
+import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useHandOnFocus } from "../focus.ts";
 import { IconButton } from "../IconButton.tsx";
 import {
   CheckIcon,
@@ -281,21 +281,13 @@ function RoutineDetails({
     testing !== null &&
     runs?.find(({ id }) => id === testing)?.status === "running";
 
-  // Test, or Run now on the missed line `missedRunId`, whose button then goes: focus moves to the
-  // line of the run it started, so the keyboard keeps a place.
+  // Test, or Run now on the missed line `missedRunId`, whose button then goes (`RunLine`).
   async function runNow(missedRunId?: string) {
     setProblem(null);
-    const moved = watchMemberFocus();
     const run = await menu.runRoutine(routine.id, missedRunId);
     if (typeof run === "string")
       return setProblem({ title: "routines.testFailed", reason: run });
     if (run.status === "running") setTesting(run.id);
-    if (missedRunId === undefined) return;
-    await new Promise(requestAnimationFrame);
-    if (moved()) return;
-    history.current
-      ?.querySelector<HTMLElement>(`[data-run="${run.id}"]`)
-      ?.focus();
   }
 
   return (
@@ -407,7 +399,7 @@ function RoutineDetails({
         danger
         onConfirm={() => menu.deleteRoutine(agent.id, routine.id)}
         returnFocus={deleteButton}
-        afterConfirm={afterDelete}
+        afterConfirm={() => afterDelete.current}
       />
     </div>
   );
@@ -455,7 +447,8 @@ function RunHistory({
 
 // One run in the history, on two lines that fit the dialog: its mark, how it ended, when and how the
 // member started it; then its result or why it did not run. Open the run's thread for one that
-// ran, and Run now on a time that did not run until it has been run.
+// ran, and Run now on a time that did not run until it has been run. Run now goes as the run it
+// started arrives: focus on it moves to that run's line, so the keyboard keeps a place.
 function RunLine({
   run,
   timeZone,
@@ -469,6 +462,16 @@ function RunLine({
   onOpen: () => void;
   onRunNow: () => void;
 }) {
+  const line = useRef<HTMLLIElement>(null);
+  const rerun = useRef(run.rerun);
+  useLayoutEffect(() => {
+    rerun.current = run.rerun;
+  });
+  const runNow = useHandOnFocus(() =>
+    line.current?.parentElement?.querySelector<HTMLElement>(
+      `[data-run="${rerun.current}"]`,
+    ),
+  );
   const mark = {
     running: <Spinner />,
     completed: <CheckIcon />,
@@ -487,6 +490,7 @@ function RunLine({
       : run.result;
   return (
     <li
+      ref={line}
       data-run={run.id}
       tabIndex={-1}
       aria-label={[runWords(run), whenOf(run.at, timeZone), detail]
@@ -523,6 +527,7 @@ function RunLine({
       </span>
       {run.status === "missed" && run.rerun === undefined ? (
         <button
+          {...runNow}
           type="button"
           aria-disabled={!ready}
           onClick={() => ready && onRunNow()}

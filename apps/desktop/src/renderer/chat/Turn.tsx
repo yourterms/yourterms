@@ -1099,22 +1099,14 @@ export function useMessageMenu(
 ) {
   const [asking, setAsking] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
-  const after = useRef<HTMLElement | null>(null);
+  // The transcript the message is in, kept as it is confirmed: the message and its More actions can
+  // go on the host's event, before the answer.
+  const transcript = useRef<HTMLElement | null>(null);
   const forward = onForward && (() => onForward(openerOf(trigger.current)));
-  const confirm = async () => {
-    const transcript =
-      trigger.current?.closest<HTMLElement>("section[tabindex]");
-    const failed = await onDelete();
-    if (failed !== null) return failed;
-    // The message's events arrive before the answer; its new form renders on the next frame.
-    await new Promise(requestAnimationFrame);
-    after.current =
-      transcript?.querySelector<HTMLElement>(
-        `[data-message="${itemId}"] button`,
-      ) ??
-      transcript ??
-      null;
-    return null;
+  const confirm = () => {
+    transcript.current =
+      trigger.current?.closest<HTMLElement>("section[tabindex]") ?? null;
+    return onDelete();
   };
   const items = (
     <>
@@ -1150,7 +1142,11 @@ export function useMessageMenu(
         danger
         onConfirm={confirm}
         returnFocus={trigger}
-        afterConfirm={after}
+        afterConfirm={() =>
+          transcript.current?.querySelector<HTMLElement>(
+            `[data-message="${itemId}"] button`,
+          ) ?? transcript.current
+        }
       />
     ),
   };

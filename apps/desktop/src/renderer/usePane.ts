@@ -11,7 +11,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PaneOf } from "./Conversation.tsx";
 import { systemLineOf } from "./chat/Turn.tsx";
 import { busyOf, type ThreadList } from "./chat/waiting.ts";
-import { watchMemberFocus } from "./focus.ts";
 import { t } from "./messages.ts";
 import { replyPlace } from "./runner/sends.ts";
 import type { RunnerState, RunnerStore } from "./runner/store.ts";
@@ -195,12 +194,12 @@ export function usePane(
     openThread(threadId: string, chat: string) {
       openPane({ chatId: chat, itemId: null, threadId, parent: null }, false);
     },
-    /** What the pane's conversation adds; `onClosed` puts focus back in the chat. */
-    paneOf(onClosed: () => void): PaneOf | undefined {
+    /** What the pane's conversation adds; `chatFocus` gives where focus goes back in the chat. */
+    paneOf(chatFocus: () => HTMLElement | null): PaneOf | undefined {
       if (shownPane === null) return undefined;
       const close = () => {
         setPane(null);
-        onClosed();
+        chatFocus()?.focus();
       };
       const { threadId, chatId } = shownPane;
       const parent = paneParent;
@@ -217,17 +216,11 @@ export function usePane(
             ? null
             : { threadId: shownPane.chatId, itemId: shownPane.itemId },
         onClose: close,
-        onDelete:
-          threadId === null
-            ? null
-            : async () => {
-                const moved = watchMemberFocus();
-                const failed = await store.deleteThread(threadId);
-                if (failed !== null) return failed;
-                setPane(null);
-                if (!moved()) onClosed();
-                return null;
-              },
+        // The thread's deletion closes its pane, and the dialog with it, as it reaches the window
+        // (`gone`), on its event or the answer, whichever comes first; the answer touches no pane
+        // the member opened since. Focus in the dialog goes back to the chat as it goes.
+        onDelete: threadId === null ? null : () => store.deleteThread(threadId),
+        afterDelete: chatFocus,
         onRename:
           threadId === null
             ? null
