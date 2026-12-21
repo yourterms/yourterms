@@ -554,23 +554,19 @@ export const ThreadsPage = memo(function ThreadsPage({
     focused.current = null;
     if (document.activeElement === document.body) tab.current?.focus();
   });
-  // Where focus goes once a row is deleted: the row after it, else the one before, else the tab.
+  // Where focus goes once a row is deleted: the row after it, else the one before, else the tab;
+  // found as it is confirmed, as the row can go on the host's event before the answer.
   const rows = useRef<HTMLUListElement>(null);
   const afterDelete = useRef<HTMLElement | null>(null);
-  async function remove(
-    threadId: string,
-    index: number,
-  ): Promise<MessageKey | null> {
-    const failed = await actions.onDelete(threadId);
+  function remove(threadId: string, index: number): Promise<MessageKey | null> {
     const next = shown[index + 1] ?? shown[index - 1];
-    if (failed === null)
-      afterDelete.current =
-        (next &&
-          rows.current?.querySelector<HTMLElement>(
-            `[data-thread="${next.id}"]`,
-          )) ||
-        tab.current;
-    return failed;
+    afterDelete.current =
+      (next &&
+        rows.current?.querySelector<HTMLElement>(
+          `[data-thread="${next.id}"]`,
+        )) ||
+      tab.current;
+    return actions.onDelete(threadId);
   }
   return (
     <section
@@ -769,7 +765,7 @@ function CloseAll({
           )
         }
         returnFocus={button}
-        afterConfirm={tab}
+        afterConfirm={() => tab.current}
       >
         {/* Every question whole, each of a card of several too, so the member reads all it skips;
             the list scrolls, by keyboard too, when it is long. */}
@@ -869,7 +865,7 @@ function ThreadRow({
   onMarkUnread: () => void;
   onRename: (title: string) => Promise<MessageKey | null>;
   onDelete: () => Promise<MessageKey | null>;
-  /** Where focus goes once the thread is deleted, set as the deletion ends. */
+  /** Where focus goes once the thread is deleted, set as the member confirms it. */
   afterDelete: RefObject<HTMLElement | null>;
 }) {
   const [asking, setAsking] = useState<"rename" | "delete" | null>(null);
@@ -993,7 +989,7 @@ function ThreadRow({
         danger
         onConfirm={onDelete}
         returnFocus={actionsButton}
-        afterConfirm={afterDelete}
+        afterConfirm={() => afterDelete.current}
       />
     </li>
   );
