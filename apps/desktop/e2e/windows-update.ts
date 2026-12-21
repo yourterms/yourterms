@@ -6,7 +6,7 @@
 //   version B, with a throwaway Stable key built in for the real one and a local stand-in for
 //   GitHub's release list, as the updater's tests put theirs, and signs B's list with that key. The
 //   checkout's files it changes for the builds are put back when it ends.
-// - `run <folder>`, on Windows, in CI only: installs A and drives its Update now, against the
+// - `run <folder>`, on Windows, in CI only: installs A and drives its Restart to update, against the
 //   stand-in serving B, and checks that B then runs in A's place with no one involved; that A comes
 //   back by itself, showing the update failed, when Windows will not start B or the disk fills while
 //   B is written; that an installer run after one was cut off puts A back first; and that a second
@@ -378,8 +378,9 @@ async function check(): Promise<void> {
     const app = launch(exe, profile);
     const window = await windowOf(profile, A);
     const args = commandLine(profile);
-    const offer = await settledStatus(window, ["available"]);
-    expect([offer.state, offer.version], ["available", B]);
+    // A downloads B by itself, and waits for the member's Restart to update.
+    const offer = await settledStatus(window, ["ready"]);
+    expect([offer.state, offer.version], ["ready", B]);
     await beforeClick();
     const consented = Date.now();
     await evaluate(
@@ -438,7 +439,7 @@ async function check(): Promise<void> {
 
   /**
    * A's update to B fails, and A comes back by itself, in its place, on its profile and arguments,
-   * saying the update failed. `meanwhile` runs once Update now was given.
+   * saying the update failed. `meanwhile` runs once Restart to update was given.
    */
   async function failsAndComesBack(
     name: string,
@@ -451,7 +452,7 @@ async function check(): Promise<void> {
       app.exitCode === null ? undefined : true,
     );
     const windowA = await windowOf(profile, A);
-    log(`${name}: A came back ${seconds(consented)} after Update now`);
+    log(`${name}: A came back ${seconds(consented)} after Restart to update`);
     expect(commandLine(profile), args);
     const failed = await settledStatus(windowA, ["failed"]);
     expect(
@@ -513,7 +514,7 @@ async function check(): Promise<void> {
         const good = await updateA("good");
         const windowB = await windowOf(good.profile, B);
         log(
-          `A gave its place to B, which opened its window, ${seconds(good.consented)} after Update now`,
+          `A gave its place to B, which opened its window, ${seconds(good.consented)} after Restart to update`,
         );
         expect(good.app.exitCode !== null, true);
         expect(commandLine(good.profile), good.args);

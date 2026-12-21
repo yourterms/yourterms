@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import originalFs from "node:original-fs";
 import path from "node:path";
@@ -15,6 +15,7 @@ import {
   nativeTheme,
   net,
   powerMonitor,
+  type Rectangle,
   screen,
   session,
   shell,
@@ -38,7 +39,14 @@ import { isWebLink } from "./links.ts";
 import { mcpSignIn } from "./mcp-sign-in.ts";
 import { createRunnerLink } from "./runner-link.ts";
 import { isRelease } from "./update-core.ts";
-import { createUpdater, removeReplaced, runInstaller } from "./updates.ts";
+import { updateStandIn } from "./update-stand-in.ts";
+import {
+  createUpdater,
+  RELEASES,
+  removeReplaced,
+  runInstaller,
+} from "./updates.ts";
+import { fitInto } from "./window-place.ts";
 
 // Set by Forge's Vite plugin: the dev server URL under `electron-forge start`, undefined when packaged.
 declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string | undefined;
@@ -113,14 +121,38 @@ function permitted(permission: string, url: string | undefined): boolean {
   return permission === "clipboard-sanitized-write" && isAppPage(url);
 }
 
+/** Where the window was when it last closed, so it opens there again, as after an update. */
+const windowFile = () => path.join(app.getPath("userData"), "window.json");
+
+/**
+ * The window's last place and size, fitted into the work area of the display nearest it
+ * (window-place.ts), and whether it was maximized; null when none was saved or the file is not
+ * ours.
+ */
+function savedWindow(): { bounds: Rectangle; maximized: boolean } | null {
+  let saved: { bounds?: Partial<Rectangle>; maximized?: unknown };
+  try {
+    saved = JSON.parse(readFileSync(windowFile(), "utf8"));
+  } catch {
+    return null;
+  }
+  const { x, y, width, height } = saved?.bounds ?? {};
+  if (![x, y, width, height].every(Number.isSafeInteger)) return null;
+  const bounds = { x, y, width, height } as Rectangle;
+  const area = screen.getDisplayMatching(bounds).workArea;
+  return { bounds: fitInto(bounds, area), maximized: saved.maximized === true };
+}
+
 function createWindow(): void {
   // 1280 px holds the layout's rail, conversation and docked panel (248 + 440 + 360 px) with room
-  // to spare. The window opens centred on the primary screen, shrunk to fit a smaller one; the app
-  // keeps no window bounds between launches.
+  // to spare. The first window opens centred on the primary screen, shrunk to fit a smaller one;
+  // later ones where the last one closed, as Slack's does.
   const area = screen.getPrimaryDisplay().workAreaSize;
+  const saved = savedWindow();
   const window = new BrowserWindow({
     width: Math.min(1280, area.width),
     height: Math.min(820, area.height),
+    ...saved?.bounds,
     // Below 760 px the chats move into a drawer; at 480 px the conversation and composer still
     // fit with their labels whole.
     minWidth: 480,
@@ -151,7 +183,21 @@ function createWindow(): void {
       devTools,
     },
   });
-  window.once("ready-to-show", () => window.show());
+  window.once("ready-to-show", () => {
+    if (saved?.maximized) window.maximize();
+    window.show();
+  });
+  window.on("close", () => {
+    const state = {
+      bounds: window.getNormalBounds(),
+      maximized: window.isMaximized(),
+    };
+    try {
+      writeFileSync(windowFile(), JSON.stringify(state));
+    } catch (error) {
+      console.error("could not save the window's place", error);
+    }
+  });
   // Right-click where the window opens no menu of its own: text's.
   window.webContents.on("context-menu", (_event, params) => {
     const items = textMenu(window.webContents, params);
@@ -564,17 +610,21 @@ function stampBuild(): void {
   });
 }
 
-// The app's own updater (updates.ts), where `updatesSupported`. The window shows its state and takes
-// the member's choices and consent on the `updates` IPC channels.
+// The app's own updater (updates.ts), where `updatesSupported`, or on a stand-in's releases
+// (update-stand-in.ts) in a build that is not packaged. The window shows its state and takes the
+// member's choices and clicks on the `updates` IPC channels.
 function updateApp(): void {
+  const standIn = updateStandIn(app.isPackaged);
   const updater = createUpdater({
-    version: app.getVersion(),
-    supported: updatesSupported,
+    version: standIn?.version ?? app.getVersion(),
+    supported: standIn !== null || updatesSupported,
     settingsFile: path.join(app.getPath("userData"), "updates.json"),
     folder: path.join(app.getPath("userData"), "Updates"),
+    releases: standIn?.releases ?? RELEASES,
+    keys: standIn?.keys,
     fetch: (url, init) => net.fetch(url, init),
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
-    install: runInstaller,
+    install: standIn?.install ?? runInstaller,
     quit: () => app.quit(),
     // Electron's own fs reads app.asar as a folder, which rm cannot remove; original-fs does not.
     removeEarlier: () =>
@@ -603,6 +653,10 @@ function updateApp(): void {
   ipcMain.on("updates:install", (_event, version: unknown, action: unknown) => {
     if (typeof version === "string" && typeof action === "number")
       updater.install(version, action);
+  });
+  ipcMain.on("updates:cancel", (_event, version: unknown, action: unknown) => {
+    if (typeof version === "string" && typeof action === "number")
+      updater.cancel(version, action);
   });
   ipcMain.on("updates:setFilesHeld", (_event, held: unknown) =>
     updater.setFilesHeld(held === true),
