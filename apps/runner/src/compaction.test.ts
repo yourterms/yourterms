@@ -29,6 +29,7 @@ import {
   seedFile,
   sendInThread,
   setModel,
+  toolSteps,
   useHost,
 } from "./fixtures/host.ts";
 import {
@@ -1245,6 +1246,29 @@ async function chatWithThread({
 }
 
 describe("the summary after a pause", () => {
+  test("the summary receives the pointer made during the same pause", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { agentId, send, ended, clock } = await start(model, {
+      budget: HOST,
+    });
+    workspaceFile(agentId, "first.txt", "x".repeat(2400));
+    const first = await send("Read the files.");
+    await read(nextCall, "first.txt");
+    await toolSteps(nextCall, 5);
+    const firstResult = (call: ScriptedCall) =>
+      chat(call).find(([role]) => role === "tool")?.[1];
+    expect(firstResult(await reply(nextCall, "Read."))).toContain(
+      "x".repeat(2400),
+    );
+    await ended(first);
+
+    await longChat(send, nextCall, ended);
+    clock.advance(IDLE_MS);
+    const summary = await nextCall();
+    expect(isSummaryRequest(summary)).toBe(true);
+    expect(firstResult(summary)).toContain("is not shown here");
+  });
+
   test("a pause waits through a restart without the selected effort and resumes when support returns", async () => {
     await savedHighChat();
     const { runner, clock, client } = await start(scriptedModel().model);
@@ -2721,6 +2745,90 @@ describe("on a host", () => {
     expect(firstMessage).toContain("Reading the Q3 report.");
     expect(firstMessage).toContain("/workspace/report.txt");
     expect(firstMessage).not.toContain("Check each total.");
+  });
+
+  test("removing a skill hides the checkpoint's copy in old and inherited calls, even after a prefix refresh", async () => {
+    const { model, nextCall } = scriptedModel();
+    const { client, send, ended, agentId, threadId } = await start(model, {
+      budget: HOST,
+    });
+    const path = "skills/reports/SKILL.md";
+    const file = "---\nname: reports\ndescription: Check reports.\n---\n";
+    seedFile(agentId, path, `${file}Check the totals.`);
+    const first = await send(big("1", 4000));
+    await read(nextCall, `/home/box/${path}`);
+    await reply(nextCall, "One.");
+    const second = await send(big("2", 4000));
+    await reply(nextCall, "Two.");
+    await ended(second);
+
+    // The host reads the file again for the checkpoint. The summary can quote a skill line.
+    seedFile(agentId, path, `${file}Check each column.`);
+    const compact = await client.request("thread/compact", {
+      threadId: threadId(),
+    });
+    const words =
+      "The skill reports (/home/box/skills/reports/SKILL.md) was useful.";
+    await reply(nextCall, headed(words));
+    await ended(compact.turnId);
+    const third = await send("Continue.");
+    const original = chat(await reply(nextCall, "Three."))[0]?.[1];
+    await ended(third);
+
+    const inspect = async (turnId: string, id = threadId()) => {
+      const { calls } = await client.request("thread/calls", {
+        threadId: id,
+        turnId,
+      });
+      const call = calls.find((call) => call.kind === "reply");
+      if (!call) throw new Error("Missing reply");
+      return (
+        await client.request("thread/call", { threadId: id, callId: call.id })
+      ).parts;
+    };
+    const before = await inspect(third);
+    expect(original).toContain("Check each column.");
+    expect(
+      before
+        .filter((part) => part.source.startsWith("Checkpoint"))
+        .map((part) => part.text)
+        .join(""),
+    ).toBe(original);
+    await client.request("skill/remove", { agentId, name: "reports" });
+    const old = await inspect(third);
+    expect(old.some((part) => part.text?.includes("Check each column."))).toBe(
+      false,
+    );
+    expect(old.find((part) => part.kind === "summary")?.text).toContain(words);
+    expect(
+      old.find((part) => part.source === "Checkpoint skills")?.text,
+    ).toBeNull();
+    expect(
+      (await inspect(first)).find((part) => part.kind === "result")?.text,
+    ).toContain("Check the totals.");
+
+    seedFile(agentId, path, file.replace("Check reports.", "New method."));
+    const refreshed = await send("Next.", "twin");
+    expect(chat(await reply(nextCall, "Four."))[0]?.[1]).toBe(original);
+    await ended(refreshed);
+    const branch = await sendInThread(
+      client,
+      agentId,
+      refreshed,
+      "Another version.",
+    );
+    expect(chat(await reply(nextCall, "Draft."))[0]?.[1]).toBe(original);
+    await ended(branch.turnId);
+    const inherited = await inspect(branch.turnId, branch.threadId);
+    expect(
+      inherited.find((part) => part.source === "Skill directory")?.text,
+    ).toContain("New method.");
+    expect(
+      inherited.find((part) => part.source === "Checkpoint skills")?.text,
+    ).toBeNull();
+    expect(inherited.find((part) => part.kind === "summary")?.text).toContain(
+      words,
+    );
   });
 
   test("a checkpoint never restores the contents of a skill that became explicit-only", async () => {

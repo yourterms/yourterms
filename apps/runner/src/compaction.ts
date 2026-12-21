@@ -99,6 +99,8 @@ export type Compaction = {
    * part's introduction.
    */
   checkpoint: string;
+  /** The revision of the skill files read for this checkpoint, independent of later prefixes. */
+  checkpointRevision?: number;
   /** The member's latest message or answer, whole, with its introduction, when before the cut. */
   latest?: string;
   /** The item `latest` repeats, present with it. */
@@ -245,8 +247,8 @@ export type SummaryRun = {
    * leaves out.
    */
   request: ChatRequest;
-  /** The chat's request read again from the store, for an attempt after a deletion. */
-  reread: () => ChatRequest;
+  /** Rebuild for a different reader or after a deletion. */
+  reread: (model: string) => ChatRequest;
   /** The turn's model, whose limit sizes the kept part. */
   model: ConfiguredModel;
   /** The selected model, or a larger previous model for earlier history only. */
@@ -343,6 +345,31 @@ function inHistory(request: ChatRequest, index: number) {
   );
 }
 
+// Stripping notices can leave an assistant message first or merge separate turns.
+function separateReply(chat: ChatRequest, message: ModelMessage) {
+  const previous = chat.messages.at(-1)?.role;
+  if (
+    message.role === "assistant" &&
+    (previous === undefined || previous === "assistant")
+  ) {
+    chat.messages.push({
+      role: "user",
+      content: "Runner notice. Earlier turn follows.",
+    });
+    chat.positions.push(null);
+  }
+}
+
+function historyForSummary(run: SummaryRun, request: ChatRequest, end: number) {
+  // Images and answers each occupy one message even when replaced by a notice.
+  // Size the cut for the new model, but render those older items for their reader.
+  return request.positions.some(
+    (p, index) => index < end && (p?.notice || p?.delivery !== undefined),
+  )
+    ? run.reread(run.summarizer.entry.id)
+    : request;
+}
+
 /**
  * On a handoff, send only stored history to the previous model. The current prefix, tool
  * catalogue and turn notices can all contain fresh information, including a routine's edited
@@ -366,29 +393,20 @@ function summaryInput(run: SummaryRun, request: ChatRequest) {
     start,
     request.positions.findLastIndex((p) => p?.turnId === through) + 1,
   );
+  const earlier = historyForSummary(run, request, end);
   let kept = 0;
-  for (const [index, message] of request.messages.entries()) {
+  for (const index of request.messages.keys()) {
     if (!inHistory(request, index)) continue;
-    // Stripping notices can leave an assistant message first or merge separate turns.
-    // Label those starts only in the summary. The cut must stay on the first kept item.
-    const previous = chat.messages.at(-1)?.role;
-    if (
-      index < end &&
-      message.role === "assistant" &&
-      (previous === undefined || previous === "assistant")
-    ) {
-      chat.messages.push({
-        role: "user",
-        content: "Runner notice. Earlier turn follows.",
-      });
-      chat.positions.push(null);
-    }
+    const source = index < end ? earlier : request;
+    const message = source.messages[index] as ModelMessage;
+    // Label starts only in the summary so the cut stays on the first kept item.
+    if (index < end) separateReply(chat, message);
     const at = chat.messages.length;
     if (index === request.repeated) chat.repeated = at;
     if (index === request.latest?.index)
       chat.latest = { ...request.latest, index: at };
     chat.messages.push(message);
-    chat.positions.push(request.positions[index] ?? null);
+    chat.positions.push(source.positions[index] ?? null);
     if (index < end) kept = chat.messages.length;
   }
   return { request: chat, start: kept };
@@ -442,17 +460,16 @@ export async function summarise(run: SummaryRun): Promise<SummaryOutcome> {
 }
 
 /**
- * The start of the summary after a pause, outside any turn, for a chat or a thread
- * alike: the pointer pass the next turn would run. Returns how many outputs it changed, and
- * whether the chat is then still worth a summary (`summarise` with `background`): always when it is
- * `due` whatever the pass removed (an early summary's), else at 60,000 tokens or more, or half the
- * limit for a window so small that half is less, measured only then.
+ * Run the next turn's pointer pass after a pause. Return the resulting request, the number
+ * of outputs changed and whether the chat is still worth a background summary. An early
+ * summary marked `due` runs whatever the pass removed. Otherwise measure the chat after the
+ * pass and summarise at 60,000 tokens or half the model's limit, whichever is less.
  */
 export function passAfterPause(
   store: Store,
   threadId: string,
   {
-    request,
+    reread,
     model,
     toolCharacters,
     baseline,
@@ -461,21 +478,27 @@ export function passAfterPause(
     /** Whether a summary follows whatever the pass removed. */
     due: boolean;
     /** The chat's request as stored now, as the next turn on `model` would send it. */
-    request: () => ChatRequest;
+    reread: () => ChatRequest;
     model: ConfiguredModel;
     toolCharacters: number;
     /** The chat's baseline (`Usage`), which the estimate starts from while it applies. */
     baseline: Baseline | undefined;
   },
-): { passed: number; worth: boolean } {
-  const passed = store.transaction(() =>
-    pointerPass(store, threadId, request(), { newest: KEEP_NEWEST }),
-  );
+): { request: ChatRequest; passed: number; worth: boolean } {
+  const { before, passed } = store.transaction(() => {
+    const before = reread();
+    const passed = pointerPass(store, threadId, before, {
+      newest: KEEP_NEWEST,
+    });
+    return { before, passed };
+  });
+  const request = passed === 0 ? before : reread();
   return {
+    request,
     passed,
     worth:
       due ||
-      estimate(request(), toolCharacters, model, baseline) >=
+      estimate(request, toolCharacters, model, baseline) >=
         Math.min(PAUSE_SUMMARY_FROM, contextLimit(model) / 2),
   };
 }
@@ -570,7 +593,7 @@ function current(
   fitting: Parameters<typeof summaryRequestOf>[2],
 ) {
   if (attempt.request.builtAt === run.store.deletions) return attempt;
-  const { request, start } = summaryInput(run, run.reread());
+  const { request, start } = summaryInput(run, run.reread(run.model.id));
   return {
     request,
     start,
@@ -664,6 +687,8 @@ function compactionOf(
           ).length,
         },
     checkpoint,
+    // Both reads started together. A prefix refresh leaves the checkpoint's files in place.
+    checkpointRevision: rebuilt.learningRevision,
     // The member's latest input stays whole, as the chat sent it, with its introduction; one
     // an earlier checkpoint repeated is repeated as it was, introduction and all. The runner
     // refused it above the step allowance, which is at most half the free window, so it fits.

@@ -82,19 +82,19 @@ export function chatRequests({
     catalogue: Catalogue,
     { features, instructions }: AgentSetup,
   ): Promise<Rebuilt> {
-    // A read that spans an erasure can still return the old bytes.
-    const { revision: learningRevision } = store.learningBoundary(
-      thread.agentId,
-    );
+    const readsKnowledge = features.memory || features.skills;
+    // Sample before either read, which can span an erasure. With neither block, no source uses it.
+    const learningRevision = readsKnowledge
+      ? store.learningBoundary(thread.agentId).revision
+      : 0;
     const prefix = requestPrefix({
       base: systemText(prompts, language, instructions),
-      memoryAndSkills:
-        features.memory || features.skills
-          ? await memoryAndSkills(
-              await host.computers.forAgent(thread.agentId),
-              features,
-            )
-          : "",
+      memoryAndSkills: readsKnowledge
+        ? await memoryAndSkills(
+            await host.computers.forAgent(thread.agentId),
+            features,
+          )
+        : "",
       connectors: catalogue.directory,
       startedAt,
       locale,

@@ -656,7 +656,7 @@ function summariseChat(
     threadId: run.threadId,
     turnId: run.turnId,
     request,
-    reread: () => run.request(state.model.id),
+    reread: run.request,
     model: state.model,
     summarizer: summarizerOf(
       run.store,
