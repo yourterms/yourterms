@@ -1,51 +1,49 @@
 // The Mac app's install step (docs/releasing.md#installing-on-macos), which carries out what the
-// updater's core decides (update-core.ts): `prepare` unpacks the release's zip, checked against
-// the signed list, beside the installed bundle and checks the app in it; `swap` puts it in place
-// of the running one by two renames; `unprepare` and `removeLeftovers` clear what is left. Every
-// failure leaves the bundle the member had at its path, or, when even undoing a rename fails,
-// beside it, where the next attempt and the next start put it back first. A lock beside the
-// bundle keeps two copies of the app, on two profiles, from working on it at once. Free of
-// Electron, so it runs under test: main.ts passes the bundle's path, the system commands and
-// renaming.
+// updater's core decides (update-core.ts), as the installer does on Windows:
+//
+// - `prepare`, part of the download: unpacks the release's zip, checked against the signed list,
+//   beside it and checks the app in it, so a download ends ready only with an app that can go in;
+// - `runMacInstaller`, the hand-over: starts INSTALLER, a shell script, detached, which takes the
+//   lock beside the bundle, says it took over as the Windows installer does, waits for the app to
+//   close, moves the running bundle aside and the new one into its place, and starts it; when that
+//   cannot be done, or macOS will not start the new version, it puts the earlier one back and
+//   starts that. The earlier one stays beside the bundle until the new version's start removes it;
+// - `removeReplaced`, at a start: removes it, this start being the proof the new version starts.
+//
+// Free of Electron, so it runs under test: main.ts passes the bundle's path and the system
+// commands.
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   accessSync,
   constants,
   existsSync,
   readdirSync,
-  readFileSync,
-  rmSync,
   statSync,
-  writeFileSync,
 } from "node:fs";
-import { mkdir, readdir } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import { isNewer } from "./update-core.ts";
-import type { Prepared } from "./updates.ts";
+import { named, note, RECORD, takeOver, unpacked } from "./updates.ts";
 
 /** Runs a system command and resolves with what it printed; rejects when it fails. */
 export type Run = (command: string, args: string[]) => Promise<string>;
-/** Renames at once, so nothing else runs between a decision and the rename it allows. */
-export type Rename = (from: string, to: string) => void;
 
 /** The `.app` bundle the app runs from, given its executable, `<bundle>/Contents/MacOS/<name>`. */
 export const bundleOf = (executable: string) =>
   path.resolve(executable, "../../..");
 
 /**
- * Where an update is unpacked: a hidden folder beside the bundle, so on its volume, where renames
- * move it in and out. Nothing else is ever in it, so it is removed whole, once it holds no bundle
- * that belongs at the bundle's path ([putBack]).
+ * Beside the bundle: the hidden folder the installer works in, on the bundle's volume, where it
+ * keeps the version it replaced, as `old.app`, and the lock that lets one installer at a time work
+ * on the bundle, across the app's profiles, a file holding its process ID.
  */
-const updateFolder = (bundle: string) =>
+const besideOf = (bundle: string) =>
   path.join(path.dirname(bundle), `.${path.basename(bundle)}.update`);
 
-/** The lock on the update folder and the bundle: a file holding its owner's process ID. */
-const lockFile = (bundle: string) => `${updateFolder(bundle)}.lock`;
-
 /**
- * Whether the app can replace its bundle by renames, which needs this account to be able to write
- * both the bundle and the folder holding it: true when it can; else "location" for an app outside
- * an Applications folder, such as on its disk image, which macOS mounts read-only, or translocated,
+ * Whether the app can replace its bundle, which needs this account to be able to write both the
+ * bundle and the folder holding it: true when it can; else "location" for an app outside an
+ * Applications folder, such as on its disk image, which macOS mounts read-only, or translocated,
  * which macOS runs from a randomised read-only place until the member moves it; and "permission"
  * for one in an Applications folder this account cannot change, which moving does not help.
  */
@@ -66,63 +64,6 @@ export function canReplace(
   }
 }
 
-/**
- * How long a lock can be held: from preparing to the swap, seconds. One older is left from a copy
- * that ended without releasing it, whose process ID may since belong to another program.
- */
-const LOCK_MS = 10 * 60 * 1000;
-
-/**
- * Takes the lock, which another live process may hold, as another profile's copy of the app; one
- * whose owner has ended, or older than any update takes, is taken over. False when it is held.
- */
-function lock(bundle: string): boolean {
-  const file = lockFile(bundle);
-  for (const _ of [1, 2]) {
-    try {
-      writeFileSync(file, String(process.pid), { flag: "wx" });
-      return true;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") return false;
-    }
-    if (held(file)) return false;
-    rmSync(file, { force: true });
-  }
-  return false;
-}
-
-/** Whether the lock in `file` is held: recent, and its owner runs or is still writing its ID. */
-function held(file: string): boolean {
-  try {
-    if (Date.now() - statSync(file).mtimeMs > LOCK_MS) return false;
-    const pid = Number(readFileSync(file, "utf8"));
-    if (!Number.isInteger(pid) || pid <= 0) return true;
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    // Gone meanwhile, or its owner has ended.
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
-const unlock = (bundle: string) => rmSync(lockFile(bundle), { force: true });
-
-/**
- * Puts the bundle an update set aside back at its path when nothing is there: an update whose
- * second rename failed and whose first could not be undone leaves it in the update folder, and
- * that folder is never removed while it holds the only app. Throws when it cannot.
- */
-function putBack(bundle: string, rename: Rename): void {
-  const old = path.join(updateFolder(bundle), "old.app");
-  if (!existsSync(bundle) && existsSync(old)) rename(old, bundle);
-}
-
-/**
- * Removes `folder` with macOS's rm: Electron's own `fs` takes an `app.asar` inside a bundle for a
- * folder, so its `rm` stops at the one in each bundle it removes.
- */
-const remove = (run: Run, folder: string) => run("/bin/rm", ["-rf", folder]);
-
 /** One key of a bundle's Info.plist, as macOS's plutil reads it. */
 async function infoKey(run: Run, bundle: string, key: string): Promise<string> {
   const plist = path.join(bundle, "Contents", "Info.plist");
@@ -132,122 +73,190 @@ async function infoKey(run: Run, bundle: string, key: string): Promise<string> {
 }
 
 /**
- * Unpacks `zip` beside `bundle` and checks that it holds the app `version` should be: one app,
- * its signature intact, the same bundle ID as `bundle` and `version` its version. Last, it reads
- * the version installed at `bundle` now, which another copy of the app may have updated: a
- * version no older than `version` there ends it with `{ installed }`. "ready" keeps the lock and
- * what it unpacked for `swap` or `unprepare`; anything else releases both.
+ * Unpacks `zip` into `<zip>.unpacked` and checks that it holds the app `version` should be: one
+ * app, its signature intact (`codesign --verify --deep --strict`), the same bundle ID as `bundle`
+ * and `version` its version. Rejects otherwise. macOS's rm removes, as Electron's own fs takes the
+ * `app.asar` in a bundle for a folder.
  */
 export async function prepare({
   zip,
   version,
   bundle,
   run,
-  rename,
 }: {
   zip: string;
   version: string;
   bundle: string;
   run: Run;
-  rename: Rename;
-}): Promise<Prepared> {
-  if (!lock(bundle)) return "failed";
-  const folder = updateFolder(bundle);
-  try {
-    putBack(bundle, rename);
-  } catch (error) {
-    // The only app is in the update folder, which stays as it is.
-    console.error("updates: could not put the app back", error);
-    unlock(bundle);
-    return "failed";
-  }
-  try {
-    await remove(run, folder);
-    await mkdir(folder);
-    // `ditto -c -k --keepParent` made the zip, so it holds the one bundle.
-    await run("/usr/bin/ditto", ["-x", "-k", zip, path.join(folder, "new")]);
-    const entries = await readdir(path.join(folder, "new"));
-    if (entries.length !== 1 || !entries[0]?.endsWith(".app"))
-      throw new Error(`the zip holds ${JSON.stringify(entries)}, not one app`);
-    const unpacked = path.join(folder, "new", entries[0]);
-    await run("/usr/bin/codesign", [
-      "--verify",
-      "--deep",
-      "--strict",
-      unpacked,
-    ]);
-    const [id, ownId, unpackedVersion] = await Promise.all([
-      infoKey(run, unpacked, "CFBundleIdentifier"),
-      infoKey(run, bundle, "CFBundleIdentifier"),
-      infoKey(run, unpacked, "CFBundleShortVersionString"),
-    ]);
-    if (id !== ownId) throw new Error(`the zip's app is ${id}, not ${ownId}`);
-    if (unpackedVersion !== version)
-      throw new Error(`the zip's app is ${unpackedVersion}, not ${version}`);
-    const installed = await infoKey(run, bundle, "CFBundleShortVersionString");
-    if (isNewer(version, installed)) return "ready";
-    await unprepare(bundle, run);
-    return { installed };
-  } catch (error) {
-    console.error(`updates: ${version} could not be prepared`, error);
-    await unprepare(bundle, run);
-    return "failed";
-  }
+}): Promise<void> {
+  const into = unpacked(zip);
+  await run("/bin/rm", ["-rf", into]);
+  // `ditto -c -k --keepParent` made the zip, so it holds the one bundle.
+  await run("/usr/bin/ditto", ["-x", "-k", zip, into]);
+  const entries = await readdir(into);
+  if (entries.length !== 1 || !entries[0]?.endsWith(".app"))
+    throw new Error(`the zip holds ${JSON.stringify(entries)}, not one app`);
+  const app = path.join(into, entries[0]);
+  await run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app]);
+  const [id, ownId, appVersion] = await Promise.all([
+    infoKey(run, app, "CFBundleIdentifier"),
+    infoKey(run, bundle, "CFBundleIdentifier"),
+    infoKey(run, app, "CFBundleShortVersionString"),
+  ]);
+  if (id !== ownId) throw new Error(`the zip's app is ${id}, not ${ownId}`);
+  if (appVersion !== version)
+    throw new Error(`the zip's app is ${appVersion}, not ${version}`);
 }
 
-/** Removes what `prepare` unpacked and releases the lock. */
-export async function unprepare(bundle: string, run: Run): Promise<void> {
-  await remove(run, updateFolder(bundle)).catch((error) =>
-    console.error("updates: could not remove", error),
+/**
+ * The Mac's installer: a shell script, run detached by `/bin/sh -c`, with the arguments the app was
+ * started with and these in its environment: YT_PID, the app's process; YT_BUNDLE, its bundle;
+ * YT_NEW, the app `prepare` unpacked; YT_TAKEN, the file that says it took over; YT_ATTEMPT and
+ * YT_RECORD, for the record of attempts; YT_OPEN and YT_PLUTIL, macOS's `open` and `plutil`. It
+ * exits 0 once macOS started the new version, 2 when it is not installed. Its record names no path.
+ */
+export const INSTALLER = String.raw`
+set -u
+bundle=$YT_BUNDLE
+beside="$(dirname "$bundle")/.$(basename "$bundle").update"
+old="$beside/old.app"
+lock="$beside.lock"
+note() { printf '%s installer %s: %s\r\n' "$(date -u '+%Y-%m-%d %H:%M:%S')Z" "$YT_ATTEMPT" "$1" >> "$YT_RECORD" 2>/dev/null || :; }
+version() { "$YT_PLUTIL" -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist" 2>/dev/null; }
+newer() { awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, "."); split(b, y, "."); for (i = 1; i <= 3; i++) { if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 } exit 1 }'; }
+start() { app=$1; shift; "$YT_OPEN" -n "$app" --args "$@"; }
+trap 'exit 2' HUP INT TERM
+
+# One installer at a time works on the bundle, across the app's profiles. A lock whose installer
+# has ended, or older than an install takes, is taken over.
+take() { (set -C; echo $$ > "$lock") 2>/dev/null; }
+if ! take; then
+  holder=$(cat "$lock" 2>/dev/null || :)
+  if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null && [ -z "$(find "$lock" -mmin +10 2>/dev/null)" ]; then
+    note "another installer is running"; exit 2
+  fi
+  rm -f "$lock"
+  take || { note "could not take the lock"; exit 2; }
+fi
+trap 'rm -f "$lock"' EXIT
+mkdir -p "$beside" || { note "could not make its folder"; exit 2; }
+new=$(version "$YT_NEW")
+note "started for $new"
+
+# Recovery: a run cut off between its two renames left the earlier version aside.
+if [ ! -e "$bundle" ] && [ -d "$old" ]; then
+  mv "$old" "$bundle" || { note "could not put the earlier version back"; exit 2; }
+  note "put the earlier version back"
+fi
+installed=$(version "$bundle")
+# Another profile's copy may have installed this version, or a newer one, meanwhile.
+newer "$new" "$installed" || { note "$installed is installed, not older than $new"; exit 2; }
+if [ -d "$old" ]; then
+  if ps -axo comm= | grep -qF "$old/"; then note "a version kept from an earlier update still runs"; exit 2; fi
+  rm -rf "$old"
+fi
+rm -rf "$beside/new.app"
+mv "$YT_NEW" "$beside/new.app" || { note "could not move the new version beside the app"; exit 2; }
+
+# Taken over: the app claims this by renaming it, and closes, or ends this installer.
+: > "$YT_TAKEN" || { note "could not say it took over"; exit 2; }
+while kill -0 "$YT_PID" 2>/dev/null; do sleep 0.1; done
+if rm "$YT_TAKEN" 2>/dev/null; then note "the app closed without taking the update"; exit 2; fi
+note "the app closed"
+
+if ! mv "$bundle" "$old"; then
+  note "could not move $installed aside"
+  start "$bundle" "$@" && note "macOS started $installed" || note "macOS did not start $installed"
+  exit 2
+fi
+if ! mv "$beside/new.app" "$bundle"; then
+  note "could not put $new in place"
+  if mv "$old" "$bundle"; then note "put $installed back"; else note "could not put $installed back"; fi
+  start "$bundle" "$@" && note "macOS started $installed" || note "macOS did not start $installed"
+  exit 2
+fi
+if start "$bundle" "$@"; then note "macOS started $new"; exit 0; fi
+note "macOS did not start $new"
+rm -rf "$beside/failed.app"
+if mv "$bundle" "$beside/failed.app" && mv "$old" "$bundle"; then note "put $installed back"; else note "could not put $installed back"; fi
+start "$bundle" "$@" && note "macOS started $installed" || note "macOS did not start $installed"
+rm -rf "$beside/failed.app"
+exit 2
+`;
+
+/**
+ * Hands the bundle over to INSTALLER, for the app `prepare` unpacked from `zip`, as `runInstaller`
+ * does on Windows: it resolves, with what stops it, once INSTALLER has said it took over and waits
+ * for the app to close; it rejects, and the app stays open, when INSTALLER ends first or says
+ * nothing within a minute.
+ */
+export function runMacInstaller(
+  zip: string,
+  {
+    bundle,
+    open = "/usr/bin/open",
+    plutil = "/usr/bin/plutil",
+  }: { bundle: string; open?: string; plutil?: string },
+): Promise<() => void> {
+  const folder = path.dirname(zip);
+  const record = path.join(folder, "..", RECORD);
+  const attempt = randomUUID().slice(0, 8);
+  const args = process.argv.slice(1);
+  const [app] = readdirSync(unpacked(zip));
+  note(
+    record,
+    `app: attempt ${attempt}: starting the installer ${args.map(named).join(" ")}`,
+    true,
   );
-  unlock(bundle);
+  const child = spawn("/bin/sh", ["-c", INSTALLER, "installer", ...args], {
+    cwd: folder,
+    detached: true,
+    stdio: "ignore",
+    env: {
+      ...process.env,
+      YT_PID: String(process.pid),
+      YT_BUNDLE: bundle,
+      YT_NEW: path.join(unpacked(zip), app ?? ""),
+      YT_TAKEN: path.join(folder, `${attempt}.taken`),
+      YT_ATTEMPT: attempt,
+      YT_RECORD: record,
+      YT_OPEN: open,
+      YT_PLUTIL: plutil,
+    },
+  });
+  return takeOver(child, folder, attempt, record);
 }
 
 /**
- * Puts the app `prepare` unpacked in place of `bundle`, by two renames at once: the running bundle
- * aside, into the update folder, and the new one into its place, so no moment holds half an app;
- * when the second fails the first is undone, as in Tauri's updater, which does the same where
- * macOS's atomic swap (`renamex_np`) is not at hand, as it is not in Node. The bundle set aside
- * goes at the next start ([removeLeftovers]). Throws on any failure, with `bundle` as it was,
- * unless undoing fails too: the old bundle then stays in the update folder for the next attempt
- * and the next start to put back. Releases the lock either way.
+ * Removes the version INSTALLER replaced, beside `bundle`, which it keeps until the new version has
+ * started, this start being the proof: never while an installer holds the lock, nor while a process
+ * runs the copy it would remove, as another profile's app may. What it did, for the record; null
+ * when there was nothing to do.
  */
-export function swap(bundle: string, rename: Rename): void {
-  const folder = updateFolder(bundle);
-  const old = path.join(folder, "old.app");
-  try {
-    const [entry] = readdirSync(path.join(folder, "new"));
-    const unpacked = path.join(folder, "new", entry ?? "");
-    rename(bundle, old);
-    try {
-      rename(unpacked, bundle);
-    } catch (error) {
-      rename(old, bundle);
-      throw error;
-    }
-  } finally {
-    unlock(bundle);
-  }
-}
-
-/**
- * Removes what an update left beside `bundle`: the bundle it replaced, or what an update cut off
- * midway left, once a bundle set aside with nothing at its path is back there. Run at each start,
- * in the background, since the folder can hold a whole app; skipped while another copy of the app
- * holds the lock.
- */
-export async function removeLeftovers(
+export async function removeReplaced(
   bundle: string,
   run: Run,
-  rename: Rename,
-): Promise<void> {
-  if (!lock(bundle)) return;
+): Promise<string | null> {
+  const beside = besideOf(bundle);
+  const old = path.join(beside, "old.app");
+  if (!existsSync(old) || !existsSync(bundle)) return null;
+  if (await locked(`${beside}.lock`))
+    return "left the version it replaced, as an installer is running; the next start tries again";
+  const running = await run("/bin/ps", ["-axo", "comm="]);
+  if (running.split("\n").some((line) => line.startsWith(`${old}/`)))
+    return "left the version it replaced, which a process runs; the next start tries again";
+  await run("/bin/rm", ["-rf", beside]);
+  return "removed the version it replaced";
+}
+
+/** Whether the lock in `file` is held: there, recent, and its installer still runs. */
+async function locked(file: string): Promise<boolean> {
   try {
-    putBack(bundle, rename);
-    await remove(run, updateFolder(bundle));
+    if (Date.now() - statSync(file).mtimeMs > 10 * 60 * 1000) return false;
+    const pid = Number((await readFile(file, "utf8")).trim());
+    process.kill(pid, 0);
+    return true;
   } catch (error) {
-    console.error("updates: could not clear the update folder", error);
-  } finally {
-    unlock(bundle);
+    return (error as NodeJS.ErrnoException).code === "EPERM";
   }
 }

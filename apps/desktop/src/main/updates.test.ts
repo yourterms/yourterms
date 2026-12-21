@@ -27,7 +27,12 @@ import releaseKeys from "../../../../packages/protocol/src/release-key.json" wit
 };
 import type { Updates } from "../preload/bridge.ts";
 import { isRelease } from "./update-core.ts";
-import { createUpdater, removeReplaced, runInstaller } from "./updates.ts";
+import {
+  createUpdater,
+  type Platform,
+  removeReplaced,
+  runInstaller,
+} from "./updates.ts";
 
 // Folder removals a test can hold, as a slow disk delays them; each one's promise is kept, so a
 // test can wait for them to end.
@@ -85,8 +90,9 @@ const sha256 = (bytes: string) =>
 
 /**
  * A release as GitHub's REST API lists it (the fields the updater reads), with its files: the
- * installer, and the list of SHA-256 sums the release skill publishes beside it, which lists
- * `listed`'s sum for the installer, under the installer's name in `listsVersion`. `latest` signs the list in `SHA256SUMS.sig` (`null` for no
+ * Windows installer, the Mac app's zip, and the list of SHA-256 sums the release skill publishes
+ * beside them, which lists `listed`'s sum for the installer, under the installer's name in
+ * `listsVersion`, and the zip's own. `latest` signs the list in `SHA256SUMS.sig` (`null` for no
  * such file), and `stable`, when set, signs it too, in the notes under `### Stable signature`, as
  * promotion adds it (docs/releasing.md#the-signed-list).
  */
@@ -103,9 +109,11 @@ function release(
 ) {
   const installer = `installer of ${version}`;
   const name = `YourTerms-Setup-${version}-x64.exe`;
-  const sums = `${sha256(listed)}  YourTerms-Setup-${listsVersion}-x64.exe\n`;
+  const zip = `zip of ${version}`;
+  const sums = `${sha256(listed)}  YourTerms-Setup-${listsVersion}-x64.exe\n${sha256(zip)}  YourTerms-${version}-mac-arm64.zip\n`;
   const files: Record<string, string> = {
     [name]: installer,
+    [`YourTerms-${version}-mac-arm64.zip`]: zip,
     SHA256SUMS: sums,
     ...(latest && { "SHA256SUMS.sig": sign(latest, sums, "yourterms-latest") }),
   };
@@ -280,6 +288,10 @@ function startUpdater(
     settingsFile = join(home, "updates.json"),
     starts = [] as ("starts" | "fails" | "throws" | "hangs" | "waits")[],
     onChange = (_: Updates) => {},
+    platform = "win32" as Platform,
+    prepare = undefined as
+      | ((zip: string, version: string) => Promise<void>)
+      | undefined,
   } = {},
 ) {
   const installed: string[] = [];
@@ -290,17 +302,21 @@ function startUpdater(
   let failLaunch = () => {};
   /** Lets the launch that waits take over, as its installer does once it has started. */
   let takeOver = () => {};
+  /** Whether what macOS's preparing unpacked was beside each installer handed over. */
+  const handed: boolean[] = [];
   /** Each time the app closed, and each installer it stopped after it took over. */
   const quits: string[] = [];
   const stops: string[] = [];
   const updater = createUpdater({
     version,
+    platform,
     supported: true,
     settingsFile,
     folder,
     releases: "https://api.github.com/repos/yourterms/yourterms/releases",
     fetch: github.fetch,
     idleSeconds: () => idle.seconds,
+    prepare,
     install: (file) => {
       const start = starts.shift();
       const stop = () => stops.push(file);
@@ -316,6 +332,7 @@ function startUpdater(
         );
       installed.push(readFileSync(file, "utf8"));
       recorded.push(JSON.parse(readFileSync(settingsFile, "utf8")).unresolved);
+      handed.push(nodeFs.existsSync(`${file}.unpacked`));
       if (start === "waits")
         return new Promise<() => void>((resolve) => {
           takeOver = () => resolve(stop);
@@ -374,6 +391,7 @@ function startUpdater(
     quits,
     stops,
     recorded,
+    handed,
   };
 }
 
@@ -586,28 +604,34 @@ test.each([
   expect(isRelease(version)).toBe(expected);
 });
 
-test("a copy that does not update itself never reads the release list or touches the download folder", async () => {
-  mkdirSync(join(home, "Updates"));
-  writeFileSync(join(home, "Updates", "kept"), "");
-  const fetch = vi.fn(gitHub([stable], stable).fetch);
-  const updater = createUpdater({
-    version: "0.0.0",
-    supported: false,
-    settingsFile: join(home, "updates.json"),
-    folder: join(home, "Updates"),
-    releases: "https://api.github.com/repos/yourterms/yourterms/releases",
-    fetch,
-    idleSeconds: () => 0,
-    install: async () => () => {},
-    quit: () => {},
-    removeEarlier: async () => null,
-    onChange: () => {},
-  });
-  updater.start();
-  updater.check();
-  expect(fetch).not.toHaveBeenCalled();
-  expect(downloaded()).toEqual(["kept"]);
-});
+// A Mac app that cannot replace its bundle does nothing either, and the window hears why.
+test.each([false, "location", "permission"] as const)(
+  "a copy that does not update itself (%s) never reads the release list or touches the download folder",
+  async (supported) => {
+    mkdirSync(join(home, "Updates"));
+    writeFileSync(join(home, "Updates", "kept"), "");
+    const fetch = vi.fn(gitHub([stable], stable).fetch);
+    const updater = createUpdater({
+      version: "0.0.0",
+      platform: "darwin",
+      supported,
+      settingsFile: join(home, "updates.json"),
+      folder: join(home, "Updates"),
+      releases: "https://api.github.com/repos/yourterms/yourterms/releases",
+      fetch,
+      idleSeconds: () => 0,
+      install: async () => () => {},
+      quit: () => {},
+      removeEarlier: async () => null,
+      onChange: () => {},
+    });
+    updater.start();
+    updater.check();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(downloaded()).toEqual(["kept"]);
+    expect(updater.state().supported).toBe(supported);
+  },
+);
 
 // The agent host is not asked: an app restart stops nothing it runs (shell.e2e.ts shows a reply
 // streaming through one), so Restart to update restarts the app at once.
@@ -1936,3 +1960,43 @@ test.each([
     });
   },
 );
+
+// The Mac takes the same steps with its own file of the release, which its download unpacks and
+// checks before it ends ready (mac-update.ts does that); the installer gets both.
+test("on macOS the update is the app's zip, unpacked and checked before it is ready, and handed over with what was unpacked", async () => {
+  const github = gitHub([stable], stable);
+  const prepared: string[] = [];
+  const { installed, handed, settled, consent } = startUpdater(github, {
+    platform: "darwin",
+    prepare: async (zip, version) => {
+      prepared.push(`${readFileSync(zip, "utf8")} as ${version}`);
+      mkdirSync(`${zip}.unpacked/YourTerms.app`, { recursive: true });
+    },
+  });
+  expect(await settled()).toEqual({ state: "ready", version: "2027.1.2" });
+  expect(prepared).toEqual(["zip of 2027.1.2 as 2027.1.2"]);
+  consent("2027.1.2");
+  await expect.poll(() => installed).toEqual(["zip of 2027.1.2"]);
+  expect(handed).toEqual([true]);
+  expect(github.requests).toEqual([
+    "latest",
+    "SHA256SUMS",
+    "YourTerms-2027.1.2-mac-arm64.zip",
+  ]);
+});
+
+test("on macOS a download whose app does not pass its checks fails as a mismatch, and no restart is offered", async () => {
+  const { settled, installed } = startUpdater(gitHub([stable], stable), {
+    platform: "darwin",
+    prepare: async () => {
+      throw new Error("codesign: a sealed resource is missing or invalid");
+    },
+  });
+  expect(await settled()).toEqual({
+    state: "failed",
+    version: "2027.1.2",
+    reason: "verify",
+  });
+  expect(installed).toEqual([]);
+  expect(downloaded()).toEqual([]);
+});

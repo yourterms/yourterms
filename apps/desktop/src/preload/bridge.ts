@@ -212,8 +212,12 @@ export type UpdateStatus =
 export type Updates = {
   /** This app's version: a release's `YYYY.M.N`, or `0.0.0` from a checkout. */
   version: string;
-  /** Whether this app updates itself: an installed release on Windows does; a checkout does not. */
-  supported: boolean;
+  /**
+   * Whether this app updates itself: an installed release on Windows or macOS does, a checkout does
+   * not. A Mac release that cannot replace itself says why: `location` outside an Applications
+   * folder, such as on its disk image; `permission` in one this Mac account cannot change.
+   */
+  supported: boolean | "location" | "permission";
   channel: UpdateChannel;
   /** Restart to install a ready update once the member has been away for 10 minutes. */
   automatic: boolean;

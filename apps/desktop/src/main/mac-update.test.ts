@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import {
   chmodSync,
   cpSync,
@@ -9,7 +9,6 @@ import {
   readFileSync,
   renameSync,
   rmSync,
-  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,280 +16,335 @@ import { basename, join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import {
   canReplace,
+  INSTALLER,
   prepare,
-  type Rename,
-  removeLeftovers,
-  swap,
-  unprepare,
+  removeReplaced,
 } from "./mac-update.ts";
 
-// The bundles are folders whose Info.plist holds the two keys the install step reads, in JSON,
-// which plutil also reads; the zip is a folder holding the bundle, which the stand-in ditto copies.
+// A bundle here is a folder whose Info.plist holds `key=value` lines, which the stand-ins for
+// plutil read; the zip is a folder holding the bundle, which the stand-in ditto copies. The
+// installer, a shell script, runs for real, on this system's sh, mv and rm.
 let home = "";
+const started: ChildProcess[] = [];
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "mac-update-"));
 });
 afterEach(() => {
+  for (const each of started.splice(0)) each.kill("SIGKILL");
   // A test may leave a folder read-only, which would keep its files from being removed.
   for (const folder of [
     home,
     ...readdirSync(home).map((each) => join(home, each)),
   ])
     chmodSync(folder, 0o700);
-  for (const folder of ["Applications", "Downloads"].map((each) =>
-    join(home, each, "YourTerms.app"),
-  ))
-    if (existsSync(folder)) chmodSync(folder, 0o700);
   rmSync(home, { recursive: true, force: true });
 });
 
-function app(folder: string, id: string, version: string): string {
+function app(
+  folder: string,
+  version: string,
+  id = "be.yourterms.desktop",
+): string {
   const bundle = join(folder, "YourTerms.app");
   mkdirSync(join(bundle, "Contents"), { recursive: true });
   writeFileSync(
     join(bundle, "Contents", "Info.plist"),
-    JSON.stringify({
-      CFBundleIdentifier: id,
-      CFBundleShortVersionString: version,
-    }),
+    `CFBundleIdentifier=${id}\nCFBundleShortVersionString=${version}\n`,
   );
   return bundle;
-}
-
-/**
- * An Applications folder (or `folder`) with `installed` installed, and the zip of `id` at
- * `version`.
- */
-function setUp({
-  id = "be.yourterms.desktop",
-  version = "2027.1.2",
-  installed = "2027.1.1",
-  folder = "Applications",
-} = {}) {
-  const applications = join(home, folder);
-  const bundle = app(applications, "be.yourterms.desktop", installed);
-  const zip = join(home, "zip");
-  app(zip, id, version);
-  return { applications, bundle, zip };
 }
 
 /** The version of the bundle at `bundle`, or null when there is none. */
 function versionAt(bundle: string): string | null {
   const plist = join(bundle, "Contents", "Info.plist");
   if (!existsSync(plist)) return null;
-  return JSON.parse(readFileSync(plist, "utf8")).CFBundleShortVersionString;
+  return (
+    /CFBundleShortVersionString=(.*)/.exec(readFileSync(plist, "utf8"))?.[1] ??
+    null
+  );
 }
 
-/**
- * macOS's ditto, codesign, plutil and rm, each answering as it does when `fails` names it;
- * `unpacking` runs while ditto unpacks, as another program changing the disk meanwhile.
- */
-function system(fails: string[] = [], unpacking = () => {}) {
+/** macOS's ditto, codesign, plutil, rm and ps, each answering as it does when `fails` names it. */
+function system(fails: string[] = [], running: string[] = []) {
   return async (command: string, args: string[]): Promise<string> => {
     const name = basename(command);
     if (fails.includes(name)) throw new Error(`${name} exited 1`);
-    if (name === "ditto") {
+    if (name === "ditto")
       cpSync(args[2] as string, args[3] as string, { recursive: true });
-      unpacking();
-    }
     if (name === "rm")
       rmSync(args[1] as string, { recursive: true, force: true });
     if (name === "plutil") {
-      const plist = JSON.parse(readFileSync(args[5] as string, "utf8"));
-      return `${plist[args[1] as string]}\n`;
+      const text = readFileSync(args[5] as string, "utf8");
+      return `${new RegExp(`${args[1]}=(.*)`).exec(text)?.[1]}\n`;
     }
+    if (name === "ps") return running.map((each) => `${each}\n`).join("");
     return "";
   };
 }
 
-/** Renames that fail at the `failing` calls, counted from 1, as a locked folder makes them. */
-function renames(failing: number[]): Rename {
-  let calls = 0;
-  return (from, to) => {
-    if (failing.includes(++calls)) throw new Error("EACCES");
-    renameSync(from, to);
-  };
+// The download: the app in the zip must be one app, signed, this app and the version offered.
+
+function download({ id = "be.yourterms.desktop", version = "2027.1.2" } = {}) {
+  const bundle = app(join(home, "Applications"), "2027.1.1");
+  const zip = join(home, "Updates", "job", "YourTerms-2027.1.2-mac-arm64.zip");
+  app(zip, version, id);
+  return { bundle, zip };
 }
 
-const prepared = (
-  { bundle, zip }: ReturnType<typeof setUp>,
-  { run = system(), rename = renameSync as Rename } = {},
-) => prepare({ zip, version: "2027.1.2", bundle, run, rename });
-
-const lockOf = (applications: string) =>
-  join(applications, ".YourTerms.app.update.lock");
-
-test("an update is prepared beside the app, then put in place, and the old bundle goes at the next start", async () => {
-  const made = setUp();
-  expect(await prepared(made)).toBe("ready");
-  expect(versionAt(made.bundle)).toBe("2027.1.1");
-
-  swap(made.bundle, renameSync);
-  expect(versionAt(made.bundle)).toBe("2027.1.2");
-  expect(existsSync(lockOf(made.applications))).toBe(false);
-
-  await removeLeftovers(made.bundle, system(), renameSync);
-  expect(readdirSync(made.applications)).toEqual(["YourTerms.app"]);
+test("a download's app is unpacked beside it and passes its checks", async () => {
+  const { bundle, zip } = download();
+  await prepare({ zip, version: "2027.1.2", bundle, run: system() });
+  expect(versionAt(join(`${zip}.unpacked`, "YourTerms.app"))).toBe("2027.1.2");
 });
 
-// Each check comes before anything is put in place, so a refused update leaves the app as it
-// was, nothing beside it and no lock held.
 test.each([
-  { case: "its zip cannot be unpacked", fails: ["ditto"], zip: {} },
-  { case: "its app's signature is broken", fails: ["codesign"], zip: {} },
-  {
-    case: "its app is another app",
-    fails: [],
-    zip: { id: "com.example.other" },
-  },
-  {
-    case: "its app is another version",
-    fails: [],
-    zip: { version: "2027.1.3" },
-  },
-])(
-  "an update is refused, leaving the app as it was, when $case",
-  async ({ fails, zip }) => {
-    const made = setUp(zip);
-    expect(await prepared(made, { run: system(fails) })).toBe("failed");
-    expect(versionAt(made.bundle)).toBe("2027.1.1");
-    expect(readdirSync(made.applications)).toEqual(["YourTerms.app"]);
-  },
-);
+  { case: "its zip cannot be unpacked", fails: ["ditto"], made: {} },
+  { case: "its signature is broken", fails: ["codesign"], made: {} },
+  { case: "it is another app", fails: [], made: { id: "com.example.other" } },
+  { case: "it is another version", fails: [], made: { version: "2027.1.3" } },
+])("a download whose app $case fails", async ({ fails, made }) => {
+  const { bundle, zip } = download(made);
+  await expect(
+    prepare({ zip, version: "2027.1.2", bundle, run: system(fails) }),
+  ).rejects.toThrow();
+});
 
-test("a zip that holds more than one app is refused", async () => {
-  const made = setUp();
+test("a zip that holds more than one app fails", async () => {
+  const { bundle, zip } = download();
   // Each app would pass the checks on its own.
-  cpSync(join(made.zip, "YourTerms.app"), join(made.zip, "Another.app"), {
+  cpSync(join(zip, "YourTerms.app"), join(zip, "Another.app"), {
     recursive: true,
   });
-  expect(await prepared(made)).toBe("failed");
-  expect(readdirSync(made.applications)).toEqual(["YourTerms.app"]);
+  await expect(
+    prepare({ zip, version: "2027.1.2", bundle, run: system() }),
+  ).rejects.toThrow();
 });
 
-// Another profile's copy of the app may have updated the bundle since this one started.
+// The installer: the hand-over, as the app does it, with stand-ins for macOS's open and plutil.
+
+/** A file at `file` that is executable, holding `script`. */
+function tool(file: string, script: string): string {
+  writeFileSync(file, `#!/bin/sh\n${script}\n`);
+  chmodSync(file, 0o755);
+  return file;
+}
+
+type Hand = {
+  /** The bundle installed, version 2027.1.1 unless `installed` says otherwise. */
+  bundle: string;
+  /** The folder beside it the installer works in. */
+  beside: string;
+  /** The app, which the installer waits to close. */
+  appProcess: ChildProcess;
+  installer: ChildProcess;
+  /** What macOS's open was asked to start, by version, in order. */
+  opened: () => string[];
+  /** The installer's exit code, once it ends. */
+  ended: Promise<number | null>;
+  taken: string;
+};
+
+/**
+ * Starts the installer for 2027.1.2 beside a bundle of `installed`, as the app does, with the app's
+ * process a sleep; `openFails` names the versions macOS's open will not start.
+ */
+function handOver({
+  installed = "2027.1.1",
+  openFails = [] as string[],
+  before = (_: { bundle: string; beside: string }) => {},
+} = {}): Hand {
+  const applications = join(home, "Applications");
+  const bundle = app(applications, installed);
+  const beside = join(applications, ".YourTerms.app.update");
+  const handover = join(home, "Updates", "handover");
+  const fresh = app(join(handover, "zip.unpacked"), "2027.1.2");
+  const log = join(home, "opened");
+  writeFileSync(log, "");
+  const plutil = tool(join(home, "plutil"), `sed -n "s/^$2=//p" "$6"`);
+  const open = tool(
+    join(home, "open"),
+    `v=$(sed -n 's/^CFBundleShortVersionString=//p' "$2/Contents/Info.plist")
+echo "$v $3 $4" >> "${log}"
+case " ${openFails.join(" ")} " in *" $v "*) exit 1;; esac`,
+  );
+  before({ bundle, beside });
+  const appProcess = spawn("sleep", ["30"]);
+  started.push(appProcess);
+  const taken = join(handover, "attempt.taken");
+  const installer = spawn(
+    "/bin/sh",
+    ["-c", INSTALLER, "installer", "--user-data-dir=profile"],
+    {
+      env: {
+        PATH: process.env.PATH,
+        YT_PID: String(appProcess.pid),
+        YT_BUNDLE: bundle,
+        YT_NEW: fresh,
+        YT_TAKEN: taken,
+        YT_ATTEMPT: "attempt",
+        YT_RECORD: join(home, "Updates", "update.log"),
+        YT_OPEN: open,
+        YT_PLUTIL: plutil,
+      },
+      stdio: "ignore",
+    },
+  );
+  started.push(installer);
+  const ended = new Promise<number | null>((resolve) =>
+    installer.once("exit", resolve),
+  );
+  const opened = () => readFileSync(log, "utf8").split("\n").filter(Boolean);
+  return { bundle, beside, appProcess, installer, opened, ended, taken };
+}
+
+/** Waits for the installer to say it took over, claims that as the app does, and closes the app. */
+async function claimAndClose({ taken, appProcess }: Hand): Promise<void> {
+  await expect.poll(() => existsSync(taken), { timeout: 4000 }).toBe(true);
+  renameSync(taken, taken.replace(".taken", ".accepted"));
+  appProcess.kill();
+}
+
+const record = () => readFileSync(join(home, "Updates", "update.log"), "utf8");
+
+test("the installer puts the new version in place once the app closes, starts it with the app's arguments, and keeps the old one beside", async () => {
+  const hand = handOver();
+  await claimAndClose(hand);
+  expect(await hand.ended).toBe(0);
+  expect(versionAt(hand.bundle)).toBe("2027.1.2");
+  expect(versionAt(join(hand.beside, "old.app"))).toBe("2027.1.1");
+  expect(hand.opened()).toEqual(["2027.1.2 --args --user-data-dir=profile"]);
+  expect(existsSync(`${hand.beside}.lock`)).toBe(false);
+  expect(record()).toContain("macOS started 2027.1.2");
+});
+
+// As the Windows installer does when Windows will not start the new version.
+test("when macOS will not start the new version, the installer puts the old one back and starts it", async () => {
+  const hand = handOver({ openFails: ["2027.1.2"] });
+  await claimAndClose(hand);
+  expect(await hand.ended).toBe(2);
+  expect(versionAt(hand.bundle)).toBe("2027.1.1");
+  expect(hand.opened()).toEqual([
+    "2027.1.2 --args --user-data-dir=profile",
+    "2027.1.1 --args --user-data-dir=profile",
+  ]);
+  expect(readdirSync(hand.beside)).toEqual([]);
+  expect(record()).toContain("put 2027.1.1 back");
+});
+
+test("when the new version cannot be put in place, the installer puts the old one back and starts it", async () => {
+  const hand = handOver();
+  await expect.poll(() => existsSync(hand.taken), { timeout: 4000 }).toBe(true);
+  // What it was to put in place is gone, as a disk failing would make it.
+  rmSync(join(hand.beside, "new.app"), { recursive: true });
+  await claimAndClose(hand);
+  expect(await hand.ended).toBe(2);
+  expect(versionAt(hand.bundle)).toBe("2027.1.1");
+  expect(hand.opened()).toEqual(["2027.1.1 --args --user-data-dir=profile"]);
+});
+
+// Another profile's copy of the app may have installed it, or a newer one, since this one started.
 test.each([
   { case: "a newer version", installed: "2027.1.3" },
   { case: "the same version", installed: "2027.1.2" },
 ])(
-  "with $case already installed, preparing says which and leaves it",
+  "with $case installed, the installer changes nothing and does not take over",
   async ({ installed }) => {
-    const made = setUp({ installed });
-    expect(await prepared(made)).toEqual({ installed });
-    expect(versionAt(made.bundle)).toBe(installed);
-    expect(readdirSync(made.applications)).toEqual(["YourTerms.app"]);
+    const hand = handOver({ installed });
+    expect(await hand.ended).toBe(2);
+    expect(existsSync(hand.taken)).toBe(false);
+    expect(versionAt(hand.bundle)).toBe(installed);
   },
 );
 
-// The installed version is read after unpacking, the last moment before the swap: a change while
-// unpacking counts.
-test("a newer version put in place while the download was unpacked is found", async () => {
-  const made = setUp();
-  const run = system([], () =>
-    writeFileSync(
-      join(made.bundle, "Contents", "Info.plist"),
-      JSON.stringify({
-        CFBundleIdentifier: "be.yourterms.desktop",
-        CFBundleShortVersionString: "2027.1.3",
-      }),
-    ),
+test("while another installer holds the lock, the installer changes nothing", async () => {
+  const hand = handOver({
+    before: ({ beside }) =>
+      writeFileSync(`${beside}.lock`, String(process.pid)),
+  });
+  expect(await hand.ended).toBe(2);
+  expect(existsSync(hand.taken)).toBe(false);
+  expect(versionAt(hand.bundle)).toBe("2027.1.1");
+  expect(record()).toContain("another installer is running");
+});
+
+test("a lock whose installer has ended is taken over", async () => {
+  const gone = spawn("true");
+  await new Promise((resolve) => gone.once("exit", resolve));
+  const hand = handOver({
+    before: ({ beside }) => writeFileSync(`${beside}.lock`, String(gone.pid)),
+  });
+  await claimAndClose(hand);
+  expect(await hand.ended).toBe(0);
+  expect(versionAt(hand.bundle)).toBe("2027.1.2");
+});
+
+// A run cut off between its two renames left the app aside, with nothing at its path.
+test("the installer puts back what a run cut off left aside, before anything else", async () => {
+  const hand = handOver({
+    before: ({ bundle, beside }) => {
+      mkdirSync(beside);
+      renameSync(bundle, join(beside, "old.app"));
+    },
+  });
+  await claimAndClose(hand);
+  expect(await hand.ended).toBe(0);
+  expect(record()).toContain("put the earlier version back");
+  expect(versionAt(hand.bundle)).toBe("2027.1.2");
+});
+
+// The app closed without claiming the installer's word: it did not close for this update.
+test("when the app closes without taking the update, the installer changes nothing", async () => {
+  const hand = handOver();
+  await expect.poll(() => existsSync(hand.taken), { timeout: 4000 }).toBe(true);
+  hand.appProcess.kill();
+  expect(await hand.ended).toBe(2);
+  expect(versionAt(hand.bundle)).toBe("2027.1.1");
+  expect(hand.opened()).toEqual([]);
+});
+
+// The app takes the hand-over back (update-core.ts, rule 4) by ending the installer.
+test("an installer ended while it waits for the app changes nothing and lets go of the lock", async () => {
+  const hand = handOver();
+  await expect.poll(() => existsSync(hand.taken), { timeout: 4000 }).toBe(true);
+  hand.installer.kill();
+  await hand.ended;
+  expect(versionAt(hand.bundle)).toBe("2027.1.1");
+  expect(existsSync(`${hand.beside}.lock`)).toBe(false);
+});
+
+// The start of the new version is the proof it starts: only then does the old one go.
+
+function replaced() {
+  const applications = join(home, "Applications");
+  const bundle = app(applications, "2027.1.2");
+  const beside = join(applications, ".YourTerms.app.update");
+  app(join(beside, "x"), "2027.1.1");
+  renameSync(join(beside, "x", "YourTerms.app"), join(beside, "old.app"));
+  return { bundle, beside };
+}
+
+test("the new version's start removes the version it replaced", async () => {
+  const { bundle, beside } = replaced();
+  expect(await removeReplaced(bundle, system())).toBe(
+    "removed the version it replaced",
   );
-  expect(await prepared(made, { run })).toEqual({ installed: "2027.1.3" });
-  expect(versionAt(made.bundle)).toBe("2027.1.3");
+  expect(existsSync(beside)).toBe(false);
 });
-
-// Two profiles' copies of the app share its bundle: while one prepares or swaps, the other
-// neither prepares nor clears the folder it works in.
-test("while one copy of the app holds the lock, another neither prepares nor clears its folder", async () => {
-  const made = setUp();
-  expect(await prepared(made)).toBe("ready");
-  const before = readdirSync(join(made.applications, ".YourTerms.app.update"));
-
-  expect(await prepared(made)).toBe("failed");
-  await removeLeftovers(made.bundle, system(), renameSync);
-  expect(readdirSync(join(made.applications, ".YourTerms.app.update"))).toEqual(
-    before,
-  );
-  swap(made.bundle, renameSync);
-  expect(versionAt(made.bundle)).toBe("2027.1.2");
-});
-
-test("what preparing unpacked goes, with the lock, when the update is called off", async () => {
-  const made = setUp();
-  expect(await prepared(made)).toBe("ready");
-  await unprepare(made.bundle, system());
-  expect(readdirSync(made.applications)).toEqual(["YourTerms.app"]);
-  expect(await prepared(made)).toBe("ready");
-});
-
-/** A process ID that ran and has ended. */
-const ended = () => spawnSync(process.execPath, ["-e", ""]).pid as number;
 
 test.each([
-  { case: "whose process has ended", pid: ended, age: 0 },
-  // Older than any update takes: its process ID may belong to another program since.
-  { case: "older than ten minutes", pid: () => process.pid, age: 11 * 60 },
-])("a lock $case is taken over", async ({ pid, age }) => {
-  const made = setUp();
-  const lock = lockOf(made.applications);
-  writeFileSync(lock, String(pid()));
-  const then = Date.now() / 1000 - age;
-  utimesSync(lock, then, then);
-  expect(await prepared(made)).toBe("ready");
-});
-
-test("when the new bundle cannot be renamed into place, the old one is put back", async () => {
-  const made = setUp();
-  expect(await prepared(made)).toBe("ready");
-  expect(() => swap(made.bundle, renames([2]))).toThrow("EACCES");
-  expect(versionAt(made.bundle)).toBe("2027.1.1");
-  expect(existsSync(lockOf(made.applications))).toBe(false);
-});
-
-// The second rename and the undoing of the first both fail: the only app is the one set aside,
-// which neither the next attempt nor the next start may delete.
-test("an app set aside by a swap that could not be undone is put back by the next attempt, before anything else", async () => {
-  const made = setUp();
-  expect(await prepared(made)).toBe("ready");
-  expect(() => swap(made.bundle, renames([2, 3]))).toThrow("EACCES");
-  expect(versionAt(made.bundle)).toBeNull();
-
-  expect(await prepared(made, { run: system(["ditto"]) })).toBe("failed");
-  expect(versionAt(made.bundle)).toBe("2027.1.1");
-});
-
-test("an app set aside by a swap that could not be undone is put back at the next start", async () => {
-  const made = setUp();
-  expect(await prepared(made)).toBe("ready");
-  expect(() => swap(made.bundle, renames([2, 3]))).toThrow("EACCES");
-
-  await removeLeftovers(made.bundle, system(), renameSync);
-  expect(versionAt(made.bundle)).toBe("2027.1.1");
-  expect(readdirSync(made.applications)).toEqual(["YourTerms.app"]);
-});
-
-test("an app set aside that cannot be put back is never removed", async () => {
-  const made = setUp();
-  expect(await prepared(made)).toBe("ready");
-  expect(() => swap(made.bundle, renames([2, 3]))).toThrow("EACCES");
-
-  await removeLeftovers(made.bundle, system(), renames([1]));
-  expect(await prepared(made, { rename: renames([1]) })).toBe("failed");
+  {
+    case: "a process runs it",
+    running: (old: string) => [`${old}/Contents/MacOS/YourTerms`],
+    lock: false,
+  },
+  { case: "an installer is running", running: () => [], lock: true },
+])("the version replaced stays while $case", async ({ running, lock }) => {
+  const { bundle, beside } = replaced();
+  if (lock) writeFileSync(`${beside}.lock`, String(process.pid));
   expect(
-    versionAt(join(made.applications, ".YourTerms.app.update", "old.app")),
-  ).toBe("2027.1.1");
-});
-
-test("what an update cut off midway left is removed at the next start", async () => {
-  const { applications, bundle } = setUp();
-  app(
-    join(applications, ".YourTerms.app.update", "new"),
-    "be.yourterms.desktop",
-    "2027.1.2",
-  );
-  await removeLeftovers(bundle, system(), renameSync);
-  expect(readdirSync(applications)).toEqual(["YourTerms.app"]);
-  expect(versionAt(bundle)).toBe("2027.1.1");
+    await removeReplaced(bundle, system([], running(join(beside, "old.app")))),
+  ).toMatch(/^left the version it replaced/);
+  expect(versionAt(join(beside, "old.app"))).toBe("2027.1.1");
 });
 
 // A disk image, and the read-only place macOS runs a translocated app from, are read-only folders
@@ -327,9 +381,10 @@ test.each([
 ])(
   "an app $case can replace itself: $answer",
   ({ folder, mode, own, answer }) => {
-    const { applications, bundle } = setUp({ folder });
-    chmodSync(applications, mode);
+    const bundle = app(join(home, folder), "2027.1.1");
+    chmodSync(join(home, folder), mode);
     chmodSync(bundle, own);
     expect(canReplace(bundle, home)).toBe(answer);
+    chmodSync(bundle, 0o700);
   },
 );

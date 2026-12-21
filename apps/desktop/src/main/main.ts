@@ -1,8 +1,10 @@
+import { execFile } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import originalFs from "node:original-fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import buildStamp from "virtual:build-stamp";
 import {
   app,
@@ -36,6 +38,13 @@ import {
   saveHostAddress,
 } from "./host.ts";
 import { isWebLink } from "./links.ts";
+import {
+  bundleOf,
+  canReplace,
+  prepare,
+  removeReplaced as removeReplacedBundle,
+  runMacInstaller,
+} from "./mac-update.ts";
 import { mcpSignIn } from "./mcp-sign-in.ts";
 import { createRunnerLink } from "./runner-link.ts";
 import { isRelease } from "./update-core.ts";
@@ -84,16 +93,27 @@ function isAppPage(url: string | undefined): boolean {
 // Every renderer runs in Chromium's sandbox, whatever a window asks for.
 app.enableSandbox();
 
-/**
- * Whether this app updates itself (updates.ts): an installed release on Windows, the one platform
- * with an installer; a checkout's version is 0.0.0, which no release carries.
- */
-const updatesSupported =
-  process.platform === "win32" && isRelease(app.getVersion());
+/** The app's bundle on macOS, which an update replaces (mac-update.ts). */
+const bundle = bundleOf(process.execPath);
 
-// An installed release runs once per profile, as Slack's does: starting it again brings the open
-// window forward. So one process owns the profile, and with it the updater's download folder.
-if (updatesSupported && !app.requestSingleInstanceLock()) app.exit();
+/**
+ * Whether this app updates itself (updates.ts): an installed release on Windows or macOS; a
+ * checkout's version is 0.0.0, which no release carries. A Mac release that cannot replace its
+ * bundle says why: "location" outside an Applications folder, such as on its disk image, and
+ * "permission" in one this account cannot change.
+ */
+function updatesSupport(): boolean | "location" | "permission" {
+  if (!isRelease(app.getVersion())) return false;
+  if (process.platform === "win32") return true;
+  if (process.platform !== "darwin") return false;
+  return canReplace(bundle, app.getPath("home"));
+}
+const updatesSupported = updatesSupport();
+
+// A release that updates itself runs once per profile, as Slack's does: starting it again brings
+// the open window forward. So one process owns the profile, and with it the updater's download
+// folder. Copies on other profiles share a Mac app's bundle, which its installer locks.
+if (updatesSupported === true && !app.requestSingleInstanceLock()) app.exit();
 app.on("second-instance", () => {
   const [window] = BrowserWindow.getAllWindows();
   if (window?.isMinimized()) window.restore();
@@ -615,24 +635,38 @@ function stampBuild(): void {
 // member's choices and clicks on the `updates` IPC channels.
 function updateApp(): void {
   const standIn = updateStandIn(app.isPackaged);
+  const mac = process.platform === "darwin" && standIn === null;
   const updater = createUpdater({
     version: standIn?.version ?? app.getVersion(),
+    platform: mac ? "darwin" : "win32",
     supported: standIn !== null || updatesSupported,
     settingsFile: path.join(app.getPath("userData"), "updates.json"),
     folder: path.join(app.getPath("userData"), "Updates"),
     releases: standIn?.releases ?? RELEASES,
     keys: standIn?.keys,
-    fetch: (url, init) => net.fetch(url, init),
+    // A session in memory, so the update's requests never wait for the default session's cookie
+    // store, which on macOS a new version holds until the member answers macOS's Keychain prompt
+    // (docs/releasing.md#installing-on-macos).
+    fetch: (url, init) => session.fromPartition("updates").fetch(url, init),
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
-    install: standIn?.install ?? runInstaller,
+    install:
+      standIn?.install ??
+      (mac ? (zip) => runMacInstaller(zip, { bundle }) : runInstaller),
+    prepare: mac
+      ? (zip, version) => prepare({ zip, version, bundle, run: runCommand })
+      : undefined,
     quit: () => app.quit(),
     // Electron's own fs reads app.asar as a folder, which rm cannot remove; original-fs does not.
+    rm: (folder) =>
+      originalFs.promises.rm(folder, { recursive: true, force: true }),
     removeEarlier: () =>
-      removeReplaced(
-        process.execPath,
-        path.join(process.env.LOCALAPPDATA ?? "", "Programs", "YourTerms"),
-        originalFs,
-      ),
+      mac
+        ? removeReplacedBundle(bundle, runCommand)
+        : removeReplaced(
+            process.execPath,
+            path.join(process.env.LOCALAPPDATA ?? "", "Programs", "YourTerms"),
+            originalFs,
+          ),
     onChange: (updates) => {
       for (const window of BrowserWindow.getAllWindows())
         if (!window.webContents.isDestroyed())
@@ -664,6 +698,12 @@ function updateApp(): void {
   void updater.start();
   // A computer that slept may have missed releases; checking at once on waking, as VS Code does.
   powerMonitor.on("resume", () => updater.check());
+}
+
+/** Runs a system command and resolves with what it printed (mac-update.ts). */
+const execFileAsync = promisify(execFile);
+async function runCommand(command: string, args: string[]): Promise<string> {
+  return (await execFileAsync(command, args)).stdout;
 }
 
 app.on("window-all-closed", () => {
