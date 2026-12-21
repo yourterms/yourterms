@@ -1,1 +1,1 @@
-Runner notice. A new run of this routine starts now. The user sent no new message. Carry out their current standing instruction with any clarifications they gave in this thread. Earlier runs may have reported facts that have since changed. Check this run’s inputs as “Figures, records and messages” says.
+Runner notice. A new run of this routine starts now. The user sent no new message. Carry out their current standing instruction. Earlier runs may have reported facts that have since changed. Check this run’s inputs as “Figures, records and messages” says.
