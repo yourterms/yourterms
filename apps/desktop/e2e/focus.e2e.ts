@@ -7,6 +7,7 @@
 import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { MAX_ROUTINE_RUNS, ROUTINE_RUNS_PAGE } from "@yourterms/protocol";
+import { catalogue } from "../../runner/src/catalogue.ts";
 import { Store } from "../../runner/src/store.ts";
 import {
   agentRow,
@@ -20,6 +21,7 @@ import {
   test,
   threadFrom,
   toolbarOf,
+  withPageFailure,
 } from "./app.ts";
 
 /**
@@ -61,6 +63,91 @@ async function chatWith(profile: Profile, texts: string[]) {
   await expect(parts(window).transcript).toContainText(texts.at(-1) ?? "");
   return { window, client, agent, ids };
 }
+
+test("Show more in Search highlights the first new result in its group on each page", async ({
+  profile,
+}) => {
+  // Three pages of titles and of messages, counting the chat and its threads.
+  const { window, client, agent, ids } = await chatWith(
+    profile,
+    Array.from({ length: 30 }, (_, i) => `Budget proposal ${i}`),
+  );
+  await Promise.all(
+    ids
+      .slice(0, 11)
+      .map((id, i) => threadFrom(client, agent, id, `Budget review ${i}`)),
+  );
+  await client.close();
+  await window.keyboard.press("Control+k");
+  const search = window.getByRole("dialog", { name: "Search" });
+  const field = search.getByRole("combobox");
+  const threads = search.getByRole("button", { name: "Show more threads" });
+  const messages = search.getByRole("button", { name: "Show more messages" });
+  const options = (name: string) =>
+    search.getByRole("group", { name }).getByRole("option");
+  const nextPage = async (
+    option: Locator,
+    activate = () => window.keyboard.press("Enter"),
+  ) => {
+    // A screen reader gets the active option as the field takes focus.
+    const announced = await field.evaluateHandle((input) => {
+      const ids: (string | null)[] = [];
+      input.addEventListener("focus", () =>
+        ids.push(input.getAttribute("aria-activedescendant")),
+      );
+      return ids;
+    });
+    await activate();
+    await expect(field).toBeFocused();
+    expect(await announced.jsonValue()).toEqual([
+      await option.evaluate((row) => row.id),
+    ]);
+    await expect(option).toBeInViewport();
+  };
+  await field.fill("budget");
+  await expect(threads).toBeVisible();
+  await expect(messages).toBeVisible();
+  await field.press("Tab");
+  await expect(threads).toBeFocused();
+  const status = search.getByRole("status");
+  await withPageFailure("searchTitles", async () => {
+    await window.keyboard.press("Enter");
+    await expect(status).toContainText("Couldn’t search threads.");
+    await expect(threads).toBeFocused();
+    await expect(threads).toBeInViewport({ ratio: 1 });
+    await expect(status).toBeInViewport({ ratio: 1 });
+  });
+  await nextPage(options("Threads").nth(5));
+  await withPageFailure("searchMessages", async () => {
+    await messages.press("Enter");
+    await expect(status).toContainText("Couldn’t search messages.");
+    await expect(messages).toBeFocused();
+    await expect(messages).toBeInViewport({ ratio: 1 });
+    await expect(status).toBeInViewport({ ratio: 1 });
+  });
+  await nextPage(options("Messages").nth(20), () => messages.click());
+
+  // Leave the messages button before the last page arrives.
+  const page = await profile.holdReplies(["message/search"]);
+  await messages.press("Enter");
+  await expect(messages).toBeDisabled();
+  await window.keyboard.press("Shift+Tab");
+  await expect(threads).toBeFocused();
+  await page.release();
+  await expect(messages).toHaveCount(0);
+  await expect(threads).toBeFocused();
+  await expect(threads).toBeInViewport({ ratio: 1 });
+  await nextPage(options("Threads").nth(10));
+  await window.keyboard.press("Enter");
+  await expect(parts(window).paneTranscript).toContainText("Budget review");
+
+  await window.keyboard.press("Control+k");
+  await field.fill("proposal");
+  await expect(messages).toBeVisible();
+  await field.press("Tab");
+  await expect(messages).toBeFocused();
+  await nextPage(options("Messages").nth(20));
+});
 
 test("a deleted message's transcript takes focus as the message goes, and the answer moves none", async ({
   profile,
@@ -440,7 +527,7 @@ test("a thread deleted from its pane gives focus back to the chat as the pane go
   await expect(paneEditor).toHaveValue("draftX");
 });
 
-test("a model turned off where only the models on show gives focus to Show all as its row goes", async ({
+test("turning off a model gives focus to Show all, and paging brings each page’s first model into focus and view", async ({
   profile,
 }) => {
   const host = await profile.startHost();
@@ -449,10 +536,7 @@ test("a model turned off where only the models on show gives focus to Show all a
     providerId: "openrouter",
     key: "sk-or-e2e",
   });
-  const listed = (await client.request("model/list", {})).models.filter(
-    ({ provider }) => provider.id === "openrouter",
-  );
-  const [model] = listed;
+  const model = catalogue.find(({ endpoint }) => endpoint === "openrouter");
   if (model === undefined) throw new Error("no OpenRouter model");
   await client.request("model/setShown", {
     modelIds: [model.id],
@@ -470,11 +554,45 @@ test("a model turned off where only the models on show gives focus to Show all a
   await expect(
     openRouter.getByRole("switch", { name: model.displayName }),
   ).toHaveCount(0);
-  await expect(
-    openRouter.getByRole("button", { name: /^Show all/ }),
-  ).toBeFocused();
-  await openRouter.getByRole("searchbox").click();
+  const showAll = openRouter.getByRole("button", { name: /^Show all/ });
+  await expect(showAll).toBeFocused();
+  const search = openRouter.getByRole("searchbox");
+  await search.click();
   await choiceSurvives(window, answer.release);
+
+  // Replacing a key sends the host's whole list. Give it over 200 models.
+  const size = catalogue.length;
+  try {
+    catalogue.push(
+      ...Array.from({ length: 200 }, (_, i) => ({
+        ...model,
+        id: `extra-${i}`,
+        displayName: `${i < 60 ? "Ledger" : "Extra"} ${i}`,
+      })),
+    );
+    await client.request("provider/setKey", {
+      providerId: "openrouter",
+      key: "e2e",
+    });
+  } finally {
+    catalogue.length = size;
+  }
+
+  // Each page starts at its first new switch, including the page at the 200-row limit.
+  await showAll.click();
+  const more = openRouter.getByRole("button", { name: "Show 50 more" });
+  for (const index of [50, 100, 150]) {
+    await more.press("Enter");
+    const first = openRouter.getByRole("switch").nth(index);
+    await expect(first).toBeFocused();
+    await expect(first).toBeInViewport({ ratio: 1 });
+  }
+
+  await search.fill("Ledger");
+  await openRouter.getByRole("button", { name: "Show 10 more" }).press("Enter");
+  const first = openRouter.getByRole("switch", { name: "Ledger 50" });
+  await expect(first).toBeFocused();
+  await expect(first).toBeInViewport({ ratio: 1 });
 });
 
 /**
@@ -553,8 +671,21 @@ async function missedHistory(
   const history = details.getByRole("region", { name: "Run history" });
   // Only at the history limit can a new run push the focused row out.
   const more = history.getByRole("button", { name: "Show more" });
-  for (let n = ROUTINE_RUNS_PAGE; n < count; n += ROUTINE_RUNS_PAGE)
-    await more.click();
+  if (count > ROUTINE_RUNS_PAGE) {
+    await expect(more).toBeVisible();
+    await withPageFailure("runs", async () => {
+      await more.press("Enter");
+      await expect(history.getByRole("alert")).toBeInViewport({ ratio: 1 });
+      await expect(more).toBeFocused();
+      await expect(more).toBeInViewport({ ratio: 1 });
+    });
+  }
+  for (let n = ROUTINE_RUNS_PAGE; n < count; n += ROUTINE_RUNS_PAGE) {
+    await more.press("Enter");
+    const first = history.getByRole("listitem").nth(n);
+    await expect(first).toBeFocused();
+    await expect(first).toBeInViewport({ ratio: 1 });
+  }
   const runNow = history.getByRole("button", { name: "Run now" });
   await expect(runNow).toHaveCount(count);
   const focusedLine = history

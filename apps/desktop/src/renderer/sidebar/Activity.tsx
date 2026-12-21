@@ -3,10 +3,11 @@ import {
   type Agent,
   PAUSE_AFTER_FAILURES,
 } from "@yourterms/protocol";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { AgentLabel, Avatar } from "../Avatar.tsx";
 import { timeOf } from "../agents.ts";
 import { settledBy } from "../chat/RequestCard.tsx";
+import { keepFocusedInView, useShowMoreFocus } from "../focus.ts";
 import {
   BackgroundIcon,
   ConnectionIcon,
@@ -162,47 +163,60 @@ export function ActivityList({
   openedRow,
 }: ActivityProps & { openedRow: number | null }) {
   const { rows, loaded, error, next, loadingMore } = activity;
+  const list = useRef<HTMLUListElement>(null);
+  const empty = useRef<HTMLParagraphElement>(null);
+  const moreFocus = useShowMoreFocus(list, empty);
   // An error belongs to the action that failed. A change to the row can retire it.
   const [failed, setFailed] = useState<{
     row: Activity;
     error: MessageKey;
   } | null>(null);
-  // The rows show by their agents, so the list loads until both have come.
-  if (!loaded || agents === null)
-    return error ? (
-      <Failed error={error} onRetry={onMore} />
-    ) : (
-      <p className="px-2 py-3 text-fg-2">{t("activity.loading")}</p>
-    );
-  const byId = new Map(agents.map((agent) => [agent.id, agent]));
-  const shown = rows.filter((row) => byId.has(row.agentId));
   // Earlier rows stay a page away while the cursor has more, also when none of those held shows.
-  const more = error ? (
-    <Failed error={error} onRetry={onMore} />
-  ) : (
-    next !== null && (
+  // Try again keeps the same button and focus until the page arrives.
+  const more = (error || next !== null) && (
+    <p
+      ref={error ? keepFocusedInView : undefined}
+      role={error ? "alert" : undefined}
+      className={error ? "grid gap-1 px-2 py-3 text-fg-2" : undefined}
+    >
+      {error && t(error)}
       <button
+        key={next}
+        {...moreFocus}
         type="button"
         aria-disabled={loadingMore}
         onClick={onMore}
-        className="control mt-1 h-8 w-full rounded-row px-2 text-start font-medium text-fg-2 text-ui hover:bg-hover hover:text-fg focus-visible:-outline-offset-2"
+        className={
+          error
+            ? "link justify-self-start"
+            : "control mt-1 h-8 w-full rounded-row px-2 text-start font-medium text-fg-2 text-ui hover:bg-hover hover:text-fg focus-visible:-outline-offset-2"
+        }
       >
-        {t("activity.more")}
+        {t(error ? "runner.tryAgain" : "activity.more")}
       </button>
-    )
+    </p>
   );
+  // The rows show by their agents, so the list loads until both have come.
+  if (!loaded || agents === null) {
+    if (error) return more;
+    return <p className="px-2 py-3 text-fg-2">{t("activity.loading")}</p>;
+  }
+  const byId = new Map(agents.map((agent) => [agent.id, agent]));
+  const shown = rows.filter((row) => byId.has(row.agentId));
   if (shown.length === 0)
     return (
       <>
         {next === null && (
-          <p className="px-2 py-3 text-fg-2">{t("activity.empty")}</p>
+          <p ref={empty} tabIndex={-1} className="px-2 py-3 text-fg-2">
+            {t("activity.empty")}
+          </p>
         )}
         {more}
       </>
     );
   return (
     <>
-      <ul className="grid grid-cols-1">
+      <ul ref={list} tabIndex={-1} className="grid grid-cols-1">
         {shown.map((row) => {
           const agent = byId.get(row.agentId) as Agent;
           const lines = activityLines(row);
@@ -304,26 +318,5 @@ export function ActivityList({
       </ul>
       {more}
     </>
-  );
-}
-
-function Failed({
-  error,
-  onRetry,
-}: {
-  error: MessageKey;
-  onRetry: () => void;
-}) {
-  return (
-    <p role="alert" className="grid gap-1 px-2 py-3 text-fg-2">
-      {t(error)}
-      <button
-        type="button"
-        onClick={onRetry}
-        className="link justify-self-start"
-      >
-        {t("runner.tryAgain")}
-      </button>
-    </p>
   );
 }

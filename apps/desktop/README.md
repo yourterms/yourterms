@@ -338,6 +338,12 @@ The [menu components](#menus), dialogs, popovers and tooltips use Radix primitiv
 
 **Focus after a change.** A control that can disappear while it has focus uses [useHandOnFocus](src/renderer/focus.ts) to say where focus should go. It still counts as focused while its menu or dialog has focus, and while the menu returns focus to its opener. The host can report the removal before it answers the action. Its answer leaves focus where the member put it.
 
+**Show more.** A list uses its page cursor or row limit as the button’s React key. When entries arrive, React replaces or removes the button. If the button held focus, the first new entry takes it. In Search, the field takes focus with the first new result already selected.
+
+[useShowMoreFocus](src/renderer/focus.ts) remembers the last row when the member asks for more, since other rows can arrive at the top. If a page adds no visible rows, the next button takes focus when available. If every entry in Skills or Activity was hidden, the empty message takes focus at the end.
+
+If Show more fails, the rows stay and the reason appears beside the button so the member can retry. Moving to another control while the page loads keeps focus there.
+
 **Preview.** `preview.html` shows the agents and their chats on samples from `src/renderer/preview/`, with replies played out by a timer; the October check chat (`/preview.html?thread=t-turn`) plays a scripted day as it opens (a turn with reasoning, tool calls, text between them, a memory update and a shared file, then the background review's system line; a question to answer or skip in the request box, a row of a run beside a background export; the export's wake line; thanks the agent answers with a 🙏 reaction), and a message sent in any chat plays a turn of work: start `just desktop` and open `/preview.html` on the development server's address, or run `pnpm exec vite --config vite.renderer.config.ts` in this folder and open it in a browser. `/preview.html?files` shows the sample files of the [file viewer](#file-viewer) as a message shows them, each opening the viewer, and as the composer shows them before Send, one uploading and one refused. `/preview.html?pieces` shows the shared pieces instead: the avatar of a person and of an agent at each size and in the twelve colours, a person's and an agent's message, and their chips. Only the development server serves it; the packaged app builds `index.html` alone.
 
 ### The frame
@@ -572,7 +578,9 @@ Clicking a row opens the thread. Hover or focus reveals ⋯ in place of its time
 - Rename thread… selects the whole title. Saving even unchanged text preserves it as the member’s title. Renaming a routine changes its thread title.
 - Delete thread… returns focus to the next row, the preceding row if last, or the tab if none remain.
 
-A failed command explains why above the list until dismissed. A thread initially takes its first message’s first line. Unless the member renames it, the host supplies a [short title](../runner/README.md#thread-titles) for the list, pane, Activity and search.
+A failed thread action explains why above the list until dismissed. An error loading the first page appears there too. An error loading another page appears beside Show more.
+
+A thread initially takes its first message’s first line. Unless the member renames it, the host supplies a [short title](../runner/README.md#thread-titles) for the list, pane, Activity and search.
 
 The pane heading shows the title, or New thread before creation, with the agent’s name below. Its menu offers Rename and Delete. Deleting removes replies, files, background work and the link. Posts to the main chat and saved memory and skills remain.
 
@@ -582,7 +590,7 @@ The pane heading shows the title, or New thread before creation, with the agent�
 
 [The tab’s badge](#the-conversation) matches the Waiting for you filter. It counts each unarchived thread with an open card, plus failed threads until seen. A failure and a card in one thread count once. Routine failures go to [Activity](#activity), so a routine thread needs an open card to qualify.
 
-The host counts failed threads outside routines across pages. Show more waiting threads loads the next page. The filter disappears when the count reaches zero and starts unselected when it returns. If a focused control or row disappears, focus moves to the Threads tab.
+The host counts failed threads outside routines across pages. Show more waiting threads loads the next page. The filter disappears when the count reaches zero and starts unselected when it returns. If the focused filter, Close all button or row disappears, focus moves to the Threads tab. Show more follows the [shared focus rules](#shared-parts).
 
 Opening a thread from any entry point, including reopening the visible thread, acknowledges it with `thread/open`. `acknowledgeThread` also acknowledges a live transition to failed while the thread shows. A replay after a loss or a later header repeating the failure cannot trigger that acknowledgement.
 

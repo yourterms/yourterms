@@ -46,7 +46,7 @@ import { Switch } from "../agent/tabParts.tsx";
 import type { ListedAgent } from "../agents.ts";
 import { windowLabel } from "../chat/context.ts";
 import { unavailableReason } from "../connection.ts";
-import { useHandOnFocus } from "../focus.ts";
+import { useHandOnFocus, useShowMoreFocus } from "../focus.ts";
 import { AddressForm } from "../HostAddress.tsx";
 import { IconButton } from "../IconButton.tsx";
 import {
@@ -1199,6 +1199,8 @@ function ProviderModels({
     (model) => (!readsImages || model.readsImages) && (!onlyOn || model.shown),
   );
   const rows = listed.slice(0, limit);
+  const list = useRef<HTMLTableSectionElement>(null);
+  const moreFocus = useShowMoreFocus(list);
   const on = models.filter((model) => model.shown).length;
   const total = String(models.length);
   // One switch at a time per provider, so the host's answers land in the order they were asked.
@@ -1301,7 +1303,7 @@ function ProviderModels({
               </th>
             </tr>
           </thead>
-          <tbody>
+          <tbody ref={list} tabIndex={-1}>
             {rows.map((model) => (
               <ModelRow
                 key={model.id}
@@ -1322,6 +1324,8 @@ function ProviderModels({
       <div className="mt-2 flex flex-wrap items-center gap-2">
         {listed.length > rows.length && limit < MAX_ROWS && (
           <button
+            key={limit}
+            {...moreFocus}
             type="button"
             onClick={() => setLimit(Math.min(limit + PAGE, MAX_ROWS))}
             className={action}

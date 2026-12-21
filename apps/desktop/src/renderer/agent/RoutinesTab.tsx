@@ -6,7 +6,11 @@ import type {
   RoutineRun,
 } from "@yourterms/protocol";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { useHandOnFocus } from "../focus.ts";
+import {
+  keepFocusedInView,
+  useHandOnFocus,
+  useShowMoreFocus,
+} from "../focus.ts";
 import { IconButton } from "../IconButton.tsx";
 import {
   CheckIcon,
@@ -525,6 +529,7 @@ function RunHistory({
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState<MessageKey | null>(null);
   const list = useRef<HTMLUListElement>(null);
+  const moreFocus = useShowMoreFocus(list);
   const latest = useRef(runs);
   useLayoutEffect(() => {
     latest.current = runs;
@@ -558,6 +563,7 @@ function RunHistory({
     );
   async function showMore(load: () => Promise<MessageKey | null>) {
     setLoading(true);
+    setFailed(null);
     setFailed(await load());
     setLoading(false);
   }
@@ -580,17 +586,24 @@ function RunHistory({
           />
         ))}
       </ul>
-      {failed && <Problem title="routines.moreFailed" reason={failed} />}
       {more && (
-        <button
-          type="button"
-          aria-disabled={loading}
-          onClick={() => !loading && void showMore(more)}
-          className={`${workLine} justify-self-start`}
+        <div
+          ref={failed ? keepFocusedInView : undefined}
+          className="grid justify-items-start gap-2"
         >
-          {loading && <Spinner />}
-          {t("routines.showMore")}
-        </button>
+          {failed && <Problem title="routines.moreFailed" reason={failed} />}
+          <button
+            key={runs.at(-1)?.id}
+            {...moreFocus}
+            type="button"
+            aria-disabled={loading}
+            onClick={() => !loading && void showMore(more)}
+            className={workLine}
+          >
+            {loading && <Spinner />}
+            {t("routines.showMore")}
+          </button>
+        </div>
       )}
     </>
   );

@@ -10,11 +10,16 @@ import {
   useState,
 } from "react";
 import { useRowDialog, useRowState } from "../chat/virtualRows.tsx";
-import { useHandOnFocus } from "../focus.ts";
+import {
+  keepFocusedInView,
+  useHandOnFocus,
+  useShowMoreFocus,
+} from "../focus.ts";
 import { IconButton } from "../IconButton.tsx";
-import { ChevronDownIcon, CloseIcon } from "../icons.tsx";
+import { ChevronDownIcon, CloseIcon, Spinner } from "../icons.tsx";
 import { dialogOverlay, secondaryButton } from "../look.ts";
 import { type MessageKey, t } from "../messages.ts";
+import { Problem } from "../Problem.tsx";
 import type { AgentMenu } from "../runner/agentMenu.ts";
 import { ConfirmDialog } from "../sidebar/ConfirmDialog.tsx";
 import { LoadState, useLoad } from "./tabParts.tsx";
@@ -32,6 +37,8 @@ export function LearningHistory(props: HistoryProps) {
   const { agentId, menu, ready } = props;
   const [page, setPage] = useState<ClientResult<"learning/list">>();
   const [loading, setLoading] = useState(true);
+  const list = useRef<HTMLOListElement>(null);
+  const moreFocus = useShowMoreFocus(list);
   const load = useLoad(async () => {
     setLoading(true);
     const result = await menu.learningPage(agentId, page?.next ?? undefined);
@@ -50,24 +57,32 @@ export function LearningHistory(props: HistoryProps) {
   return (
     <div className="grid min-w-0 gap-4">
       <p className="text-fg-2">{t("learning.description")}</p>
-      <ol className="min-w-0 divide-y divide-line">
+      <ol ref={list} tabIndex={-1} className="min-w-0 divide-y divide-line">
         {page.changes.map((change) => (
           <Change key={change.id} {...props} change={change} />
         ))}
       </ol>
-      {page.next !== null &&
-        (loading || load.error ? (
-          <LoadState load={load} label="learning.loading" />
-        ) : (
+      {page.next !== null && (
+        <div
+          ref={load.error ? keepFocusedInView : undefined}
+          className="grid justify-items-start gap-4"
+        >
+          {load.error && (
+            <Problem title="agentMenu.loadFailed" reason={load.error} />
+          )}
           <button
+            key={page.next}
+            {...moreFocus}
             type="button"
-            className={`${secondaryButton} justify-self-start`}
-            aria-disabled={!ready}
-            onClick={() => ready && load.retry()}
+            className={secondaryButton}
+            aria-disabled={!ready || loading}
+            onClick={() => ready && !loading && load.retry()}
           >
-            {t("learning.more")}
+            {loading && <Spinner />}
+            {t(load.error ? "runner.tryAgain" : "learning.more")}
           </button>
-        ))}
+        </div>
+      )}
     </div>
   );
 }

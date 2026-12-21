@@ -1,4 +1,12 @@
-import { expect, type Profile, parts, sendFrom, settled, test } from "./app.ts";
+import {
+  expect,
+  type Profile,
+  parts,
+  sendFrom,
+  settled,
+  test,
+  withPageFailure,
+} from "./app.ts";
 
 const remember = (line: string) => ({
   name: "memory",
@@ -35,13 +43,13 @@ async function savedChanges(profile: Profile) {
     exact: true,
   });
   await expect(changes).toHaveCount(2);
-  return { window, client, agentId, changes, undo };
+  return { window, client, agentId, threadId, changes, undo };
 }
 
 test("chat links review and undo the exact requested or automatic save", async ({
   profile,
 }) => {
-  const { window, client, agentId, changes, undo } =
+  const { window, client, agentId, threadId, changes, undo } =
     await savedChanges(profile);
   const { transcript, editor, send } = parts(window);
   profile.model.replies.push(
@@ -165,7 +173,35 @@ test("chat links review and undo the exact requested or automatic save", async (
   await reply.release();
   await expect(undo).toHaveCount(0);
   await expect(editor).toBeFocused();
+
+  // Eight more saves put the first one on its own page of Change history.
+  profile.model.replies.push(
+    ...Array.from({ length: 8 }, (_, i) => ({
+      toolCalls: [remember(`Use ledger ${i}.`)],
+    })),
+    { text: "Saved." },
+  );
+  await sendFrom(client, threadId, "Remember the eight ledgers.");
   await client.close();
+  await parts(window).title.getByRole("button").click();
+  await window.getByRole("tab", { name: "Change history" }).click();
+  const more = window.getByRole("button", { name: "Show older changes" });
+  await expect(more).toBeVisible();
+  await withPageFailure("learningPage", async () => {
+    await more.press("Enter");
+    const retry = window.getByRole("button", { name: "Try again" });
+    await expect(window.getByRole("alert")).toBeInViewport({ ratio: 1 });
+    await expect(retry).toBeFocused();
+    await expect(retry).toBeInViewport({ ratio: 1 });
+  });
+  const page = await profile.holdReplies(["learning/list"]);
+  await window.keyboard.press("Enter");
+  await expect(more).toBeDisabled();
+  await expect(more).toBeFocused();
+  await page.release();
+  const oldest = window.getByRole("listitem").last().getByRole("button");
+  await expect(oldest).toBeFocused();
+  await expect(oldest).toBeInViewport({ ratio: 1 });
 });
 
 test("a stale save link gives focus to Show changes or the expiry notice", async ({

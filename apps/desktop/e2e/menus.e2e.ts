@@ -48,13 +48,28 @@ async function skillChat(profile: Profile) {
   const { editor } = parts(window);
   const more = window.getByRole("option", { name: "Show more" });
   const weekly = window.getByRole("option", { name: "/weekly" });
-  return { window, home, editor, more, weekly };
+  // The host cannot open this agent's computer until its home is a directory again.
+  function unavailable() {
+    renameSync(home, `${home}-away`);
+    writeFileSync(home, "");
+  }
+  function restore() {
+    unlinkSync(home);
+    renameSync(`${home}-away`, home);
+  }
+  function addInvalidPage() {
+    // All 64 folders sort between the early skills and weekly. None has a header.
+    for (let i = 0; i < 64; i++)
+      mkdirSync(join(home, "skills", `invalid-${i}`));
+  }
+  return { window, editor, more, weekly, unavailable, restore, addInvalidPage };
 }
 
-test("the slash menu finds a late skill by name and pages to it by keyboard", async ({
+test("the slash menu and Skills reach a late skill by keyboard", async ({
   profile,
 }) => {
-  const { editor, more, weekly } = await skillChat(profile);
+  const { window, editor, more, weekly, unavailable, restore, addInvalidPage } =
+    await skillChat(profile);
 
   await editor.fill("/");
   await expect(more).toHaveCount(1);
@@ -74,22 +89,34 @@ test("the slash menu finds a late skill by name and pages to it by keyboard", as
   await editor.fill("/INVOICE");
   await editor.press("Enter");
   await expect(editor).toHaveValue("/weekly ");
+
+  await parts(window).title.getByRole("button").click();
+  await window.getByRole("tab", { name: "Skills" }).click();
+  const next = window.getByRole("button", { name: "Show more" });
+  await expect(next).toBeVisible();
+  unavailable();
+  await next.press("Enter");
+  await expect(window.getByRole("alert")).toBeInViewport({ ratio: 1 });
+  await expect(next).toBeFocused();
+  await expect(next).toBeInViewport({ ratio: 1 });
+  restore();
+  addInvalidPage();
+  const oldButton = await next.elementHandle();
+  await window.keyboard.press("Enter");
+  await oldButton.waitForElementState("hidden");
+  await expect(next).toBeFocused();
+  await window.keyboard.press("Enter");
+  const openWeekly = window.getByRole("button", { name: "Open weekly" });
+  await expect(openWeekly).toBeFocused();
+  await expect(openWeekly).toBeInViewport({ ratio: 1 });
 });
 
 test("a failed skill list, name lookup or next page can be retried without sending the draft", async ({
   profile,
 }) => {
-  const { window, home, editor, more, weekly } = await skillChat(profile);
+  const { window, editor, more, weekly, unavailable, restore } =
+    await skillChat(profile);
   const retry = window.getByRole("option", { name: "Try again" });
-  // The host cannot open this agent's computer until its home is a directory again.
-  function unavailable() {
-    renameSync(home, `${home}-away`);
-    writeFileSync(home, "");
-  }
-  function restore() {
-    unlinkSync(home);
-    renameSync(`${home}-away`, home);
-  }
 
   unavailable();
   await editor.fill("/WEEK");

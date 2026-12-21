@@ -79,7 +79,6 @@ const en = {
   "search.agents": "Agents",
   "search.threads": "Threads",
   "search.messages": "Messages",
-  "search.searching": "Searching messages…",
   "search.none": "No agents, threads or messages match.",
   "search.noMessages": "No messages match.",
   "search.more": "Show more messages",
@@ -87,8 +86,9 @@ const en = {
   "search.threadLabel": "Thread {title}, in {agent}, {time}",
   "search.matchLabel": "{sender}, in {where}, {time}: {excerpt}",
   "search.failed": "Couldn’t search messages.",
+  "search.threadsFailed": "Couldn’t search threads.",
   "search.short":
-    "To search messages, type a word of 2 or more letters or digits.",
+    "To search threads and messages, type a word of 2 or more letters or digits.",
 
   "find.open": isMac
     ? "Search chat and threads (⌘F)"

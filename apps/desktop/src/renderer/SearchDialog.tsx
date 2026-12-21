@@ -13,9 +13,11 @@ import {
   type ReactNode,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import { AgentLabel, Avatar } from "./Avatar.tsx";
 import { type ListedAgent, timeOf } from "./agents.ts";
 import {
@@ -25,6 +27,7 @@ import {
   useMessageSearch,
 } from "./chat/Find.tsx";
 import type { OnHeader } from "./chat/Threads.tsx";
+import { keepFocusedInView, useHandOnFocus } from "./focus.ts";
 import { SearchIcon, Spinner, ThreadIcon } from "./icons.tsx";
 import { ListRow, listRowFrame, rowFill } from "./ListRow.tsx";
 import { dialogOverlay, searchField, secondaryButton } from "./look.ts";
@@ -145,6 +148,8 @@ function Results({
 }: SearchDialogProps & { onOpened: (open: () => void) => void }) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
+  const field = useRef<HTMLInputElement>(null);
+  const paging = useRef<HTMLDivElement>(null);
   const list = useId();
   // The messages and the threads, once typing pauses.
   const {
@@ -196,11 +201,34 @@ function Results({
     }
   }
 
-  // The highlighted result stays in view as the arrow keys move.
+  // Each cursor has its own button, so a new page hands focus to its first
+  // result. Find the old group length in the new list as both can grow.
+  const focusPage = useStable(
+    (group: "threads" | "messages", shown: number) => {
+      if (found[group].length > shown) {
+        const start =
+          found.agents.length +
+          (group === "messages" ? found.threads.length : 0);
+        // The field's active descendant must already be right when it takes focus.
+        flushSync(() => setActive(start + shown));
+      }
+      return field.current;
+    },
+  );
+
+  // A page or error can push the other button below the window while it has focus.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only scroll as pages and their status change
+  useLayoutEffect(
+    () => keepFocusedInView(paging.current),
+    [messages, titles.found, status],
+  );
+
+  // Scroll the highlight only while the buttons do not have focus.
+  const activeId = current?.id;
   useEffect(() => {
-    if (current)
-      document.getElementById(current.id)?.scrollIntoView({ block: "nearest" });
-  }, [current]);
+    if (activeId && !paging.current?.contains(document.activeElement))
+      document.getElementById(activeId)?.scrollIntoView({ block: "nearest" });
+  }, [activeId]);
 
   const row = (item: Option) => (
     // biome-ignore lint/a11y/useKeyWithClickEvents: the keys reach an option through the field (aria-activedescendant)
@@ -236,12 +264,13 @@ function Results({
           <SearchIcon />
         </span>
         <input
+          ref={field}
           role="combobox"
           aria-label={t("search.field")}
           aria-expanded={true}
           aria-controls={list}
           aria-autocomplete="list"
-          aria-activedescendant={current?.id}
+          aria-activedescendant={activeId}
           placeholder={t("search.field")}
           maxLength={MAX_QUERY_LENGTH}
           value={query}
@@ -267,40 +296,68 @@ function Results({
             </Group>
           )}
         </div>
-        <div className="flex flex-wrap gap-2 px-2 empty:hidden">
-          {titles.found?.next != null && (
-            <button
-              type="button"
-              onClick={() => void titles.more()}
-              className={`${secondaryButton} mb-2`}
-            >
-              {t("threads.more")}
-            </button>
-          )}
-          {messages?.next != null && (
-            <button
-              type="button"
-              onClick={() => void more()}
-              className={`${secondaryButton} mb-2`}
-            >
-              {t("search.more")}
-            </button>
-          )}
+        <div ref={paging}>
+          <div className="flex flex-wrap gap-2 px-2 empty:hidden">
+            {titles.found?.next != null && (
+              <ShowMore
+                key={`threads-${titles.found.next}`}
+                label={t("threads.more")}
+                pending={titles.status === "searching"}
+                onMore={titles.more}
+                onGone={() => focusPage("threads", found.threads.length)}
+              />
+            )}
+            {messages?.next != null && (
+              <ShowMore
+                key={`messages-${messages.next}`}
+                label={t("search.more")}
+                pending={messageStatus === "searching"}
+                onMore={more}
+                onGone={() => focusPage("messages", found.messages.length)}
+              />
+            )}
+          </div>
+          <p
+            role="status"
+            className="flex items-center gap-2 p-2 text-fg-2 text-ui empty:hidden"
+          >
+            <Status
+              status={status}
+              searchingTitles={messageStatus === null}
+              listed={agents !== null}
+              searched={messages !== null}
+              agents={found.agents.length + found.threads.length}
+              messages={found.messages.length}
+            />
+          </p>
         </div>
-        <p
-          role="status"
-          className="flex items-center gap-2 p-2 text-fg-2 text-ui empty:hidden"
-        >
-          <Status
-            status={status}
-            listed={agents !== null}
-            searched={messages !== null}
-            agents={found.agents.length + found.threads.length}
-            messages={found.messages.length}
-          />
-        </p>
       </div>
     </>
+  );
+}
+
+function ShowMore({
+  label,
+  pending,
+  onMore,
+  onGone,
+}: {
+  label: string;
+  pending: boolean;
+  onMore: () => void;
+  onGone: () => HTMLInputElement | null;
+}) {
+  const focus = useHandOnFocus(onGone);
+  return (
+    <button
+      {...focus}
+      type="button"
+      aria-disabled={pending}
+      onClick={pending ? undefined : onMore}
+      className={`${secondaryButton} mb-2`}
+    >
+      {label}
+    </button>
   );
 }
 
@@ -536,12 +593,14 @@ function OptionContent({
 /** What the results say below them: searching, why it failed, or that nothing matched. */
 function Status({
   status,
+  searchingTitles,
   listed,
   searched,
   agents,
   messages,
 }: {
   status: "searching" | "short" | MessageKey | null;
+  searchingTitles: boolean;
   /** The host has listed the agents, without which neither they nor messages show. */
   listed: boolean;
   searched: boolean;
@@ -559,11 +618,12 @@ function Status({
     return (
       <>
         <Spinner />
-        {t("search.searching")}
+        {t("find.searching")}
       </>
     );
   if (status === "short") return t("search.short");
-  if (status !== null) return `${t("search.failed")} ${t(status)}`;
+  if (status !== null)
+    return `${t(searchingTitles ? "search.threadsFailed" : "search.failed")} ${t(status)}`;
   if (!searched || messages > 0) return null;
   return t(agents === 0 ? "search.none" : "search.noMessages");
 }

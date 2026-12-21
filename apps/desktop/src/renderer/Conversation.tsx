@@ -18,6 +18,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -39,6 +40,7 @@ import { landAtEnd } from "./chat/useTail.ts";
 import type { ThreadList } from "./chat/waiting.ts";
 import { unavailableReason } from "./connection.ts";
 import { draftKey, type ThreadDraft, threadDraftsKey } from "./drafts.ts";
+import { useHandOnFocus } from "./focus.ts";
 import { type MessageKey, t } from "./messages.ts";
 import { type OpenThread, syncedHeader } from "./runner/projection.ts";
 import { agentMenu, host, useAgentMenu } from "./runner/runner.ts";
@@ -840,6 +842,11 @@ function ThreadDraftList({
     () => store.getState().submissions,
   );
   const [limit, setLimit] = useState(20);
+  const lastDraft = useRef<Element | null>(null);
+  const more = useHandOnFocus(() => {
+    const first = lastDraft.current?.nextElementSibling;
+    return first instanceof HTMLButtonElement ? first : null;
+  });
   if (!list.length) return null;
   return (
     <section
@@ -860,9 +867,14 @@ function ThreadDraftList({
       ))}
       {limit < list.length && (
         <button
+          key={limit}
+          {...more}
           className="control justify-self-start rounded-lg px-2 py-1 hover:bg-hover"
           type="button"
-          onClick={() => setLimit(limit + 20)}
+          onClick={(event) => {
+            lastDraft.current = event.currentTarget.previousElementSibling;
+            setLimit(limit + 20);
+          }}
         >
           {t("threads.moreDrafts")}
         </button>

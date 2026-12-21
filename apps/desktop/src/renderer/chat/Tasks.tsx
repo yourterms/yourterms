@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { keepFocusedInView, useShowMoreFocus } from "../focus.ts";
 import {
   BackgroundIcon,
   ChevronIcon,
@@ -261,7 +262,33 @@ function CommandOutput({ item, work }: { item: TaskItem; work: TaskWork }) {
   );
 }
 
-/** Why a read failed, with Try again. */
+/** Keep the action in view when a failed read adds an explanation beside it. */
+function ReadAction({
+  message,
+  children,
+  className = "",
+}: {
+  message: MessageKey | null;
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <p
+      ref={message ? keepFocusedInView : undefined}
+      role={message ? "alert" : undefined}
+      className={`flex flex-wrap items-center gap-x-2 ${className}`}
+    >
+      {message && (
+        <span className="inline-flex items-center gap-2 text-error-fg">
+          <ErrorIcon />
+          {t(message)}
+        </span>
+      )}
+      {children}
+    </p>
+  );
+}
+
 function Failed({
   message,
   onRetry,
@@ -272,18 +299,11 @@ function Failed({
   className?: string;
 }) {
   return (
-    <p
-      role="alert"
-      className={`flex flex-wrap items-center gap-x-2 ${className}`}
-    >
-      <span className="inline-flex items-center gap-2 text-error-fg">
-        <ErrorIcon />
-        {t(message)}
-      </span>
+    <ReadAction message={message} className={className}>
       <button type="button" onClick={onRetry} className="link">
         {t("runner.tryAgain")}
       </button>
-    </p>
+    </ReadAction>
   );
 }
 
@@ -343,11 +363,13 @@ export function BackgroundPage({
   /** Show in chat: the task `itemId` in the turn `turnId`. */
   onShow: (turnId: string, itemId: string) => void;
 }) {
-  const { tasks, list, next, retry, more } = useTaskPages(
+  const { tasks, list, next, retry, more, moreState } = useTaskPages(
     work,
     ready,
     revision,
   );
+  const rows = useRef<HTMLUListElement>(null);
+  const moreFocus = useShowMoreFocus(rows);
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState<MessageKey | null>(null);
   const stoppable = running > 0 || list.some(({ item }) => mayRun(item));
@@ -411,7 +433,7 @@ export function BackgroundPage({
         ) : (
           // One list with its headings as items, so a task that finishes moves within it and its
           // open output stays open (code review).
-          <ul className="grid gap-1">
+          <ul ref={rows} tabIndex={-1} className="grid gap-1">
             {groups.flatMap((group) => [
               <li key={group.label} className="pt-2 first:pt-0">
                 <h3 className="font-semibold text-fg-2 text-small">
@@ -439,13 +461,22 @@ export function BackgroundPage({
           </ul>
         )}
         {next !== null && (
-          <button
-            type="button"
-            onClick={() => more(next)}
-            className="link h-8 justify-self-start"
+          <ReadAction
+            message={moreState === "failed" ? "background.loadFailed" : null}
           >
-            {t("background.more")}
-          </button>
+            <button
+              key={next}
+              {...moreFocus}
+              type="button"
+              aria-disabled={moreState === "loading"}
+              onClick={() => void more(next)}
+              className="link h-8"
+            >
+              {t(
+                moreState === "failed" ? "runner.tryAgain" : "background.more",
+              )}
+            </button>
+          </ReadAction>
         )}
       </div>
     </section>
@@ -461,7 +492,8 @@ function useTaskPages(work: BackgroundWork, ready: boolean, revision: string) {
     null,
   );
   const [attempt, setAttempt] = useState(0);
-  // A page read goes over what shows, its error in place of it.
+  const [moreState, setMoreState] = useState<"loading" | "failed" | null>(null);
+  // An older page that fails leaves the list and its cursor in place for Try again.
   const apply =
     (merge: (shown: TaskPage, page: TaskPage) => TaskPage) =>
     (read: TaskPage | { error: MessageKey }) =>
@@ -488,8 +520,14 @@ function useTaskPages(work: BackgroundWork, ready: boolean, revision: string) {
       setTasks(null);
       setAttempt((n) => n + 1);
     },
-    more(after: string) {
-      void work.list(after).then(apply(withOlderPage));
+    moreState,
+    async more(after: string) {
+      if (moreState === "loading") return;
+      setMoreState("loading");
+      const page = await work.list(after);
+      if ("error" in page) return setMoreState("failed");
+      apply(withOlderPage)(page);
+      setMoreState(null);
     },
   };
 }

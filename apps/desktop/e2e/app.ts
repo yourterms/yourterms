@@ -29,8 +29,33 @@ import {
   type ModelServer,
   startModelServer,
 } from "../../runner/src/fixtures/model-server.ts";
+import { RequestError } from "../../runner/src/request-error.ts";
 import { type Runner, startRunner } from "../../runner/src/runner.ts";
+import { Store } from "../../runner/src/store.ts";
 import type { MainMessage, RunnerBridge } from "../src/preload/bridge.ts";
+
+/** Reject a page read on the fixture host until the flow has seen the error. */
+export async function withPageFailure(
+  method:
+    | "activities"
+    | "tasksInChat"
+    | "learningPage"
+    | "runs"
+    | "searchMessages"
+    | "searchTitles"
+    | "threadsOnChat",
+  check: () => Promise<void>,
+) {
+  const read = Store.prototype[method];
+  Store.prototype[method] = () => {
+    throw new RequestError("internal_error", "Page unavailable");
+  };
+  try {
+    await check();
+  } finally {
+    Object.assign(Store.prototype, { [method]: read });
+  }
+}
 
 /** apps/desktop, whose package.json points Electron at the build in .vite/build. */
 const appFolder = fileURLToPath(new URL("..", import.meta.url));

@@ -2,15 +2,21 @@
 // link's quiet time, so the window stays Ready) left the Threads page and an open search as they
 // were; each Ready the window hears reads them again. A title changed while the window was away
 // shows only through that read.
+import { join } from "node:path";
+import type { Locator } from "@playwright/test";
+import { MAX_LISTED_THREADS } from "@yourterms/protocol";
+import { Store } from "../../runner/src/store.ts";
 import {
   agentRow,
   connected,
   deliver,
   expect,
+  type Profile,
   parts,
   sendFrom,
   test,
   threadFrom,
+  withPageFailure,
 } from "./app.ts";
 
 test("a Ready after a quiet loss reads the Threads page and an open search again", async ({
@@ -57,6 +63,133 @@ test("a Ready after a quiet loss reads the Threads page and an open search again
   await expect(
     page.getByRole("button", { name: /^Pack the archive/ }),
   ).toBeVisible();
+});
+
+/** Four pages newest first. The third page and two rows of the fourth failed. */
+async function pagedThreads(profile: Profile) {
+  await profile.startHost();
+  await profile.stopHost();
+  const store = new Store(
+    join(profile.root, "host", "runner.db"),
+    () => {},
+    () => {},
+  );
+  try {
+    const [chat] = store.threads(false);
+    if (!chat) throw new Error("no first chat");
+    store.transaction(() => {
+      for (let n = 0; n < 3 * MAX_LISTED_THREADS + 4; n++) {
+        const id = `thread-${n}`;
+        store.append(id, {
+          type: "thread/updated",
+          thread: {
+            ...chat,
+            id,
+            title: `Plan ${n}`,
+            ownerChatId: chat.id,
+            lastActivityAt: chat.createdAt + n,
+            failed:
+              (n >= 4 && n < MAX_LISTED_THREADS + 4) || n === 3 || n === 1,
+          },
+        });
+      }
+    });
+  } finally {
+    store.close();
+  }
+  return profile.launch({ host: await profile.startHost() });
+}
+
+test("Show more threads gives focus to the first new row on each page unless focus moved away", async ({
+  profile,
+}) => {
+  const window = await pagedThreads(profile);
+  const { chat } = parts(window);
+  const tab = chat.getByRole("tab", { name: /^Threads/ });
+  const page = chat.getByRole("region", { name: "Threads" });
+  const waiting = page.getByRole("button", { name: /^Waiting for you/ });
+  const moreWaiting = page.getByRole("button", {
+    name: "Show more waiting threads",
+  });
+  const more = page.getByRole("button", { name: "Show more threads" });
+  const failedPage = (button: Locator) =>
+    withPageFailure("threadsOnChat", async () => {
+      await button.press("Enter");
+      await expect(page.getByRole("alert")).toBeInViewport({ ratio: 1 });
+      await expect(button).toBeFocused();
+      await expect(button).toBeInViewport({ ratio: 1 });
+    });
+  await tab.click();
+  await expect(more).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Plan 4,/ })).toBeVisible();
+  await failedPage(more);
+  const middle = await profile.holdReplies(["thread/onChat"]);
+  await more.press("Enter");
+  await expect(more).toBeDisabled();
+  await expect(more).toBeFocused();
+  await middle.release();
+  await expect(more).toBeEnabled();
+  const first = page.getByRole("button", {
+    name: new RegExp(`^Plan ${2 * MAX_LISTED_THREADS + 3},`),
+  });
+  await expect(first).toBeFocused();
+  await expect(first).toBeInViewport();
+
+  // The entire third page already shows through Waiting for you.
+  await more.press("Enter");
+  await expect(more).toBeEnabled();
+  await expect(more).toBeFocused();
+
+  await waiting.click();
+  await failedPage(moreWaiting);
+  await moreWaiting.press("Enter");
+  await expect(page.getByRole("button", { name: /^Plan 3,/ })).toBeFocused();
+
+  // The waiting rows 3 and 1 are already in the list. Only 2 and 0 are new.
+  await waiting.click();
+  await more.press("Enter");
+  await expect(page.getByRole("button", { name: /^Plan 2,/ })).toBeFocused();
+
+  // If the member moved away before the last page arrived, leave focus there.
+  await chat.getByRole("tab", { name: /^Messages/ }).click();
+  await tab.click();
+  await waiting.click();
+  await expect(moreWaiting).toBeVisible();
+  const last = await profile.holdReplies(["thread/onChat"]);
+  await moreWaiting.press("Enter");
+  await expect(moreWaiting).toBeDisabled();
+  await window.keyboard.press("Shift+Tab");
+  const previous = page.getByRole("button", { name: /^Actions for Plan 4\b/ });
+  await expect(previous).toBeFocused();
+  await last.release();
+  await expect(moreWaiting).toHaveCount(0);
+  await expect(previous).toBeFocused();
+});
+
+async function pagedDrafts(profile: Profile) {
+  const window = await profile.launch({ host: await profile.startHost() });
+  const { chat, paneEditor } = parts(window);
+  const add = chat.getByRole("button", { name: "New thread" });
+  for (let n = 42; n > 0; n--) {
+    await add.press("Enter");
+    await paneEditor.fill(`Plan ${n}`);
+  }
+  return chat;
+}
+
+test("Show more drafts gives focus to the first new draft on each page", async ({
+  profile,
+}) => {
+  const chat = await pagedDrafts(profile);
+  await chat.getByRole("tab", { name: /^Threads/ }).click();
+  const drafts = chat.getByRole("region", { name: "Drafts" });
+  const more = drafts.getByRole("button", { name: "Show more drafts" });
+  await more.press("Enter");
+  const first = drafts.getByRole("button", { name: "Plan 21" });
+  await expect(first).toBeFocused();
+  await expect(first).toBeInViewport();
+  await more.click();
+  await expect(drafts.getByRole("button", { name: "Plan 41" })).toBeFocused();
 });
 
 // Work on the same brief in another window must leave a new draft independent. Its own

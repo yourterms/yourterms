@@ -236,10 +236,14 @@ function AliasEditor({
   const [error, setError] = useState<MessageKey | null>(null);
   const returnFocus = useRef<HTMLElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
+  const actionRef = useRef<HTMLButtonElement>(null);
   const shown = details ?? review;
-  // A second Enter must not apply a change before the member has seen its consequences.
+  // A second Enter must not apply an unseen change. Leave focus alone if the
+  // member moved to another control while the preview was loading.
   useLayoutEffect(() => {
-    if (shown) titleRef.current?.focus();
+    const active = document.activeElement;
+    if (shown && (active === document.body || active === actionRef.current))
+      titleRef.current?.focus();
   }, [shown]);
   const model = models.find(({ id }) => id === pick?.modelId);
   const stale = aliasChanged(original, aliases);
@@ -431,6 +435,7 @@ function AliasEditor({
           {t(back)}
         </button>
         <button
+          ref={actionRef}
           type="button"
           className={primaryButton}
           aria-disabled={disabled}
@@ -459,6 +464,7 @@ function AliasEditor({
           {details ? (
             <ReviewDetails
               titleRef={titleRef}
+              actionRef={actionRef}
               details={details}
               includeThreads={includeThreads}
               reading={reading}
@@ -496,6 +502,7 @@ function AliasEditor({
 
 function ReviewDetails({
   titleRef,
+  actionRef,
   details,
   includeThreads,
   reading,
@@ -503,6 +510,7 @@ function ReviewDetails({
   onNext,
 }: {
   titleRef: RefObject<HTMLHeadingElement | null>;
+  actionRef: RefObject<HTMLButtonElement | null>;
   details: Details;
   includeThreads: boolean;
   reading: boolean;
@@ -540,6 +548,7 @@ function ReviewDetails({
         </button>
         {end < details.total && (
           <button
+            ref={actionRef}
             type="button"
             className={secondaryButton}
             aria-disabled={reading}
