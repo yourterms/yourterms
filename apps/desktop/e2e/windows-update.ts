@@ -615,10 +615,16 @@ async function check(): Promise<void> {
         const before = squirrelLog().length;
         await click(other.window, other.offer);
         const then = await settledStatus(other.window, ["failed"]);
+        // Squirrel's log is not UTF-8, so the profile's folder is matched by its plain name.
         const read = squirrelLog()
           .slice(before)
-          .includes(
-            `Reading RELEASES file from ${path.join(second, "Updates")}`,
+          .split("\n")
+          .some(
+            (line) =>
+              line.includes("Reading RELEASES file from") &&
+              line.includes(
+                `${path.sep}second${path.sep}Updates${path.sep}feed-`,
+              ),
           );
         expect(
           [then.state, then.reason, read, runningFrom(second)],
@@ -654,7 +660,8 @@ async function check(): Promise<void> {
           `a close cancelled during the restart: A ${closed ? "closed" : `stayed open, showing ${status}`}; Update.exe running: ${waiting || "none"}`,
         );
         if (closed) return;
-        stopAll();
+        // A alone, not the Update.exe it started, which waits for A to end.
+        run("taskkill", ["/F", "/PID", String(pid)]);
         const after = await until(
           "a window after A was ended",
           30,
