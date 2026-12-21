@@ -55,7 +55,7 @@ function inactiveReason(
     return named.inactive;
   if ((current.failing ?? 0) < PAUSE_AFTER_FAILURES) return "past";
   if (current.paused) return "paused";
-  return current.nextRunAt === null ? "past" : undefined;
+  return current.nextRunAt === null ? "ended" : undefined;
 }
 
 /**

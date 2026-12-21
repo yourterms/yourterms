@@ -2504,8 +2504,18 @@ describe("routines", () => {
     await ended(client, id, 4);
     expect(client.activity.at(-1)?.added?.routine).toMatchObject({
       inRow: 3,
-      inactive: "past",
+      inactive: "ended",
     });
+    const latest = async () =>
+      (await client.request("activity/list", { limit: 1 })).activities[0]
+        ?.routine;
+    expect((await latest())?.inactive).toBe("ended");
+    await saveRoutine(client, agentId, nextCall, {
+      ...invoices,
+      id,
+      schedule: "*/5 * * * *",
+    });
+    expect(await latest()).toEqual({ id, name: invoices.name, inRow: 3 });
   });
 
   // A run that could not do its job says so with the failure marker; it fails with the

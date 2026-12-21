@@ -1635,7 +1635,7 @@ export class Store {
       }
     }
     if (current.paused) routine.inactive = "paused";
-    else if (current.next_at === null) routine.inactive = "past";
+    else if (current.next_at === null) routine.inactive = "ended";
   }
 
   /** How many rows are unread, counted up to `MAX_UNREAD_ACTIVITY`. */

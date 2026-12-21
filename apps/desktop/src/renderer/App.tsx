@@ -421,9 +421,7 @@ function AgentsView({
         (inChat ? heading : paneHeading).current?.focus(),
       );
     }),
-    onActivityAction: useStable((row: Activity, action: RowAction) =>
-      actOnRow(store, row, action),
-    ),
+    onActivityAction: actOnRow,
     onReadAllActivity: useStable(() => store.readActivity(null)),
     onMoreActivity: store.loadMoreActivity,
   };
@@ -695,19 +693,15 @@ function openRowDetails(
  * An Activity row's action: Reconnect signs in to the server again, which settles the row; Pause
  * pauses the routine that keeps failing. Resolves why it did not happen, or null.
  */
-async function actOnRow(
-  store: RunnerStore,
+function actOnRow(
   row: Activity,
   action: RowAction,
 ): Promise<MessageKey | null> {
   if (action === "reconnect" && row.serverId !== undefined)
     return agentMenu.signIn(row.agentId, row.serverId, "activity");
-  if (action === "pause" && row.routine !== undefined) {
-    const failed = await agentMenu.pauseRoutine(row.routine.id, true);
-    if (!failed && !row.read) store.readActivityRow(row.id);
-    return failed;
-  }
-  return null;
+  if (action === "pause" && row.routine !== undefined)
+    return agentMenu.pauseRoutine(row.routine.id, true);
+  return Promise.resolve(null);
 }
 
 /**

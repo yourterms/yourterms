@@ -1588,7 +1588,7 @@ export const activity = z.object({
       name: z.string().min(1).max(MAX_ROUTINE_NAME),
       inRow: z.int().positive(),
       /** Why this failure no longer offers Pause. A past streak stays past even if another starts. */
-      inactive: z.enum(["paused", "past", "deleted"]).optional(),
+      inactive: z.enum(["paused", "ended", "past", "deleted"]).optional(),
     })
     .optional(),
   /** A `signIn` row: the connection to sign in to again. */

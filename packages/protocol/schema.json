@@ -8316,6 +8316,7 @@
                     "type": "string",
                     "enum": [
                       "paused",
+                      "ended",
                       "past",
                       "deleted"
                     ]
@@ -11575,6 +11576,7 @@
                   "type": "string",
                   "enum": [
                     "paused",
+                    "ended",
                     "past",
                     "deleted"
                   ]
@@ -11737,6 +11739,7 @@
                   "type": "string",
                   "enum": [
                     "paused",
+                    "ended",
                     "past",
                     "deleted"
                   ]

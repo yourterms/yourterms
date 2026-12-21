@@ -3084,6 +3084,11 @@ test("Activity: Pause follows the same failing routine and never returns for an 
   expect(states()).toEqual(["paused", "paused", undefined]);
   update({});
   expect(states()).toEqual([undefined, undefined, undefined]);
+  // The last run of a one-time schedule can become part of a recurring schedule again.
+  update({ nextRunAt: null });
+  expect(states()).toEqual(["ended", "ended", undefined]);
+  update({});
+  expect(states()).toEqual([undefined, undefined, undefined]);
   update({ failing: undefined });
   update({ failing: 3 });
   runner.notify({

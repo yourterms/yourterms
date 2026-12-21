@@ -82,6 +82,11 @@ export function RoutinesTab({
     opened === undefined
       ? routines?.[0]
       : routines?.find(({ id }) => id === opened);
+  // Remember the default selection too. If it disappears, the controls must not move
+  // under the member's pointer to the next routine in the list.
+  useEffect(() => {
+    if (!opened && active) onOpen(active.id);
+  }, [opened, active, onOpen]);
   const details = useId();
   const current = useCurrentRow(active?.id);
   if (!routines?.length)
