@@ -12,6 +12,8 @@
 // 2. The member clicks the rail's Restart to update: B comes up in A's place, on A's profile.
 // 3. A downloads C, which another certificate signed: the click fails with Squirrel.Mac's code
 //    signature error, A stays, and quit and opened again, it is still A.
+// 4. A gets B ready, but a file attached meanwhile stops the restart; ShipIt's request is then
+//    removed, so Squirrel.Mac refuses the restart on a later turn: the update fails, A stays.
 //
 // `just desktop-mac-update` runs it, on an Apple silicon Mac in CI only, where CI is "true",
 // because it adds a keychain to the user's search list and replaces the user's own app profile;
@@ -706,6 +708,47 @@ try {
   log(
     `A refused C with SQRLCodeSignatureErrorDomain -1: ${JSON.stringify(failed)}; quit and opened again as A`,
   );
+  await quit(reopened);
+
+  // 4. A refusal that Squirrel.Mac sends after quitAndInstall has returned, as when it cannot
+  // read or save ShipIt's request: the update fails with Try again, and A keeps running.
+  offer(b.zip);
+  const late = startA("late", a.bundle);
+  started.push(late.app);
+  window = await windowOf(A);
+  expect((await settledStatus(window, ["ready", "failed"])).state, "ready");
+  await restartToUpdate(window);
+  // As a file attached while the update gets ready: the restart waits and asks.
+  await evaluate(window, "window.updates.setFilesHeld(true)");
+  await until("the question before the restart", 120, () =>
+    evaluate(
+      window,
+      `[...document.querySelectorAll('[role="dialog"]')].some((each) => each.textContent.includes("Restart to update?"))`,
+    ).then((asked) => (asked ? true : undefined)),
+  );
+  const request = path.join(shipIt, "ShipItState.plist");
+  await until("ShipIt's request", 60, () =>
+    existsSync(request) ? true : undefined,
+  );
+  rmSync(request);
+  const errorsAt = appErrors.length;
+  const confirmed = await evaluate(
+    window,
+    `(() => {
+      const dialog = [...document.querySelectorAll('[role="dialog"]')].find((each) => each.textContent.includes("Restart to update?"));
+      const button = dialog && [...dialog.querySelectorAll("button")].find((each) => each.textContent.trim() === "Restart");
+      button?.click();
+      return Boolean(button);
+    })()`,
+  );
+  if (!confirmed) throw new Error("no Restart in the question");
+  const lateFailure = await settledStatus(window, ["failed"]);
+  expect([lateFailure.state, lateFailure.version], ["failed", B]);
+  expect(late.app.exitCode, null);
+  expect(info(late.bundle, "CFBundleShortVersionString"), A);
+  const said = appErrors.slice(errorsAt).match(/did not restart[^\n]*/)?.[0];
+  if (!said) throw new Error("the app logged no refused restart");
+  log(`A heard Squirrel.Mac's late refusal (${said}) and stays A`);
 } finally {
   for (const [file, bytes] of saved)
     writeFileSync(path.join(root, file), bytes);

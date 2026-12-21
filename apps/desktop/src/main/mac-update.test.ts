@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { mac, macUnsupported } from "./mac-update.ts";
+import { CannotUpdate, type Checked, Mismatch } from "./updates.ts";
 
 let home = "";
 beforeEach(() => {
@@ -43,7 +44,7 @@ test("the feed offers the checked zip with its SHA-256 and size, and nothing els
   ]);
   const folder = join(home, "feed");
   mkdirSync(folder);
-  const feed = await platform.feed([zip], folder);
+  const feed = await platform.feed([checked(zip, bytes)], folder);
   try {
     const entry = new URL(feed.url);
     expect(entry.hostname).toBe("127.0.0.1");
@@ -73,16 +74,35 @@ test("the feed offers the checked zip with its SHA-256 and size, and nothing els
   expect(existsSync(folder)).toBe(false);
 });
 
+// The saved zip can change after its check: the feed offers only what the signed list names.
+test("no feed is made for a saved zip that is no longer what the signed list says", async () => {
+  const zip = join(home, "YourTerms-2027.1.2-mac-arm64.zip");
+  const signedZip = checked(zip, "the checked zip of 2027.1.2");
+  writeFileSync(zip, "the zip changed after its check");
+  const made = mac(app("Applications")).feed([signedZip], join(home, "feed"));
+  await expect(made).rejects.toBeInstanceOf(Mismatch);
+});
+
 // Write access can go while the app runs; Squirrel.Mac would then ask for an administrator.
 test("no feed is made for an app this account can no longer write", async () => {
   const zip = join(home, "YourTerms-2027.1.2-mac-arm64.zip");
-  writeFileSync(zip, "the checked zip of 2027.1.2");
   const bundle = app("Applications");
+  const signedZip = checked(zip, "the checked zip of 2027.1.2");
   chmodSync(join(home, "Applications"), 0o500);
-  await expect(mac(bundle).feed([zip], join(home, "feed"))).rejects.toThrow(
-    /cannot write .* \(notWritable\)/,
-  );
+  const made = mac(bundle).feed([signedZip], join(home, "feed"));
+  await expect(made).rejects.toBeInstanceOf(CannotUpdate);
+  await expect(made).rejects.toMatchObject({ reason: "notWritable" });
 });
+
+/** Writes `bytes` to `file` as the app's download, with the sum and size the signed list gives. */
+function checked(file: string, bytes: string): Checked {
+  writeFileSync(file, bytes);
+  return {
+    path: file,
+    sum: createHash("sha256").update(bytes).digest("hex"),
+    size: Buffer.byteLength(bytes),
+  };
+}
 
 /** An empty `YourTerms.app` in `folder` under the test's home. */
 function app(folder: string): string {

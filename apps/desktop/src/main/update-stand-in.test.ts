@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   mkdirSync,
   mkdtempSync,
@@ -72,7 +73,14 @@ test.each([
       );
     mkdirSync(join(folder, "feed"));
     const feed = await platform.feed(
-      files.map((file) => join(folder, file)),
+      files.map((file) => {
+        const bytes = file.endsWith("RELEASES") ? "" : update;
+        return {
+          path: join(folder, file),
+          sum: createHash("sha256").update(bytes).digest("hex"),
+          size: bytes.length,
+        };
+      }),
       join(folder, "feed"),
     );
     const standIn = updateStandIn(false, () => {}, {

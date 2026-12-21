@@ -2,9 +2,9 @@
 // app can update themselves, and the feed that offers Electron's built-in updater, Squirrel.Mac,
 // the zip this app downloaded and checked against the signed list, and nothing else. Squirrel.Mac
 // reads its feed over HTTP only, so the feed is a server on 127.0.0.1, as electron-updater's
-// MacUpdater serves one: a JSON entry naming the zip, with its SHA-256 and size, which Squirrel.Mac
-// compares with the zip it fetched before it unpacks it, and the zip. Free of Electron, so it runs
-// under test.
+// MacUpdater serves one: a JSON entry naming the zip, with the SHA-256 the signed list gives it and
+// its size, which Squirrel.Mac compares with the zip it fetched before it unpacks it, and the zip.
+// Free of Electron, so it runs under test.
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { accessSync, constants, createReadStream, statSync } from "node:fs";
@@ -14,7 +14,7 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { Unsupported } from "../preload/bridge.ts";
-import type { Platform } from "./updates.ts";
+import { CannotUpdate, Mismatch, type Platform } from "./updates.ts";
 
 /** The `.app` bundle the app runs from, given its executable, `<bundle>/Contents/MacOS/<name>`. */
 export const bundleOf = (executable: string) =>
@@ -66,22 +66,26 @@ export function signatureOf(bundle: string): string {
  * macOS, for the app at `bundle`: the release's zip of the app, and a feed that serves it to
  * Squirrel.Mac on 127.0.0.1 at an address the system picks, under two names no one can guess, one
  * for the JSON entry and one for the zip; every other request, and every method but GET, is
- * refused, and nothing is cached or redirected. The feed is made only while this account can still
- * write the app, checked last, so Squirrel.Mac never asks for an administrator's password for an
- * app that lost that access after it started. `close` stops the server and removes `folder`.
+ * refused, and nothing is cached or redirected. The entry declares the zip's SHA-256 from the signed
+ * list and the size it had when it matched, so Squirrel.Mac takes only those bytes; a saved zip that
+ * no longer has them makes no feed (`Mismatch`). Nor does an app this account can no longer write,
+ * checked last, so Squirrel.Mac never asks for an administrator's password for an app that lost
+ * that access after it started (`CannotUpdate`). `close` stops the server and removes `folder`.
  */
 export function mac(bundle: string): Platform {
   return {
     files: (version) => [`YourTerms-${version}-mac-arm64.zip`],
-    feed: async ([zip], folder) => {
-      if (!zip) throw new Error("no zip to offer");
-      const size = statSync(zip).size;
+    feed: async ([checked], folder) => {
+      if (!checked) throw new Error("no zip to offer");
+      const { path: zip, sum: sha256, size } = checked;
       const hash = createHash("sha256");
       await pipeline(createReadStream(zip), hash);
-      const sha256 = hash.digest("hex");
+      if (hash.digest("hex") !== sha256 || statSync(zip).size !== size)
+        throw new Mismatch(
+          `${path.basename(zip)} is no longer what the signed list says`,
+        );
       const access = writeAccess(bundle);
-      if (access)
-        throw new Error(`cannot write ${bundle} or its folder (${access})`);
+      if (access) throw new CannotUpdate(access);
       const entry = `/${randomBytes(32).toString("hex")}.json`;
       const file = `/${randomBytes(32).toString("hex")}.zip`;
       const server = createServer((request, response) => {
