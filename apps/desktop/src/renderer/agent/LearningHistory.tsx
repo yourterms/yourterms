@@ -3,12 +3,14 @@ import type { ClientResult, LearningChange } from "@yourterms/protocol";
 import {
   createContext,
   type RefObject,
+  useCallback,
   useContext,
   useId,
   useRef,
   useState,
 } from "react";
 import { useRowDialog, useRowState } from "../chat/virtualRows.tsx";
+import { useHandOnFocus } from "../focus.ts";
 import { IconButton } from "../IconButton.tsx";
 import { ChevronDownIcon, CloseIcon } from "../icons.tsx";
 import { dialogOverlay, secondaryButton } from "../look.ts";
@@ -158,6 +160,16 @@ export function LearningActions({ id }: { id: number }) {
   const show = useRef<HTMLButtonElement>(null);
   const undo = useRef<HTMLButtonElement>(null);
   const close = useRef<HTMLButtonElement>(null);
+  const unavailable = useRef<HTMLSpanElement>(null);
+  const links = useHandOnFocus(() => unavailable.current);
+  const { ref, ...undoFocus } = useHandOnFocus(() => show.current);
+  const undoButton = useCallback(
+    (node: HTMLButtonElement | null) => {
+      undo.current = node;
+      ref(node);
+    },
+    [ref],
+  );
   const [undone, setUndone] = useRowState(`undone:${id}`, false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<MessageKey>();
@@ -179,16 +191,21 @@ export function LearningActions({ id }: { id: number }) {
     }
     if (change.undone) {
       setUndone(() => true);
-      if (action === "undo") {
-        if (document.activeElement === undo.current) show.current?.focus();
-        return;
-      }
+      if (action === "undo") return;
     }
     setOpen({ change, action });
   };
-  if (error === "learning.gone") return <span role="status">{t(error)}</span>;
+  if (error === "learning.gone")
+    return (
+      <span role="status" ref={unavailable} tabIndex={-1}>
+        {t(error)}
+      </span>
+    );
   return (
-    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+    <span
+      {...links}
+      className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
+    >
       <button
         type="button"
         className="link"
@@ -204,7 +221,8 @@ export function LearningActions({ id }: { id: number }) {
         <button
           type="button"
           className="link"
-          ref={undo}
+          ref={undoButton}
+          {...undoFocus}
           aria-disabled={disabled}
           onClick={() => void read("undo")}
         >
