@@ -5,36 +5,46 @@
 import { type FocusEvent, useCallback, useLayoutEffect, useRef } from "react";
 
 /**
- * Props for an element that, as it leaves the window with focus inside it, gives focus to what
- * `to` returns once that update is done, so a destination the update adds counts. Inside counts
- * what it opened too, a menu or a dialog in a portal, as React's focus events reach the element
- * from them; React detaches the ref while the element and its focus are still in the document.
+ * Props for an element that, as it leaves the window while it holds focus, gives focus to what
+ * `to` returns once that update is done, so a destination the update adds counts.
+ *
+ * It holds focus while focus last landed in it, or in a menu or dialog it opened (React's focus
+ * events reach it from portals), and has gone nowhere else since: focus on nothing, or on a dialog
+ * around it that took it as something inside went, is nowhere. A menu that closed before its row
+ * went, returning focus to its opener on a timer, so leaves the row holding focus. React detaches
+ * the ref while the element is still in the document.
  */
 export function useHandOnFocus(to: () => HTMLElement | null | undefined): {
   ref: (node: HTMLElement | null) => void;
   onFocus: (event: FocusEvent) => void;
+  onBlur: (event: FocusEvent) => void;
 } {
   const target = useRef(to);
   useLayoutEffect(() => {
     target.current = to;
   });
   const element = useRef<HTMLElement | null>(null);
-  // The last element inside that took focus, in a portal too.
-  const focused = useRef<EventTarget | null>(null);
+  // The element focus last landed on inside, in a portal too; null once it went elsewhere.
+  const held = useRef<EventTarget | null>(null);
   const ref = useCallback((node: HTMLElement | null) => {
+    const from = element.current;
+    element.current = node;
+    if (node !== null || from === null || held.current === null) return;
     const active = document.activeElement;
-    if (
-      node === null &&
-      active !== null &&
-      (element.current?.contains(active) || focused.current === active)
-    )
+    const nowhere =
+      active === null || active === document.body || active.contains(from);
+    if (nowhere || active === held.current || from.contains(active))
       // Once the element is gone: moved while it is still there, focus would be taken back by a
       // dialog's focus trap that goes with it.
       queueMicrotask(() => target.current()?.focus());
-    element.current = node;
   }, []);
   const onFocus = useCallback((event: FocusEvent) => {
-    focused.current = event.target;
+    held.current = event.target;
   }, []);
-  return { ref, onFocus };
+  // To another element: the next focus event marks it again if it is inside. To nothing, focus
+  // went nowhere.
+  const onBlur = useCallback((event: FocusEvent) => {
+    if (event.relatedTarget !== null) held.current = null;
+  }, []);
+  return { ref, onFocus, onBlur };
 }

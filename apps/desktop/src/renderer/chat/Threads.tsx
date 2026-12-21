@@ -858,7 +858,7 @@ function ThreadRow({
   onMarkUnread: () => void;
   onRename: (title: string) => Promise<MessageKey | null>;
   onDelete: () => Promise<MessageKey | null>;
-  /** Where focus goes once the thread is deleted, set as the deletion ends. */
+  /** Where focus goes once the thread is deleted, set as the member confirms it. */
   afterDelete: RefObject<HTMLElement | null>;
 }) {
   const [asking, setAsking] = useState<"rename" | "delete" | null>(null);

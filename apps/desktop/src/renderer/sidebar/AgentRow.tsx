@@ -296,8 +296,10 @@ export function previewOf(chat: Thread | null): string {
  * What the agent's menu does, wherever it opens (its row's ⋯ and right-click, its strip tile's
  * right-click, its chat's More): a change without a dialog says why it failed in `alert`, until the
  * next one, and Archive, Reset chat and Delete ask first in `dialogs`. Focus goes back to `trigger`
- * after a dialog, and once the agent is archived or deleted to `afterDelete`, else `returnFocus`;
- * once its chat is reset to `afterReset`, else `trigger`.
+ * after a dialog, and to `returnFocus` once the agent is hidden or archived; once it is deleted to
+ * `afterDelete`, else `returnFocus`, and once its chat is reset to `afterReset`, else `trigger`. In
+ * the chat's header `returnFocus` is More, which stays, and Delete and Reset chat, which replace
+ * the chat, go to its heading and message box.
  */
 export function useAgentActions({
   agent,
@@ -356,7 +358,7 @@ export function useAgentActions({
         working="dialog.archiving"
         onConfirm={() => change({ archived: true })}
         returnFocus={trigger}
-        afterConfirm={afterDelete}
+        afterConfirm={() => returnFocus.current}
       />
       <ConfirmDialog
         open={asking === "reset"}
