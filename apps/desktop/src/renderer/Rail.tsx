@@ -3,7 +3,7 @@ import { type ReactNode, useRef } from "react";
 import { Avatar } from "./Avatar.tsx";
 import { AgentsIcon, BellIcon, GearIcon, PersonIcon } from "./icons.tsx";
 import { CountBadge } from "./ListRow.tsx";
-import { menuContent, menuItem, menuSeparator } from "./menu.ts";
+import { menuContent, menuItem, menuPadding, menuSeparator } from "./menu.ts";
 import { type MessageKey, t } from "./messages.ts";
 import { memberName, useProfile } from "./profile.ts";
 
@@ -64,7 +64,7 @@ export function Rail({
   return (
     <nav
       aria-label={t("rail.label")}
-      className="flex w-16 flex-none flex-col items-center gap-2 pt-2 pb-3"
+      className="flex w-16 flex-none scroll-py-1 flex-col items-center gap-2 overflow-x-hidden overflow-y-auto px-1 pt-2 pb-3"
     >
       {close && <span className="grid size-8 place-items-center">{close}</span>}
       {items.map(({ id, label, icon, count, counted, waiting }) => {
@@ -76,7 +76,7 @@ export function Rail({
             type="button"
             aria-current={current ? "page" : undefined}
             onClick={() => onView(id)}
-            className={`group/item grid w-14 justify-items-center gap-1 rounded-lg text-small ${current ? "font-semibold text-fg" : "font-medium text-fg-2"}`}
+            className={`group/item grid w-full justify-items-center gap-1 rounded-lg text-small ${current ? "font-semibold text-fg" : "font-medium text-fg-2"}`}
           >
             <span
               className={`relative grid size-8 place-items-center rounded-lg ${current ? "bg-window/70 text-cue ring-1 ring-fg/5" : "group-hover/item:bg-hover group-active/item:bg-press"}`}
@@ -144,7 +144,7 @@ export function ProfileMenu({
           side="right"
           align="end"
           sideOffset={8}
-          collisionPadding={8}
+          collisionPadding={menuPadding}
           onCloseAutoFocus={(event) => {
             if (chosen.current) event.preventDefault();
             chosen.current = false;
@@ -165,7 +165,7 @@ export function ProfileMenu({
           <Menu.Item className={menuItem} onSelect={choose(onSettings)}>
             <GearIcon />
             <span className="flex-1">{t("appSettings.open")}</span>
-            <span className="ps-4 text-fg-3 text-small">
+            <span className="ps-4 text-fg-3 text-small max-[256px]:hidden">
               {t("appSettings.shortcut")}
             </span>
           </Menu.Item>

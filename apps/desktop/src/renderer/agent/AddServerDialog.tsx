@@ -30,9 +30,9 @@ const lines =
 // and never come back. The host saves the server whatever happens, and the dialog closes once it
 // is added: one that wants a browser sign-in is listed with Sign in on its row, as Claude adds a
 // connector first and connects it apart, so the dialog never waits on a browser. While Add is on
-// its way it holds, with its spinner, as the confirmations do. Its title and buttons stay in place
-// while the fields scroll. A Connect card opens the form filled with the agent's proposal for the
-// member to complete.
+// its way it holds, with its spinner, as the confirmations do. In short windows the title and
+// buttons scroll with the fields. A Connect card opens the form filled with the agent's proposal
+// for the member to complete.
 export function AddServerDialog({
   open,
   onOpenChange,
@@ -85,7 +85,7 @@ export function AddServerDialog({
             event.preventDefault();
             returnFocus.current?.focus();
           }}
-          className="fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100vh-32px)] w-[min(480px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-line-strong bg-card text-fg shadow-xl"
+          className="dialog-panel flex h-fit max-w-[480px] flex-col"
         >
           <div className="ps-6 pe-14 pt-5">
             <Dialog.Title className="title">
@@ -96,7 +96,7 @@ export function AddServerDialog({
             </Dialog.Description>
           </div>
           <form
-            className="mt-4 flex min-h-0 flex-col"
+            className="mt-4 flex min-h-0 flex-col short:flex-none"
             onSubmit={async (event) => {
               event.preventDefault();
               if (!valid || !transport || adding) return;
@@ -135,7 +135,7 @@ export function AddServerDialog({
                 <legend className="mb-1 font-medium">
                   {t("addServer.type")}
                 </legend>
-                <div className="flex gap-1 rounded-lg bg-surface-2 p-0.5">
+                <div className="flex flex-wrap gap-1 rounded-lg bg-surface-2 p-0.5">
                   {(["http", "stdio"] as const).map((type) => (
                     <label
                       key={type}
@@ -255,7 +255,7 @@ export function AddServerDialog({
                 a field's own problem stays under it. */}
             <div className="grid gap-3 border-line border-t px-6 py-4">
               {error && <Problem title="addServer.failed" reason={error} />}
-              <div className="flex justify-end gap-2">
+              <div className="flex flex-wrap justify-end gap-2">
                 <Dialog.Close asChild>
                   <button
                     type="button"

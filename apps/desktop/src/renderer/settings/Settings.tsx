@@ -64,7 +64,7 @@ import {
   Spinner,
 } from "../icons.tsx";
 import { dialogOverlay, primaryButton, secondaryButton } from "../look.ts";
-import { menuItem, selectContent } from "../menu.ts";
+import { menuItem, menuPadding, selectContent } from "../menu.ts";
 import { type MessageKey, t } from "../messages.ts";
 import { type Profile, saveProfile, useProfile } from "../profile.ts";
 import type { RunnerStore } from "../runner/store.ts";
@@ -257,7 +257,7 @@ export const Settings = memo(function Settings(props: SettingsProps) {
             event.preventDefault();
             opener.focus();
           }}
-          className="fixed inset-x-3 top-12 bottom-3 z-50 m-auto flex max-h-[692px] max-w-[964px] overflow-hidden rounded-xl bg-window text-fg shadow-xl max-[760px]:inset-2"
+          className="fixed inset-x-3 top-12 bottom-3 z-50 m-auto flex max-h-[692px] max-w-[964px] overflow-hidden rounded-xl bg-window text-fg shadow-xl max-[760px]:inset-x-2 max-[760px]:bottom-2"
         >
           {showList && (
             <div
@@ -324,7 +324,9 @@ export const Settings = memo(function Settings(props: SettingsProps) {
                     className="control ms-2 mt-3 inline-flex h-8 flex-none items-center gap-2 self-start rounded-lg px-2 font-semibold text-fg-2 text-ui hover:bg-hover hover:text-fg"
                   >
                     <ArrowLeftIcon />
-                    {t("appSettings.back")}
+                    <span className="max-[224px]:sr-only">
+                      {t("appSettings.back")}
+                    </span>
                   </button>
                 </>
               )}
@@ -527,7 +529,7 @@ function SelectMenu<Value extends string>({
           <Menu.Content
             align="start"
             sideOffset={4}
-            collisionPadding={16}
+            collisionPadding={menuPadding}
             className={selectContent}
           >
             <Menu.RadioGroup

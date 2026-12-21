@@ -251,11 +251,13 @@ export function aliasUpgrades(
     includeThreads = true,
   }: ClientParams<"model/upgradeAlias">) {
     let page = preview({ alias });
+    const allowance = stepAllowance(host.requireSelection(alias));
     const first = moves(page, includeThreads);
     if (page.next) {
-      const review = store.watchAlias(alias.id);
+      const review = store.watchAlias(alias.id, allowance);
       try {
         while (page.next) {
+          review.watchOwners(page.items);
           await setImmediate();
           if (host.closing() || review.changed()) conflict();
           page = preview({ alias, after: page.next });
@@ -273,14 +275,18 @@ export function aliasUpgrades(
       {
         alias,
         from: selectionOf({ ...current, aliasId: alias.id }),
-        allowance: stepAllowance(host.requireSelection(alias)),
+        allowance,
       },
       first,
     );
   }
 
   async function upgrade(params: ClientParams<"model/upgradeAlias">) {
-    if (busy || store.hasAliasPages()) conflict();
+    if (busy || store.hasAliasPages())
+      throw new RequestError(
+        "alias_busy",
+        "The host is busy. Try changing the alias again in a moment.",
+      );
     busy = true;
     try {
       await verifyAndApply(params);

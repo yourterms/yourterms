@@ -4,7 +4,7 @@
   "date": "2026-12-09",
   "routine_run": {
     "name": "Overdue invoices",
-    "instruction": "Check /workspace/invoices.csv every morning and tell me when an invoice becomes overdue.",
+    "instruction": "Check /workspace/invoices.csv every morning for overdue invoices.",
     "report": "attention",
     "history": [
       {

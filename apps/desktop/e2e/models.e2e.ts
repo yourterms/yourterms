@@ -108,7 +108,15 @@ test("sharing to a busy chat keeps its pending switch visible and the upgrade re
     .click();
   const picker = window.getByRole("dialog", { name: "Choose a model" });
   await picker.getByRole("option", { name: /^DeepSeek V4.1 Flash/ }).click();
-  await picker.getByRole("button", { name: "Use model" }).click();
+  // Zoom can move the picker’s button outside the scrollable form. The
+  // open picker must still fit, with its action reachable by scrolling.
+  await window.setViewportSize({ width: 192, height: 192 });
+  await expect(picker).toBeInViewport({ ratio: 1 });
+  const useModel = picker.getByRole("button", { name: "Use model" });
+  await useModel.scrollIntoViewIfNeeded();
+  await expect(useModel).toBeInViewport({ ratio: 1 });
+  await useModel.click();
+  await window.setViewportSize({ width: 1280, height: 820 });
   await edit.getByRole("button", { name: "Review changes" }).click();
   const review = window.getByRole("dialog", { name: "Review changes" });
   await expect(

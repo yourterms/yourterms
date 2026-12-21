@@ -267,8 +267,27 @@ function AgentsView({
     [recipientList],
   );
 
-  const agent =
+  const selected =
     agents.find((other) => other.id === chosenId) ?? primaryAgent(agents, rows);
+  // New message goes to any agent that is not archived, hidden ones too.
+  const recipients = useMemo(
+    () => recipientList.map((row) => row.agent),
+    [recipientList],
+  );
+  const { composing, setComposing, newMessage, toLine, onSent } = useNewMessage(
+    {
+      agents,
+      rows,
+      agent: selected,
+      recipients,
+      runnerId,
+      show,
+      editor,
+    },
+  );
+  // Keep the last selection for Close. With To empty, no chat is shown or read,
+  // and none of its messages or actions belong to this draft.
+  const agent = composing === "none" ? null : selected;
   const threadId = agent?.chatId ?? null;
   const thread =
     state.open[threadId ?? ""]?.thread ??
@@ -330,22 +349,6 @@ function AgentsView({
   // leaves it alone: its callbacks keep their identity (`useStable`) and reach the shell's
   // current `nav` through this ref, which the sidebar's render sets.
   const sidebarNav = useRef<Nav | undefined>(undefined);
-  // New message goes to any agent that is not archived, hidden ones too.
-  const recipients = useMemo(
-    () => recipientList.map((row) => row.agent),
-    [recipientList],
-  );
-  const { composing, setComposing, newMessage, chatDraftId, toLine } =
-    useNewMessage({
-      agents,
-      rows,
-      agent,
-      threadId,
-      recipients,
-      runnerId,
-      show,
-      editor,
-    });
   const newAgent = useNewAgent(
     agents,
     ready,
@@ -544,7 +547,7 @@ function AgentsView({
               agents={state.agents}
               groups={rows}
               selectedAgentId={agent?.id ?? null}
-              composing={composing === "primary"}
+              composing={composing === "primary" || composing === "none"}
               connection={connection.state}
               onOpenAgentMenu={agentParts.openMenu}
               onDeleteAgent={store.deleteAgent}
@@ -563,7 +566,7 @@ function AgentsView({
           <ChatArea
             store={store}
             state={state}
-            agent={agent}
+            agent={selected}
             threadId={threadId}
             narrow={narrow}
             panes={panes}
@@ -572,9 +575,8 @@ function AgentsView({
             find={findParts}
             findBar={findBar}
             chatCovered={chatCovered}
-            chatDraftId={chatDraftId}
             toLine={toLine}
-            onSent={() => setComposing(null)}
+            onSent={onSent}
             onMessagesShown={setMessagesShown}
             heading={heading}
             editor={editor}
@@ -838,7 +840,6 @@ function ChatArea({
   find: findParts,
   findBar,
   chatCovered,
-  chatDraftId,
   toLine,
   onSent,
   onMessagesShown: setMessagesShown,
@@ -858,7 +859,6 @@ function ChatArea({
   find: ReturnType<typeof useJumps>["findParts"];
   findBar: ReturnType<typeof useJumps>["findBar"];
   chatCovered: boolean;
-  chatDraftId: string;
   toLine: ReturnType<typeof toLineOf>;
   onSent: () => void;
   onMessagesShown: (shown: boolean) => void;
@@ -868,7 +868,7 @@ function ChatArea({
   paneEditor: RefObject<HTMLTextAreaElement | null>;
 }) {
   const { shownPane, paneThreadId } = panes;
-  return agent === null || threadId === null ? (
+  return agent === null ? (
     <NoAgent
       loading={state.agents === null}
       noModel={
@@ -910,12 +910,12 @@ function ChatArea({
             }
           >
             <Conversation
-              key={threadId}
+              key={agent.chatId}
               store={store}
               state={state}
               agent={agent}
               threadId={threadId}
-              draftId={chatDraftId}
+              draftId={threadId ?? unaddressedDraft}
               parts={agentParts}
               headingRef={heading}
               editorRef={editor}
@@ -933,15 +933,11 @@ function ChatArea({
   );
 }
 
-/**
- * New message: its state, `newMessage`, which opens it, the draft the chat's message box holds
- * (`chatDraftId`) and its To: line while it is open (`toLine`).
- */
+/** New message's state, the action that opens it and its To: line while it is open. */
 function useNewMessage({
   agents,
   rows,
   agent,
-  threadId,
   recipients,
   runnerId,
   show,
@@ -950,7 +946,6 @@ function useNewMessage({
   agents: Agent[];
   rows: ReturnType<typeof arrange>;
   agent: Agent | null;
-  threadId: string | null;
   recipients: Agent[];
   runnerId: string | null;
   show: (agentId: string) => void;
@@ -962,9 +957,8 @@ function useNewMessage({
     "primary" | "chosen" | "none" | null
   >(null);
   const [choosing, setChoosing] = useState(false);
-  // Each opening of New message focuses the message box once React has drawn it, with a thread
-  // pane over the chat closed: before the member can move on to the To: field, also when it was
-  // already open on the primary agent.
+  // Opening New message or choosing a recipient focuses the editor React just mounted.
+  // Do it before the member can move on to To, even when reopening the same chat.
   const [opened, setOpened] = useState(0);
   useLayoutEffect(() => {
     if (opened > 0) editor.current?.focus();
@@ -979,12 +973,9 @@ function useNewMessage({
     nav?.dismiss(() => editor.current?.focus());
   });
 
-  // The chat's draft, or New message's own while it has no recipient.
-  const chatDraftId =
-    composing === "none" ? unaddressedDraft : (threadId ?? "");
-
   // New message's To: line, while it is open.
   const toLine = toLineOf(composing, agent, {
+    opened,
     agents: recipients,
     choosing,
     onChoosing: setChoosing,
@@ -994,7 +985,7 @@ function useNewMessage({
         addressDraft(runnerId, chat);
       show(agentId);
       setComposing("chosen");
-      editor.current?.focus();
+      setOpened((count) => count + 1);
     },
     onRemove: () => setComposing("none"),
     onClose: () => {
@@ -1004,7 +995,23 @@ function useNewMessage({
     },
   });
 
-  return { composing, setComposing, newMessage, chatDraftId, toLine };
+  // Files can finish uploading after the member has opened another message or changed To.
+  const closeSent = useStable((from: typeof toLine) => {
+    if (
+      from &&
+      toLine?.opened === from.opened &&
+      toLine.selected?.id === from.selected?.id &&
+      !toLine.choosing
+    )
+      setComposing(null);
+  });
+  return {
+    composing,
+    setComposing,
+    newMessage,
+    toLine,
+    onSent: () => closeSent(toLine),
+  };
 }
 
 /**

@@ -256,7 +256,16 @@ test("switching requests in a short window shows the new proposal above its acti
   await expect(decline).toBeInViewport({ ratio: 1 });
   await chat.getByRole("button", { name: "Remove agenda.txt" }).click();
   await expect(send).toBeInViewport({ ratio: 1 });
+
+  // At 250% zoom the two actions wrap. Both the proposal above them
+  // and the question that takes its place must still be usable.
+  await window.setViewportSize({ width: 192, height: 192 });
+  await name.hover();
   await decline.click();
+  await chat.getByRole("button", { name: "Question", exact: true }).click();
+  await chat.getByRole("button", { name: "1 question" }).click();
+  await answer.click();
+  await expect(answer).toBeInViewport({ ratio: 1 });
   await answer.press("Enter");
   await expect(editor).toBeFocused();
 });

@@ -101,7 +101,7 @@ function aliasMethods(
   function requireAlias(id: string) {
     if (store.pendingAliasUpgrade()?.alias.id === id)
       throw new RequestError(
-        "submission_conflict",
+        "alias_busy",
         "This alias is being upgraded. Try again when it finishes.",
       );
     const alias = store.modelAlias(id);

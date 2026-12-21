@@ -11,7 +11,7 @@ import { ColorChoice, NameHint, nameCheck } from "../Avatar.tsx";
 import { shortTokens } from "../chat/context.ts";
 import { CheckIcon, ChevronDownIcon, ErrorIcon, Spinner } from "../icons.tsx";
 import { primaryButton, selectTrigger, textField } from "../look.ts";
-import { menuItem, selectContent } from "../menu.ts";
+import { menuItem, menuPadding, selectContent } from "../menu.ts";
 import { type MessageKey, t } from "../messages.ts";
 import type { AgentMenu } from "../runner/agentMenu.ts";
 import type { AgentChange } from "../sidebar/AgentRow.tsx";
@@ -287,7 +287,7 @@ export function SettingsTab({
             {t(warning)}
           </p>
         )}
-        <div className="flex flex-row-reverse items-center gap-3">
+        <div className="flex flex-row-reverse flex-wrap items-center gap-3">
           <button
             type="submit"
             aria-disabled={disabled}
@@ -406,7 +406,7 @@ function CompactChoice({
           <Menu.Content
             align="start"
             sideOffset={4}
-            collisionPadding={16}
+            collisionPadding={menuPadding}
             className={selectContent}
           >
             <Menu.RadioGroup

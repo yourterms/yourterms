@@ -86,7 +86,7 @@ export function AgentDialog({
             if (!created.current) return returnFocus.current?.focus();
             requestAnimationFrame(() => afterCreate.current?.focus());
           }}
-          className="fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100vh-32px)] w-[min(460px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-line-strong bg-window pt-5 text-fg shadow-xl"
+          className="dialog-panel flex h-fit max-w-[460px] flex-col bg-window pt-5"
         >
           <Dialog.Title className="title ps-6 pe-14">
             {t("agent.newTitle")}
@@ -95,7 +95,7 @@ export function AgentDialog({
             {t("agent.dialogDescription")}
           </Dialog.Description>
           <form
-            className="flex min-h-0 flex-col"
+            className="flex min-h-0 flex-col short:flex-none"
             onSubmit={async (event) => {
               event.preventDefault();
               if (!valid || saving) return;
@@ -150,7 +150,7 @@ export function AgentDialog({
                   {t(error)}
                 </p>
               )}
-              <div className="flex justify-end gap-2">
+              <div className="flex flex-wrap justify-end gap-2">
                 <Dialog.Close asChild>
                   <button type="button" className={secondaryButton}>
                     {t("dialog.cancel")}

@@ -5187,49 +5187,93 @@ export class Store {
   /**
    * During verification a change behind the cursor would escape the digest. Watch the inputs
    * only while yielding between pages, so ordinary messages pay nothing for alias upgrades.
-   * A thread event updates last_seq, including a queued message and a newly created thread.
+   * Remember owners as we go so a rename never has to scan an agent's threads. Only an
+   * unassigned routine inherits its agent's alias.
    */
-  watchAlias(id: string) {
+  watchAlias(id: string, allowance: number) {
+    const threadAlias =
+      "(SELECT thread ->> '$.aliasId' FROM threads WHERE id = NEW.thread_id)";
+    const followUpStatus = (row: "OLD" | "NEW") =>
+      `(SELECT event ->> '$.item.status' FROM events WHERE thread_id = ${row}.thread_id AND seq = ${row}.seq)`;
+    const routineAlias = (row: "OLD" | "NEW") =>
+      `CASE WHEN ${row}.routine ->> '$.selection' IS NULL
+         THEN (SELECT agent ->> '$.aliasId' FROM agents WHERE id = ${row}.agent_id)
+         ELSE ${row}.routine ->> '$.selection.aliasId' END`;
     this.#db.exec(`
-      CREATE TEMP TABLE reviewing (id TEXT PRIMARY KEY);
-      CREATE TEMP TRIGGER review_thread AFTER UPDATE ON threads BEGIN
+      CREATE TEMP TABLE reviewing (id TEXT PRIMARY KEY, allowance INTEGER);
+      CREATE TEMP TABLE review_owners (id TEXT PRIMARY KEY);
+      CREATE TEMP TRIGGER review_added AFTER INSERT ON threads BEGIN
+        DELETE FROM reviewing WHERE id = NEW.thread ->> '$.aliasId';
+      END;
+      CREATE TEMP TRIGGER review_thread AFTER UPDATE OF thread ON threads
+        WHEN OLD.thread ->> '$.aliasId' IS NOT NEW.thread ->> '$.aliasId'
+          OR OLD.thread ->> '$.archived' IS NOT NEW.thread ->> '$.archived'
+          OR (NEW.thread ->> '$.ownerChatId' IS NOT NULL
+              AND OLD.thread ->> '$.title' IS NOT NEW.thread ->> '$.title')
+      BEGIN
         DELETE FROM reviewing WHERE id IN (OLD.thread ->> '$.aliasId', NEW.thread ->> '$.aliasId');
       END;
       CREATE TEMP TRIGGER review_removed AFTER DELETE ON threads BEGIN
         DELETE FROM reviewing WHERE id = OLD.thread ->> '$.aliasId';
       END;
-      CREATE TEMP TRIGGER review_answer AFTER UPDATE OF sent ON deliveries WHEN NEW.words BEGIN
-        DELETE FROM reviewing WHERE id = (SELECT thread ->> '$.aliasId' FROM threads WHERE id = NEW.thread_id);
+      CREATE TEMP TRIGGER review_queued AFTER INSERT ON items
+        WHEN NEW.type = 'followUp' AND NEW.live AND ${followUpStatus("NEW")} = 'waiting'
+      BEGIN
+        DELETE FROM reviewing WHERE id = ${threadAlias};
+      END;
+      -- A live follow-up is waiting or returned. Deletion rewrites the old event as withdrawn.
+      CREATE TEMP TRIGGER review_settled AFTER UPDATE OF seq ON items
+        WHEN OLD.type = 'followUp' AND OLD.live
+          AND ${followUpStatus("OLD")} != 'returned' AND ${followUpStatus("NEW")} != 'waiting'
+      BEGIN
+        DELETE FROM reviewing WHERE id = ${threadAlias};
+      END;
+      CREATE TEMP TRIGGER review_answer AFTER INSERT ON deliveries WHEN NEW.words BEGIN
+        DELETE FROM reviewing WHERE NEW.answer_size > allowance AND id = ${threadAlias};
+      END;
+      CREATE TEMP TRIGGER review_sent AFTER UPDATE OF sent ON deliveries WHEN NEW.words BEGIN
+        DELETE FROM reviewing WHERE NEW.answer_size > allowance AND id = ${threadAlias};
       END;
       CREATE TEMP TRIGGER review_owner AFTER UPDATE ON agents
         WHEN OLD.agent ->> '$.name' != NEW.agent ->> '$.name'
           OR OLD.agent ->> '$.archived' != NEW.agent ->> '$.archived'
-        BEGIN DELETE FROM reviewing; END;
+        BEGIN DELETE FROM reviewing WHERE EXISTS (SELECT 1 FROM review_owners WHERE id = NEW.id); END;
       CREATE TEMP TRIGGER review_saved AFTER INSERT ON routines BEGIN
-        DELETE FROM reviewing WHERE id = NEW.routine ->> '$.selection.aliasId'
-          OR id = (SELECT agent ->> '$.aliasId' FROM agents WHERE id = NEW.agent_id);
+        DELETE FROM reviewing WHERE id = ${routineAlias("NEW")};
       END;
-      CREATE TEMP TRIGGER review_routine AFTER UPDATE OF routine ON routines BEGIN
-        DELETE FROM reviewing WHERE id IN (OLD.routine ->> '$.selection.aliasId', NEW.routine ->> '$.selection.aliasId')
-          OR id = (SELECT agent ->> '$.aliasId' FROM agents WHERE id = NEW.agent_id);
+      CREATE TEMP TRIGGER review_routine AFTER UPDATE OF routine ON routines
+        WHEN OLD.routine ->> '$.name' IS NOT NEW.routine ->> '$.name'
+          OR OLD.routine -> '$.selection' IS NOT NEW.routine -> '$.selection'
+      BEGIN
+        DELETE FROM reviewing WHERE id IN (${routineAlias("OLD")}, ${routineAlias("NEW")});
       END;
       CREATE TEMP TRIGGER review_deleted AFTER DELETE ON routines BEGIN
-        DELETE FROM reviewing WHERE id = OLD.routine ->> '$.selection.aliasId'
-          OR id = (SELECT agent ->> '$.aliasId' FROM agents WHERE id = OLD.agent_id);
+        DELETE FROM reviewing WHERE id = ${routineAlias("OLD")};
       END;
     `);
-    this.#db.prepare("INSERT INTO reviewing VALUES (?)").run(id);
+    this.#db.prepare("INSERT INTO reviewing VALUES (?, ?)").run(id, allowance);
+    const owner = this.#db.prepare(
+      "INSERT OR IGNORE INTO review_owners VALUES (?)",
+    );
     return {
+      watchOwners: (items: AliasImpact[]) => {
+        for (const { agentId } of items) owner.run(agentId);
+      },
       changed: () => !this.#db.prepare("SELECT 1 FROM reviewing").get(),
       close: () =>
         this.#db.exec(`
+        DROP TRIGGER review_added;
         DROP TRIGGER review_thread;
         DROP TRIGGER review_removed;
+        DROP TRIGGER review_queued;
+        DROP TRIGGER review_settled;
         DROP TRIGGER review_answer;
+        DROP TRIGGER review_sent;
         DROP TRIGGER review_owner;
         DROP TRIGGER review_saved;
         DROP TRIGGER review_routine;
         DROP TRIGGER review_deleted;
+        DROP TABLE review_owners;
         DROP TABLE reviewing;
       `),
     };

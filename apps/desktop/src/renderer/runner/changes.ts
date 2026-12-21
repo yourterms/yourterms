@@ -161,6 +161,8 @@ export function createChanges(
             return "alias.inUse";
           case errorCodes.alias_limit:
             return "alias.limit";
+          case errorCodes.alias_busy:
+            return "alias.busy";
           case errorCodes.submission_conflict:
             return "alias.reviewAgain";
         }

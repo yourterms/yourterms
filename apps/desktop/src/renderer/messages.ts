@@ -880,6 +880,7 @@ const en = {
     "This workspace already has an alias with that name. Choose another name.",
   "alias.inUse":
     "An agent, routine or thread still uses this alias. Change its model before deleting the alias.",
+  "alias.busy": "YourTerms can’t change this alias yet. Try again in a moment.",
   "alias.changed":
     "This alias changed while you were editing it. Close this window and open the alias again.",
   "alias.reselect": "This alias changed or was removed. Choose a model again.",
@@ -894,7 +895,7 @@ const en = {
   "settings.loadingInstructions": "Loading instructions…",
   "settings.advanced": "Advanced",
   "settings.advancedHint":
-    "Saved changes apply from the next reply. The agent keeps memory and skills in files on its computer. It can still read the files with these switches off.",
+    "Saved changes apply from the next reply. Even with Saved memory or Skills off, commands the agent runs can still read or change its memory and skill files.",
   "settings.memory": "Saved memory",
   "settings.memoryHint":
     "Let the agent remember and use facts and preferences across tasks.",

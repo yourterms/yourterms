@@ -2076,6 +2076,26 @@ test("a refused model change uses the latest catalogue to explain why", async ()
 });
 
 test.each([
+  [errorCodes.alias_busy, "alias.busy"],
+  [errorCodes.submission_conflict, "alias.reviewAgain"],
+] as const)(
+  "a refused alias upgrade distinguishes a busy host from a stale review (%i)",
+  async (code, key) => {
+    const host = fakeRunner();
+    host.ready();
+    const change = host.store.alias("model/upgradeAlias", {
+      alias: { id: "a1", name: "Drafts", description: "", modelId: "m1" },
+      revision: "a".repeat(64),
+    });
+    host.sent("model/upgradeAlias")[0]?.answer({
+      outcome: "error",
+      error: { code, message: "refused" },
+    });
+    expect(await change).toBe(key);
+  },
+);
+
+test.each([
   [errorCodes.model_unavailable, "alias.unavailable"],
   [errorCodes.text_too_long, "settings.modelReadsLess"],
 ] as const)(

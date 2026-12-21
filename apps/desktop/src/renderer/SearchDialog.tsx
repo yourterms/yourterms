@@ -108,7 +108,7 @@ export function SearchDialog(props: SearchDialogProps) {
             if (open === null) props.onCancel();
             else open();
           }}
-          className="fixed top-[12vh] left-1/2 z-50 flex max-h-[76vh] w-[min(640px,calc(100vw-32px))] -translate-x-1/2 flex-col overflow-hidden rounded-xl border border-line-strong bg-card text-fg shadow-xl"
+          className="fixed top-[max(40px,12vh)] left-1/2 z-50 flex max-h-[min(76vh,100vh-48px)] w-[min(640px,calc(100vw-32px))] -translate-x-1/2 flex-col overflow-hidden rounded-xl border border-line-strong bg-card text-fg shadow-xl"
         >
           <Dialog.Title className="sr-only">{t("search.open")}</Dialog.Title>
           <Results

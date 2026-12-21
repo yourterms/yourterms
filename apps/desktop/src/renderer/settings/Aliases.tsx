@@ -360,7 +360,10 @@ function AliasEditor({
 
   const editor = (
     <>
-      <div className="min-h-0 overflow-y-auto rounded-t-xl p-5" key={title}>
+      <div
+        className="min-h-0 overflow-y-auto rounded-t-xl p-5 max-[320px]:px-2 short:flex-none"
+        key={title}
+      >
         <Dialog.Title
           ref={titleRef}
           tabIndex={-1}
@@ -401,7 +404,7 @@ function AliasEditor({
         </p>
       )}
       <div
-        className="flex flex-wrap items-center justify-end gap-2 px-5 pb-5 data-[review=true]:border-line data-[review=true]:border-t data-[review=true]:pt-4"
+        className="flex flex-wrap items-center justify-end gap-2 px-5 pb-5 max-[320px]:px-2 data-[review=true]:border-line data-[review=true]:border-t data-[review=true]:pt-4"
         data-review={!!review}
       >
         {original && !review && (
@@ -448,7 +451,7 @@ function AliasEditor({
             event.preventDefault();
             opener.current?.focus();
           }}
-          className="fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100vh-32px)] w-[min(520px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl bg-window text-fg shadow-xl"
+          className="dialog-panel flex h-fit max-w-[520px] flex-col bg-window"
         >
           {details ? (
             <ReviewDetails
@@ -507,7 +510,7 @@ function ReviewDetails({
   return (
     <>
       <div
-        className="min-h-0 overflow-y-auto rounded-t-xl p-5"
+        className="min-h-0 overflow-y-auto rounded-t-xl p-5 max-[320px]:px-2 short:flex-none"
         key={details.offset}
       >
         <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
@@ -528,7 +531,7 @@ function ReviewDetails({
         </div>
         <ImpactList items={details.items} includeThreads={includeThreads} />
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-line border-t px-5 py-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-line border-t px-5 py-4 max-[320px]:px-2">
         <button type="button" className={secondaryButton} onClick={onBack}>
           {t("alias.summary")}
         </button>
@@ -677,43 +680,45 @@ function Impact({
         <ImpactList items={preview.items} includeThreads={includeThreads} />
       ) : (
         <div className="grid gap-2">
-          <table
-            aria-label={t("alias.work")}
-            className="w-full text-end tabular-nums"
-          >
-            <thead className="text-fg-2 text-ui">
-              <tr>
-                <th scope="col" className="text-start font-medium">
-                  {t("alias.work")}
-                </th>
-                <th scope="col" className="ps-3 font-medium">
-                  {t("alias.switch")}
-                </th>
-                <th scope="col" className="ps-3 font-medium">
-                  {t("alias.stay")}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {kinds.map((kind) => {
-                const row = counts[kind];
-                if (!row.total) return null;
-                const stay =
-                  kind === "thread" && !includeThreads
-                    ? row.total
-                    : row.blocked;
-                return (
-                  <tr key={kind} className="border-line border-t">
-                    <th scope="row" className="py-1 text-start font-normal">
-                      {t(`alias.${kind}sCount`)}
-                    </th>
-                    <td>{(row.total - stay).toLocaleString("en")}</td>
-                    <td>{stay.toLocaleString("en")}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          <div className="overflow-x-auto">
+            <table
+              aria-label={t("alias.work")}
+              className="w-full wrap-normal text-end tabular-nums max-[320px]:text-small"
+            >
+              <thead className="text-fg-2 text-ui">
+                <tr>
+                  <th scope="col" className="text-start font-medium">
+                    {t("alias.work")}
+                  </th>
+                  <th scope="col" className="ps-3 font-medium max-[320px]:ps-1">
+                    {t("alias.switch")}
+                  </th>
+                  <th scope="col" className="ps-3 font-medium max-[320px]:ps-1">
+                    {t("alias.stay")}
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {kinds.map((kind) => {
+                  const row = counts[kind];
+                  if (!row.total) return null;
+                  const stay =
+                    kind === "thread" && !includeThreads
+                      ? row.total
+                      : row.blocked;
+                  return (
+                    <tr key={kind} className="border-line border-t">
+                      <th scope="row" className="py-1 text-start font-normal">
+                        {t(`alias.${kind}sCount`)}
+                      </th>
+                      <td>{(row.total - stay).toLocaleString("en")}</td>
+                      <td>{stay.toLocaleString("en")}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
           {blocked > 0 && (
             <p className="text-waiting text-ui">
               {t(blocked === 1 ? "alias.blockedOne" : "alias.blockedMany", {

@@ -316,7 +316,7 @@ test("Jump to newest message goes to the newest text of a reply still streaming,
   profile.model.replies.push({ text: tall("Alpha") });
   const window = await profile.launch({ host });
   await window.setViewportSize({ width: 1280, height: 800 });
-  const { editor, transcript, stop } = parts(window);
+  const { editor, transcript, stop, send, title } = parts(window);
   const jump = window.getByRole("button", { name: jumpName });
   await exchange(window, "First", "Alpha line 30");
   await expect.poll(() => below(transcript)).toBeLessThan(1);
@@ -358,6 +358,24 @@ test("Jump to newest message goes to the newest text of a reply still streaming,
   await expect(stop).toBeHidden();
   await expect.poll(() => below(transcript)).toBeLessThan(1);
   await expect(jump).toBeHidden();
+
+  // At 250% zoom in the smallest window the chat used to lose its transcript
+  // and clip Send. Jump back to the last line, then scroll to the composer.
+  await window.setViewportSize({ width: 192, height: 192 });
+  await settled(transcript);
+  await transcript.press("Home");
+  await expect(jump).toBeInViewport({ ratio: 1 });
+  await settled(transcript);
+  await jump.click();
+  await settled(transcript);
+  await expect(transcript.getByText("Gamma line 30,")).toBeInViewport();
+  await title.hover();
+  await window.mouse.wheel(0, 480);
+  await expect(editor).toBeInViewport();
+  await expect(send).toBeInViewport({ ratio: 1 });
+  await expect(
+    window.getByRole("button", { name: "More ways to send" }),
+  ).toBeInViewport({ ratio: 1 });
 });
 
 /**
@@ -565,7 +583,7 @@ test("↑ and ↓ move focus through every message past the mounted rows, and a 
   }
 });
 
-test("a reply's text that the agent moved on from shows whole while the turn still runs", async ({
+test("while a reply runs past a question its earlier text shows whole and the draft stays in reach at high zoom", async ({
   profile,
 }) => {
   const host = await profile.startHost();
@@ -589,13 +607,24 @@ test("a reply's text that the agent moved on from shows whole while the turn sti
   });
   const reply = profile.model.stream();
   const window = await profile.launch({ host });
-  const { editor, transcript, stop } = parts(window);
+  const { editor, transcript, stop, send } = parts(window);
   await editor.fill("What is the answer?");
   await editor.press("Enter");
   await reply.write("Then line 1,");
   await expect(transcript.getByText("Then line 1,")).toBeVisible();
   await expect(stop).toBeVisible();
   await expect(transcript.getByText("The answer is 42.")).toBeVisible();
+
+  // An open question and a running reply leave the least room for the draft.
+  await window.setViewportSize({ width: 192, height: 192 });
+  await editor.fill("Ask about the venue next");
+  await send.scrollIntoViewIfNeeded();
+  await expect(send).toBeInViewport({ ratio: 1 });
+  await expect(stop).toBeInViewport({ ratio: 1 });
+  await expect(editor).toBeInViewport({ ratio: 1 });
+  await expect(
+    window.getByRole("button", { name: /^Choose a model/ }),
+  ).toBeInViewport({ ratio: 1 });
   await reply.close();
 });
 

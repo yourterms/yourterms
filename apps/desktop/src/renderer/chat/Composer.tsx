@@ -13,7 +13,7 @@ import {
 } from "react";
 import { IconButton } from "../IconButton.tsx";
 import { ChevronDownIcon, StopIcon } from "../icons.tsx";
-import { menuContent } from "../menu.ts";
+import { menuContent, menuPadding } from "../menu.ts";
 import { type MessageKey, t } from "../messages.ts";
 import {
   AddFiles,
@@ -264,12 +264,11 @@ export function Composer({
           </div>
         </div>
         {/* Below the standard pane width, keep the model legible when Stop joins Send. */}
-        <div className="flex min-h-12 items-center gap-2 px-2 @max-[441px]:gap-1 @max-[441px]:px-1 @max-[350px]:flex-wrap @max-[350px]:py-1 [@media(max-height:760px)]:min-h-10">
-          <div className="flex min-w-0 items-center gap-[inherit] @max-[350px]:w-full">
+        <div className="flex min-h-12 items-center justify-end gap-2 px-2 @max-[441px]:gap-1 @max-[441px]:px-1 @max-[350px]:flex-wrap @max-[350px]:py-1 @max-[220px]:gap-x-0 @max-[220px]:px-0 [@media(max-height:760px)]:min-h-10">
+          <div className="me-auto flex min-w-0 items-center gap-[inherit] @max-[350px]:w-full">
             {attach && <AddFiles onAdd={attach.onAdd} />}
             {modelChoice}
           </div>
-          <span className="ms-auto" />
           {tools}
           {action !== "send" && (
             <StopButton
@@ -490,7 +489,8 @@ function SendButton({
             align="end"
             side="top"
             sideOffset={8}
-            className={`${menuContent} max-w-80`}
+            collisionPadding={menuPadding}
+            className={menuContent}
             onCloseAutoFocus={(event) => {
               if (!chosen.current) return;
               const restore = chosen.current === "send";

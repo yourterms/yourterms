@@ -104,8 +104,8 @@ export function Avatar({
 }
 
 /**
- * The choice of an avatar's colour: the twelve as 28 px swatches of the avatar's shape in two
- * rows of six, in the order new agents take them, each a radio named by its colour, the chosen one
+ * The choice of an avatar's colour: twelve 28 px swatches of the avatar's shape, up to six per
+ * row, in the order new agents take them, each a radio named by its colour, the chosen one
  * ringed in the focus ring's accent.
  */
 export function ColorChoice({
@@ -121,7 +121,7 @@ export function ColorChoice({
   return (
     <fieldset>
       <legend className="mb-1 font-medium">{t("agent.color")}</legend>
-      <div className="grid w-fit grid-cols-6 gap-2">
+      <div className="flex max-w-52 flex-wrap gap-2">
         {agentColor.options.map((option) => (
           <label
             key={option}
