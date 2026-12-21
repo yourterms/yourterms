@@ -249,10 +249,12 @@ export type SummaryRun = {
   reread: () => ChatRequest;
   /** The turn's model, whose limit sizes the kept part. */
   model: ConfiguredModel;
-  /** The model of the chat's latest reply, which writes the summary. */
+  /** The selected model, or a larger previous model for earlier history only. */
   summarizer: {
     model: Exclude<LanguageModel, string>;
     entry: ConfiguredModel;
+    /** A previous model may summarise at most through this turn. */
+    through?: string;
     effort?: ReasoningEffort;
     clock: Clock;
   };
@@ -293,11 +295,10 @@ export type SummaryOutcome =
   | { outcome: "failed"; error: unknown };
 
 /**
- * Who writes the chat's summary: the model of its latest reply, so a smaller model switched to
- * mid-chat is not given the history it cannot hold. A new fork has its inherited prefix and
- * no call yet. Keep the previous model's effort when asking it for the summary, so a change of
- * model never carries the destination's effort back to the source. If that model or its effort
- * disappeared, use the selection the member made for this conversation.
+ * Only a smaller model may need its predecessor to condense earlier history. A stop, a failed
+ * turn or a message posted since that call can introduce work the previous provider has never
+ * seen. Require the previous call to be the last turn before this one (the last turn for a
+ * background summary). A new branch has an inherited prefix, no call and no earlier local turn.
  */
 export function summarizerOf(
   store: Store,
@@ -307,21 +308,90 @@ export function summarizerOf(
   cacheKey: string,
   clock: Clock,
   effort?: ReasoningEffort,
+  current?: { turnId: string; branch?: ChatRequest["branchSource"] },
 ): SummaryRun["summarizer"] {
-  const previous = store.usage(threadId)?.baseline;
-  const previousId = previous?.modelId ?? store.prefixModel(threadId);
+  const usage = store.usage(threadId);
+  const branch = usage ? undefined : current?.branch;
+  const previous = usage?.baseline ?? branch;
+  const through = usage?.turnId ?? branch?.id;
   const entry =
     models.list.find(
       (candidate) =>
-        candidate.id === previousId &&
-        supportsEffort(candidate, previous?.effort),
+        through !== undefined &&
+        candidate.id === previous?.modelId &&
+        contextLimit(candidate) > contextLimit(model) &&
+        supportsEffort(candidate, previous.effort) &&
+        store.latestTurnId(threadId, current?.turnId) === usage?.turnId &&
+        (!branch || store.inspections.hasReply(branch.threadId, branch.id)),
     ) ?? model;
   return {
     model: models.languageModel(entry.id, cacheKey),
     clock,
     entry,
     effort: entry.id === model.id ? effort : previous?.effort,
+    through: entry.id === model.id ? undefined : through,
   };
+}
+
+// A checkpoint and the input repeated with it have no position but belong to the
+// stored history. The rest are turn or thread notices.
+function inHistory(request: ChatRequest, index: number) {
+  return (
+    Boolean(request.positions[index]) ||
+    (request.checkpoint && index === 0) ||
+    index === request.repeated
+  );
+}
+
+/**
+ * On a handoff, send only stored history to the previous model. The current prefix, tool
+ * catalogue and turn notices can all contain fresh information, including a routine's edited
+ * instructions. Keep the checkpoint and its repeated input. Remap their positions along with the
+ * member's latest input so the cut, overflow handling and inspection all use the same messages.
+ */
+function summaryInput(run: SummaryRun, request: ChatRequest) {
+  const start = keptStart(request, run.model);
+  const { through } = run.summarizer;
+  if (!through) return { request, start };
+  const chat: ChatRequest = {
+    ...request,
+    instructions: [],
+    messages: [],
+    positions: [],
+    latest: null,
+    repeated: undefined,
+  };
+  // A chat without an assistant round would otherwise be summarised in full.
+  const end = Math.min(
+    start,
+    request.positions.findLastIndex((p) => p?.turnId === through) + 1,
+  );
+  let kept = 0;
+  for (const [index, message] of request.messages.entries()) {
+    if (!inHistory(request, index)) continue;
+    // Stripping notices can leave an assistant message first or merge separate turns.
+    // Label those starts only in the summary. The cut must stay on the first kept item.
+    const previous = chat.messages.at(-1)?.role;
+    if (
+      index < end &&
+      message.role === "assistant" &&
+      (previous === undefined || previous === "assistant")
+    ) {
+      chat.messages.push({
+        role: "user",
+        content: "Runner notice. Earlier turn follows.",
+      });
+      chat.positions.push(null);
+    }
+    const at = chat.messages.length;
+    if (index === request.repeated) chat.repeated = at;
+    if (index === request.latest?.index)
+      chat.latest = { ...request.latest, index: at };
+    chat.messages.push(message);
+    chat.positions.push(request.positions[index] ?? null);
+    if (index < end) kept = chat.messages.length;
+  }
+  return { request: chat, start: kept };
 }
 
 /**
@@ -332,8 +402,8 @@ export function summarizerOf(
  * open for the turn's end to close as failed.
  */
 export async function summarise(run: SummaryRun): Promise<SummaryOutcome> {
-  const { store, threadId, turnId, request } = run;
-  const start = keptStart(request, run.model);
+  const { store, threadId, turnId } = run;
+  const { request, start } = summaryInput(run, run.request);
   const nothing = !storedBefore(request, start);
   if (nothing && !run.always) return { outcome: "nothing" };
   const id = randomUUID();
@@ -360,7 +430,10 @@ export async function summarise(run: SummaryRun): Promise<SummaryOutcome> {
     store.transaction(() => line("completed", true));
     return { outcome: "nothing" };
   }
-  const outcome = await attempts(run, start, (empty) =>
+  const source = run.summarizer.through
+    ? { ...run, request, tools: undefined, toolCharacters: 0 }
+    : run;
+  const outcome = await attempts(source, start, (empty) =>
     line("completed", empty),
   );
   if (outcome.outcome === "failed" && !run.signal.aborted)
@@ -497,8 +570,7 @@ function current(
   fitting: Parameters<typeof summaryRequestOf>[2],
 ) {
   if (attempt.request.builtAt === run.store.deletions) return attempt;
-  const request = run.reread();
-  const start = keptStart(request, run.model);
+  const { request, start } = summaryInput(run, run.reread());
   return {
     request,
     start,
@@ -541,6 +613,11 @@ async function keep(
   );
   run.store.transaction(() => {
     run.store.saveCompaction(run.threadId, compaction);
+    // A checkpoint can include freshly read files, even after a pause with no new turn.
+    // Only the next successful reply can establish a new handoff boundary.
+    const usage = run.store.usage(run.threadId);
+    if (usage?.turnId)
+      run.store.saveUsage(run.threadId, { ...usage, turnId: undefined });
     // What the chat sends no longer holds what came before the cut, which bound data needs.
     run.store.summarised(run.threadId, compaction.cut.turnId);
     end();

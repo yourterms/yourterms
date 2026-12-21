@@ -291,6 +291,8 @@ export function resultsInOrder(
 
 /** A chat's request as assembled from what is stored, with where each message came from. */
 export type ChatRequest = Request & {
+  /** The last inherited turn before a new branch's own input, including a start in chat. */
+  branchSource?: Pick<Turn, "id" | "modelId" | "effort"> & { threadId: string };
   /** The learning revision when its private system blocks were read, if known. */
   learningRevision?: number;
   /** Each message's position, in order; null for a checkpoint, a repeated message or a notice. */

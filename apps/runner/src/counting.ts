@@ -290,6 +290,8 @@ export function estimate(
 export type Usage = {
   /** The chat's latest model call; null until its first. */
   baseline: Baseline | null;
+  /** The last successful call's turn, absent after a summary and in older counts. */
+  turnId?: string;
   /** The characters of the tool definitions that call sent, for counting without a call. */
   tools: number;
   /** The controls that selected those tools. Older calls used all of them. */

@@ -3,10 +3,16 @@
 // a thread, deleting a thread and resetting the chat, and the Activity tab's rows.
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { errorCodes, type Thread, type Turn } from "@yourterms/protocol";
+import {
+  errorCodes,
+  type ModelSelection,
+  type Thread,
+  type Turn,
+} from "@yourterms/protocol";
 import { APICallError } from "ai";
 import type { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, test, vi } from "vitest";
+import { providerOf } from "./catalogue.ts";
 import { config } from "./config.ts";
 import { Client, manualClock } from "./fixtures/client.ts";
 import {
@@ -50,13 +56,25 @@ async function start(
   const runner = await host.launch(
     {
       list: [
-        testModel("scripted", "Scripted", HOST.contextWindow, HOST.maxTokens),
+        {
+          ...testModel(
+            "scripted",
+            "Scripted",
+            HOST.contextWindow,
+            HOST.maxTokens,
+          ),
+          provider: providerOf("google"),
+        },
         {
           ...testModel("large", "Large", 10_000_000),
+          provider: providerOf("openai"),
           efforts: ["low", "high"],
         },
         // A limit of 20,000 − 2,000 − (9,000 ÷ 2.4 − 9,000 ÷ 4 + 8,000) = 8,500 tokens.
-        testModel("small", "Small", 20_000),
+        {
+          ...testModel("small", "Small", 20_000),
+          provider: providerOf("anthropic"),
+        },
       ],
       defaultModelId: "scripted",
       ready: true,
@@ -92,15 +110,15 @@ async function start(
     ).turnId;
   const startThread = async (
     text: string,
-    parent?: { threadId: string; itemId: string },
-    alsoToChat?: true,
+    parent?: { threadId: string; itemId: string } | "chat",
+    extra: { alsoToChat?: true; selection?: ModelSelection } = {},
   ): Promise<{ threadId: string; turnId: string }> => {
     const started = await client.request("thread/start", {
       submissionId: crypto.randomUUID(),
       agentId: agent.id,
       text,
-      parent,
-      ...(alsoToChat && { alsoToChat }),
+      ...(parent === "chat" ? { chat: agent.chatId } : { parent }),
+      ...extra,
     });
     await client.request("thread/subscribe", {
       threadId: started.threadId,
@@ -109,7 +127,7 @@ async function start(
     return started;
   };
   const reply = (itemId: string, text: string, alsoToChat?: true) =>
-    startThread(text, { threadId: agent.chatId, itemId }, alsoToChat);
+    startThread(text, { threadId: agent.chatId, itemId }, { alsoToChat });
   /** The thread as the latest `thread/updated` gave it. */
   const thread = (threadId: string) =>
     client.events
@@ -771,70 +789,484 @@ describe("a thread's fork of the chat", () => {
     expect((await ended(started.turnId)).status).toBe("completed");
   });
 
-  test("switching to a smaller model uses the previous model and effort to summarise earlier work", async () => {
+  /** Three providers with increasing limits: small, the original and large. */
+  async function switching() {
+    const original = scriptedModel();
     const large = scriptedModel();
     const small = scriptedModel();
-    const { client, agent, chatId, send, ended } = await start(small.model, {
+    const session = await start(original.model, {
       large: large.model,
-    });
-    await client.request("agent/update", {
-      agentId: agent.id,
-      selection: { modelId: "large", effort: "high" },
-    });
-    for (const letter of ["a", "b"]) {
-      const turnId = await send(chatId, letter.repeat(16_000));
-      await answer(large.nextCall, "Read it.");
-      await ended(turnId);
-    }
-    await client.request("agent/update", {
-      agentId: agent.id,
-      selection: { modelId: "small" },
-    });
-    const turnId = await send(chatId, "Compare these.");
-    const earlier = await answer(large.nextCall, summary("Read both letters."));
-    expect(earlier.effort).toBe("high");
-    const received = await answer(small.nextCall, "Both are long.");
-    expect(received.effort).toBeUndefined();
-    expect(JSON.stringify(received.prompt)).toContain("Read both letters.");
-    expect((await ended(turnId)).modelId).toBe("small");
-  });
-
-  test("a smaller branch keeps its source intact and receives a summary from the earlier model when pointers are not enough", async () => {
-    const { model, nextCall } = scriptedModel();
-    const small = scriptedModel();
-    const { client, agent, chatId, send, ended } = await start(model, {
       small: small.model,
     });
+    const { client, agent, chatId, send, ended } = session;
+    const choose = (selection: ModelSelection, instructions?: string) =>
+      client.request("agent/update", {
+        agentId: agent.id,
+        selection,
+        instructions,
+      });
+    async function letters(
+      nextCall = original.nextCall,
+      texts = ["a".repeat(16_000), "b".repeat(16_000)],
+    ) {
+      for (const text of texts) {
+        const turnId = await send(chatId, text);
+        await answer(nextCall, "Read it.");
+        await ended(turnId);
+      }
+    }
+    async function dateCheck() {
+      const sent = await send(chatId, "Every Friday, check the date.");
+      await callTool(original.nextCall, "call_tool", {
+        id: "save_routine",
+        input: {
+          name: "Dates",
+          instruction: "Check the date.",
+          when: "Every Friday at 9:00",
+          schedule: "0 9 * * 5",
+          report: "every",
+        },
+      });
+      await answer(original.nextCall, "Scheduled.");
+      await ended(sent);
+      const {
+        routines: [routine],
+      } = await client.request("routine/list", { agentId: agent.id });
+      if (!routine) throw new Error("Missing routine");
+      const routineId = routine.id;
+      await client.request("routine/setModel", {
+        routineId,
+        selection: { modelId: "large" },
+      });
+      return routineId;
+    }
+    // Without a confirmed source, the selected model must make both calls.
+    async function onlySmall(
+      turnId: string,
+      other = Promise.race([original.nextCall(), large.nextCall()]),
+    ) {
+      const turn = ended(turnId);
+      const compact = await answerOn(
+        small.nextCall(),
+        other,
+        turn,
+        summary("Earlier work."),
+      );
+      expect(messages(compact).at(-1)?.[1]).toBe(prompts.compact);
+      const reply = await answerOn(small.nextCall(), other, turn, "Read it.");
+      expect((await turn).status).toBe("completed");
+      return { compact, reply };
+    }
+    return {
+      ...session,
+      dateCheck,
+      onlySmall,
+      choose,
+      letters,
+      original: original.nextCall,
+      large: large.nextCall,
+      small: small.nextCall,
+    };
+  }
+
+  /** Fail on a misrouted request or a turn that ended instead of waiting for a missing call. */
+  async function answerOn(
+    expected: Promise<ScriptedCall>,
+    other: Promise<ScriptedCall>,
+    turn: Promise<Turn>,
+    text: string,
+  ) {
+    const request = await Promise.race([
+      expected,
+      other.then(() => "Called the wrong provider"),
+      turn.then(({ status }) => `Turn ended early: ${status}`),
+    ]);
+    if (typeof request === "string") throw new Error(request);
+    request.text(text);
+    request.finish();
+    return request;
+  }
+
+  test("Compact after switching providers and instructions uses the chosen larger model", async () => {
+    const { client, chatId, original, large, letters, choose, ended } =
+      await switching();
+    // The four messages together exceed the 15,000 tokens the larger model keeps.
+    await letters(
+      original,
+      ["a", "b", "c", "d"].map((letter) => letter.repeat(16_000)),
+    );
+    await choose({ modelId: "large", effort: "high" }, "Give short answers.");
+    const { turnId } = await client.request("thread/compact", {
+      threadId: chatId,
+    });
+    const turn = ended(turnId);
+    const call = await answerOn(
+      large(),
+      original(),
+      turn,
+      summary("Read the first letter."),
+    );
+    expect(messages(call).at(-1)?.[1]).toBe(prompts.compact);
+    expect(call.effort).toBe("high");
+    expect((await turn).status).toBe("completed");
+  });
+
+  /** Only the smaller model gets the new request, along with a summary of the two letters. */
+  async function smallerReply(
+    previous: () => Promise<ScriptedCall>,
+    small: () => Promise<ScriptedCall>,
+    turn: Promise<Turn>,
+  ) {
+    const reply = small();
+    const earlier = await answerOn(
+      previous(),
+      reply,
+      turn,
+      summary("Read both letters."),
+    );
+    const history = messages(earlier).map(([, text]) => text);
+    expect(earlier.tools).toEqual([]);
+    expect(earlier.prompt.some(({ role }) => role === "system")).toBe(false);
+    expect(history.at(-1)).toBe(prompts.compact);
+    expect(history).toContain("a".repeat(16_000));
+    expect(history).not.toContain("Compare these.");
+    const source = previous();
+    const received = await answerOn(reply, source, turn, "Both are long.");
+    expect(messages(received).slice(-2)).toContainEqual([
+      "user",
+      "Compare these.",
+    ]);
+    expect(JSON.stringify(received.prompt)).toContain("Read both letters.");
+    expect(await turn).toMatchObject({ modelId: "small", status: "completed" });
+    return { earlier, received, source };
+  }
+
+  test("switching to a smaller model keeps the earlier effort for the summary and the new instructions for the reply", async () => {
+    const { client, chatId, large, small, send, ended, choose, letters } =
+      await switching();
+    await choose({ modelId: "large", effort: "high" });
+    await letters(large);
+    await choose({ modelId: "small" }, "Give short answers.");
+    const turnId = await send(chatId, "Compare these.");
+    const { earlier, received } = await smallerReply(
+      large,
+      small,
+      ended(turnId),
+    );
+    expect(earlier.effort).toBe("high");
+    expect(JSON.stringify(earlier.prompt)).not.toContain("Give short answers.");
+    expect(received.effort).toBeUndefined();
+    expect(JSON.stringify(received.prompt)).toContain("Give short answers.");
+
+    const { calls } = await client.request("thread/calls", {
+      threadId: chatId,
+      turnId,
+    });
+    const call = calls.find(({ kind }) => kind === "summary");
+    if (!call) throw new Error("Missing summary call");
+    expect(call.requested).toMatchObject({ model: "large", effort: "high" });
+    const { parts } = await client.request("thread/call", {
+      threadId: chatId,
+      callId: call.id,
+    });
+    expect(parts.map((part) => part.text)).toEqual(
+      messages(earlier).map(([, text]) => text),
+    );
+  });
+
+  test("a nested branch asks the model of the parent reply even when that thread reused the original prefix", async () => {
+    const { chatId, original, large, small, send, startThread, ended } =
+      await switching();
     const first = await send(chatId, "a".repeat(16_000));
-    await answer(nextCall, "Read a.");
-    await ended(first);
-    const second = await send(chatId, "b".repeat(16_000));
-    await answer(nextCall, "Read b.");
-    const parent = replyOf(await ended(second));
-    const started = await client.request("thread/start", {
-      agentId: agent.id,
-      submissionId: crypto.randomUUID(),
-      parent: { threadId: chatId, itemId: parent.id },
-      text: "Compare these.",
+    await answer(original, "Read a.");
+    const branch = async (
+      threadId: string,
+      turnId: string,
+      text: string,
+      modelId: string,
+    ) => {
+      const parent = (await ended(turnId)).items.find(
+        (item) => item.type === "agentMessage",
+      );
+      if (!parent) throw new Error("no reply");
+      return startThread(
+        text,
+        { threadId, itemId: parent.id },
+        { selection: { modelId } },
+      );
+    };
+    const second = await branch(chatId, first, "b".repeat(16_000), "large");
+    await answer(large, "Read b.");
+    const third = await branch(
+      second.threadId,
+      second.turnId,
+      "Compare these.",
+      "small",
+    );
+    const { earlier } = await Promise.race([
+      smallerReply(large, small, ended(third.turnId)),
+      original().then(() => {
+        throw new Error("The original provider received a later branch");
+      }),
+    ]);
+    expect(messages(earlier).map(([, text]) => text)).toContain(
+      "b".repeat(16_000),
+    );
+  });
+
+  test("neutral notices separate earlier routine runs when switching to a smaller model", async () => {
+    const { client, large, small, dateCheck } = await switching();
+    const routineId = await dateCheck();
+    const run = async () => {
+      const { run } = await client.request("routine/run", { routineId });
+      return client.until(() =>
+        client.routineRuns.find(
+          (item) => item.id === run.id && item.status !== "running",
+        ),
+      );
+    };
+    // Two runs with a tool call go into the summary. The last run starts at the cut.
+    for (const day of ["14", "21", "28"]) {
+      const done = run();
+      if (day !== "28")
+        await callTool(large, "read_file", { path: "dates.txt" });
+      await answer(large, `Friday ${day}\n`.repeat(1_600));
+      expect((await done).status).toBe("completed");
+    }
+    await client.request("routine/setModel", {
+      routineId,
       selection: { modelId: "small" },
     });
-    await client.request("thread/subscribe", {
-      threadId: started.threadId,
-      afterSeq: null,
+    const done = run();
+    const next = small();
+    const previous = await Promise.race([
+      large(),
+      next.then(() => {
+        throw new Error("Missing earlier summary");
+      }),
+    ]);
+    // Each run needs a fresh boundary, without the routine's current instructions.
+    expect(previous.prompt.map((m) => m.role)).toEqual([
+      "user",
+      "assistant",
+      "tool",
+      "assistant",
+      "user",
+      "assistant",
+      "tool",
+      "assistant",
+      "user",
+    ]);
+    expect(JSON.stringify(previous.prompt)).not.toContain("Friday 28");
+    expect(JSON.stringify(previous.prompt)).not.toContain("Check the date.");
+    expect(previous.tools).toHaveLength(0);
+    previous.text(summary("Checked 14 and 21."));
+    previous.finish();
+    const current = await next;
+    expect(JSON.stringify(current.prompt)).toContain("Check the date.");
+    expect(JSON.stringify(current.prompt)).toContain("Friday 28");
+    current.text("Friday 4.");
+    current.finish();
+    const final = await done;
+    expect(final.status).toBe("completed");
+    const threadId = final.threadId ?? "";
+    const { calls } = await client.request("thread/calls", { threadId });
+    const call = calls.find(({ kind }) => kind === "summary");
+    if (!call) throw new Error("Missing summary call");
+    const { parts } = await client.request("thread/call", {
+      threadId,
+      callId: call.id,
     });
-    const summaryCall = await answer(nextCall, summary("Read both letters."));
-    expect(messages(summaryCall).map(([, text]) => text)).not.toContain(
-      "Compare these.",
-    );
-    const received = await answer(small.nextCall, "Both are long.");
-    expect(JSON.stringify(received.prompt)).toContain("Read both letters.");
-    expect((await ended(started.turnId)).modelId).toBe("small");
-    const next = await send(chatId, "Still there?");
-    expect(
-      messages(await answer(nextCall, "Yes.")).map(([, text]) => text),
-    ).toContain("a".repeat(16_000));
-    await ended(next);
+    for (const index of [0, 4])
+      expect(parts[index]).toMatchObject({
+        source: "Notice",
+        text: messages(previous)[index]?.[1],
+      });
   });
+
+  test.each(["thread post", "routine report", "part of a routine report"])(
+    "a %s does not give its provider the main chat when branching",
+    async (source) => {
+      const trial = await switching();
+      const { client, chatId, large, startThread, ended } = trial;
+      await trial.letters();
+      if (source === "thread post") {
+        const posted = await startThread("Post the date.", undefined, {
+          selection: { modelId: "large" },
+        });
+        await callTool(large, "post_to_chat", { text: "Friday works." });
+        await answer(large, "Posted.");
+        await ended(posted.turnId);
+      } else {
+        const routineId = await trial.dateCheck();
+        const { run } = await client.request("routine/run", { routineId });
+        const call = await large();
+        if (source === "part of a routine report") call.text("I will check.");
+        call.toolCall("read_file", { path: "dates.txt" });
+        call.finish("tool-calls");
+        await answer(large, "Friday works.");
+        await client.until(() =>
+          client.routineRuns.find(
+            (item) => item.id === run.id && item.status === "completed",
+          ),
+        );
+      }
+      const { snapshot } = await client.request("thread/subscribe", {
+        threadId: chatId,
+        afterSeq: null,
+      });
+      const post = snapshot?.turns
+        .at(-1)
+        ?.items.find((item) => item.type === "agentMessage");
+      if (!post) throw new Error("Missing shared message");
+      expect(post.text).toBe(
+        source === "part of a routine report"
+          ? "I will check."
+          : "Friday works.",
+      );
+      const child = await startThread(
+        "Plan the day.",
+        source === "routine report"
+          ? "chat"
+          : { threadId: chatId, itemId: post.id },
+        { selection: { modelId: "small" } },
+      );
+      const { reply } = await trial.onlySmall(child.turnId);
+      expect(messages(reply).map(([, value]) => value)).toContain(
+        "Plan the day.",
+      );
+    },
+  );
+
+  test("a stopped turn on another provider ends the earlier model's access to handoffs", async () => {
+    const { client, chatId, send, letters, choose, large, onlySmall, ended } =
+      await switching();
+    await letters();
+    await choose({ modelId: "large" });
+    const sent = await send(chatId, "A private note.");
+    await large();
+    await client.request("turn/interrupt", { threadId: chatId, turnId: sent });
+    await ended(sent);
+    await choose({ modelId: "small" });
+    const { reply } = await onlySmall(await send(chatId, "Compare these."));
+    expect(JSON.stringify(reply.prompt)).toContain("A private note.");
+  });
+
+  test.each(["chat", "branch"])(
+    "a checkpoint made during a pause cannot go back to the earlier provider in a %s",
+    async (destination) => {
+      const trial = await switching();
+      const { chatId, thread, original, letters, choose, clock } = trial;
+      await letters(original, [
+        "a".repeat(16_000),
+        "b".repeat(16_000),
+        "c".repeat(7_500),
+      ]);
+      await choose({ modelId: "small" });
+      clock.advance(60 * 60 * 1000);
+      const first = await original();
+      expect(messages(first).at(-1)?.[1]).toBe(prompts.compact);
+      first.text(summary("Earlier summary."));
+      first.finish();
+      await vi.waitFor(() =>
+        expect(thread(chatId).context?.tokens).toBeLessThan(8_500),
+      );
+      // The latest message fit beside the checkpoint. New input pushes it into a second summary.
+      const text = "d".repeat(9_000);
+      const id =
+        destination === "chat"
+          ? await trial.send(chatId, text)
+          : (
+              await trial.startThread(text, "chat", {
+                selection: { modelId: "small" },
+              })
+            ).turnId;
+      const { compact, reply } = await trial.onlySmall(id);
+      expect(JSON.stringify(compact.prompt)).toContain("Earlier summary.");
+      expect(messages(reply).map(([, value]) => value)).toContain(text);
+    },
+  );
+
+  test("a branch from a stopped question can inherit a newer checkpoint made by another model", async () => {
+    const trial = await switching();
+    const { client, chatId, original, small, ended, letters } = trial;
+    await letters(original, [
+      "a".repeat(16_000),
+      "b".repeat(16_000),
+      "c".repeat(7_500),
+    ]);
+    const stopped = await trial.send(chatId, "One last question.");
+    await original();
+    await client.request("turn/interrupt", {
+      threadId: chatId,
+      turnId: stopped,
+    });
+    const item = (await ended(stopped)).items[0];
+    if (!item) throw new Error("Missing message");
+    await trial.choose({ modelId: "small" });
+    const compact = await client.request("thread/compact", {
+      threadId: chatId,
+    });
+    const earlier = original();
+    await answerOn(
+      small(),
+      earlier,
+      ended(compact.turnId),
+      summary("Smaller provider only."),
+    );
+    expect((await ended(compact.turnId)).status).toBe("completed");
+
+    const text = "d".repeat(9_000);
+    const child = await trial.startThread(
+      text,
+      { threadId: chatId, itemId: item.id },
+      { selection: { modelId: "small" } },
+    );
+    const { compact: next, reply } = await trial.onlySmall(
+      child.turnId,
+      earlier,
+    );
+    expect(JSON.stringify(next.prompt)).toContain("Smaller provider only.");
+    expect(messages(reply).at(-1)?.[1]).toBe(text);
+  });
+
+  test.each(["userMessage", "agentMessage", "chat"])(
+    "a smaller branch from %s sends only earlier work to the previous model and leaves the source intact",
+    async (type) => {
+      const { client, chatId, original, small, send, ended, startThread } =
+        await switching();
+      // Without a completed reply the ordinary summary would include the entire request.
+      const interrupt = async (turnId: string) => {
+        await original();
+        await client.request("turn/interrupt", { threadId: chatId, turnId });
+      };
+      const first = await send(chatId, "a".repeat(16_000));
+      await interrupt(first);
+      await ended(first);
+      const second = await send(chatId, "b".repeat(16_000));
+      if (type === "chat") await interrupt(second);
+      else await answer(original, "Read b.");
+      const parent = (await ended(second)).items.find(
+        (item) => item.type === type,
+      );
+      if (type !== "chat" && !parent) throw new Error("no message");
+      const started = await startThread(
+        "Compare these.",
+        parent ? { threadId: chatId, itemId: parent.id } : "chat",
+        { selection: { modelId: "small" } },
+      );
+      const { source } = await smallerReply(
+        original,
+        small,
+        ended(started.turnId),
+      );
+      const next = await send(chatId, "Still there?");
+      expect(
+        messages(await answer(() => source, "Yes.")).map(([, text]) => text),
+      ).toContain("a".repeat(16_000));
+      await ended(next);
+    },
+  );
 
   test("a source must be a finished message of the same agent in the named conversation, and only a thread sends to the chat as well", async () => {
     const { model, nextCall } = scriptedModel();
