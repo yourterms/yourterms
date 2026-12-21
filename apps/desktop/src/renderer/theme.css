@@ -261,13 +261,15 @@
   /* Cursors and selection, as Slack, VS Code and Grok's desktop UI: the app's own text cannot be
      selected, so it shows the arrow rather than the I-beam. What the member may copy opts back in
      with `select-text` where its text starts: a message's words and Markdown, code, tool output
-     and reasoning, a card's question and answer, a task's output, error details (`errorBox` and
-     every alert) and exact values such as the host address, a server's URL or command and the
-     context figures. Fields stay selectable. */
+     and reasoning, a card's question and answer, a task's output, what tells the member what
+     happened or what to do (`errorBox`, every alert and every status line, as Settings' connection
+     and update lines, so a member can copy them into a message) and exact values such as the host
+     address, the app's version, a server's URL or command and the context figures. Fields stay
+     selectable. */
   body {
     @apply bg-window font-sans text-ui text-fg antialiased select-none;
   }
-  [role="alert"] {
+  :is([role="alert"], [role="status"]) {
     @apply select-text;
   }
 

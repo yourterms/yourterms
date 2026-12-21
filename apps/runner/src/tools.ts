@@ -1390,7 +1390,7 @@ const saveRoutine = hostTool({
     report: z
       .enum(["every", "attention"])
       .describe(
-        `Use “every” for ${reportsInChat("every")} unless the user wants “attention” for ${reportsInChat("attention")}.`,
+        `What to report in chat. Use “every” for ${reportsInChat("every")}. If the user asks for fewer reports, use “attention” for ${reportsInChat("attention")}.`,
       ),
   }),
   title: (input) => `Save the routine ${input.name}`,
@@ -1432,7 +1432,7 @@ const listRoutines = hostTool({
 
 const deleteRoutine = hostTool({
   description:
-    "Delete one of your routines by its ID, only when the user asks for it or agrees to your proposal of it; its future runs stop, and the runs already in the chat stay.",
+    "Delete a routine by ID only when the user asks or agrees. This erases its schedule, run history and thread, including the user’s replies. Reports already in chat stay.",
   longDescription:
     "list_routines gives the IDs. The user can also delete a routine in the app.",
   inputSchema: z.object({
