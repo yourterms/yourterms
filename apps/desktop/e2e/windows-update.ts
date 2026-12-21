@@ -314,7 +314,7 @@ async function check(): Promise<void> {
     (
       JSON.parse(
         ps(
-          "@(Get-CimInstance Win32_Process -Filter \"Name='YourTerms.exe'\" | Select-Object ProcessId, ExecutablePath, CommandLine) | ConvertTo-Json -Compress",
+          "ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process -Filter \"Name='YourTerms.exe'\" | Select-Object ProcessId, ExecutablePath, CommandLine)",
         ) || "[]",
       ) as {
         ProcessId: number;
@@ -400,16 +400,24 @@ async function check(): Promise<void> {
       apps().some((each) => each.ProcessId === pid) ? undefined : true,
     );
 
-  /** The main process of YourTerms that shows a window, by its version folder, or undefined. */
-  const windowFrom = () => {
-    const shown = JSON.parse(
-      ps(
-        "@(Get-Process -Name YourTerms -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object Path) | ConvertTo-Json -Compress",
-      ) || "[]",
-    ) as { Path: string | null }[];
-    return shown
-      .map((each) => each.Path?.split(path.sep).at(-2))
-      .find((each) => each !== undefined);
+  /**
+   * The version folder of the app on `on` (the default profile when null) that shows a top-level
+   * window, or undefined while none does.
+   */
+  const windowFrom = (on: string | null = null) => {
+    const shown = new Set(
+      [
+        JSON.parse(
+          ps(
+            "ConvertTo-Json -Compress -InputObject @(Get-Process -Name YourTerms -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object Id)",
+          ) || "[]",
+        ),
+      ].flat(),
+    );
+    const app = appOn(on);
+    return app && shown.has(app.ProcessId)
+      ? app.ExecutablePath.split(path.sep).at(-2)
+      : undefined;
   };
   const unresolved = (): string[] => {
     try {
@@ -464,7 +472,7 @@ async function check(): Promise<void> {
       ps(
         `Start-Process -FilePath '${updateExe}' -ArgumentList '--processStart','YourTerms.exe'`,
       );
-    const opened = await until("a window", 30, windowFrom).catch(
+    const opened = await until("a window", 30, () => windowFrom()).catch(
       () => "nothing",
     );
     stopAll();
@@ -535,7 +543,7 @@ async function check(): Promise<void> {
         fact(
           `from Restart to update to A closed (Squirrel getting B ready included): ${seconds(clicked)}`,
         );
-        expect(await until("B's window", 60, windowFrom), `app-${B}`);
+        expect(await until("B's window", 60, () => windowFrom()), `app-${B}`);
         fact(`from Restart to update to B's window: ${seconds(clicked)}`);
         expect(
           [
@@ -582,7 +590,7 @@ async function check(): Promise<void> {
         const confirmed = Date.now();
         await click(window, asking);
         await gone(pid);
-        expect(await until("B's window", 60, windowFrom), `app-${B}`);
+        expect(await until("B's window", 60, () => windowFrom()), `app-${B}`);
         fact(`the question's Restart to B's window: ${seconds(confirmed)}`);
         expect(
           [runningFrom(second), runningFrom(null)],
@@ -602,7 +610,7 @@ async function check(): Promise<void> {
         const { window, offer, pid } = await readyOn(null);
         await click(window, offer);
         await gone(pid);
-        expect(await until("B's window", 60, windowFrom), `app-${B}`);
+        expect(await until("B's window", 60, () => windowFrom()), `app-${B}`);
         expect(runningFrom(second), `app-${A}`);
         const before = squirrelLog().length;
         await click(other.window, other.offer);
