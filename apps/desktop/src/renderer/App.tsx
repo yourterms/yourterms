@@ -87,7 +87,7 @@ import { openedNow } from "./sidebar/Activity.tsx";
 import { AgentDialog, type AgentLooks } from "./sidebar/AgentDialog.tsx";
 import { AgentsSidebar } from "./sidebar/AgentsSidebar.tsx";
 import { TopBar, useMenuCommands } from "./TopBar.tsx";
-import { UpdateButton } from "./UpdateButton.tsx";
+import { UpdateAnnouncer, UpdateIcon, UpdateQuestion } from "./UpdateIcon.tsx";
 import { paneDraftId, usePane } from "./usePane.ts";
 import { useStable } from "./useStable.ts";
 import { FileViewerHost } from "./viewer/FileViewer.tsx";
@@ -256,7 +256,10 @@ function AgentsView({
   const editor = useRef<HTMLTextAreaElement>(null);
   const paneHeading = useRef<HTMLHeadingElement>(null);
   const paneEditor = useRef<HTMLTextAreaElement>(null);
-  const [chosenId, setChosenId] = useState<string | null>(null);
+  // The agent open last, as the window shows it again after a restart, an update's included.
+  const [chosenId, setChosenId] = useState(() =>
+    localStorage.getItem(openAgentKey),
+  );
   // The list's rows, worked out once per change of the agents or the thread list (not for a
   // streamed reply), for the sidebar, the primary agent and New message's recipients.
   const rows = useMemo(() => arrange(agents, threads), [agents, threads]);
@@ -308,6 +311,7 @@ function AgentsView({
   // which New message and its To: field open again after it.
   function show(agentId: string) {
     setChosenId(agentId);
+    localStorage.setItem(openAgentKey, agentId);
     panes.close();
     setComposing(null);
   }
@@ -485,6 +489,8 @@ function AgentsView({
       {agentParts.dialogs}
       {newAgent.dialog}
       {settings.dialog}
+      <UpdateQuestion />
+      <UpdateAnnouncer />
       {forwarding.dialog}
       <ShareFile.Provider value={forwarding.share}>
         <FileViewerHost />
@@ -498,7 +504,6 @@ function AgentsView({
         }}
         address={address}
         onSearch={searchDialog.open}
-        update={<UpdateButton onOpen={() => settings.open("updates")} />}
         rail={(nav) => (
           <Rail
             view={view}
@@ -510,10 +515,13 @@ function AgentsView({
             unreadActivity={state.activity.unread}
             close={nav.close}
             foot={
-              <ProfileMenu
-                onProfile={(from) => settings.open("profile", from)}
-                onSettings={(from) => settings.open(undefined, from)}
-              />
+              <>
+                <UpdateIcon />
+                <ProfileMenu
+                  onProfile={(from) => settings.open("profile", from)}
+                  onSettings={(from) => settings.open(undefined, from)}
+                />
+              </>
             }
           />
         )}
@@ -1218,6 +1226,8 @@ const paneBounds = { initial: 400, min: 320, max: Number.POSITIVE_INFINITY };
 /** The least the chat keeps beside the thread pane, as Slack's. */
 const chatWidth = 300;
 const paneWidthKey = "threadPaneWidth";
+/** The agent open last, in `localStorage`. */
+const openAgentKey = "openAgent";
 /** The thread pane's column, which its handle controls. */
 const threadPaneId = "thread-pane";
 
