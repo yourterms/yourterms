@@ -1,13 +1,16 @@
 // The app's own updater (docs/releasing.md#the-windows-app), Signal's pattern: it reads the
-// release list on GitHub Releases for the member's channel, announces a newer version whose SHA-256
-// list a key of that channel signed, and only with the member's consent, or by itself if they
-// turned on automatic updates, downloads its installer, checks it against that list, and hands it
-// over. update-core.ts makes every decision; this file carries them out and turns what comes back
-// into the core's events, one at a time. Free of Electron, so it runs under test: main.ts passes
-// the fetch, the folders and what installing does.
+// release list on GitHub Releases for the member's channel, downloads the installer of a newer
+// version whose SHA-256 list a key of that channel signed, checks it against that list, and hands
+// it over on the member's click, or by itself once they are away if they turned on automatic
+// updates. update-core.ts makes every decision; this file carries them out and turns what comes
+// back into the core's events, one at a time. Free of Electron, so it runs under test: main.ts
+// passes the fetch, the release list's address, the folders and what installing does.
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  appendFileSync,
+  createReadStream,
+  existsSync,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -18,7 +21,7 @@ import {
 import { mkdir, open, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
-import { readSignedSums } from "@yourterms/protocol/release";
+import { type Channel, readSignedSums } from "@yourterms/protocol/release";
 import type { UpdateChannel, Updates } from "../preload/bridge.ts";
 import {
   CHECK_EVERY_MS,
@@ -36,9 +39,17 @@ import {
 } from "./update-core.ts";
 
 /** The public repository's releases, read without a login. */
-const RELEASES = "https://api.github.com/repos/yourterms/yourterms/releases";
-/** A release as the updater uses it: its version, its notes and its files' download URLs by name. */
-type Release = { version: string; notes: string; files: Map<string, string> };
+export const RELEASES =
+  "https://api.github.com/repos/yourterms/yourterms/releases";
+/**
+ * A release as the updater uses it: its version, its notes and its files by name, each with its
+ * download URL and its size in bytes, null when GitHub does not give it.
+ */
+type Release = {
+  version: string;
+  notes: string;
+  files: Map<string, { url: string; size: number | null }>;
+};
 
 /** The installer a release carries for this app (docs/releasing.md#the-windows-app). */
 export const installerName = (version: string) =>
@@ -51,17 +62,22 @@ function readRelease(json: unknown): Release | null {
   if (draft !== false || typeof tag_name !== "string") return null;
   const version = tag_name.replace(/^v/, "");
   if (!isRelease(version) || !Array.isArray(assets)) return null;
-  const files = new Map<string, string>();
+  const files: Release["files"] = new Map();
   for (const asset of assets as unknown[]) {
-    const { name, browser_download_url: url } = (asset ?? {}) as Record<
-      string,
-      unknown
-    >;
+    const {
+      name,
+      browser_download_url: url,
+      size,
+    } = (asset ?? {}) as Record<string, unknown>;
     if (typeof name === "string" && typeof url === "string")
-      files.set(name, url);
+      files.set(name, { url, size: bytes(size) });
   }
   return { version, notes: typeof body === "string" ? body : "", files };
 }
+
+/** A file's size in bytes as GitHub gives it, or null for anything but a whole number above 0. */
+const bytes = (size: unknown) =>
+  Number.isSafeInteger(size) && (size as number) > 0 ? (size as number) : null;
 
 /**
  * The newest release on `channel`, from GitHub's answer: Stable reads the release GitHub marks
@@ -85,11 +101,12 @@ export function newestRelease(
 /** The newest release on `channel`: null when there is none, "failed" when GitHub did not answer. */
 async function readReleases(
   fetch: (url: string, init?: RequestInit) => Promise<Response>,
+  releases: string,
   channel: UpdateChannel,
 ): Promise<Release | null | "failed"> {
   try {
     const url =
-      channel === "stable" ? `${RELEASES}/latest` : `${RELEASES}?per_page=30`;
+      channel === "stable" ? `${releases}/latest` : `${releases}?per_page=30`;
     // A request a sleeping computer cut off would otherwise hold every later check.
     const response = await fetch(url, {
       headers: { Accept: "application/vnd.github+json" },
@@ -115,9 +132,10 @@ async function signedInstallerSum(
   fetch: (url: string, init?: RequestInit) => Promise<Response>,
   release: Release,
   channel: UpdateChannel,
+  keys: Record<Channel, readonly string[]> | undefined,
 ): Promise<string | null | "failed"> {
   const get = async (file: string) => {
-    const url = release.files.get(file);
+    const url = release.files.get(file)?.url;
     if (!url) return null;
     const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
     if (!response.ok) throw new Error(`${file}: HTTP ${response.status}`);
@@ -136,10 +154,12 @@ async function signedInstallerSum(
   }
   if (!sums) return null;
   try {
-    const signed = readSignedSums(channel, sums, {
-      notes: release.notes,
-      signature,
-    });
+    const signed = readSignedSums(
+      channel,
+      sums,
+      { notes: release.notes, signature },
+      keys,
+    );
     return signed.get(installerName(release.version)) ?? null;
   } catch (error) {
     console.error(
@@ -217,13 +237,20 @@ const STALL_MS = 60_000;
 /**
  * Downloads `version`'s installer from `url` into `folder` and returns its path. It is written
  * under a temporary name and takes the installer's name only once the SHA-256 of what was written
- * matches `sum`, so no file under that name was ever refused.
+ * matches `sum`, so no file under that name was ever refused. `progress` hears the whole
+ * percentage of `size` received each time it changes, so at most 101 times.
  */
 async function fetchChecked(
   fetch: (url: string, init?: RequestInit) => Promise<Response>,
-  { version, url, sum }: { version: string; url: string; sum: string },
+  {
+    version,
+    url,
+    sum,
+    size,
+  }: { version: string; url: string; sum: string; size: number | null },
   folder: string,
   abort: AbortSignal,
+  progress: (percent: number) => void,
 ): Promise<string> {
   const stalled = new AbortController();
   let timer = setTimeout(() => stalled.abort(), STALL_MS);
@@ -237,6 +264,8 @@ async function fetchChecked(
     const hash = createHash("sha256");
     // Opened before the first byte is read, as the folder's owner leaves it.
     const out = await open(partial, "w");
+    let received = 0;
+    let told = -1;
     await pipeline(
       response.body,
       async function* (chunks: AsyncIterable<Uint8Array>) {
@@ -244,6 +273,13 @@ async function fetchChecked(
           clearTimeout(timer);
           timer = setTimeout(() => stalled.abort(), STALL_MS);
           hash.update(chunk);
+          received += chunk.byteLength;
+          const percent =
+            size && Math.min(100, Math.floor((received * 100) / size));
+          if (size && percent !== told) {
+            told = percent as number;
+            progress(told);
+          }
           yield chunk;
         }
       },
@@ -259,52 +295,271 @@ async function fetchChecked(
   }
 }
 
-// The installer replaces the app's files, so it runs once the app has closed
-// (docs/releasing.md#installing-an-update): a hidden PowerShell waits for this process to end and
-// runs the installer silently, up to 30 times a second apart while it exits 2 because the app's
-// last processes still hold its files. When it succeeds PowerShell opens the new version; when it
-// does not, it opens the installer in view, so the member sees why and can finish it. `quit` runs
-// only once PowerShell has started; when it cannot start, this rejects or throws and the app stays
-// open. The paths reach PowerShell as environment variables, so no path is quoted into the script.
-export function runInstaller(
-  installer: string,
-  quit: () => void,
-): Promise<void> {
-  const script = [
-    "Wait-Process -Id $env:YOURTERMS_PID -ErrorAction SilentlyContinue",
-    "for ($i = 0; $i -lt 30; $i++) { $run = Start-Process -FilePath $env:YOURTERMS_INSTALLER -ArgumentList '/S' -Wait -PassThru; if ($run.ExitCode -ne 2) { break }; Start-Sleep -Seconds 1 }",
-    "if ($run.ExitCode -eq 0) { Start-Process -FilePath $env:YOURTERMS_APP } else { Start-Process -FilePath $env:YOURTERMS_INSTALLER }",
-  ].join("; ");
-  const powershell = spawn(
-    "powershell.exe",
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-WindowStyle",
-      "Hidden",
-      "-Command",
-      script,
-    ],
-    {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-      env: {
-        ...process.env,
-        YOURTERMS_PID: String(process.pid),
-        YOURTERMS_INSTALLER: installer,
-        YOURTERMS_APP: process.execPath,
-      },
-    },
+/**
+ * The record of update attempts, in the updater's folder beside `handover`, where the installer
+ * finds it too: a line, with the time in UTC, for each start of the app while it exists, each
+ * installer the app starts and how that went, and each step the installer takes, with its exit
+ * code. It names files and arguments, never paths or argument values, which can hold the account's
+ * name or a host's address, so a member can send it as it is. An attempt that finds it over 64 KB
+ * starts it over.
+ */
+const RECORD = "update.log";
+
+function sizeOf(file: string): number {
+  try {
+    return statSync(file).size;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Adds `line` to the record at `file`, or with `first`, the first line of an attempt, starts the
+ * record over when it is too long; a record that cannot be written stops nothing.
+ */
+function note(file: string, line: string, first = false): void {
+  const text = `${new Date().toISOString().slice(0, 19).replace("T", " ")}Z ${line}\r\n`;
+  try {
+    if (first && sizeOf(file) > 64 * 1024) writeFileSync(file, text);
+    else appendFileSync(file, text);
+  } catch (error) {
+    console.error("updates: could not write", file, error);
+  }
+}
+
+/**
+ * An argument as the record names it: a switch (`--name`, `--name=value`, `-n` or `/S`) by its name
+ * without its value, anything else, such as a path, only as given.
+ */
+const named = (arg: string) =>
+  /^--?[A-Za-z][\w-]*(=|$)/.test(arg)
+    ? arg.split("=")[0]
+    : /^\/[A-Za-z]$/.test(arg)
+      ? arg
+      : "<argument>";
+
+/** The file operations `removeReplaced` uses: Electron's original-fs in the app. */
+type ReplacedFs = {
+  existsSync: (file: string) => boolean;
+  openSync: (file: string, flags: string) => number;
+  closeSync: (fd: number) => void;
+  unlinkSync: (file: string) => void;
+  promises: {
+    rm: (
+      file: string,
+      options: { recursive: true; force: true; maxRetries: number },
+    ) => Promise<void>;
+  };
+};
+
+/**
+ * Removes the version the installer replaced (installer.nsi), `<install folder>.old`, which it
+ * keeps until the new version has started, this start being the proof. Only for an app running from
+ * `installFolder` whose own copy is complete (holds its mark, the uninstaller), never while a
+ * process runs the copy it removes, and that copy's mark first, so a removal cut off never leaves a
+ * gutted copy that looks complete. What it did, for the record; null when there was nothing to do.
+ */
+export async function removeReplaced(
+  execPath: string,
+  installFolder: string,
+  fs: ReplacedFs,
+): Promise<string | null> {
+  const own = path.dirname(execPath);
+  const earlier = `${installFolder}.old`;
+  const mark = "Uninstall YourTerms.exe";
+  if (
+    path.resolve(own).toLowerCase() !==
+    path.resolve(installFolder).toLowerCase()
+  )
+    return null;
+  if (!fs.existsSync(earlier) || !fs.existsSync(path.join(own, mark)))
+    return null;
+  const exe = path.join(earlier, "YourTerms.exe");
+  if (fs.existsSync(exe)) {
+    try {
+      fs.closeSync(fs.openSync(exe, "r+"));
+    } catch (error) {
+      return `left the version it replaced, which a process runs (${(error as NodeJS.ErrnoException).code}); the next start tries again`;
+    }
+  }
+  if (fs.existsSync(path.join(earlier, mark)))
+    fs.unlinkSync(path.join(earlier, mark));
+  await fs.promises.rm(earlier, {
+    recursive: true,
+    force: true,
+    maxRetries: 5,
+  });
+  return "removed the version it replaced";
+}
+
+/** The longest arguments the app hands the installer, to start it with again (installer.nsi). */
+const ARGUMENTS_MAX = 900;
+
+/** How long the installer has to say it took over before the app gives up on it and stays open. */
+const TAKEOVER_MS = 60_000;
+
+// The installer replaces the app's files, so the app hands over to it
+// (docs/releasing.md#installing-an-update), as Signal's and electron-builder's updaters do: it
+// starts the installer itself with `/S`, an attempt id, `--updated` and the arguments this app was
+// started with, which Electron's own relaunch would give too, and the installer waits until none
+// of the app's processes runs, installs, and starts the app again: the new version, or the one that
+// was there when it could not install. Detached, because Node puts every child it does not detach
+// in a job that ends it with the app. A started process proves nothing (2026.12.1's detached
+// PowerShell, which had no console, ended at once without running a line, and the app quit into
+// silence), so this resolves only once this attempt's installer has said it took over, with a file
+// named for the attempt in its folder, and still runs: then it waits for this app to close, having
+// changed nothing, and the stop this resolves with ends it. When it cannot start, ends first or
+// says nothing within a minute, it is stopped, this rejects and the app stays open.
+export function runInstaller(installer: string): Promise<() => void> {
+  const folder = path.dirname(installer);
+  const record = path.join(folder, "..", RECORD);
+  const attempt = randomUUID().slice(0, 8);
+  const taken = path.join(folder, `${attempt}.taken`);
+  const args = [
+    "/S",
+    `--attempt=${attempt}`,
+    "--updated",
+    ...process.argv.slice(1),
+  ];
+  note(
+    record,
+    `app: attempt ${attempt}: starting ${path.basename(installer)} ${args.map(named).join(" ")}`,
+    true,
   );
+  // The installer keeps the arguments in NSIS strings, of 1024 characters with its own: longer
+  // ones would come back cut, and start the app on another profile.
+  const length = process.argv.slice(1).join(" ").length;
+  if (length > ARGUMENTS_MAX) {
+    const why = `the app's arguments are too long to hand over (${length} characters)`;
+    note(record, `app: attempt ${attempt}: ${why}; staying open`);
+    return Promise.reject(new Error(why));
+  }
+  const child = spawn(installer, args, {
+    cwd: folder,
+    detached: true,
+    stdio: "ignore",
+  });
   return new Promise((resolve, reject) => {
-    powershell.once("error", reject);
-    powershell.once("spawn", () => {
-      powershell.unref();
-      resolve();
-      quit();
+    const since = performance.now();
+    let settled = false;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const fail = (why: string) => {
+      if (settled) return;
+      settled = true;
+      clearInterval(timer);
+      child.kill();
+      note(record, `app: attempt ${attempt}: ${why}; staying open`);
+      reject(new Error(why));
+    };
+    // The code only: Node's message holds the installer's path, and with it the account's name.
+    child.once("error", (error: NodeJS.ErrnoException) =>
+      fail(`could not start the installer (${error.code ?? "no code"})`),
+    );
+    child.once("exit", (code) =>
+      fail(`the installer ended, exit code ${code}, before it took over`),
+    );
+    // The app claims the installer's word by renaming its file, which the installer can no longer
+    // withdraw once it is claimed, and only while that installer still runs; a file it withdrew,
+    // as it gave up, cannot be claimed.
+    const claim = () => {
+      try {
+        renameSync(taken, path.join(folder, `${attempt}.accepted`));
+      } catch {
+        return false;
+      }
+      try {
+        // Exact on Windows, where a process that has ended no longer counts.
+        process.kill(child.pid ?? 0, 0);
+      } catch {
+        fail("the installer ended as it took over");
+        return true;
+      }
+      settled = true;
+      clearInterval(timer);
+      child.removeAllListeners("exit");
+      child.unref();
+      note(record, `app: attempt ${attempt}: the installer took over`);
+      resolve(() => {
+        child.kill();
+        note(record, `app: attempt ${attempt}: stopped the waiting installer`);
+      });
+      return true;
+    };
+    child.once("spawn", () => {
+      timer = setInterval(() => {
+        if (!claim() && performance.now() - since > TAKEOVER_MS)
+          fail("the installer said nothing within a minute");
+      }, 100);
     });
   });
+}
+
+/**
+ * The newest checked installer an earlier start downloaded and did not install, by its folder: the
+ * first download of its version takes it up after checking its SHA-256 again (`take`), and a check
+ * that withdraws its release removes it, as rule 1 says of the download (`withdraw`).
+ */
+function keptDownload(
+  running: string,
+  remove: (folder: string) => Promise<void>,
+) {
+  let kept: { version: string; folder: string } | null = null;
+  return {
+    /** Keeps the download in `folder` of `version`, if it is newer than the app. */
+    keep(version: string, folder: string): boolean {
+      if (!isNewer(version, running)) return false;
+      kept = { version, folder };
+      return true;
+    },
+    /** Removes it unless it is of `version`, which the check goes on to verify. */
+    withdraw(version: string | null): void {
+      if (!kept || kept.version === version) return;
+      void remove(kept.folder);
+      kept = null;
+    },
+    /** Its folder, if it is of `version`, for that download to take up; another is removed. */
+    take(version: string): string | null {
+      const earlier = kept;
+      kept = null;
+      if (earlier && earlier.version !== version) void remove(earlier.folder);
+      return earlier?.version === version ? earlier.folder : null;
+    },
+  };
+}
+
+/**
+ * Where the last download that ended ready is, in the updater's folder: `{ version, folder }`, the
+ * folder's name beside it. A start reads only this to find the installer it keeps, whatever else
+ * the folder holds; its SHA-256 is checked again before it is used.
+ */
+const READY = "ready.json";
+
+/** The download `READY` names, or null when there is none or the file is not the updater's. */
+function readReady(folder: string): { version: string; folder: string } | null {
+  try {
+    const { version, folder: name } = JSON.parse(
+      readFileSync(path.join(folder, READY), "utf8"),
+    );
+    if (typeof version !== "string" || !isRelease(version)) return null;
+    if (typeof name !== "string" || path.basename(name) !== name) return null;
+    if (!existsSync(path.join(folder, name, installerName(version))))
+      return null;
+    return { version, folder: name };
+  } catch {
+    return null;
+  }
+}
+
+/** Whether the file at `file` has the SHA-256 `sum`. */
+async function hasSum(file: string, sum: string): Promise<boolean> {
+  const hash = createHash("sha256");
+  try {
+    await pipeline(createReadStream(file), hash);
+  } catch (error) {
+    console.error("updates: could not read", file, error);
+    return false;
+  }
+  return hash.digest("hex") === sum;
 }
 
 /** How often a download waiting for the member to be away looks whether they are. */
@@ -326,6 +581,8 @@ type Job = {
   file?: string;
   /** Where its installer was handed over, and that file's identity. */
   handed?: { file: string; ino: number };
+  /** Ends its installer, which took over and waits for the app to close. */
+  stop?: () => void;
   ended: boolean;
   /** The core dropped it: its folder goes once it has ended. */
   discarded: boolean;
@@ -338,21 +595,33 @@ export function createUpdater(options: {
   supported: boolean;
   /** Where the member's choices and unresolved installs are saved. */
   settingsFile: string;
+  /** The release list's address: GitHub's (`RELEASES`), or a stand-in's. */
+  releases: string;
+  /** The keys a release's signed list must carry; release-key.json's unless a stand-in's. */
+  keys?: Record<Channel, readonly string[]>;
   /**
    * Where releases are downloaded, each download in a folder of its own. The updater is its one
-   * owner (main.ts lets one app run per profile): it empties it at start, keeping only an
-   * installer handed over that may still be running, and removes a download's folder once it is
-   * dropped.
+   * owner (main.ts lets one app run per profile): it empties it at start, keeping an installer
+   * handed over that may still be running, the newest checked download, which the next download
+   * of its version takes up, and the record of update attempts, and removes a download's folder
+   * once it is dropped.
    */
   folder: string;
   fetch: (url: string, init?: RequestInit) => Promise<Response>;
   /** Seconds since the member last used the computer. */
   idleSeconds: () => number;
   /**
-   * Starts the checked installer, which takes over once the app has closed, and closes the app;
-   * rejects or throws, leaving the app open, when it could not start it.
+   * Starts the checked installer and resolves, with what stops it, once it has taken over: it then
+   * waits for the app to close, having changed nothing; rejects or throws when it did not take over.
    */
-  install: (installer: string) => Promise<void>;
+  install: (installer: string) => Promise<() => void>;
+  /** Closes the app, for the installer that took over. */
+  quit: () => void;
+  /**
+   * Removes the version the installer replaced, as `removeReplaced` does, and says what it did for
+   * the record; null when there was nothing to do.
+   */
+  removeEarlier: () => Promise<string | null>;
   onChange: (updates: Updates) => void;
 }) {
   let state: State = initial(options.version, options.supported);
@@ -364,6 +633,7 @@ export function createUpdater(options: {
   /** The release the last check's list found, whose signed list `fetchList` reads. */
   let found: Release | null = null;
   const jobs = new Map<number, Job>();
+  const stored = keptDownload(options.version, remove);
   let timer: { at: number; handle: ReturnType<typeof setTimeout> } | null =
     null;
   let poll: ReturnType<typeof setInterval> | null = null;
@@ -426,11 +696,16 @@ export function createUpdater(options: {
         dispatch({ type: "loaded", saved: readSaved(options.settingsFile) });
         break;
       case "save":
-        if (writeSaved(options.settingsFile, effect.saved))
-          dispatch({ type: "saved", choices: effect.saved });
+        if (!writeSaved(options.settingsFile, effect.saved)) break;
+        // Another channel withdraws the old one's offer, a kept download included (rule 1),
+        // whatever its first check then gets.
+        if (effect.saved.channel !== state.channel) stored.withdraw(null);
+        dispatch({ type: "saved", choices: effect.saved });
         break;
       case "cleanUp":
-        void cleanUp(effect.keep).then(() => dispatch({ type: "cleanedUp" }));
+        void cleanUp(effect.keep)
+          .catch((error) => console.error("updates: could not clean up", error))
+          .then(() => dispatch({ type: "cleanedUp" }));
         break;
       case "fetchRelease":
         void released(effect.g, effect.channel);
@@ -447,12 +722,28 @@ export function createUpdater(options: {
       case "handOver":
         handOver(effect.job, effect.saved);
         break;
+      case "quit":
+        options.quit();
+        break;
+      case "stop":
+        stop(effect.job);
+        break;
+      case "takeBack":
+        if (writeSaved(options.settingsFile, effect.saved))
+          dispatch({ type: "takenBack", job: effect.job });
+        break;
     }
   }
 
   async function released(g: number, channel: UpdateChannel): Promise<void> {
-    const release = await readReleases(options.fetch, channel);
+    const release = await readReleases(
+      options.fetch,
+      options.releases,
+      channel,
+    );
     found = release === "failed" ? null : release;
+    if (state.check?.g === g && release !== "failed")
+      stored.withdraw(release?.version ?? null);
     const result =
       release === "failed"
         ? "unknown"
@@ -460,13 +751,35 @@ export function createUpdater(options: {
     dispatch({ type: "release", g, result });
   }
 
-  // A download of an earlier start is of no use now; an installer it handed over stays while its
-  // version is recorded and newer than this one, as PowerShell may still be waiting to run it when
-  // the app is opened again. What cannot be listed is not removed.
+  // Of an earlier start's downloads, only the one `READY` names stays, if it is newer than this
+  // version, for the next download of its version, so a ready update is not downloaded twice; the
+  // others go unread. An installer it handed over stays while its version is recorded and newer
+  // than this one, as it may still be waiting for the app to close when the app is opened again.
+  // The record of attempts stays. What cannot be listed is not removed.
   async function cleanUp(keep: string[]): Promise<void> {
+    const removed = await options
+      .removeEarlier()
+      .catch(
+        (error: NodeJS.ErrnoException) =>
+          `could not remove the version it replaced (${error.code}); the next start tries again`,
+      );
+    if (removed) {
+      await mkdir(options.folder, { recursive: true });
+      note(
+        path.join(options.folder, RECORD),
+        `app ${options.version}: ${removed}`,
+      );
+    }
     const kept = new Set(keep.map(installerName));
+    const ready = readReady(options.folder);
+    const readyFolder =
+      ready &&
+      stored.keep(ready.version, path.join(options.folder, ready.folder))
+        ? ready.folder
+        : null;
     for (const entry of await readdir(options.folder).catch(() => [])) {
-      if (entry !== "handover") await remove(path.join(options.folder, entry));
+      if (["handover", RECORD, READY, readyFolder].includes(entry)) continue;
+      await remove(path.join(options.folder, entry));
     }
     for (const file of await readdir(handover).catch(() => [...kept])) {
       if (!kept.has(file)) await remove(path.join(handover, file));
@@ -476,13 +789,20 @@ export function createUpdater(options: {
   async function listed(g: number, channel: UpdateChannel): Promise<void> {
     const release = found;
     const sum =
-      release && (await signedInstallerSum(options.fetch, release, channel));
-    const url = release?.files.get(installerName(release.version));
+      release &&
+      (await signedInstallerSum(options.fetch, release, channel, options.keys));
+    const file = release?.files.get(installerName(release.version));
+    if (state.check?.g === g && !(sum && sum !== "failed" && file))
+      stored.withdraw(null);
     dispatch({
       type: "list",
       g,
       result:
-        sum === "failed" ? "unreadable" : sum && url ? { sum, url } : "refused",
+        sum === "failed"
+          ? "unreadable"
+          : sum && file
+            ? { sum, url: file.url, size: file.size }
+            : "refused",
     });
   }
 
@@ -496,14 +816,30 @@ export function createUpdater(options: {
     } catch (error) {
       console.error("updates: could not remove the earlier installer", error);
     }
+    // A download an earlier start kept is taken up if it is of this version and its SHA-256 is
+    // still the signed one.
+    const reused = stored.take(effect.version);
     const job: Job = {
-      folder: path.join(options.folder, randomUUID()),
+      folder: reused ?? path.join(options.folder, randomUUID()),
       abort: new AbortController(),
       ended: false,
       discarded: false,
     };
     jobs.set(effect.job, job);
-    void fetchChecked(options.fetch, effect, job.folder, job.abort.signal)
+    const progress = (percent: number) =>
+      dispatch({ type: "progress", job: effect.job, percent });
+    const file = path.join(job.folder, installerName(effect.version));
+    void (async () => {
+      if (reused && (await hasSum(file, effect.sum))) return file;
+      if (reused) await remove(job.folder);
+      return fetchChecked(
+        options.fetch,
+        effect,
+        job.folder,
+        job.abort.signal,
+        progress,
+      );
+    })()
       .then(
         (file) => {
           job.file = file;
@@ -517,6 +853,7 @@ export function createUpdater(options: {
       .then((result) => {
         job.ended = true;
         if (job.discarded) void forget(effect.job);
+        else if (result === "ready") noteReady(effect.version, job.folder);
         dispatch({ type: "transfer", job: effect.job, result });
       });
   }
@@ -559,23 +896,47 @@ export function createUpdater(options: {
       handed("unrecorded");
       return;
     }
-    let started: Promise<void>;
+    let started: Promise<() => void>;
     try {
       mkdirSync(handover, { recursive: true });
+      // A handover the core took back left its installer there.
       const file = path.join(handover, path.basename(job.file));
-      renameSync(job.file, file);
+      if (file !== job.file) renameSync(job.file, file);
       job.handed = { file, ino: statSync(file).ino };
       started = options.install(file);
     } catch (error) {
       started = Promise.reject(error);
     }
     started.then(
-      () => handed("started"),
+      (stop) => {
+        job.stop = stop;
+        handed("started");
+      },
       (error: unknown) => {
         console.error("updates: could not start the installer", error);
         handed("failed");
       },
     );
+  }
+
+  // The core took the handover back: the installer, which has changed nothing, ends, and the
+  // download waits in `handover` for the next one.
+  function stop(id: number): void {
+    const job = jobs.get(id);
+    if (!job?.handed) return;
+    job.stop?.();
+    job.stop = undefined;
+    job.file = job.handed.file;
+  }
+
+  /** Writes `READY` for the download that just ended ready; a write that fails stops nothing. */
+  function noteReady(version: string, folder: string): void {
+    const ready = { version, folder: path.basename(folder) };
+    try {
+      writeFileSync(path.join(options.folder, READY), JSON.stringify(ready));
+    } catch (error) {
+      console.error("updates: could not note the ready download", error);
+    }
   }
 
   async function remove(folder: string): Promise<void> {
@@ -591,7 +952,12 @@ export function createUpdater(options: {
      * Stable after each check, and, while a download waits for the member to be away, looks every
      * half minute.
      */
-    start: () => dispatch({ type: "started" }),
+    start: () => {
+      const record = path.join(options.folder, RECORD);
+      if (options.supported && existsSync(record))
+        note(record, `app ${options.version}: started`);
+      dispatch({ type: "started" });
+    },
     check: () => dispatch({ type: "checkNow" }),
     setChannel: (channel: UpdateChannel) =>
       dispatch({ type: "choose", choice: { channel } }),
@@ -602,5 +968,8 @@ export function createUpdater(options: {
     /** The member's consent to `version` and `action`, the ones the window showed. */
     install: (version: string, action: number) =>
       dispatch({ type: "click", version, action }),
+    /** The member's Cancel on the question for `version` and `action`. */
+    cancel: (version: string, action: number) =>
+      dispatch({ type: "cancel", version, action }),
   };
 }

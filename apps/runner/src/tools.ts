@@ -1497,7 +1497,7 @@ const listRoutines = hostTool({
 
 const deleteRoutine = hostTool({
   description:
-    "Delete one of your routines by ID. Future runs stop. Past runs stay in the chat.",
+    "Delete a routine by ID. This erases its schedule, run history and thread, including the user’s replies. Reports already in chat stay.",
   longDescription:
     "list_routines gives the IDs. The user can also delete a routine in the app.",
   inputSchema: z.object({
