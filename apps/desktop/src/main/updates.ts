@@ -231,6 +231,22 @@ export function builtIn(updater: AutoUpdater): BuiltIn {
   };
 }
 
+/**
+ * `built` with `reopen` called when a restart fails: the built-in updater's restart closes every
+ * window before it can fail, at once or later, so the app would otherwise go on with no window, and
+ * the failure and its Try again would show only once the member opened it again.
+ */
+export function reopenOnFailure(built: BuiltIn, reopen: () => void): BuiltIn {
+  return {
+    prepare: (url) => built.prepare(url),
+    restart: () =>
+      built.restart().catch((error: unknown) => {
+        reopen();
+        throw error;
+      }),
+  };
+}
+
 /** A release from GitHub's release JSON, or null for a draft or a tag that is not a version. */
 function readRelease(json: unknown): Release | null {
   if (typeof json !== "object" || json === null) return null;

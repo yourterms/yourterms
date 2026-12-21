@@ -19,7 +19,13 @@ import releaseKeys from "../../../../packages/protocol/src/release-key.json" wit
 };
 import type { Updates } from "../preload/bridge.ts";
 import { isRelease } from "./update-core.ts";
-import { builtIn, CannotUpdate, createUpdater, windows } from "./updates.ts";
+import {
+  builtIn,
+  CannotUpdate,
+  createUpdater,
+  reopenOnFailure,
+  windows,
+} from "./updates.ts";
 
 // Folder removals a test can hold, as a slow disk delays them; each one's promise is kept, so a
 // test can wait for them to end.
@@ -2065,3 +2071,25 @@ test.each([
     });
   },
 );
+
+// The built-in updater's restart closes the windows before it can fail; the app opens one again,
+// so the failure is in front of the member, and only when the restart fails.
+test("a restart that fails reopens the window, and one that is under way does not", async () => {
+  const reopened: string[] = [];
+  const failing = reopenOnFailure(
+    {
+      prepare: async () => {},
+      restart: () => Promise.reject(new Error("refused later")),
+    },
+    () => reopened.push("window"),
+  );
+  await expect(failing.restart()).rejects.toThrow("refused later");
+  expect(reopened).toEqual(["window"]);
+  const quitting = reopenOnFailure(
+    { prepare: async () => {}, restart: () => new Promise(() => {}) },
+    () => reopened.push("window"),
+  );
+  void quitting.restart();
+  await flush();
+  expect(reopened).toEqual(["window"]);
+});

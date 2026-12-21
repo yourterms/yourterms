@@ -40,7 +40,13 @@ import { mcpSignIn } from "./mcp-sign-in.ts";
 import { createRunnerLink } from "./runner-link.ts";
 import { isRelease } from "./update-core.ts";
 import { updateStandIn } from "./update-stand-in.ts";
-import { builtIn, createUpdater, RELEASES, windows } from "./updates.ts";
+import {
+  builtIn,
+  createUpdater,
+  RELEASES,
+  reopenOnFailure,
+  windows,
+} from "./updates.ts";
 import { fitInto } from "./window-place.ts";
 
 // Set by Forge's Vite plugin: the dev server URL under `electron-forge start`, undefined when packaged.
@@ -668,7 +674,11 @@ function updateApp(): void {
     fetch: (url, init) => session.fromPartition("updates").fetch(url, init),
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
     platform: windows,
-    builtIn: standIn?.builtIn ?? builtIn(autoUpdater),
+    // A restart that fails after its quit closed the windows opens one again, so the member who
+    // clicked sees the failure and Try again.
+    builtIn: reopenOnFailure(standIn?.builtIn ?? builtIn(autoUpdater), () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    }),
     onChange: (updates) => {
       for (const window of BrowserWindow.getAllWindows())
         if (!window.webContents.isDestroyed())
