@@ -588,9 +588,13 @@ test("turning off a model gives focus to Show all, and paging brings each pageâ€
     await expect(first).toBeInViewport({ ratio: 1 });
   }
 
+  // The switches still take focus while a change is on its way.
   await search.fill("Ledger");
+  await profile.holdSends("model/setShown");
+  await openRouter.getByRole("switch").first().click();
   await openRouter.getByRole("button", { name: "Show 10 more" }).press("Enter");
   const first = openRouter.getByRole("switch", { name: "Ledger 50" });
+  await expect(first).toBeDisabled();
   await expect(first).toBeFocused();
   await expect(first).toBeInViewport({ ratio: 1 });
 });

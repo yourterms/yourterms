@@ -7,7 +7,11 @@ import { type ReactNode, useRef, useState } from "react";
 import { AgentLabel, Avatar } from "../Avatar.tsx";
 import { timeOf } from "../agents.ts";
 import { settledBy } from "../chat/RequestCard.tsx";
-import { keepFocusedInView, useShowMoreFocus } from "../focus.ts";
+import {
+  keepFocusedInView,
+  useHandOnFocus,
+  useShowMoreFocus,
+} from "../focus.ts";
 import {
   BackgroundIcon,
   ConnectionIcon,
@@ -148,6 +152,34 @@ const icons: Record<Activity["kind"], () => ReactNode> = {
   run: RoutineIcon,
 };
 
+// A change in another window can remove this action too. Remember its row
+// while the button is still in the list and move focus only as it leaves.
+function ActivityAction({
+  action,
+  onClick,
+}: {
+  action: RowAction;
+  onClick: () => void;
+}) {
+  const row = useRef<HTMLButtonElement>(null);
+  const handOn = useHandOnFocus(() => row.current);
+  return (
+    <button
+      type="button"
+      {...handOn}
+      onFocus={(event) => {
+        handOn.onFocus(event);
+        row.current =
+          event.currentTarget.closest("li")?.querySelector("button") ?? null;
+      }}
+      onClick={onClick}
+      className="control mb-2 ms-12 rounded-lg border border-line-strong px-2 py-0.5 font-medium text-small hover:bg-hover"
+    >
+      {t(action === "reconnect" ? "activity.reconnect" : "activity.pause")}
+    </button>
+  );
+}
+
 // The Activity tab, as Slack's Activity: what happened in the agents' threads that the member
 // would otherwise miss, newest first, unread (in bold, with a dot) until its conversation is
 // opened or its card settled; a row is a record and stays once its card is handled, adding how. A
@@ -286,26 +318,14 @@ export function ActivityList({
                 />
               </button>
               {action !== null && (
-                <button
-                  type="button"
-                  onClick={async (event) => {
-                    // This action can disappear as soon as the host answers.
-                    event.currentTarget
-                      .closest("li")
-                      ?.querySelector("button")
-                      ?.focus({ preventScroll: true });
+                <ActivityAction
+                  action={action}
+                  onClick={async () => {
                     setFailed(null);
                     const why = await onAction(row, action);
                     if (why !== null) setFailed({ row, error: why });
                   }}
-                  className="control mb-2 ms-12 rounded-lg border border-line-strong px-2 py-0.5 font-medium text-small hover:bg-hover"
-                >
-                  {t(
-                    action === "reconnect"
-                      ? "activity.reconnect"
-                      : "activity.pause",
-                  )}
-                </button>
+                />
               )}
               {failed?.row === row && (
                 <p role="alert" className="mb-2 ms-12 text-fg-2 text-small">

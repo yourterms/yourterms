@@ -393,29 +393,38 @@ function usePages(
     loading: false,
     error: null,
   });
+  const requested = useRef<{
+    shown: () => Thread[];
+    added: Set<string>;
+  } | null>(null);
   const [pager] = useState(() =>
     createPager<Thread>(async (after) => {
+      const more = requested.current;
       const page = await onLoad(after, failed);
-      return typeof page === "string"
-        ? page
-        : { rows: page.threads, next: page.next };
+      if (typeof page === "string") return page;
+      // Only this page can hand on focus. Busy and failed threads can already
+      // show, and live headers can add or move rows while the page loads.
+      if (more) {
+        for (const { id } of page.threads) more.added.add(id);
+        for (const { id } of more.shown()) more.added.delete(id);
+      }
+      return { rows: page.threads, next: page.next };
     }, setState),
   );
-  const beforeMore = useRef<Thread[] | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: reads the first page again as `again` changes, with each Ready
   useEffect(() => {
     if (!ready) return;
-    beforeMore.current = null;
+    requested.current = null;
     void pager.refresh();
   }, [pager, ready, again]);
   return {
     ...state,
     // A failed next page reports its error beside Show more in the list that requested it.
     firstError: state.next === null ? state.error : null,
-    beforeMore,
-    more: (shown: Thread[]) => {
+    requested,
+    more: (shown: () => Thread[]) => {
       if (state.loading) return;
-      beforeMore.current = shown;
+      requested.current = { shown, added: new Set() };
       void pager.more();
     },
     patch: pager.patch,
@@ -576,18 +585,12 @@ export const ThreadsPage = memo(function ThreadsPage({
       tab.current
     );
   }
-  // Each cursor has its own Show more button. Busy and failed threads can already be visible
-  // among the new page's rows, so find the first row that actually joined the list.
-  const more = useHandOnFocus(() => {
-    const before = current.beforeMore.current;
-    if (before) {
-      const seen = new Set(before.map(({ id }) => id));
-      const first = shown.find(({ id }) => !seen.has(id));
-      if (first) return rowOrTab(first);
-    }
-    return (
-      rows.current?.nextElementSibling?.querySelector("button") ?? tab.current
-    );
+  const getShown = useStable(() => shown);
+  // Each cursor has its own Show more button. Take the first new row in display order.
+  const more = useHandOnFocus((replacement) => {
+    const added = current.requested.current?.added;
+    const first = added && shown.find(({ id }) => added.has(id));
+    return first ? rowOrTab(first) : (replacement ?? tab.current);
   });
   function moreButton() {
     if (current.next === null) return null;
@@ -606,7 +609,7 @@ export const ThreadsPage = memo(function ThreadsPage({
           {...more}
           type="button"
           aria-disabled={current.loading}
-          onClick={() => current.more(shown)}
+          onClick={() => current.more(getShown)}
           className="control h-8 rounded-lg px-3 font-semibold text-ui hover:bg-hover"
         >
           {current.moreLabel}

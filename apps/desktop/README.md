@@ -338,9 +338,11 @@ The [menu components](#menus), dialogs, popovers and tooltips use Radix primitiv
 
 **Focus after a change.** A control that can disappear while it has focus uses [useHandOnFocus](src/renderer/focus.ts) to say where focus should go. It still counts as focused while its menu or dialog has focus, and while the menu returns focus to its opener. The host can report the removal before it answers the action. Its answer leaves focus where the member put it.
 
-**Show more.** A list uses its page cursor or row limit as the button’s React key. When entries arrive, React replaces or removes the button. If the button held focus, the first new entry takes it. In Search, the field takes focus with the first new result already selected.
+**Show more.** A list uses its page cursor or row limit as the button’s React key. When entries arrive, React replaces or removes the button. If the button held focus, the first new entry on the requested page takes it. In [Models](#changing-models-in-settings), focus goes to the first new model’s switch even while a pending save prevents toggling it. In Search, the field takes focus with the first new result already selected.
 
-[useShowMoreFocus](src/renderer/focus.ts) remembers the last row when the member asks for more, since other rows can arrive at the top. If a page adds no visible rows, the next button takes focus when available. If every entry in Skills or Activity was hidden, the empty message takes focus at the end.
+The hook clears its record of focus when the button leaves. In [Activity](#activity), a new arrival can move the cursor and replace Show earlier activity again. If the replacement still counted as focused, that arrival could scroll the list to the bottom.
+
+[useShowMoreFocus](src/renderer/focus.ts) remembers the last row when the member asks for more, since other rows can arrive at the top. In Threads, an incoming update can move an older row anywhere in the list. [Threads](src/renderer/chat/Threads.tsx) checks which entries on the requested page were still missing when it arrived. If a page adds no visible rows, the next button takes focus when available. If every entry in Skills or Activity was hidden, the empty message takes focus at the end.
 
 If Show more fails, the rows stay and the reason appears beside the button so the member can retry. Moving to another control while the page loads keeps focus there.
 
@@ -659,11 +661,13 @@ A thread event shows the title, kept current by `thread/updated` even if the thr
 
 Choosing a sign-in opens Connections, and a failed run opens [Routines](#routines) at the routine. Other rows focus the conversation at the event, loading older turns with `thread/turns` and `through` when needed. The [arrival highlight](#search) marks the target, including an answered card’s surviving transcript line. Activity stays open with the row selected.
 
-Mark all as read appears in the header while any rows are unread. In a narrow list, a tick replaces the label. The button moves focus to the first row before disappearing. Show earlier activity loads one page at a time while the host has more, even if none of the held rows can be shown.
+Mark all as read appears in the header while any rows are unread. In a narrow list, a tick replaces the label. Show earlier activity loads one page at a time while the host has more, even if none of the held rows can be shown.
 
 [Notifications](#notifications) determines which events add rows. The [protocol’s event kind](../../packages/protocol/README.md#activity) determines the headline. A multi-question card includes the question count. The app sends the member’s profile name with each answer or close so a settled row can name them.
 
-`actionOf` adds a button below a row when one action can address the cause. Reconnect starts browser sign-in as Connections does. Pause routine appears from the third scheduled failure in a row. Choosing an action moves focus to the row before its button can disappear.
+`actionOf` adds a button below a row when one action can address the cause. Reconnect starts browser sign-in as Connections does. Pause routine appears from the third scheduled failure in a row.
+
+When a focused Reconnect or Pause routine button disappears, its row takes focus. If Mark all as read disappears with focus, the first visible row takes it. If only a paging button remains, that button takes it. This works whether the member used the button or another window made the change.
 
 Pausing replaces the button with Routine paused. A run already in progress can finish. Resuming or scheduling another run brings the button back only for the current streak. After a successful run the earlier buttons stay gone, even if the routine fails again.
 

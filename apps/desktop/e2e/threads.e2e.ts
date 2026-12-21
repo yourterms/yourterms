@@ -100,6 +100,23 @@ async function pagedThreads(profile: Profile) {
   return profile.launch({ host: await profile.startHost() });
 }
 
+const askDay = {
+  toolCalls: [
+    {
+      name: "ask_user",
+      arguments: {
+        questions: [
+          {
+            header: "Question",
+            question: "Which day?",
+            options: ["Friday", "Monday"],
+          },
+        ],
+      },
+    },
+  ],
+};
+
 test("Show more threads gives focus to the first new row on each page unless focus moved away", async ({
   profile,
 }) => {
@@ -127,10 +144,21 @@ test("Show more threads gives focus to the first new row on each page unless foc
   await more.press("Enter");
   await expect(more).toBeDisabled();
   await expect(more).toBeFocused();
+  // Another client brings the first row of the incoming page to the top before it arrives.
+  await expect.poll(middle.held).toBe(1);
+  const client = await profile.hostClient();
+  const moved = 2 * MAX_LISTED_THREADS + 3;
+  const threadId = `thread-${moved}`;
+  const live = page.getByRole("button", {
+    name: new RegExp(`^Plan ${moved},`),
+  });
+  await client.request("thread/subscribe", { threadId, afterSeq: null });
+  await sendFrom(client, threadId, "Revise the plan");
+  await expect(live).toBeVisible();
   await middle.release();
   await expect(more).toBeEnabled();
   const first = page.getByRole("button", {
-    name: new RegExp(`^Plan ${2 * MAX_LISTED_THREADS + 3},`),
+    name: new RegExp(`^Plan ${moved - 1},`),
   });
   await expect(first).toBeFocused();
   await expect(first).toBeInViewport();
@@ -142,7 +170,15 @@ test("Show more threads gives focus to the first new row on each page unless foc
 
   await waiting.click();
   await failedPage(moreWaiting);
+  // A new question brings the same thread into Waiting for you during that read too.
+  const waitingPage = await profile.holdReplies(["thread/onChat"]);
   await moreWaiting.press("Enter");
+  await expect.poll(waitingPage.held).toBe(1);
+  profile.model.replies.push(askDay);
+  await sendFrom(client, threadId, "Ask about the date");
+  await expect(live).toBeVisible();
+  await client.close();
+  await waitingPage.release();
   await expect(page.getByRole("button", { name: /^Plan 3,/ })).toBeFocused();
 
   // The waiting rows 3 and 1 are already in the list. Only 2 and 0 are new.
@@ -354,22 +390,7 @@ test("sibling branches and a nested question share one list, with focus and draf
   await pane
     .getByRole("button", { name: "Continue in thread", exact: true })
     .press("Enter");
-  profile.model.replies.push({
-    toolCalls: [
-      {
-        name: "ask_user",
-        arguments: {
-          questions: [
-            {
-              header: "Question",
-              question: "Which day?",
-              options: ["Friday", "Monday"],
-            },
-          ],
-        },
-      },
-    ],
-  });
+  profile.model.replies.push(askDay);
   const release = await profile.holdEvents();
   await paneEditor.fill("Schedule the review with the client and the team");
   await paneEditor.press("Enter");

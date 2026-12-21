@@ -38,11 +38,14 @@ export function useHandOnFocus(
   const ref = useCallback((node: HTMLElement | null) => {
     const from = element.current;
     element.current = node;
-    if (node !== null || from === null || held.current === null) return;
+    const last = held.current;
+    if (node !== null || from === null || last === null) return;
+    // A replacement may later leave without ever receiving focus itself.
+    held.current = null;
     const active = document.activeElement;
     const nowhere =
       active === null || active === document.body || active.contains(from);
-    if (nowhere || active === held.current || from.contains(active))
+    if (nowhere || active === last || from.contains(active))
       // Once the element is gone: moved while it is still there, focus would be taken back by a
       // dialog's focus trap that goes with it.
       queueMicrotask(() => target.current(element.current)?.focus());
@@ -92,9 +95,8 @@ function pageTarget(first: Element) {
   let row: Element | null = first;
   while (row instanceof HTMLElement) {
     if (row.hasAttribute("tabindex")) return row;
-    const button = row.querySelector<HTMLButtonElement>(
-      'button:enabled:not([aria-disabled="true"])',
-    );
+    // A switch with aria-disabled can still receive focus while the host is busy.
+    const button = row.querySelector<HTMLButtonElement>("button:enabled");
     if (button) return button;
     row = row.nextElementSibling;
   }
