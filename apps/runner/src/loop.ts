@@ -644,7 +644,7 @@ async function recover(
   return request;
 }
 
-/** Summarises `request`, the chat as stored now, with the model of its latest reply (compaction.ts). */
+/** Summarises the stored chat for the turn's model (compaction.ts). */
 function summariseChat(
   run: TurnRun,
   state: TurnState,
@@ -666,6 +666,7 @@ function summariseChat(
       run.cacheKey,
       { now: run.now, setTimeout: run.setTimeout },
       run.effort,
+      { turnId: run.turnId, branch: request.branchSource },
     ),
     tools: sdkTools(run.host.tools),
     toolCharacters: state.toolCharacters,
@@ -779,8 +780,7 @@ async function rewriteFork(
   const { toolCharacters, model } = state;
   const atLimit = fullness(measured, model, null) >= 1;
   const passed = forkPass(run, state, step, atLimit);
-  if (!atLimit || run.store.prefixModel(run.threadId) === model.id)
-    return passed;
+  if (!atLimit || step.branchSource?.modelId === model.id) return passed;
   // A branch can override its source with a smaller model. Ask the previous model to
   // condense older history only when even the pointers won't fit the new window.
   const request = passed ? run.request(model.id) : step;
@@ -906,6 +906,7 @@ function callSucceeded(
   run.store.transaction(() =>
     run.store.saveUsage(run.threadId, {
       baseline,
+      turnId: run.turnId,
       tools: state.toolCharacters,
       features: run.host.features,
       calledAt: run.now(),

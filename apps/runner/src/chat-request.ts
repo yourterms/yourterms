@@ -239,8 +239,9 @@ export function chatRequests({
     const { snapshot, compaction } = prefixForRequest(thread.id, prepared);
     // Only the turns from the compaction's cut on are sent, so only those are read.
     const from = compaction?.cut.turnId;
+    const history = store.turnsInContext(thread.id, from, model, through);
     const turns = withNotices(
-      startedBy(thread, store.turnsInContext(thread.id, from, model, through)),
+      startedBy(thread, history),
       (id) => {
         const source = store.thread(id);
         if (!source) return undefined;
@@ -277,6 +278,8 @@ export function chatRequests({
         ? undefined
         : store.continuations(thread.id, model, from),
     );
+    if (through && history.at(-2)?.inherited)
+      request.branchSource = branchSource(history, compaction?.turnId);
     return { ...request, builtAt, learningRevision: snapshot.learningRevision };
   }
 
@@ -430,6 +433,27 @@ export function chatRequests({
     cacheKeyOf,
     checkpointState,
   };
+}
+
+/**
+ * The last inherited turn before the member's new input. A branch can reuse a prefix from
+ * a grandparent that never saw the parent's reply. An opening sent as a thread is stored in
+ * the main chat with this turn's submission ID, even when a steer follows before the first call.
+ */
+function branchSource(history: TurnInContext[], checkpointTurn?: string) {
+  const opening =
+    history.at(-2)?.turn.submissionId === history.at(-1)?.turn.submissionId;
+  const index = history.length - (opening ? 3 : 2);
+  const prior = history[index];
+  if (!prior) return;
+  // A pause can rebuild the checkpoint after the reply. A manual Compact can even be
+  // newer than the item the member branched from. Neither belongs to the old provider.
+  if (checkpointTurn) {
+    const at = history.findIndex(({ turn }) => turn.id === checkpointTurn);
+    if (at < 0 || at >= index) return;
+  }
+  const { id, modelId, effort } = prior.turn;
+  return { id, modelId, effort, threadId: prior.sourceId };
 }
 
 function routineLead(

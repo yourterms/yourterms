@@ -52,7 +52,7 @@ Choose **Select them**, then **Change model…** to update the agents that use t
 
 For a routine, select the agent’s name above the chat and open **Routines**. Choose a replacement model there for the routine and its thread.
 
-A reply in progress keeps its model. The new model takes over from the next reply, including queued messages and work that resumes automatically.
+The new model takes over from the next reply. If your agent is still working, [check which provider can receive a new message or answer](#before-changing-providers).
 
 If a queued message is too long for the new model, wait for the agent to read it or withdraw it. Then try the change again.
 
@@ -82,9 +82,15 @@ Check [what a new provider may receive](#before-changing-providers), then choose
 
 ## Before changing providers
 
+A reply in progress keeps its model. If you press Enter or choose **Send now**, the model writing that reply can read your message. Its provider can also receive answers you give while the reply is still running.
+
+To use the new model for your message, choose **Send after this reply**. To answer a question with the new model, wait for the current reply to finish. The new model also handles work that starts again when a background command finishes.
+
 The new provider may receive earlier messages, the agent’s instructions, memory, skills and earlier routine results. Even a thread started without earlier messages can include material the agent finds in files and other chats. Your agent may also send information to the provider to write titles and summaries or update its memory and skills.
 
-If the new model has less room for context, the previous model may summarise earlier messages first. Images the model can’t read stay in the chat.
+If the new model has less room for context, the previous model may summarise earlier messages first. For that summary, the previous provider receives only earlier conversation history and the request to summarise it. Messages and answers for the agent’s next reply stay out of that request, along with changes to instructions, memory and skills.
+
+Images the new model can’t read stay in the chat. The agent sends a note in their place.
 
 ## Inspect a reply
 

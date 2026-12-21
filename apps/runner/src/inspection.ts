@@ -566,6 +566,17 @@ export class Inspections {
     return sources;
   }
 
+  /** A shared result names its author but has no reply call in the receiving chat.
+   * Check the indexed calls of this turn, even when the branch ends partway through it. */
+  hasReply(threadId: string, turnId: string): boolean {
+    return (
+      this.#db
+        .prepare(`SELECT 1 FROM model_calls INDEXED BY calls_by_turn
+      WHERE thread_id = ? AND turn_id = ? AND header ->> '$.kind' = 'reply' LIMIT 1`)
+        .get(threadId, turnId) !== undefined
+    );
+  }
+
   // A Compact or a message copied from another thread can be newer than the last reply.
   // Read the last entry in calls_reply, including a failed attempt that left no text.
   #latestReply(threadId: string): string | undefined {
