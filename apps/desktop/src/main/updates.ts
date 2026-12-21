@@ -494,6 +494,53 @@ export function runInstaller(installer: string): Promise<() => void> {
   });
 }
 
+/**
+ * The newest checked installer an earlier start downloaded and did not install, by its folder: the
+ * first download of its version takes it up after checking its SHA-256 again (`take`), and a check
+ * that withdraws its release removes it, as rule 1 says of the download (`withdraw`).
+ */
+function keptDownload(
+  running: string,
+  remove: (folder: string) => Promise<void>,
+) {
+  let kept: { version: string; folder: string } | null = null;
+  return {
+    /** Keeps `folder` if it holds a checked installer newer than the app and the one kept. */
+    async consider(folder: string): Promise<void> {
+      const version = await checkedVersion(folder);
+      if (
+        version === undefined ||
+        !isNewer(version, running) ||
+        (kept && !isNewer(version, kept.version))
+      )
+        return remove(folder);
+      if (kept) await remove(kept.folder);
+      kept = { version, folder };
+    },
+    /** Removes it unless it is of `version`, which the check goes on to verify. */
+    withdraw(version: string | null): void {
+      if (!kept || kept.version === version) return;
+      void remove(kept.folder);
+      kept = null;
+    },
+    /** Its folder, if it is of `version`, for that download to take up; another is removed. */
+    take(version: string): string | null {
+      const earlier = kept;
+      kept = null;
+      if (earlier && earlier.version !== version) void remove(earlier.folder);
+      return earlier?.version === version ? earlier.folder : null;
+    },
+  };
+}
+
+/** The version of the checked installer in a download's `folder`, if it holds one. */
+async function checkedVersion(folder: string): Promise<string | undefined> {
+  const name = (await readdir(folder).catch(() => [])).find((each) =>
+    /^YourTerms-Setup-.*-x64\.exe$/.test(each),
+  );
+  return name?.slice("YourTerms-Setup-".length, -"-x64.exe".length);
+}
+
 /** Whether the file at `file` has the SHA-256 `sum`. */
 async function hasSum(file: string, sum: string): Promise<boolean> {
   const hash = createHash("sha256");
@@ -505,6 +552,12 @@ async function hasSum(file: string, sum: string): Promise<boolean> {
   }
   return hash.digest("hex") === sum;
 }
+
+/**
+ * How many download folders a start looks into for a ready download to keep: one survives a normal
+ * run, and a few more only when removals failed.
+ */
+const LOOKS = 4;
 
 /** How often a download waiting for the member to be away looks whether they are. */
 const POLL_MS = 30_000;
@@ -577,11 +630,7 @@ export function createUpdater(options: {
   /** The release the last check's list found, whose signed list `fetchList` reads. */
   let found: Release | null = null;
   const jobs = new Map<number, Job>();
-  /**
-   * The newest checked installer an earlier start downloaded and did not install, by its folder,
-   * which the next download of that version takes up after checking its SHA-256 again.
-   */
-  let kept: { version: string; folder: string } | null = null;
+  const stored = keptDownload(options.version, remove);
   let timer: { at: number; handle: ReturnType<typeof setTimeout> } | null =
     null;
   let poll: ReturnType<typeof setInterval> | null = null;
@@ -687,6 +736,8 @@ export function createUpdater(options: {
       channel,
     );
     found = release === "failed" ? null : release;
+    if (state.check?.g === g && release !== "failed")
+      stored.withdraw(release?.version ?? null);
     const result =
       release === "failed"
         ? "unknown"
@@ -714,29 +765,18 @@ export function createUpdater(options: {
       );
     }
     const kept = new Set(keep.map(installerName));
+    let looks = 0;
     for (const entry of await readdir(options.folder).catch(() => [])) {
-      if (entry !== "handover" && entry !== RECORD)
-        await keepNewest(path.join(options.folder, entry));
+      if (entry === "handover" || entry === RECORD) continue;
+      const folder = path.join(options.folder, entry);
+      // Only the first few download folders are looked into; the rest, left by removals that
+      // failed, go unread, so a start's work does not grow with them.
+      if (looks++ < LOOKS) await stored.consider(folder);
+      else await remove(folder);
     }
     for (const file of await readdir(handover).catch(() => [...kept])) {
       if (!kept.has(file)) await remove(path.join(handover, file));
     }
-  }
-
-  /** Keeps `folder` as `kept` if it holds a checked installer newer than both, else removes it. */
-  async function keepNewest(folder: string): Promise<void> {
-    const name = (await readdir(folder).catch(() => [])).find((each) =>
-      /^YourTerms-Setup-.*-x64\.exe$/.test(each),
-    );
-    const version = name?.slice("YourTerms-Setup-".length, -"-x64.exe".length);
-    if (
-      version === undefined ||
-      !isNewer(version, options.version) ||
-      (kept && !isNewer(version, kept.version))
-    )
-      return remove(folder);
-    if (kept) await remove(kept.folder);
-    kept = { version, folder };
   }
 
   async function listed(g: number, channel: UpdateChannel): Promise<void> {
@@ -745,6 +785,8 @@ export function createUpdater(options: {
       release &&
       (await signedInstallerSum(options.fetch, release, channel, options.keys));
     const file = release?.files.get(installerName(release.version));
+    if (state.check?.g === g && !(sum && sum !== "failed" && file))
+      stored.withdraw(null);
     dispatch({
       type: "list",
       g,
@@ -768,13 +810,10 @@ export function createUpdater(options: {
       console.error("updates: could not remove the earlier installer", error);
     }
     // A download an earlier start kept is taken up if it is of this version and its SHA-256 is
-    // still the signed one; any other is of no use now.
-    const earlier = kept;
-    kept = null;
-    const reused = earlier?.version === effect.version ? earlier : null;
-    if (earlier && !reused) void remove(earlier.folder);
+    // still the signed one.
+    const reused = stored.take(effect.version);
     const job: Job = {
-      folder: reused?.folder ?? path.join(options.folder, randomUUID()),
+      folder: reused ?? path.join(options.folder, randomUUID()),
       abort: new AbortController(),
       ended: false,
       discarded: false,
@@ -911,5 +950,8 @@ export function createUpdater(options: {
     /** The member's consent to `version` and `action`, the ones the window showed. */
     install: (version: string, action: number) =>
       dispatch({ type: "click", version, action }),
+    /** The member's Cancel on the question for `version` and `action`. */
+    cancel: (version: string, action: number) =>
+      dispatch({ type: "cancel", version, action }),
   };
 }

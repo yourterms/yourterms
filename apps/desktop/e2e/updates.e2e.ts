@@ -1,7 +1,8 @@
 // The app's own update (docs/releasing.md#the-windows-app) through the built app, on a stand-in for
 // GitHub's releases (releases.ts) and for the installer's hand-off (src/main/update-stand-in.ts),
-// which runs the installer once the app has quit and opens the app again, as PowerShell does on
-// Windows: the rail's icon in each state, the restart and what comes back after it.
+// which runs the installer once the app has quit and opens the app again, as the installer does on
+// Windows: the rail's icon in each state, the question before a restart that would remove attached
+// files, the restart and what comes back after it.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
@@ -14,7 +15,13 @@ import {
   parts,
   pick,
 } from "./app.ts";
-import { RELEASED, type Releases, RUNNING, startReleases } from "./releases.ts";
+import {
+  NEWER,
+  RELEASED,
+  type Releases,
+  RUNNING,
+  startReleases,
+} from "./releases.ts";
 
 /** Releases newer than the app on a stand-in, and how to launch the app on them. */
 const test = base.extend<{
@@ -165,6 +172,77 @@ test("Restart to update asks first while a message not sent has files attached: 
   await ready.click();
   await ask.getByRole("button", { name: "Restart", exact: true }).click();
   await profile.reopened(port);
+});
+
+// The question belongs to the offer it was asked for: a newer release ends it, and the new offer
+// needs a click of its own, which asks again.
+test("a question asked for one version closes when a newer version replaces it, which asks again", async ({
+  update,
+}) => {
+  const { releases, launch } = await update();
+  const window = await launch();
+  await pick(window, [
+    { name: "plan.txt", mimeType: "text/plain", buffer: Buffer.from("Plan") },
+  ]);
+  await expect(parts(window).chat).toContainText("plan.txt");
+  const ask = window.getByRole("dialog", { name: "Restart to update?" });
+  await icon(window).ready.click();
+  await expect(ask).toBeVisible();
+
+  releases.publish();
+  // As waking from sleep checks.
+  await window.evaluate(() =>
+    (globalThis as unknown as { updates: AppUpdates }).updates.check(),
+  );
+  await expect(ask).toBeHidden();
+  const newer = window
+    .getByRole("navigation", { name: "Main" })
+    .getByRole("button", { name: `Restart to update to ${NEWER}` });
+  await newer.click();
+  await expect(ask).toBeVisible();
+});
+
+// The updater decides from what it knows of the files when the click comes, not from what the
+// window last heard from it.
+test("a click before the window has heard of an attached file asks first, and restarts nothing", async ({
+  profile,
+  update,
+}) => {
+  const { launch } = await update();
+  const window = await launch();
+  const { ready } = icon(window);
+  await expect(ready).toBeVisible();
+  const letGo = await profile.holdUpdates();
+  await pick(window, [
+    { name: "plan.txt", mimeType: "text/plain", buffer: Buffer.from("Plan") },
+  ]);
+  await expect(parts(window).chat).toContainText("plan.txt");
+  await ready.click();
+  await letGo();
+  // Shown once the window hears the question: the app did not restart.
+  await expect(
+    window.getByRole("dialog", { name: "Restart to update?" }),
+  ).toBeVisible();
+});
+
+// Below 760 px the rail is in the drawer; what the update does is still said with it closed.
+test("in a narrow window with its drawer closed, the update's change is announced", async ({
+  profile,
+  update,
+}) => {
+  const { releases, launch } = await update();
+  const letGo = releases.hold();
+  const window = await launch();
+  await profile.placeWindow({ x: 0, y: 0, width: 620, height: 760 });
+  await expect(
+    window.getByRole("button", { name: "Open sidebar" }),
+  ).toBeVisible();
+  letGo();
+  await expect(
+    window
+      .getByRole("status")
+      .filter({ hasText: `Restart to update to ${RELEASED}` }),
+  ).toHaveCount(1);
 });
 
 // The updater looks every 30 seconds whether the member is away; a change of Automatic updates

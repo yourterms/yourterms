@@ -435,6 +435,38 @@ export class Profile {
     }, part);
   }
 
+  /**
+   * Holds what the updater tells the window (the `updates` channel) until the returned function
+   * sends it on, so a flow can act on what the window showed before, as a click on its way does.
+   */
+  async holdUpdates(): Promise<() => Promise<void>> {
+    const app = this.app;
+    if (app === null) throw new Error("the app is not running");
+    await app.evaluate(({ BrowserWindow }) => {
+      const [window] = BrowserWindow.getAllWindows();
+      if (window === undefined) throw new Error("no window");
+      const contents = window.webContents;
+      const send = contents.send.bind(contents);
+      const held: unknown[][] = [];
+      contents.send = (channel: string, ...args: unknown[]) => {
+        if (channel === "updates") held.push(args);
+        else send(channel, ...args);
+      };
+      Object.assign(globalThis, {
+        releaseUpdates() {
+          contents.send = send;
+          for (const args of held) send("updates", ...args);
+        },
+      });
+    });
+    return () =>
+      app.evaluate(() =>
+        (
+          globalThis as unknown as { releaseUpdates: () => void }
+        ).releaseUpdates(),
+      );
+  }
+
   /** Moves and sizes the window, as the member's drag would. */
   async placeWindow(bounds: {
     x: number;

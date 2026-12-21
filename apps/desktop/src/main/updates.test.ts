@@ -689,12 +689,22 @@ test("an automatic update holds while a draft has files attached, and installs o
   expect(installed).toEqual(["installer of 2027.1.2"]);
 });
 
-test("Restart to update installs while a draft has files attached", async () => {
-  const { updater, installed, settled, consent } = startUpdater(
+// The updater asks from what it knows of the files when the click comes, whatever the window
+// showed; only the question's own Restart installs, and it ends once no files are held.
+test("Restart to update while a draft has files attached asks first, and the question's Restart installs", async () => {
+  const { updater, installed, settled, consent, status } = startUpdater(
     gitHub([stable], stable),
   );
   updater.setFilesHeld(true);
   await settled();
+  consent("2027.1.2");
+  expect(status()).toEqual({ state: "asking", version: "2027.1.2" });
+  updater.setFilesHeld(false);
+  expect(status()).toEqual({ state: "ready", version: "2027.1.2" });
+  updater.setFilesHeld(true);
+  consent("2027.1.2");
+  await flush();
+  expect(installed).toEqual([]);
   consent("2027.1.2");
   await expect.poll(() => installed).toEqual(["installer of 2027.1.2"]);
 });
@@ -784,6 +794,32 @@ test.each([
   },
 );
 
+// A kept download is part of its release: a check that withdraws the release removes it, after a
+// restart as within one start (rule 1).
+test.each([
+  { check: "refuses its signed list", unsigned: true, none: false },
+  { check: "finds no newer release", unsigned: false, none: true },
+])(
+  "a ready download kept across a restart is removed once the first check $check",
+  async ({ unsigned, none }) => {
+    const github = gitHub([stable], stable);
+    expect(await startUpdater(github).settled()).toMatchObject({
+      state: "ready",
+    });
+    const refused = release("2027.1.2");
+    if (unsigned) {
+      github.releases = [refused];
+      github.latest = refused;
+    }
+    if (none) {
+      github.releases = [];
+      github.latest = null;
+    }
+    expect(await startUpdater(github).settled()).toEqual({ state: "current" });
+    await expect.poll(downloaded).toEqual([]);
+  },
+);
+
 test("a start keeps only the newest ready download newer than the app, and a download of another version removes it", async () => {
   const folder = join(home, "Updates");
   for (const [id, version] of [
@@ -797,9 +833,12 @@ test("a start keeps only the newest ready download newer than the app, and a dow
   mkdirSync(join(folder, "d"));
   writeFileSync(join(folder, "d", `${installerOf("2027.3.1")}.part`), "");
   const github = gitHub([], null);
-  const { settled } = startUpdater(github);
-  await settled();
+  // The first start's check gets no answer, so it withdraws nothing.
+  github.hold("latest");
+  startUpdater(github);
+  await expect.poll(() => github.requests).toEqual(["latest"]);
   expect(downloaded()).toEqual([installerOf("2027.2.1")]);
+  github.held.delete("latest");
   github.releases = [stable];
   github.latest = stable;
   const { settled: next } = startUpdater(github);

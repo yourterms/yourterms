@@ -54,7 +54,7 @@ import { type Profile, saveProfile, useProfile } from "../profile.ts";
 import { narrowWidth } from "../Shell.tsx";
 import type { AgentChange } from "../sidebar/AgentRow.tsx";
 import { ConfirmDialog } from "../sidebar/ConfirmDialog.tsx";
-import { useRestart, useUpdates } from "../UpdateIcon.tsx";
+import { useUpdates } from "../UpdateIcon.tsx";
 
 export type SettingsSection =
   | "profile"
@@ -1479,20 +1479,34 @@ const failedWords = {
   unfinished: "update.unfinished",
 } as const;
 
-function updateLine(
-  { checking, status }: Updates,
-  restart: () => void,
+/**
+ * A ready update and its Restart to update; the updater decides whether to ask first, and while it
+ * asks, its dialog answers.
+ */
+function readyLine(
+  status: Extract<Updates["status"], { state: "ready" | "asking" }>,
 ): UpdateLine {
+  const away = status.state === "ready" && status.installsWhenAway;
+  return {
+    icon: null,
+    words: t(away ? "update.readyAway" : "update.ready", {
+      version: status.version,
+    }),
+    action:
+      status.state === "ready"
+        ? {
+            label: "update.restart",
+            run: () => window.updates.install(status.version, status.action),
+          }
+        : null,
+  };
+}
+
+function updateLine({ checking, status }: Updates): UpdateLine {
   const { check } = window.updates;
   // A ready update keeps its Restart to update while a check runs, as the rail's icon does.
-  if (status.state === "ready")
-    return {
-      icon: null,
-      words: t(status.installsWhenAway ? "update.readyAway" : "update.ready", {
-        version: status.version,
-      }),
-      action: { label: "update.restart", run: restart },
-    };
+  if (status.state === "ready" || status.state === "asking")
+    return readyLine(status);
   if (checking)
     return { icon: "spinner", words: t("update.checking"), action: null };
   switch (status.state) {
@@ -1542,9 +1556,7 @@ function updateLine(
 }
 
 function UpdateState({ updates }: { updates: Updates }) {
-  const button = useRef<HTMLButtonElement>(null);
-  const { restart, dialog } = useRestart(updates, button);
-  const { icon, words, action } = updateLine(updates, restart);
+  const { icon, words, action } = updateLine(updates);
   return (
     <>
       <p role="status" className="flex items-start gap-2 [&>svg]:mt-0.5">
@@ -1555,7 +1567,6 @@ function UpdateState({ updates }: { updates: Updates }) {
       </p>
       {action && (
         <button
-          ref={button}
           type="button"
           onClick={() => action.run()}
           className={
@@ -1565,7 +1576,6 @@ function UpdateState({ updates }: { updates: Updates }) {
           {t(action.label)}
         </button>
       )}
-      {dialog}
     </>
   );
 }

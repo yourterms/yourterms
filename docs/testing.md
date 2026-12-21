@@ -40,14 +40,14 @@ Answer all four; if one has no good answer, do not add the test:
 1. Which observable behaviour, invariant or independent contract does it protect?
 2. Which credible regression would make it fail?
 3. Why does existing proof (another test, `just check`, a review) miss it?
-4. Does it need an export, flag, wrapper or hook that production code does not use? If so, test at a real boundary instead.
+4. Does it need an export, flag, wrapper or hook that production code does not use? If so, test at a real boundary instead, as [Not allowed](#not-allowed) says of test-only seams.
 
 ## Not allowed
 
 - Tests that read source code or built artifacts and assert on their text: source greps, "file contains X", snapshots or goldens taken from the code under test, copied inventories or manifests. Expected encodings come from the spec, the real system, or are worked out by hand. Consistency of repository files is `just check`'s job, not a test's.
 - Assertions on implementation shape: which function was called, with which arguments, in which order, unless that order is the contract.
 - Self-comparisons and expected values computed by the code under test.
-- Mocks that supply the behaviour being asserted, and test-only seams in production code. Parameters production also passes (path, clock, seed, the model client) are not seams. The one exception is `YOURTERMS_UPDATE_STAND_IN`, which points the desktop app's own updater at a stand-in for the releases, their keys and the installer's hand-off, because the app updates itself only on Windows and the maintainer wants each state of that update proven in the Linux flows; only a build that is not packaged reads it, which a test checks ([the desktop's tests](../apps/desktop/README.md#tests)).
+- Mocks that supply the behaviour being asserted, and test-only seams in production code. Parameters production also passes (path, clock, seed, the model client) are not seams. The one exception is the desktop app's update stand-in, with its reason in [the desktop's end-to-end flows](../apps/desktop/README.md#end-to-end-flows).
 - Tests without a meaningful assertion, and negative controls that pass for an unrelated reason.
 - Fixtures that invent behaviour the real system never produces. A provider's own stream (its HTTP chunks), where a test needs one, is recorded from the real provider, never written by hand; the stand-in model is the one exception, under [How to write them](#how-to-write-them).
 

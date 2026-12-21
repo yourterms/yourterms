@@ -1,11 +1,5 @@
 import * as Tooltip from "@radix-ui/react-tooltip";
-import {
-  type ReactNode,
-  type RefObject,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { AppUpdates, Updates } from "../preload/bridge.ts";
 import { DownloadIcon, ErrorIcon, Spinner } from "./icons.tsx";
 import { t } from "./messages.ts";
@@ -26,38 +20,63 @@ export function useUpdates(): Updates | null {
   return updates;
 }
 
-/**
- * Restart to update, as the rail's icon and Settings › Updates offer it: at once, as ChatGPT's and
- * VS Code's do, since a reply goes on on the agent host and drafts are kept; only while an unsent
- * message holds attached files, which a restart removes, it asks first, as Claude's and ChatGPT's
- * ask when something local would be lost. `returnFocus` gets focus back when the member cancels.
- */
-export function useRestart(
-  updates: Updates | null,
-  returnFocus: RefObject<HTMLElement | null>,
-): { restart: () => void; dialog: ReactNode } {
-  const [asking, setAsking] = useState(false);
+// The question the updater asks when Restart to update would remove files attached to messages
+// not sent, as Claude's and ChatGPT's ask only when something local would be lost: the updater
+// decides to ask, from what it knows of the files when the click comes, and this dialog only shows
+// that state, for the version and action it names. Restart there is a click on that action, so it
+// restarts for that offer only; the dialog goes when the state does, as when the offer is replaced
+// or no files are held any more. Mounted once in the window, outside the narrow window's drawer.
+export function UpdateQuestion() {
+  const updates = useUpdates();
   const status = updates?.status;
-  const install = () => {
-    if (status?.state === "ready")
-      window.updates.install(status.version, status.action);
-  };
-  const restart = () => (updates?.filesHeld ? setAsking(true) : install());
-  const dialog = (
+  const asking = status?.state === "asking" ? status : null;
+  // Focus goes back where it was when the question came, the icon or Settings' button.
+  const opener = useRef<HTMLElement | null>(null);
+  const [shown, setShown] = useState<string | null>(null);
+  const key = asking && `${asking.version} ${asking.action}`;
+  const answered = useRef(false);
+  if (key !== shown) {
+    setShown(key);
+    answered.current = false;
+    if (key) opener.current = document.activeElement as HTMLElement | null;
+  }
+  return (
     <ConfirmDialog
-      open={asking}
-      onOpenChange={setAsking}
+      open={asking !== null}
+      onOpenChange={(open) => {
+        if (open || !asking || answered.current) return;
+        window.updates.cancel(asking.version, asking.action);
+      }}
       title={t("update.confirm.title")}
       description={t("update.confirm.description")}
       confirm="update.confirm.restart"
       onConfirm={async () => {
-        install();
+        if (asking) {
+          answered.current = true;
+          window.updates.install(asking.version, asking.action);
+        }
         return null;
       }}
-      returnFocus={returnFocus}
+      returnFocus={opener}
     />
   );
-  return { restart, dialog };
+}
+
+// Says each change of the update's state to screen readers, never each percent, from outside the
+// narrow window's drawer, so a change is heard with the drawer closed too; empty until there is
+// something to say, so the first change is heard.
+export function UpdateAnnouncer() {
+  const updates = useUpdates();
+  const status = updates?.status;
+  const said =
+    status?.state === "downloading"
+      ? t("update.icon.downloadingUnknown")
+      : updates && iconWords(updates);
+  return (
+    <span role="status" className="sr-only">
+      {said}
+    </span>
+  );
 }
 
 /** What the icon shows, in words: its hover text and accessible name. */
@@ -71,6 +90,7 @@ function iconWords(updates: Updates): string | null {
         ? t("update.icon.downloadingUnknown")
         : t("update.icon.downloading", { percent: status.percent });
     case "ready":
+    case "asking":
       return t("update.icon.ready", { version: status.version });
     case "installing":
       return t("update.icon.installing");
@@ -84,27 +104,16 @@ function iconWords(updates: Updates): string | null {
 
 // The app's update at the rail's foot, above the member's picture, as ChatGPT's rail and sidebar
 // footer show it: absent while there is nothing to do, a ring filling clockwise from 12 o'clock as
-// the download comes, the accent badge once it is ready, whose click restarts at once, a spinner
-// while it restarts, and the error icon when it failed, whose click tries once more. Its words are
-// its hover text, to the right as the rail's others, and its accessible name; a live region says
-// each change of state, never each percent. A failed check shows only in Settings › Updates.
+// the download comes, the accent badge once it is ready, whose click restarts at once (or has the
+// updater ask, `UpdateQuestion`), a spinner while it restarts, and the error icon when it failed,
+// whose click tries once more. Its words are its hover text, to the right as the rail's others, and
+// its accessible name; `UpdateAnnouncer` says each change of state. A failed check shows only in
+// Settings › Updates.
 export function UpdateIcon() {
   const updates = useUpdates();
-  const tile = useRef<HTMLButtonElement>(null);
-  const { restart, dialog } = useRestart(updates, tile);
   const words = updates && iconWords(updates);
   const status = updates?.status;
-  // The live region names the state, not the percentage, so a download says so once.
-  const said =
-    status?.state === "downloading"
-      ? t("update.icon.downloadingUnknown")
-      : words;
-  const live = (
-    <span role="status" className="sr-only">
-      {said}
-    </span>
-  );
-  if (!status || !words) return live;
+  if (!status || !words) return null;
   const box = "grid h-8 w-9 place-items-center rounded-lg";
   let icon: ReactNode;
   if (status.state === "downloading")
@@ -124,21 +133,26 @@ export function UpdateIcon() {
         </span>
       </span>
     );
-  else if (status.state === "ready" || status.state === "failed")
+  else if (
+    status.state === "ready" ||
+    status.state === "asking" ||
+    status.state === "failed"
+  )
     icon = (
       <button
-        ref={tile}
         type="button"
         aria-label={words}
         aria-disabled={updates.checking && status.state === "failed"}
         onClick={() => {
-          if (status.state === "ready") restart();
-          else if (!updates.checking && "action" in status)
-            window.updates.install(status.version, status.action);
+          // Restart to update, or Try again once no check runs; the updater decides whether to
+          // ask first. While it asks, its dialog answers.
+          if (status.state === "asking" || !("action" in status)) return;
+          if (status.state === "failed" && updates.checking) return;
+          window.updates.install(status.version, status.action);
         }}
         className={`control group/update ${box} hover:bg-hover active:bg-press`}
       >
-        {status.state === "ready" ? (
+        {status.state !== "failed" ? (
           <span className="grid size-6 place-items-center rounded-full bg-accent text-on-accent group-hover/update:bg-accent-hover [&>svg]:size-3.5">
             <DownloadIcon />
           </span>
@@ -160,26 +174,22 @@ export function UpdateIcon() {
       </span>
     );
   return (
-    <>
-      <Tooltip.Provider delayDuration={300}>
-        <Tooltip.Root>
-          <Tooltip.Trigger asChild onFocus={tabFocusOnly}>
-            {icon}
-          </Tooltip.Trigger>
-          <Tooltip.Portal>
-            <Tooltip.Content
-              side="right"
-              sideOffset={6}
-              className="z-50 rounded-md bg-fg px-2 py-1 text-small text-window data-[state=closed]:animate-fade-out data-[state=delayed-open]:animate-fade-in"
-            >
-              {words}
-            </Tooltip.Content>
-          </Tooltip.Portal>
-        </Tooltip.Root>
-      </Tooltip.Provider>
-      {live}
-      {dialog}
-    </>
+    <Tooltip.Provider delayDuration={300}>
+      <Tooltip.Root>
+        <Tooltip.Trigger asChild onFocus={tabFocusOnly}>
+          {icon}
+        </Tooltip.Trigger>
+        <Tooltip.Portal>
+          <Tooltip.Content
+            side="right"
+            sideOffset={6}
+            className="z-50 rounded-md bg-fg px-2 py-1 text-small text-window data-[state=closed]:animate-fade-out data-[state=delayed-open]:animate-fade-in"
+          >
+            {words}
+          </Tooltip.Content>
+        </Tooltip.Portal>
+      </Tooltip.Root>
+    </Tooltip.Provider>
   );
 }
 

@@ -54,8 +54,18 @@ type Ghost = {
   verified: { version: string; sum: string; by: number } | null;
   /** A version a check found newer releases than. */
   superseded: string | null;
-  /** The member's Restart to update, for the install of the download `job` left. */
-  grant: { version: string; sum: string; job: number } | null;
+  /**
+   * The member's Restart to update, for the install of the download `job` left; `confirmed` when
+   * it answered the question asked while files were held.
+   */
+  grant: {
+    version: string;
+    sum: string;
+    job: number;
+    confirmed: boolean;
+  } | null;
+  /** Restart to update clicked while files were held, for this download: the window asks. */
+  asking: { version: string; sum: string; job: number } | null;
   /** Try again, given for this version and sum, and the check it started. */
   retry: { version: string; sum: string; g: number | null } | null;
   /** The one download Try again's check allows; `job` once a download carries it. */
@@ -110,7 +120,11 @@ class Broken extends Error {}
 const reached = new Set<string>();
 
 const labelOf = (status: UpdateStatus) =>
-  status.state === "ready" ? "Restart to update" : "Try again";
+  status.state === "ready"
+    ? "Restart to update"
+    : status.state === "asking"
+      ? "Restart"
+      : "Try again";
 
 /** The versions a profile holds back for a start as RUNNING: the newer ones it records. */
 const pendingOn = (saved: Saved) =>
@@ -129,6 +143,7 @@ function seed(saved: Saved, supported = true): Node {
     verified: null,
     superseded: null,
     grant: null,
+    asking: null,
     retry: null,
     fetch: null,
     job: null,
@@ -162,6 +177,7 @@ const copy = (g: Ghost): Ghost => ({
   ...g,
   live: g.live && { ...g.live },
   grant: g.grant && { ...g.grant },
+  asking: g.asking && { ...g.asking },
   retry: g.retry && { ...g.retry },
   fetch: g.fetch && { ...g.fetch },
   job: g.job && { ...g.job },
@@ -221,6 +237,7 @@ type Of<U, T> = Extract<U, { type: T }>;
 function withdraw(g: Ghost): void {
   g.verified = null;
   g.grant = null;
+  g.asking = null;
   g.fetch = null;
 }
 
@@ -248,6 +265,7 @@ const observers: {
   },
   filesHeld(g, { held }) {
     g.filesHeld = held;
+    if (!held) g.asking = null;
   },
   release(g, { result }) {
     if (
@@ -318,10 +336,28 @@ const observers: {
     if (!g.verified) return;
     const { sum } = g.verified;
     if (shown.label === "Try again") g.retry = { version, sum, g: null };
-    else if (g.file) {
-      g.grant = { version, sum, job: g.file.job };
+    else if (!g.file) return;
+    else if (shown.label === "Restart to update" && g.filesHeld)
+      g.asking = { version, sum, job: g.file.job };
+    else {
+      const { asking } = g;
+      const confirmed =
+        shown.label === "Restart" &&
+        asking?.version === version &&
+        asking.sum === sum &&
+        asking.job === g.file.job;
+      g.grant = { version, sum, job: g.file.job, confirmed };
+      g.asking = null;
+      if (confirmed) reached.add("a restart confirmed while files were held");
       if (g.live) reached.add("Restart to update while a check runs");
     }
+  },
+  cancel(g, { version, action }, before) {
+    const shown = offered(before);
+    if (shown?.label !== "Restart") return;
+    if (shown.version !== version || shown.action !== action) return;
+    g.asking = null;
+    reached.add("a question cancelled");
   },
 };
 
@@ -341,6 +377,14 @@ function named(
     broken(`I2 ${what} of ${version} after a check found a newer one`);
   if (g.verified?.version !== version || g.verified.sum !== sum)
     broken(`I1 ${what} of ${version} that the live check has not verified`);
+}
+
+/** A click's restart that drops attached files answered the question asked for that offer. */
+function confirmedIfFilesHeld(g: Ghost, version: string, broken: Broke) {
+  if (g.filesHeld && !g.grant?.confirmed)
+    broken(
+      `I4 a click restarted for ${version} and dropped attached files without a confirmation of that offer`,
+    );
 }
 
 /** Whether the member's Restart to update covers this install, which uses it up. */
@@ -367,15 +411,21 @@ const performers: {
   cleanUp(next) {
     next.pending.push({ kind: "cleanedUp" });
   },
-  fetchRelease(next, { g: generation }, broken) {
+  fetchRelease(next, { g: generation, channel }, broken) {
     const g = next.ghost;
+    if (channel !== g.channel)
+      broken(`I1 a check of ${channel}, not the member's ${g.channel}`);
     if (g.live) broken("I9 a second check while one was under way");
     g.live = { g: generation, candidate: null };
     g.maxG = generation;
     if (g.retry && g.retry.g === null) g.retry.g = generation;
     push(next, { kind: "release", g: generation });
   },
-  fetchList(next, { g: generation }) {
+  fetchList(next, { g: generation, channel }, broken) {
+    if (channel !== next.ghost.channel)
+      broken(
+        `I1 a signed list read for ${channel}, not the member's ${next.ghost.channel}`,
+      );
     const version = next.ghost.live?.candidate ?? "";
     push(next, { kind: "list", g: generation, version });
   },
@@ -409,6 +459,7 @@ const performers: {
     if (g.file?.job === job) g.file = null;
     if (g.grant?.job === job) g.grant = null;
     if (g.fetch?.job === job) g.fetch = null;
+    if (g.asking?.job === job) g.asking = null;
   },
   handOver(next, { job, saved }, broken) {
     const g = next.ghost;
@@ -420,6 +471,7 @@ const performers: {
     const { version, sum } = file;
     named(g, "handover", version, sum, broken);
     const clicked = consented(g, version, sum, job);
+    if (clicked) confirmedIfFilesHeld(g, version, broken);
     if (clicked) g.grant = null;
     else {
       if (!g.automatic)
@@ -548,6 +600,37 @@ function promises(
   if (fired) noteFired(before);
   if (event.type === "list" && !isStale(before, event))
     downloads(before, next, event.g, broken);
+  sameDownloadKept(before, effects, broken);
+  if (event.type === "poll") pollReads(before, effects, broken);
+}
+
+/** While the profile could not be read, the half-minute look reads it again. */
+function pollReads(before: Node, effects: Effect[], broken: Broke): void {
+  const { status } = view(before.state);
+  if (status.state !== "failed" || status.reason !== "unread") return;
+  if (!effects.some((each) => each.type === "load"))
+    broken("I7 the half-minute look did not read the profile again");
+}
+
+/**
+ * A download of the version and sum of the download under way or ready before the step: that one
+ * goes on, and is never thrown away to start the same again.
+ */
+function sameDownloadKept(
+  before: Node,
+  effects: Effect[],
+  broken: Broke,
+): void {
+  const g = before.ghost;
+  for (const effect of effects) {
+    if (effect.type !== "download") continue;
+    const same = (each: { version: string; sum: string } | null) =>
+      each?.version === effect.version && each.sum === effect.sum;
+    if (same(g.job) || same(g.file))
+      broken(
+        `I3 ${effect.version} under way or ready was thrown away and downloaded again`,
+      );
+  }
 }
 
 /** A Restart to update or Try again the window took that no install, check or download took up. */
@@ -644,6 +727,21 @@ function window(next: Node, broken: (rule: string) => never): void {
   remember(next);
 }
 
+/** The window asks whether to restart exactly while the member's click with files held left it to. */
+function askShown(
+  g: Ghost,
+  status: UpdateStatus,
+  handing: boolean,
+  broken: Broke,
+): boolean {
+  const asking = !handing && g.asking !== null;
+  if ((status.state === "asking") !== asking)
+    broken(
+      `I10 the window ${asking ? "does not ask" : "asks"} whether to restart while files are held`,
+    );
+  return asking;
+}
+
 /** The window shows a download exactly while one is under way, with its last percentage, then ready. */
 function downloadShown(
   g: Ghost,
@@ -660,7 +758,8 @@ function downloadShown(
     broken(
       `I10 the window shows ${status.percent}% of a download that reported ${g.job?.percent}%`,
     );
-  const ready = !handing && !downloading && g.file !== null;
+  const asking = askShown(g, status, handing, broken);
+  const ready = !handing && !downloading && !asking && g.file !== null;
   if ((status.state === "ready") !== ready)
     broken(
       `I10 the window shows ${status.state} while a checked download is ${ready ? "" : "not "}ready`,
@@ -683,12 +782,15 @@ function remember(next: Node): void {
 }
 
 /**
- * The action the window shows on the update: Restart to update on a ready one, also while a check
- * runs, and otherwise none while it checks.
+ * The action the window shows on the update: Restart to update on a ready one and the question's
+ * Restart, also while a check runs, and otherwise none while it checks.
  */
 function offered({ state }: Node): Shown | null {
   const { checking, status } = view(state);
-  if (!("action" in status) || (checking && status.state !== "ready"))
+  if (
+    !("action" in status) ||
+    (checking && status.state !== "ready" && status.state !== "asking")
+  )
     return null;
   return {
     version: status.version,
@@ -757,6 +859,8 @@ function moves(node: Node): Move[] {
   if (shown) {
     const { version, action } = shown;
     add(`${shown.label} on ${version}`, { type: "click", version, action });
+    if (shown.label === "Restart")
+      add(`Cancel on ${version}`, { type: "cancel", version, action });
   }
   // A click the window sent for what it showed before, as just before a check began.
   const late = node.shown.find(
@@ -769,8 +873,27 @@ function moves(node: Node): Move[] {
       label,
       () => lateClick(node, label, { type: "click", version, action }),
     ]);
+    if (late.label === "Restart")
+      out.push([
+        `late Cancel on ${version}`,
+        () =>
+          lateClick(node, `late Cancel on ${version}`, {
+            type: "cancel",
+            version,
+            action,
+          }),
+      ]);
   }
   out.push(["restart", () => restart(node)]);
+  // A handover's result naming another download than the one handed over.
+  const handing = node.ghost.handing;
+  if (handing !== null)
+    for (const result of ["started", "failed", "unrecorded"] as const)
+      add(`installer of another download: ${result}`, {
+        type: "handedOver",
+        job: handing + 1,
+        result,
+      });
   for (const pending of node.pending) completions(node, pending, out);
   return out;
 }
@@ -994,12 +1117,21 @@ function key(node: Node): string {
         : early > every
           ? "far"
           : "later";
-  const json = JSON.stringify([state, due, ghost, pending, saved, away, shown])
-    // The deadline itself is in `due`.
-    .replace(/"deadline":-?\d+/, '"deadline":0');
-  const ids = [...new Set([...json.matchAll(ID)].map((m) => Number(m[2])))];
+  // The deadline itself is in `due`.
+  const plain = { ...state, deadline: null };
+  const json = JSON.stringify([plain, due, ghost, pending, saved, away, shown]);
+  // One pass finds the ids; the string is rebuilt from its slices with each id's rank.
+  const found = [...json.matchAll(ID)];
+  const ids = [...new Set(found.map((m) => Number(m[2])))];
   const rank = new Map(ids.sort((x, y) => x - y).map((id, i) => [id, i]));
-  return json.replace(ID, (_, name, id) => `"${name}":${rank.get(Number(id))}`);
+  let out = "";
+  let at = 0;
+  for (const m of found) {
+    const end = (m.index ?? 0) + m[0].length;
+    out += json.slice(at, end - (m[2] ?? "").length) + rank.get(Number(m[2]));
+    at = end;
+  }
+  return out + json.slice(at);
 }
 
 /** Walks every order of events, breadth first, to `depth` events after each seed's start. */
@@ -1065,12 +1197,15 @@ const found = (saved: Saved) => last(replay(saved, FOUND));
 
 const REACHED = [
   "Restart to update while a check runs",
+  "a question cancelled",
+  "a restart confirmed while files were held",
   "Try again's check verified the failed version",
   "a check owed a failed download its retry",
   "a click sent before a check began, delivered during it",
   "a download's progress",
   "a handover whose version could not be recorded",
   "a late click",
+  "a late handedOver",
   "a late list",
   "a late progress",
   "a late release",
@@ -1094,12 +1229,23 @@ const reachedByAll = new Set<string>();
 
 // One walk per start, and one per start with a release already found, so each stays well within
 // a test's time on a loaded machine.
+/**
+ * The starts below each `start`'s first event, split in `parts`: the walk from each part's nodes
+ * goes one event less deep, so it covers the same orders as the walk from `start`, in parts that
+ * each stay well within a test's time on a loaded machine.
+ */
+const split = (from: string, start: () => Node, depth: number, parts: number) =>
+  Array.from({ length: parts }, (_, part) => ({
+    from: `${from} (part ${part + 1} of ${parts})`,
+    depth: depth - 1,
+    seeds: () =>
+      moves(start())
+        .filter((_, i) => i % parts === part)
+        .map(([, move]) => move()),
+  }));
+
 test.each([
-  ...SEEDS.map((saved) => ({
-    from: label(saved),
-    depth: 8,
-    seeds: () => [seed(saved)],
-  })),
+  ...SEEDS.flatMap((saved) => split(label(saved), () => seed(saved), 8, 2)),
   {
     from: "a copy that does not update itself",
     depth: 8,
@@ -1107,13 +1253,11 @@ test.each([
       seed({ channel: "stable", automatic: true, unresolved: [] }, false),
     ],
   },
-  ...SEEDS.map((saved) => ({
-    from: `${label(saved)}, a release found`,
-    depth: 6,
-    seeds: () => [found(saved)],
-  })),
+  ...SEEDS.flatMap((saved) =>
+    split(`${label(saved)}, a release found`, () => found(saved), 6, 3),
+  ),
 ])(
-  "the updater keeps its rules in every order of events from $from, up to $depth events",
+  "the updater keeps its rules in every order of events from $from, up to $depth more events",
   ({ seeds, depth }) => {
     reached.clear();
     const { states, transitions } = explore(seeds(), depth);
@@ -1124,7 +1268,7 @@ test.each([
 
 // A narrower walk fails here rather than passing on less.
 test("the walks reach every situation the rules turn on", () => {
-  expect([...reachedByAll].sort()).toEqual(REACHED);
+  expect([...reachedByAll].sort()).toEqual([...REACHED].sort());
 });
 
 const OFF: Saved = { channel: "stable", automatic: false, unresolved: [] };
@@ -1280,6 +1424,48 @@ test("Try again whose check the member's switch of channel replaced downloads no
   ]);
   expect(started(nodes)).toEqual({ downloads: [], installs: [] });
   expect(status(nodes)).toMatchObject({ state: "failed", version: A });
+});
+
+// The question belongs to the offer it was asked for: a newer release ends it, and its Restart, sent
+// late, installs nothing; the new offer needs a click of its own, which asks again.
+test("a question asked for one offer does not restart for the offer that replaced it", () => {
+  const asked = replay(OFF, [
+    ...FOUND,
+    "files attached",
+    "download: ready",
+    `Restart to update on ${A}`,
+  ]);
+  expect(status(asked)).toMatchObject({ state: "asking", version: A });
+  const nodes = replay(last(asked), [
+    ...checkFinds(B),
+    "download: ready",
+    `late Restart on ${A}`,
+    `Restart to update on ${B}`,
+  ]);
+  expect(started(nodes).installs).toEqual([]);
+  expect(status(nodes)).toMatchObject({ state: "asking", version: B });
+});
+
+// The walk keeps the last two actions the window showed, so it never sends Cancel for a question
+// two questions back.
+test("a Cancel sent for an earlier question leaves the newer one open", () => {
+  const first = replay(OFF, [
+    ...FOUND,
+    "files attached",
+    "download: ready",
+    `Restart to update on ${A}`,
+  ]);
+  const earlier = status(first);
+  const nodes = replay(last(first), [
+    `Cancel on ${A}`,
+    `Restart to update on ${A}`,
+  ]);
+  const late = apply(last(nodes), "late Cancel", {
+    type: "cancel",
+    version: A,
+    action: "action" in earlier ? earlier.action : 0,
+  });
+  expect(view(late.state).status).toMatchObject({ state: "asking" });
 });
 
 test("Restart to update clicked while a check runs installs at once, and that check's answer changes nothing", () => {

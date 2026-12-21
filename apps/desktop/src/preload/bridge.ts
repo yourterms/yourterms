@@ -181,6 +181,11 @@ export type UpdateStatus =
       action: number;
       installsWhenAway: boolean;
     }
+  /**
+   * Restart to update was clicked while an unsent message holds attached files, which a restart
+   * removes: the window asks, and only Restart on `action` confirms; Cancel names it too.
+   */
+  | { state: "asking"; version: string; action: number }
   /** The app is closing for the installer, which opens the new version when it ends. */
   | { state: "installing"; version: string }
   /**
@@ -245,6 +250,8 @@ export type AppUpdates = {
    * action the window does not offer now changes nothing.
    */
   install(version: string, action: number): void;
+  /** Cancel on the question whether to restart while files are held, for its `action`. */
+  cancel(version: string, action: number): void;
   /**
    * Whether a draft holds attached files, which a restart loses, so an automatic update waits;
    * the window says so each time it changes.

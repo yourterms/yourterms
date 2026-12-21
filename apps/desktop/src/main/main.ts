@@ -46,6 +46,7 @@ import {
   removeReplaced,
   runInstaller,
 } from "./updates.ts";
+import { fitInto } from "./window-place.ts";
 
 // Set by Forge's Vite plugin: the dev server URL under `electron-forge start`, undefined when packaged.
 declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string | undefined;
@@ -124,8 +125,9 @@ function permitted(permission: string, url: string | undefined): boolean {
 const windowFile = () => path.join(app.getPath("userData"), "window.json");
 
 /**
- * The window's last place and size, and whether it was maximized; null when none was saved, the
- * file is not ours, or no screen shows that place any more, as after a monitor was unplugged.
+ * The window's last place and size, fitted into the work area of the display nearest it
+ * (window-place.ts), and whether it was maximized; null when none was saved or the file is not
+ * ours.
  */
 function savedWindow(): { bounds: Rectangle; maximized: boolean } | null {
   let saved: { bounds?: Partial<Rectangle>; maximized?: unknown };
@@ -138,12 +140,7 @@ function savedWindow(): { bounds: Rectangle; maximized: boolean } | null {
   if (![x, y, width, height].every(Number.isSafeInteger)) return null;
   const bounds = { x, y, width, height } as Rectangle;
   const area = screen.getDisplayMatching(bounds).workArea;
-  const shown =
-    bounds.x < area.x + area.width &&
-    bounds.x + bounds.width > area.x &&
-    bounds.y < area.y + area.height &&
-    bounds.y + bounds.height > area.y;
-  return shown ? { bounds, maximized: saved.maximized === true } : null;
+  return { bounds: fitInto(bounds, area), maximized: saved.maximized === true };
 }
 
 function createWindow(): void {
@@ -656,6 +653,10 @@ function updateApp(): void {
   ipcMain.on("updates:install", (_event, version: unknown, action: unknown) => {
     if (typeof version === "string" && typeof action === "number")
       updater.install(version, action);
+  });
+  ipcMain.on("updates:cancel", (_event, version: unknown, action: unknown) => {
+    if (typeof version === "string" && typeof action === "number")
+      updater.cancel(version, action);
   });
   ipcMain.on("updates:setFilesHeld", (_event, held: unknown) =>
     updater.setFilesHeld(held === true),

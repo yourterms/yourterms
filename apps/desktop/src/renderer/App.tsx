@@ -87,7 +87,7 @@ import { openedNow } from "./sidebar/Activity.tsx";
 import { AgentDialog, type AgentLooks } from "./sidebar/AgentDialog.tsx";
 import { AgentsSidebar } from "./sidebar/AgentsSidebar.tsx";
 import { TopBar, useMenuCommands } from "./TopBar.tsx";
-import { UpdateIcon } from "./UpdateIcon.tsx";
+import { UpdateAnnouncer, UpdateIcon, UpdateQuestion } from "./UpdateIcon.tsx";
 import { paneDraftId, usePane } from "./usePane.ts";
 import { useStable } from "./useStable.ts";
 import { FileViewerHost } from "./viewer/FileViewer.tsx";
@@ -489,6 +489,8 @@ function AgentsView({
       {agentParts.dialogs}
       {newAgent.dialog}
       {settings.dialog}
+      <UpdateQuestion />
+      <UpdateAnnouncer />
       {forwarding.dialog}
       <ShareFile.Provider value={forwarding.share}>
         <FileViewerHost />

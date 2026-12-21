@@ -78,6 +78,12 @@ type Phase =
   | { kind: "downloading"; id: number; percent: number | null }
   | { kind: "ready"; id: number; job: number }
   /**
+   * Restart to update was clicked while an unsent message held attached files, which the restart
+   * removes: the window asks whether to restart anyway, and only a click on this phase's own action
+   * restarts. It ends with Cancel, once no files are held, or with the offer.
+   */
+  | { kind: "asking"; id: number; job: number }
+  /**
    * `added`: this handover added the version to `unresolved`, which taking it back undoes.
    * `clicked`: the member's click started it, so the app closes once the installer takes over.
    */
@@ -177,8 +183,12 @@ export type Event =
   | { type: "progress"; job: number; percent: number }
   /** How download `job` ended: a checked installer, or why not. */
   | { type: "transfer"; job: number; result: "ready" | "download" | "verify" }
-  /** Restart to update or Try again, on the version and action the window showed. */
+  /**
+   * Restart to update, its confirmation or Try again, on the version and action the window showed.
+   */
   | { type: "click"; version: string; action: number }
+  /** Cancel on the question whether to restart while files are held, for the action it showed. */
+  | { type: "cancel"; version: string; action: number }
   | { type: "filesHeld"; held: boolean }
   /** The half-minute look whether a ready download may install by itself. */
   | { type: "poll" }
@@ -271,9 +281,15 @@ function withdraw({ s, effects }: Draft): void {
   const phase = s.offer?.phase;
   if (phase?.kind === "downloading")
     effects.push({ type: "discard", job: phase.id });
-  if (phase?.kind === "ready")
+  if (phase?.kind === "ready" || phase?.kind === "asking")
     effects.push({ type: "discard", job: phase.job });
   s.offer = null;
+}
+
+/** The offer's download waits for a click, under a new action. */
+function ready(d: Draft, job: number): void {
+  const offer = d.s.offer;
+  if (offer) offer.phase = { kind: "ready", id: fresh(d), job };
 }
 
 function download(d: Draft, offer: Offer): void {
@@ -481,13 +497,29 @@ const on: Handlers = {
     const offer = d.s.offer;
     if (!offer || shown?.version !== version || shown.action !== action) return;
     const phase = offer.phase;
-    if (phase.kind === "ready") handOver(d, offer, phase.job, true);
+    // A restart that would remove attached files asks first, from what the updater knows of them
+    // now, whatever the window believed when it was clicked; only the question's own action
+    // confirms it.
+    if (phase.kind === "ready" && d.s.filesHeld)
+      offer.phase = { kind: "asking", id: fresh(d), job: phase.job };
+    else if (phase.kind === "ready" || phase.kind === "asking")
+      handOver(d, offer, phase.job, true);
     // Try again checks the release again first.
     else if (phase.kind === "failed")
       startCheck(d, { offer: offer.id, failure: phase.id });
   },
+  cancel(d, { version, action }) {
+    const shown = offered(d.s);
+    const phase = d.s.offer?.phase;
+    if (phase?.kind !== "asking" || shown?.version !== version) return;
+    if (shown.action !== action) return;
+    ready(d, phase.job);
+  },
+  // With no files held, the question has nothing left to ask: Restart to update restarts at once.
   filesHeld(d, { held }) {
     d.s.filesHeld = held;
+    const phase = d.s.offer?.phase;
+    if (!held && phase?.kind === "asking") ready(d, phase.job);
     autoInstall(d);
   },
   poll(d) {
@@ -606,6 +638,8 @@ function status(s: State): UpdateStatus {
         action: phase.id,
         installsWhenAway: automaticMay(s, offer),
       };
+    case "asking":
+      return { state: "asking", version, action: phase.id };
     case "handingOver":
       return { state: "installing", version };
     case "failed":
