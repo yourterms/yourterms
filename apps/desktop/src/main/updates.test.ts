@@ -19,7 +19,7 @@ import releaseKeys from "../../../../packages/protocol/src/release-key.json" wit
 };
 import type { Updates } from "../preload/bridge.ts";
 import { isRelease } from "./update-core.ts";
-import { builtIn, createUpdater, windows } from "./updates.ts";
+import { builtIn, CannotUpdate, createUpdater, windows } from "./updates.ts";
 
 // Folder removals a test can hold, as a slow disk delays them; each one's promise is kept, so a
 // test can wait for them to end.
@@ -1346,6 +1346,43 @@ test("a kept file changed after the download was ready fails the hand-over as a 
     reason: "verify",
   });
   expect(native.checks).toBe(0);
+});
+
+// A platform that finds at the hand-over that the installation can no longer update itself says
+// why, and the window says it with the failure.
+test("a feed that cannot be made because the app can no longer be written fails the hand-over with that reason", async () => {
+  const github = gitHub([stable], stable);
+  const updater = createUpdater({
+    version: "2027.1.1",
+    unsupported: null,
+    settingsFile: join(home, "updates.json"),
+    folder: join(home, "Updates"),
+    releases: "https://api.github.com/repos/yourterms/yourterms/releases",
+    fetch: github.fetch,
+    idleSeconds: () => 0,
+    platform: {
+      ...windows,
+      feed: async () => {
+        throw new CannotUpdate("readOnly");
+      },
+    },
+    builtIn: {
+      prepare: async () => {},
+      restart: () => new Promise(() => {}),
+    },
+    onChange: () => {},
+  });
+  updater.start();
+  await expect.poll(() => updater.state().status.state).toBe("ready");
+  const shown = updater.state().status;
+  updater.install("2027.1.2", "action" in shown ? shown.action : 0);
+  await expect
+    .poll(() => updater.state().status)
+    .toMatchObject({
+      state: "failed",
+      version: "2027.1.2",
+      reason: "readOnly",
+    });
 });
 
 // A restart the built-in updater refuses on a later turn, or that does not happen, ends the

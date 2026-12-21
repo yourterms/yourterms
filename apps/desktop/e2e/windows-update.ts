@@ -16,11 +16,13 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  closeSync,
   copyFileSync,
   createReadStream,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -834,6 +836,15 @@ async function check(): Promise<void> {
         await until("the old app ending", 30, () =>
           apps().length === 0 ? true : undefined,
         );
+        // Its uninstaller stops, changing nothing, while the ended app's program is still held.
+        await until("the old app's program to be free", 30, () => {
+          try {
+            closeSync(openSync(path.join(nsisHome, "YourTerms.exe"), "r+"));
+            return true;
+          } catch {
+            return undefined;
+          }
+        });
         run(path.join(nsisHome, "Uninstall YourTerms.exe"), ["/S"]);
         await until("the old app's uninstall", 60, () =>
           existsSync(nsisHome) || registered() ? undefined : true,

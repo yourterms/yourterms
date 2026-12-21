@@ -199,13 +199,21 @@ export type UpdateStatus =
    * when they do not match the signed list, so they are never installed, `install` when the
    * built-in updater could not get it ready or restart into it, `unrecorded` when the version could
    * not be written to the profile first, so nothing was handed over, `unfinished` when the app
-   * decided to install it earlier and has not run it since. Try again checks the release again
-   * first and downloads it once.
+   * decided to install it earlier and has not run it since, `notWritable` or `readOnly` when the
+   * installation could no longer update itself at the hand-over, as `Unsupported` says. Try again
+   * checks the release again first and downloads it once.
    */
   | {
       state: "failed";
       version: string;
-      reason: "download" | "verify" | "install" | "unrecorded" | "unfinished";
+      reason:
+        | "download"
+        | "verify"
+        | "install"
+        | "unrecorded"
+        | "unfinished"
+        | "notWritable"
+        | "readOnly";
       action: number;
     };
 

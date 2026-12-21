@@ -85,6 +85,18 @@ export type Checked = { path: string; sum: string; size: number };
 /** A file handed to a feed that is no longer what the signed list says. */
 export class Mismatch extends Error {}
 
+/**
+ * A feed that cannot be made because the installation can no longer update itself, as when the app
+ * is no longer in a place it can write: `reason` says why, as `Unsupported` does.
+ */
+export class CannotUpdate extends Error {
+  readonly reason: "notWritable" | "readOnly";
+  constructor(reason: "notWritable" | "readOnly") {
+    super(reason);
+    this.reason = reason;
+  }
+}
+
 /** The SHA-256 and size of the file at `file`. */
 async function sumOf(file: string): Promise<{ sum: string; size: number }> {
   const hash = createHash("sha256");
@@ -834,7 +846,7 @@ export function createUpdater(options: {
   // for it: that ends the wait, not the operation, whose end still tells what it installed.
   function handOver(id: number, saved: Saved): void {
     const job = jobs.get(id);
-    const handed = (result: "started" | "failed" | "verify" | "unrecorded") =>
+    const handed = (result: Extract<Event, { type: "handedOver" }>["result"]) =>
       dispatch({ type: "handedOver", job: id, result });
     const files = job?.files;
     if (!job || !files || !writeSaved(options.settingsFile, saved)) {
@@ -866,7 +878,13 @@ export function createUpdater(options: {
           "updates: the built-in updater could not get it ready",
           error,
         );
-        handed(error instanceof Mismatch ? "verify" : "failed");
+        handed(
+          error instanceof Mismatch
+            ? "verify"
+            : error instanceof CannotUpdate
+              ? error.reason
+              : "failed",
+        );
       },
     );
   }

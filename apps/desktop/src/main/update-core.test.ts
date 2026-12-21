@@ -1056,6 +1056,10 @@ function results(pending: Pending, saved: Saved): [string, Event][] {
           { type: "handedOver", job: pending.job, result: "verify" },
         ],
         [
+          "app no longer writable",
+          { type: "handedOver", job: pending.job, result: "notWritable" },
+        ],
+        [
           "record not written",
           { type: "handedOver", job: pending.job, result: "unrecorded" },
         ],
