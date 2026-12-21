@@ -3,12 +3,14 @@ import type { ClientResult, LearningChange } from "@yourterms/protocol";
 import {
   createContext,
   type RefObject,
+  useCallback,
   useContext,
   useId,
   useRef,
   useState,
 } from "react";
-import { useRowState } from "../chat/virtualRows.tsx";
+import { useRowDialog, useRowState } from "../chat/virtualRows.tsx";
+import { useHandOnFocus } from "../focus.ts";
 import { IconButton } from "../IconButton.tsx";
 import { ChevronDownIcon, CloseIcon } from "../icons.tsx";
 import { dialogOverlay, secondaryButton } from "../look.ts";
@@ -154,9 +156,20 @@ function Change({
 // and drop them when the comparison or confirmation closes.
 export function LearningActions({ id }: { id: number }) {
   const history = useContext(LearningContext);
+  const keepRow = useRowDialog();
   const show = useRef<HTMLButtonElement>(null);
   const undo = useRef<HTMLButtonElement>(null);
   const close = useRef<HTMLButtonElement>(null);
+  const unavailable = useRef<HTMLSpanElement>(null);
+  const links = useHandOnFocus(() => unavailable.current);
+  const { ref, ...undoFocus } = useHandOnFocus(() => show.current);
+  const undoButton = useCallback(
+    (node: HTMLButtonElement | null) => {
+      undo.current = node;
+      ref(node);
+    },
+    [ref],
+  );
   const [undone, setUndone] = useRowState(`undone:${id}`, false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<MessageKey>();
@@ -178,16 +191,21 @@ export function LearningActions({ id }: { id: number }) {
     }
     if (change.undone) {
       setUndone(() => true);
-      if (action === "undo") {
-        show.current?.focus();
-        return;
-      }
+      if (action === "undo") return;
     }
     setOpen({ change, action });
   };
-  if (error === "learning.gone") return <span role="status">{t(error)}</span>;
+  if (error === "learning.gone")
+    return (
+      <span role="status" ref={unavailable} tabIndex={-1}>
+        {t(error)}
+      </span>
+    );
   return (
-    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+    <span
+      {...links}
+      className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
+    >
       <button
         type="button"
         className="link"
@@ -203,7 +221,8 @@ export function LearningActions({ id }: { id: number }) {
         <button
           type="button"
           className="link"
-          ref={undo}
+          ref={undoButton}
+          {...undoFocus}
           aria-disabled={disabled}
           onClick={() => void read("undo")}
         >
@@ -217,9 +236,11 @@ export function LearningActions({ id }: { id: number }) {
           <Dialog.Portal>
             <Dialog.Overlay className={`${dialogOverlay} z-40`} />
             <Dialog.Content
+              onOpenAutoFocus={() => keepRow(true)}
               onCloseAutoFocus={(event) => {
                 event.preventDefault();
                 show.current?.focus();
+                keepRow(false);
               }}
               className="dialog-panel z-40 flex h-fit max-w-[928px] flex-col gap-4 bg-window p-5 max-[320px]:p-2"
             >
@@ -284,17 +305,7 @@ function Comparison({
   const [confirming, setConfirming] = useState(false);
   return (
     <div className="@container grid min-w-0 gap-4">
-      {props.change.files.map(({ path, before, after }) => (
-        <div key={path} className="grid min-w-0 gap-2">
-          <p className="select-text font-medium [overflow-wrap:anywhere]">
-            {path}
-          </p>
-          <dl className="grid min-w-0 gap-2 @2xl:grid-cols-2">
-            <Preview label={t("learning.before")} value={before} />
-            <Preview label={t("learning.after")} value={after} />
-          </dl>
-        </div>
-      ))}
+      <FileChanges change={props.change} />
       {!undone && (
         <button
           type="button"
@@ -330,12 +341,19 @@ function UndoDialog({
   returnFocus: RefObject<HTMLElement | null>;
   onClose: () => void;
 }) {
+  const added = change.files.filter(({ before }) => before === null).length;
+  const action =
+    added === 0
+      ? "learning.restore"
+      : added === change.files.length
+        ? "learning.remove"
+        : "learning.mixed";
   return (
     <ConfirmDialog
       open
       onOpenChange={onClose}
       title={t("learning.title", { when: whenOf(change) })}
-      description={t("learning.effect")}
+      description={t("learning.effect", { action: t(action) })}
       cancel="learning.keep"
       confirm="learning.confirm"
       working="learning.working"
@@ -348,8 +366,29 @@ function UndoDialog({
       }}
       returnFocus={returnFocus}
       afterConfirm={() => afterConfirm.current}
-    />
+    >
+      <section
+        aria-label={titleOf(change)}
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: the preview scrolls by keyboard
+        tabIndex={0}
+        className="grid min-h-20 gap-4 overflow-y-auto rounded-lg focus-visible:focus-ring [&_dd]:max-h-none"
+      >
+        <FileChanges change={change} />
+      </section>
+    </ConfirmDialog>
   );
+}
+
+function FileChanges({ change }: { change: LearningChange }) {
+  return change.files.map(({ path, before, after }) => (
+    <div key={path} className="grid min-w-0 gap-2">
+      <p className="select-text font-medium [overflow-wrap:anywhere]">{path}</p>
+      <dl className="grid min-w-0 gap-2 @2xl:grid-cols-2">
+        <Preview label={t("learning.before")} value={before} />
+        <Preview label={t("learning.after")} value={after} />
+      </dl>
+    </div>
+  ));
 }
 
 function Preview({ label, value }: { label: string; value: string | null }) {
