@@ -214,6 +214,7 @@ export function builtIn(updater: AutoUpdater): BuiltIn {
         } catch (error) {
           refuse(error as Error);
         }
+        updater.off("error", refuse);
       }),
   };
 }
