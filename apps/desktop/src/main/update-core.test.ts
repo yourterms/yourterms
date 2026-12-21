@@ -936,7 +936,7 @@ function moves(node: Node): Move[] {
   // A handover's result naming another download than the one handed over.
   const handing = node.ghost.handing;
   if (handing !== null)
-    for (const result of ["started", "failed", "unrecorded"] as const)
+    for (const result of ["started", "failed", "verify", "unrecorded"] as const)
       add(`hand-over of another download: ${result}`, {
         type: "handedOver",
         job: handing + 1,
@@ -1033,10 +1033,12 @@ function results(pending: Pending, saved: Saved): [string, Event][] {
         { type: "transfer", job: pending.job, result: r },
       ]);
     case "handedOver":
+      // A restart that happens ends the app; one refused, at once or later, or that does not
+      // happen in time ends as a failure.
       if (pending.restarting)
         return [
           [
-            "restart refused",
+            "restart refused or not happening",
             { type: "handedOver", job: pending.job, result: "failed" },
           ],
         ];
@@ -1048,6 +1050,14 @@ function results(pending: Pending, saved: Saved): [string, Event][] {
         [
           "built-in updater failed",
           { type: "handedOver", job: pending.job, result: "failed" },
+        ],
+        [
+          "files no longer match",
+          { type: "handedOver", job: pending.job, result: "verify" },
+        ],
+        [
+          "app no longer writable",
+          { type: "handedOver", job: pending.job, result: "notWritable" },
         ],
         [
           "record not written",

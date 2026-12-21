@@ -15,7 +15,15 @@ import {
   renameSync,
   writeFileSync,
 } from "node:fs";
-import { copyFile, mkdir, open, readdir, rename, rm } from "node:fs/promises";
+import {
+  copyFile,
+  mkdir,
+  open,
+  readdir,
+  rename,
+  rm,
+  stat,
+} from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { type Channel, readSignedSums } from "@yourterms/protocol/release";
@@ -58,16 +66,53 @@ export type Platform = {
   /** The release files the update installs from, by their names in `version`'s release. */
   files: (version: string) => string[];
   /**
-   * The feed for the checked files at `files` (in the order `files` names them), which this updater
-   * wrote; `folder` is a new empty folder of the app's own for it. Gives the address the built-in
-   * updater reads, and `close`, which ends serving it and removes what it made, once the built-in
-   * updater's work on it has ended, whatever it came to.
+   * The feed for the checked files (in the order `files` names them), each with the SHA-256 the
+   * signed list gives it and the size it had when it matched, so the feed offers those bytes and no
+   * others: it rejects with `Mismatch` when a file no longer is what the list signed. `folder` is a
+   * new empty folder of the app's own for it. Gives the address the built-in updater reads, and
+   * `close`, which ends serving it and removes what it made, once the built-in updater's work on it
+   * has ended, whatever it came to.
    */
   feed: (
-    files: string[],
+    files: Checked[],
     folder: string,
   ) => Promise<{ url: string; close: () => Promise<void> }>;
 };
+
+/** A downloaded file that matched the signed list: where it is, its signed SHA-256 and its size. */
+export type Checked = { path: string; sum: string; size: number };
+
+/** A file handed to a feed that is no longer what the signed list says. */
+export class Mismatch extends Error {}
+
+/**
+ * A feed that cannot be made because the installation can no longer update itself, as when the app
+ * is no longer in a place it can write: `reason` says why, as `Unsupported` does.
+ */
+export class CannotUpdate extends Error {
+  readonly reason: "notWritable" | "readOnly";
+  constructor(reason: "notWritable" | "readOnly") {
+    super(reason);
+    this.reason = reason;
+  }
+}
+
+/** The SHA-256 and size of the file at `file`. */
+async function sumOf(file: string): Promise<{ sum: string; size: number }> {
+  const hash = createHash("sha256");
+  let size = 0;
+  await pipeline(
+    createReadStream(file),
+    async function* (chunks: AsyncIterable<Uint8Array>) {
+      for await (const chunk of chunks) {
+        size += chunk.byteLength;
+        yield chunk;
+      }
+    },
+    hash,
+  );
+  return { sum: hash.digest("hex"), size };
+}
 
 /**
  * Windows: Squirrel.Windows takes a local folder as its feed, holding `RELEASES`, the list of the
@@ -79,11 +124,18 @@ export const windows: Platform = {
     `YourTerms-${version}-x64-RELEASES`,
     `YourTerms-${version}-full.nupkg`,
   ],
+  // Squirrel reads the copies, which are checked once they are in the feed's own folder.
   feed: async (files, folder) => {
     for (const file of files) {
-      const name = path.basename(file);
-      const as = name.endsWith("-RELEASES") ? "RELEASES" : name;
-      await copyFile(file, path.join(folder, as));
+      const name = path.basename(file.path);
+      const copy = path.join(
+        folder,
+        name.endsWith("-RELEASES") ? "RELEASES" : name,
+      );
+      await copyFile(file.path, copy);
+      const { sum, size } = await sumOf(copy);
+      if (sum !== file.sum || size !== file.size)
+        throw new Mismatch(`${name} is no longer what the signed list says`);
     }
     return {
       url: folder,
@@ -102,8 +154,11 @@ export type BuiltIn = {
    * or the feed offers nothing it would install. It settles only on the built-in updater's own end.
    */
   prepare: (url: string) => Promise<void>;
-  /** Closes the app and opens the version it got ready (`quitAndInstall`); throws when it has none. */
-  restart: () => void;
+  /**
+   * Closes the app and opens the version it got ready (`quitAndInstall`). It never resolves, as the
+   * app quits; it rejects when the built-in updater refuses, at once or on a later turn.
+   */
+  restart: () => Promise<void>;
 };
 
 /** What `builtIn` uses of Electron's `autoUpdater`. */
@@ -118,8 +173,8 @@ export type AutoUpdater = {
 /**
  * `BuiltIn` on Electron's `autoUpdater`, whose every call answers with events on the one object:
  * getting an update ready ends with `update-downloaded`, `error`, or `update-not-available` when
- * the feed offers nothing newer than what it installed; `quitAndInstall` tells of having nothing to
- * restart into only by an `error` at once. Its listeners stay until that end, so an operation the
+ * the feed offers nothing newer than what it installed; `quitAndInstall` tells of a refusal only by an
+ * `error`, at once or later. Its listeners stay until that end, so an operation the
  * shell stopped waiting for still takes its own end, never the next operation's.
  */
 export function builtIn(updater: AutoUpdater): BuiltIn {
@@ -145,16 +200,21 @@ export function builtIn(updater: AutoUpdater): BuiltIn {
           settle(error as Error);
         }
       }),
-    restart: () => {
-      let refused: Error | undefined;
-      const refuse = (error?: Error) => {
-        refused = error ?? new Error("the built-in updater refused");
-      };
-      updater.on("error", refuse);
-      updater.quitAndInstall();
-      updater.off("error", refuse);
-      if (refused) throw refused;
-    },
+    // A refusal can come at once or on a later turn, as on a Mac when the installer cannot save
+    // the relaunch request, so the listener stays until the app quits or a refusal comes.
+    restart: () =>
+      new Promise((_, reject) => {
+        const refuse = (error?: Error) => {
+          updater.off("error", refuse);
+          reject(error ?? new Error("the built-in updater refused"));
+        };
+        updater.on("error", refuse);
+        try {
+          updater.quitAndInstall();
+        } catch (error) {
+          refuse(error as Error);
+        }
+      }),
   };
 }
 
@@ -453,18 +513,6 @@ function readReady(
   }
 }
 
-/** Whether the file at `file` has the SHA-256 `sum`. */
-async function hasSum(file: string, sum: string): Promise<boolean> {
-  const hash = createHash("sha256");
-  try {
-    await pipeline(createReadStream(file), hash);
-  } catch (error) {
-    console.error("updates: could not read", file, error);
-    return false;
-  }
-  return hash.digest("hex") === sum;
-}
-
 /**
  * What hears each chunk's bytes of a download of `files` and tells `told` the whole percentage of
  * their size received each time it changes, so at most 101 times; nothing while a file's size is
@@ -496,6 +544,18 @@ const POLL_MS = 30_000;
  */
 const PREPARE_MS = 5 * 60_000;
 
+/** `promise`, or a rejection saying `why` once `ms` have passed; it ends the wait, not the work. */
+function within<T>(promise: Promise<T>, ms: number, why: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const waited = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(why)), ms);
+  });
+  return Promise.race([promise, waited]).finally(() => clearTimeout(timer));
+}
+
+/** How long the app gives itself to quit for a restart, which takes a second or two. */
+const RESTART_MS = 30_000;
+
 /**
  * A download under way or done, with what it needs to stop and remove it: `Updates/<id>/` belongs
  * to the one download that made it, the feeds its hand-overs gave the built-in updater included,
@@ -505,7 +565,7 @@ type Job = {
   folder: string;
   abort: AbortController;
   /** The checked files, once there, in the order the platform names them. */
-  files?: string[];
+  files?: Checked[];
   version: string;
   ended: boolean;
   /** The core dropped it: its folder goes once it has ended. */
@@ -711,30 +771,35 @@ export function createUpdater(options: {
     const progress = progressOf(effect.files, (percent) =>
       dispatch({ type: "progress", job: effect.job, percent }),
     );
-    void (async () => {
+    void (async (): Promise<Checked[]> => {
       if (reused) {
-        const paths = effect.files.map((each) =>
-          path.join(job.folder, each.name),
-        );
         const kept = await Promise.all(
-          effect.files.map((each) =>
-            hasSum(path.join(job.folder, each.name), each.sum),
-          ),
+          effect.files.map(async (each) => {
+            const file = path.join(job.folder, each.name);
+            const found = await sumOf(file).catch(() => null);
+            return found?.sum === each.sum
+              ? { path: file, sum: each.sum, size: found.size }
+              : null;
+          }),
         );
-        if (kept.every(Boolean)) return paths;
+        if (kept.every((each) => each !== null)) return kept as Checked[];
         await remove(job.folder);
       }
-      const files: string[] = [];
-      for (const file of effect.files)
-        files.push(
-          await fetchChecked(
-            options.fetch,
-            file,
-            job.folder,
-            job.abort.signal,
-            progress,
-          ),
+      const files: Checked[] = [];
+      for (const each of effect.files) {
+        const file = await fetchChecked(
+          options.fetch,
+          each,
+          job.folder,
+          job.abort.signal,
+          progress,
         );
+        files.push({
+          path: file,
+          sum: each.sum,
+          size: (await stat(file)).size,
+        });
+      }
       return files;
     })()
       .then(
@@ -781,7 +846,7 @@ export function createUpdater(options: {
   // for it: that ends the wait, not the operation, whose end still tells what it installed.
   function handOver(id: number, saved: Saved): void {
     const job = jobs.get(id);
-    const handed = (result: "started" | "failed" | "unrecorded") =>
+    const handed = (result: Extract<Event, { type: "handedOver" }>["result"]) =>
       dispatch({ type: "handedOver", job: id, result });
     const files = job?.files;
     if (!job || !files || !writeSaved(options.settingsFile, saved)) {
@@ -806,34 +871,36 @@ export function createUpdater(options: {
       dispatch({ type: "installed", version });
     });
     native = operation.catch(() => {});
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const waited = new Promise((_, reject) => {
-      timer = setTimeout(
-        () => reject(new Error("the built-in updater took too long")),
-        PREPARE_MS,
-      );
-    });
-    Promise.race([operation, waited])
-      .finally(() => clearTimeout(timer))
-      .then(
-        () => handed("started"),
-        (error: unknown) => {
-          console.error(
-            "updates: the built-in updater could not get it ready",
-            error,
-          );
-          handed("failed");
-        },
-      );
+    within(operation, PREPARE_MS, "the built-in updater took too long").then(
+      () => handed("started"),
+      (error: unknown) => {
+        console.error(
+          "updates: the built-in updater could not get it ready",
+          error,
+        );
+        handed(
+          error instanceof Mismatch
+            ? "verify"
+            : error instanceof CannotUpdate
+              ? error.reason
+              : "failed",
+        );
+      },
+    );
   }
 
+  // The app quits for the restart, so a restart that ends here failed: the built-in updater
+  // refused, at once or later, or the app did not quit within `RESTART_MS`, as when something
+  // cancelled the quit. The version stays installed, ready for the next restart.
   function restart(id: number): void {
-    try {
-      options.builtIn.restart();
-    } catch (error) {
-      console.error("updates: the built-in updater could not restart", error);
+    within(
+      options.builtIn.restart(),
+      RESTART_MS,
+      "the app did not quit for the restart",
+    ).catch((error: unknown) => {
+      console.error("updates: the built-in updater did not restart", error);
       dispatch({ type: "handedOver", job: id, result: "failed" });
-    }
+    });
   }
 
   /** Writes `READY` for the download that just ended ready; a write that fails stops nothing. */

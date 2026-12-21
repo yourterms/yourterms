@@ -74,24 +74,25 @@ export function updateStandIn(
       // As the built-in updater's restart: a detached shell waits for this process to end, runs
       // the update, and opens the app again with `reopen`: the new version, or, when the script
       // failed, the one that was there.
-      restart: () => {
-        if (!ready) throw new Error("no update is ready");
-        const script = [
-          'while kill -0 "$YOURTERMS_PID" 2>/dev/null; do sleep 0.1; done',
-          'sh "$YOURTERMS_UPDATE"',
-          'exec "$@"',
-        ].join("; ");
-        spawn("sh", ["-c", script, "sh", ...reopen], {
-          detached: true,
-          stdio: "ignore",
-          env: {
-            ...process.env,
-            YOURTERMS_PID: String(process.pid),
-            YOURTERMS_UPDATE: taken,
-          },
-        }).unref();
-        quit();
-      },
+      restart: () =>
+        new Promise<void>((_, reject) => {
+          if (!ready) return reject(new Error("no update is ready"));
+          const script = [
+            'while kill -0 "$YOURTERMS_PID" 2>/dev/null; do sleep 0.1; done',
+            'sh "$YOURTERMS_UPDATE"',
+            'exec "$@"',
+          ].join("; ");
+          spawn("sh", ["-c", script, "sh", ...reopen], {
+            detached: true,
+            stdio: "ignore",
+            env: {
+              ...process.env,
+              YOURTERMS_PID: String(process.pid),
+              YOURTERMS_UPDATE: taken,
+            },
+          }).unref();
+          quit();
+        }),
     },
   };
 }

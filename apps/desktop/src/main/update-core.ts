@@ -66,7 +66,14 @@ export type Saved = Choices & { unresolved: string[] };
  * was not handed over, `unfinished` when an earlier hand-over of it has not ended with the app
  * running as it.
  */
-type Failure = "download" | "verify" | "install" | "unrecorded" | "unfinished";
+type Failure =
+  | "download"
+  | "verify"
+  | "install"
+  | "unrecorded"
+  | "unfinished"
+  | "notWritable"
+  | "readOnly";
 
 /**
  * Where the offer stands. `id` is new each time the phase changes: the window's action on it
@@ -218,14 +225,22 @@ export type Event =
   | { type: "poll" }
   /**
    * How handing job `job`'s update to the built-in updater went: `started`, which got it ready to
-   * restart into, `failed` once its version was written (an error, a timeout, or a restart the
-   * built-in updater refused), or `unrecorded` when the version could not be written, so nothing
-   * was handed over.
+   * restart into; `failed` once its version was written (an error, a timeout, or a restart the
+   * built-in updater refused or that did not happen); `verify` when its files were no longer what
+   * the signed list says, so nothing reached the built-in updater; `notWritable` or `readOnly`
+   * when the installation can no longer update itself, as `Unsupported` says; or `unrecorded` when
+   * the version could not be written, so nothing was handed over.
    */
   | {
       type: "handedOver";
       job: number;
-      result: "started" | "failed" | "unrecorded";
+      result:
+        | "started"
+        | "failed"
+        | "verify"
+        | "unrecorded"
+        | "notWritable"
+        | "readOnly";
     }
   /**
    * The built-in updater has installed `version`, ready to restart into: told when its work ends,
@@ -603,7 +618,7 @@ const on: Handlers = {
       s.unresolved = s.unresolved.filter((each) => each !== offer.version);
       offer.held = false;
     }
-    const reason = result === "failed" ? "install" : "unrecorded";
+    const reason = result === "failed" ? "install" : result;
     offer.phase = { kind: "failed", id: fresh(d), reason };
     d.effects.push({ type: "discard", job });
   },

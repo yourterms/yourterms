@@ -1463,6 +1463,8 @@ const failedWords = {
   install: "update.installFailed",
   unrecorded: "update.unrecorded",
   unfinished: "update.unfinished",
+  notWritable: "update.unsupportedNotWritable",
+  readOnly: "update.unsupportedReadOnly",
 } as const;
 
 /**

@@ -19,7 +19,7 @@ import releaseKeys from "../../../../packages/protocol/src/release-key.json" wit
 };
 import type { Updates } from "../preload/bridge.ts";
 import { isRelease } from "./update-core.ts";
-import { builtIn, createUpdater, windows } from "./updates.ts";
+import { builtIn, CannotUpdate, createUpdater, windows } from "./updates.ts";
 
 // Folder removals a test can hold, as a slow disk delays them; each one's promise is kept, so a
 // test can wait for them to end.
@@ -309,8 +309,14 @@ class FakeAutoUpdater extends EventEmitter {
         ),
       );
   }
+  /** How many restarts are refused on the next turn, as on a Mac whose installer cannot save the request. */
+  late = 0;
   quitAndInstall() {
-    if (this.refuses-- > 0)
+    if (this.late-- > 0)
+      setImmediate(() =>
+        this.emit("error", new Error("could not save the relaunch request")),
+      );
+    else if (this.refuses-- > 0)
       this.emit(
         "error",
         new Error("No update available, can't quit and install"),
@@ -641,7 +647,7 @@ test("a copy that does not update itself never reads the release list or touches
     fetch,
     idleSeconds: () => 0,
     platform: windows,
-    builtIn: { prepare: async () => {}, restart: () => {} },
+    builtIn: { prepare: async () => {}, restart: () => new Promise(() => {}) },
     onChange: () => {},
   });
   updater.start();
@@ -1322,6 +1328,96 @@ test("a hand-over the app stopped waiting for whose update the built-in updater 
   ).toHaveLength(1);
 });
 
+// A kept download whose file changed after it was checked is not handed over: what the built-in
+// updater reads is what the signed list signed.
+test("a kept file changed after the download was ready fails the hand-over as a mismatch, and nothing reaches the built-in updater", async () => {
+  const { consent, settled, status, native } = startUpdater(
+    gitHub([stable], stable),
+  );
+  expect(await settled()).toEqual({ state: "ready", version: "2027.1.2" });
+  const [kept] = readdirSync(join(home, "Updates"), { recursive: true })
+    .map(String)
+    .filter((each) => each.endsWith(".nupkg"));
+  writeFileSync(join(home, "Updates", kept ?? ""), "installer of someone else");
+  consent("2027.1.2");
+  await expect.poll(status).toEqual({
+    state: "failed",
+    version: "2027.1.2",
+    reason: "verify",
+  });
+  expect(native.checks).toBe(0);
+});
+
+// A platform that finds at the hand-over that the installation can no longer update itself says
+// why, and the window says it with the failure.
+test("a feed that cannot be made because the app can no longer be written fails the hand-over with that reason", async () => {
+  const github = gitHub([stable], stable);
+  const updater = createUpdater({
+    version: "2027.1.1",
+    unsupported: null,
+    settingsFile: join(home, "updates.json"),
+    folder: join(home, "Updates"),
+    releases: "https://api.github.com/repos/yourterms/yourterms/releases",
+    fetch: github.fetch,
+    idleSeconds: () => 0,
+    platform: {
+      ...windows,
+      feed: async () => {
+        throw new CannotUpdate("readOnly");
+      },
+    },
+    builtIn: {
+      prepare: async () => {},
+      restart: () => new Promise(() => {}),
+    },
+    onChange: () => {},
+  });
+  updater.start();
+  await expect.poll(() => updater.state().status.state).toBe("ready");
+  const shown = updater.state().status;
+  updater.install("2027.1.2", "action" in shown ? shown.action : 0);
+  await expect
+    .poll(() => updater.state().status)
+    .toMatchObject({
+      state: "failed",
+      version: "2027.1.2",
+      reason: "readOnly",
+    });
+});
+
+// A restart the built-in updater refuses on a later turn, or that does not happen, ends the
+// hand-over as a failure: checks and choices work again, and the version stays installed, so Try
+// again leaves only the restart.
+test.each([
+  { how: "refused on a later turn", late: 1, after: 0 },
+  { how: "not happening within 30 seconds", late: 0, after: 30_000 },
+])(
+  "a restart $how fails with Try again, which then only restarts",
+  async ({ late, after }) => {
+    fakeTime();
+    const github = gitHub([stable], stable);
+    const { updater, consent, settled, status, restarts, native } =
+      startUpdater(github);
+    native.late = late;
+    await settled();
+    consent("2027.1.2");
+    await expect.poll(() => native.checks).toBe(1);
+    // The fake's quitAndInstall records a restart it takes, and the app does not quit here.
+    await expect.poll(() => restarts.length + (late ? 1 : 0)).toBe(1);
+    vi.advanceTimersByTime(after);
+    await expect.poll(status).toEqual({
+      state: "failed",
+      version: "2027.1.2",
+      reason: "install",
+    });
+    updater.setChannel("latest");
+    expect(await settled()).toEqual({ state: "ready", version: "2027.1.2" });
+    consent("2027.1.2");
+    await expect.poll(() => restarts.length).toBe(late ? 1 : 2);
+    expect(native.checks).toBe(1);
+  },
+);
+
 // What the built-in updater installed stays installed, so the question's Restart has only the
 // restart left: no second write of the record, which holds the version already.
 test("the question's Restart for an update the built-in updater installed restarts, even when the record can no longer be written", async () => {
@@ -1569,7 +1665,7 @@ test("the built-in updater gets copies of the checked files alone, the list unde
         for (const name of readdirSync(url))
           feed[name] = readFileSync(join(url, name), "utf8");
       },
-      restart: () => {},
+      restart: () => new Promise(() => {}),
     },
     onChange: () => {},
   });
