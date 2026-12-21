@@ -1,6 +1,6 @@
 # The full tier (docs/testing.md, "Tiers and time limits"), on demand for a branch
 # (`gh workflow run full.yml --ref <branch>`) and before a release: the fast tier's jobs (ci.yml),
-# the end-to-end flows, the builds of the Windows installer and the macOS disk image, the Windows
+# the end-to-end flows, the builds of the Windows Setup and the macOS disk image, the Windows
 # app updating itself on Windows, the proof that each check of the release gate has a test, the
 # container tests and the machine test, so one run gives the whole tier's result for its commit.
 name: full
@@ -79,6 +79,7 @@ jobs:
           path: |
             apps/desktop/out/make/squirrel.windows/x64/YourTerms-Setup-*-x64.exe
             apps/desktop/out/make/squirrel.windows/x64/YourTerms-*-full.nupkg
+            apps/desktop/out/make/squirrel.windows/x64/YourTerms-*-x64-RELEASES
           if-no-files-found: error
 
   # The Windows app updating itself on Windows (docs/releasing.md#installing-an-update): versions A

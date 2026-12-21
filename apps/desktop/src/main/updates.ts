@@ -610,8 +610,7 @@ export function createUpdater(options: {
     dispatch({
       type: "list",
       g,
-      result:
-        files === "failed" ? "unreadable" : files ? { files } : "refused",
+      result: files === "failed" ? "unreadable" : files ? { files } : "refused",
     });
   }
 
@@ -745,7 +744,10 @@ export function createUpdater(options: {
         handed("started");
       },
       (error: unknown) => {
-        console.error("updates: the built-in updater could not get it ready", error);
+        console.error(
+          "updates: the built-in updater could not get it ready",
+          error,
+        );
         handed("failed");
       },
     );

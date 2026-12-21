@@ -679,8 +679,7 @@ const en = {
   "update.checkFailed":
     "Couldn’t check for updates. Check your internet connection and try again.",
   "update.downloadFailed": "Couldn’t download YourTerms {version}.",
-  "update.installFailed":
-    "Couldn’t start the installer for YourTerms {version}.",
+  "update.installFailed": "Couldn’t install YourTerms {version}.",
   "update.unrecorded":
     "Couldn’t get YourTerms {version} ready to install, so nothing changed. Closing other programs that may be using YourTerms’ files can help; then select Try again.",
   "update.unfinished":

@@ -1,4 +1,4 @@
-import { copyFileSync } from "node:fs";
+import { copyFileSync, renameSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,6 +28,9 @@ export default {
       ? "be.yourterms.desktop.debug"
       : "be.yourterms.desktop",
     appCategoryType: "public.app-category.productivity",
+    // Windows shows the publisher from here, and Squirrel names the Start menu's folder after it,
+    // which would otherwise be Electron's.
+    win32metadata: { CompanyName: "YourTerms" },
     // Electron's download is checked against the checksums the lockfile-pinned `electron` package
     // ships, not against a list fetched from the same release as the download
     // (docs/releasing.md#the-supply-chain-rule).
@@ -35,10 +38,8 @@ export default {
   },
   // The Windows installer and update package (docs/releasing.md#the-windows-app), with the names
   // release.py gives them. `name` is Squirrel's package id: the install folder under %LOCALAPPDATA%,
-  // the uninstall entry and the package's name, so it never changes. No icon address, which
-  // Squirrel would download when it installs: the app's own start sets the uninstall entry's icon
-  // (main.ts). Chromium's licences go into the package beside Electron's `LICENSE`, which is the
-  // only licence Squirrel's package template takes.
+  // the uninstall entry and the package's name, so it never changes. The manifest is our own
+  // (squirrel.nuspec), which names no icon address and carries Chromium's licences.
   makers: [
     new MakerSquirrel({
       name: "YourTerms",
@@ -47,15 +48,28 @@ export default {
       description: "YourTerms",
       setupExe: `YourTerms-Setup-${desktop.version}-x64.exe`,
       setupIcon: "icon/icon.ico",
-      iconUrl: "",
+      nuspecTemplate: path.join(import.meta.dirname, "squirrel.nuspec"),
       noMsi: true,
       noDelta: true,
-      additionalFiles: [
-        { src: "LICENSES.chromium.html", target: "lib\\net45" },
-      ],
     }),
   ],
   hooks: {
+    // The list of packages, Squirrel's RELEASES, goes out under a name with the version, as every
+    // file of a release does (docs/releasing.md#the-signed-list); the app hands it back to Squirrel
+    // under its own name (updates.ts).
+    postMake: async (_config: unknown, results: { artifacts: string[] }[]) => {
+      for (const result of results)
+        result.artifacts = result.artifacts.map((artifact) => {
+          if (path.basename(artifact) !== "RELEASES") return artifact;
+          const named = path.join(
+            path.dirname(artifact),
+            `YourTerms-${desktop.version}-x64-RELEASES`,
+          );
+          renameSync(artifact, named);
+          return named;
+        });
+      return results;
+    },
     // Squirrel packs with the 7-Zip that electron-winstaller vendors, under the name its install
     // script would copy it to; that script stays blocked (pnpm-workspace.yaml), so this copies it.
     preMake: async () => {

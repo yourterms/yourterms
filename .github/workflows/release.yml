@@ -1,9 +1,9 @@
 # Builds a release when its tag is pushed (docs/releasing.md#making-a-release): the agent host's
-# release, the Windows installer, and the macOS disk image and update zip, with the tag's version,
-# and SHA256SUMS, their list of sums, kept as this run's artifact `release`. The jobs that install
-# and run npm code hold no secret and cannot write to the repository; the one that signs the macOS
-# app with the Developer ID certificate runs no npm code, only the workflow's own steps and
-# codesign; publish.yml checks the release rules and publishes what they built.
+# release, the Windows Setup and update package, and the macOS disk image and update zip, with the
+# tag's version, and SHA256SUMS, their list of sums, kept as this run's artifact `release`. The jobs
+# that install and run npm code hold no secret and cannot write to the repository; the one that
+# signs the macOS app with the Developer ID certificate runs no npm code, only the workflow's own
+# steps and codesign; publish.yml checks the release rules and publishes what they built.
 name: release
 
 on:
@@ -135,8 +135,38 @@ jobs:
         run: python3 scripts/version.py stamp "${TAG#v}"
       - run: just desktop-mac-check
 
+  # The Windows Setup and update package need Squirrel's Windows tools, so they are built on
+  # Windows; `build` lists them with the rest. As `just desktop-installer` builds them; install-action
+  # cannot install just on this image.
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - run: pnpm install --frozen-lockfile
+      - name: Stamp the tag's version
+        run: python scripts/version.py stamp "${TAG#v}"
+      - run: pnpm --filter @yourterms/desktop exec electron-forge make --platform=win32 --arch=x64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: |
+            apps/desktop/out/make/squirrel.windows/x64/YourTerms-Setup-*-x64.exe
+            apps/desktop/out/make/squirrel.windows/x64/YourTerms-*-full.nupkg
+            apps/desktop/out/make/squirrel.windows/x64/YourTerms-*-x64-RELEASES
+          if-no-files-found: error
+
   build:
-    needs: macos-check
+    needs: [macos-check, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -155,16 +185,17 @@ jobs:
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm install --frozen-lockfile
-      - name: Install NSIS from Ubuntu's archive
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nsis
       - name: Stamp the tag's version
         run: python3 scripts/version.py stamp "${TAG#v}"
       - run: just host-release
-      - run: just desktop-installer
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: macos
           path: apps/desktop/out
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows
+          path: apps/desktop/out/make/squirrel.windows/x64
       - name: Collect the release's files and list their sums
         run: python3 scripts/release.py collect "$TAG"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

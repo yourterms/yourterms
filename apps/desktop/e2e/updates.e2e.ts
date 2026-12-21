@@ -131,7 +131,7 @@ test("an update downloads by itself, its ring following the bytes; the app stays
   ).toEqual(place);
 });
 
-test("a failed install opens the old version again with the failed icon, and one click downloads the update once more", async ({
+test("a failed install opens the old version again with the failed icon, and one click offers the update again from the checked download it kept", async ({
   profile,
   update,
 }) => {
@@ -145,7 +145,7 @@ test("a failed install opens the old version again with the failed icon, and one
   expect(await version(reopened)).toBe(RUNNING);
   await failed.click();
   await expect(ready).toBeVisible();
-  expect(releases.downloads()).toBe(2);
+  expect(releases.downloads()).toBe(1);
 });
 
 test("Restart to update asks first while a message not sent has files attached: Cancel keeps the app, Restart restarts it", async ({

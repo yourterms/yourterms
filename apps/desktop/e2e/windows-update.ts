@@ -114,7 +114,7 @@ function build(): void {
     for (const version of [A, B]) {
       const since = Date.now();
       run("python", ["scripts/version.py", "stamp", version]);
-      rmSync(path.join(root, "apps/desktop/out"), {
+      rmSync(path.join(root, "apps/desktop/out/make"), {
         recursive: true,
         force: true,
       });
@@ -127,7 +127,7 @@ function build(): void {
       for (const [from, to] of [
         [setupOf(version), setupOf(version)],
         [packageOf(version), packageOf(version)],
-        ["RELEASES", listOf(version)],
+        [listOf(version), listOf(version)],
       ] as const)
         copyFileSync(path.join(out, from), path.join(folder, to));
     }
@@ -245,9 +245,9 @@ async function check(): Promise<void> {
     "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\YourTerms";
   const registered = (value = "DisplayVersion") => {
     try {
-      return run("reg", ["query", uninstallKey, "/v", value]).match(
-        new RegExp(`${value}\\s+REG_SZ\\s+(.+)`),
-      )?.[1]?.trim();
+      return run("reg", ["query", uninstallKey, "/v", value])
+        .match(new RegExp(`${value}\\s+REG_SZ\\s+(.+)`))?.[1]
+        ?.trim();
     } catch {
       return undefined; // no entry
     }
@@ -314,8 +314,18 @@ async function check(): Promise<void> {
         ps(
           "@(Get-CimInstance Win32_Process -Filter \"Name='YourTerms.exe'\" | Select-Object ProcessId, ExecutablePath, CommandLine) | ConvertTo-Json -Compress",
         ) || "[]",
-      ) as { ProcessId: number; ExecutablePath: string; CommandLine: string }[]
-    ).filter((each) => !each.CommandLine.includes("--type="));
+      ) as {
+        ProcessId: number;
+        ExecutablePath: string | null;
+        CommandLine: string | null;
+      }[]
+    )
+      // A process that is ending can have neither.
+      .flatMap(({ ProcessId, ExecutablePath, CommandLine }) =>
+        ExecutablePath && CommandLine && !CommandLine.includes("--type=")
+          ? [{ ProcessId, ExecutablePath, CommandLine }]
+          : [],
+      );
   /** The app on `on`, a profile's folder, or on the default profile when null. */
   const appOn = (on: string | null) =>
     apps().find((each) =>
@@ -348,8 +358,15 @@ async function check(): Promise<void> {
   /** A fresh install of A with a fresh profile, as a first install makes it. */
   async function installA(): Promise<void> {
     stopAll();
-    await sleep(1000);
-    rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+    // The processes taskkill ended can hold the profile for a moment.
+    await until("the earlier profile to go", 30, () => {
+      try {
+        rmSync(profile, { recursive: true, force: true });
+        return true;
+      } catch {
+        return undefined;
+      }
+    });
     await setup(A);
     stopAll();
     expect([folders(), registered()], [[`app-${A}`], A]);
@@ -631,11 +648,15 @@ async function check(): Promise<void> {
         await installA();
         const { window, pid } = await readyOn(null);
         await evaluate(window, "window.updates.setFilesHeld(true)");
+        writeFileSync(path.join(profile, "kept"), "");
         await setup(B);
         fact(
-          `Setup of B while A ran with files held: A ${apps().some((each) => each.ProcessId === pid) ? "still runs" : "was ended"}; folders ${folders()}; profile kept: ${existsSync(path.join(profile, "updates.json"))}`,
+          `Setup of B while A ran with files held: A ${apps().some((each) => each.ProcessId === pid) ? "still runs" : "was ended"}; folders ${folders()}; profile kept: ${existsSync(path.join(profile, "kept"))}`,
         );
-        expect(folders(), [`app-${B}`]);
+        expect(
+          [folders(), existsSync(path.join(profile, "kept"))],
+          [[`app-${B}`], true],
+        );
       },
     ],
     [
@@ -655,66 +676,64 @@ async function check(): Promise<void> {
         rmSync(home, { recursive: true, force: true, maxRetries: 5 });
       },
     ],
-    ...NSIS.map(
-      (version): [string, () => Promise<void>] => [
-        // A member on a release NSIS installed closes it, uninstalls it and runs the new Setup:
-        // their profile stays, and the new shortcuts open the new app.
-        `moving from ${version}`,
-        async () => {
-          stopAll();
-          rmSync(home, { recursive: true, force: true, maxRetries: 5 });
-          rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
-          const old = path.join(work, setupOf(version));
-          const response = await fetch(
-            `https://github.com/yourterms/yourterms/releases/download/v${version}/${setupOf(version)}`,
-          );
-          if (!response.ok) throw new Error(`HTTP ${response.status}`);
-          writeFileSync(old, Buffer.from(await response.arrayBuffer()));
-          run(old, ["/S"]);
-          expect(registered(), version);
-          spawn(path.join(nsisHome, "YourTerms.exe"), [], {
-            detached: true,
-            stdio: "ignore",
-          }).unref();
-          await until("the old app writing its profile", 60, () =>
-            existsSync(profile) ? true : undefined,
-          );
-          writeFileSync(
-            path.join(profile, "updates.json"),
-            `${JSON.stringify({ channel: "latest", automatic: true, unresolved: [] })}\n`,
-          );
-          stopAll();
-          await sleep(1000);
-          run(path.join(nsisHome, "Uninstall YourTerms.exe"), ["/S"]);
-          await until("the old app's uninstall", 60, () =>
-            existsSync(nsisHome) || registered() ? undefined : true,
-          );
-          await setup(A);
-          const link = ps(
-            "(Get-ChildItem -LiteralPath ([Environment]::GetFolderPath('Programs')) -Recurse -Filter 'YourTerms.lnk' | Select-Object -First 1).FullName",
-          );
-          const shortcut = ps(
-            `(New-Object -ComObject WScript.Shell).CreateShortcut('${link}').TargetPath`,
-          );
-          fact(`the Start menu shortcut: ${link}`);
-          rmSync(path.join(profile, "DevToolsActivePort"), { force: true });
-          spawn(shortcut, ["--remote-debugging-port=0"], {
-            detached: true,
-            stdio: "ignore",
-          }).unref();
-          const window = await windowOf(profile, A);
-          const channel = await evaluate(
-            window,
-            "new Promise((resolve) => window.updates.onChange((updates) => resolve(updates.channel)))",
-          );
-          fact(
-            `from ${version}: uninstalled, then Setup: entry ${registered()}, Start menu shortcut ${shortcut}, the profile's channel ${channel}`,
-          );
-          expect([registered(), shortcut, channel], [A, stub, "latest"]);
-          stopAll();
-        },
-      ],
-    ),
+    ...NSIS.map((version): [string, () => Promise<void>] => [
+      // A member on a release NSIS installed closes it, uninstalls it and runs the new Setup:
+      // their profile stays, and the new shortcuts open the new app.
+      `moving from ${version}`,
+      async () => {
+        stopAll();
+        rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+        rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+        const old = path.join(work, setupOf(version));
+        const response = await fetch(
+          `https://github.com/yourterms/yourterms/releases/download/v${version}/${setupOf(version)}`,
+        );
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        writeFileSync(old, Buffer.from(await response.arrayBuffer()));
+        run(old, ["/S"]);
+        expect(registered(), version);
+        spawn(path.join(nsisHome, "YourTerms.exe"), [], {
+          detached: true,
+          stdio: "ignore",
+        }).unref();
+        await until("the old app writing its profile", 60, () =>
+          existsSync(profile) ? true : undefined,
+        );
+        writeFileSync(
+          path.join(profile, "updates.json"),
+          `${JSON.stringify({ channel: "latest", automatic: true, unresolved: [] })}\n`,
+        );
+        stopAll();
+        await sleep(1000);
+        run(path.join(nsisHome, "Uninstall YourTerms.exe"), ["/S"]);
+        await until("the old app's uninstall", 60, () =>
+          existsSync(nsisHome) || registered() ? undefined : true,
+        );
+        await setup(A);
+        const link = ps(
+          "(Get-ChildItem -LiteralPath ([Environment]::GetFolderPath('Programs')) -Recurse -Filter 'YourTerms.lnk' | Select-Object -First 1).FullName",
+        );
+        const shortcut = ps(
+          `(New-Object -ComObject WScript.Shell).CreateShortcut('${link}').TargetPath`,
+        );
+        fact(`the Start menu shortcut: ${link}`);
+        rmSync(path.join(profile, "DevToolsActivePort"), { force: true });
+        spawn(shortcut, ["--remote-debugging-port=0"], {
+          detached: true,
+          stdio: "ignore",
+        }).unref();
+        const window = await windowOf(profile, A);
+        const channel = await evaluate(
+          window,
+          "new Promise((resolve) => window.updates.onChange((updates) => resolve(updates.channel)))",
+        );
+        fact(
+          `from ${version}: uninstalled, then Setup: entry ${registered()}, Start menu shortcut ${shortcut}, the profile's channel ${channel}`,
+        );
+        expect([registered(), shortcut, channel], [A, stub, "latest"]);
+        stopAll();
+      },
+    ]),
   ];
 
   const started = Date.now();
