@@ -1,5 +1,6 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
+import { useRowDialog } from "../chat/virtualRows.tsx";
 import { useHandOnFocus } from "../focus.ts";
 import { ErrorIcon, Spinner } from "../icons.tsx";
 import {
@@ -54,6 +55,7 @@ export function ConfirmDialog({
   /** What it acts on, one by one, under the description, such as Close all's cards. */
   children?: ReactNode;
 }) {
+  const keepRow = useRowDialog();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<MessageKey | null>(null);
   // Whether the dialog was confirmed since it opened: focus then goes to `afterConfirm`. A ref, as
@@ -81,10 +83,14 @@ export function ConfirmDialog({
           {...focus}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
+            keepRow(true);
             confirmed.current = false;
             cancelButton.current?.focus({ preventScroll: true });
           }}
-          onCloseAutoFocus={(event) => event.preventDefault()}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            keepRow(false);
+          }}
           className="dialog-panel flex h-fit max-w-[420px] flex-col gap-4 p-5 [overflow-wrap:anywhere] max-[375px]:gap-2 max-[375px]:p-2 short:*:flex-none"
         >
           <div className="grid gap-1">
