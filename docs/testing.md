@@ -17,7 +17,7 @@ The rules follow Khorikov's four pillars of a good test (*Unit Testing: Principl
 
 Prefer the strongest boundary that is still fast and deterministic. One test owns each contract; do not repeat the same regression at every layer it crosses.
 
-The tests make no network calls, the container and machine tests aside (the Windows update test's job fetches its two old releases in a step of its own, before the test), and `just e2e` only once the machine has Electron's release, which the first build fetches ([install](install.md#desktop-app)); so model evaluations are not tests; how a product prompt is evaluated is in [Product prompts](prompting.md#product-prompts).
+The tests make no network calls, the container and machine tests aside (the Windows update test's job fetches its two old releases in a step of its own, before the test, which never starts them, as they would ask GitHub for releases), and `just e2e` only once the machine has Electron's release, which the first build fetches ([install](install.md#desktop-app)); so model evaluations are not tests; how a product prompt is evaluated is in [Product prompts](prompting.md#product-prompts).
 
 ## Container tests
 

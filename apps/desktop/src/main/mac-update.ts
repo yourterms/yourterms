@@ -14,7 +14,12 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { Unsupported } from "../preload/bridge.ts";
-import { CannotUpdate, Mismatch, type Platform } from "./updates.ts";
+import {
+  CannotUpdate,
+  type Checked,
+  Mismatch,
+  type Platform,
+} from "./updates.ts";
 
 /** The `.app` bundle the app runs from, given its executable, `<bundle>/Contents/MacOS/<name>`. */
 export const bundleOf = (executable: string) =>
@@ -70,66 +75,81 @@ export function signatureOf(bundle: string): string {
  * list and the size it had when it matched, so Squirrel.Mac takes only those bytes; a saved zip that
  * no longer has them makes no feed (`Mismatch`). Nor does an app this account can no longer write,
  * checked last, so Squirrel.Mac never asks for an administrator's password for an app that lost
- * that access after it started (`CannotUpdate`). `close` stops the server and removes `folder`.
+ * that access after it started (`CannotUpdate`). `close` stops the server and removes `folder`, and
+ * a feed that cannot be made removes it itself.
  */
 export function mac(bundle: string): Platform {
   return {
     files: (version) => [`YourTerms-${version}-mac-arm64.zip`],
-    feed: async ([checked], folder) => {
-      if (!checked) throw new Error("no zip to offer");
-      const { path: zip, sum: sha256, size } = checked;
-      const hash = createHash("sha256");
-      await pipeline(createReadStream(zip), hash);
-      if (hash.digest("hex") !== sha256 || statSync(zip).size !== size)
-        throw new Mismatch(
-          `${path.basename(zip)} is no longer what the signed list says`,
-        );
-      const access = writeAccess(bundle);
-      if (access) throw new CannotUpdate(access);
-      const entry = `/${randomBytes(32).toString("hex")}.json`;
-      const file = `/${randomBytes(32).toString("hex")}.zip`;
-      const server = createServer((request, response) => {
-        response.setHeader("Cache-Control", "no-store");
-        if (
-          request.method !== "GET" ||
-          (request.url !== entry && request.url !== file)
-        ) {
-          response.statusCode = 404;
-          response.end();
-          return;
-        }
-        if (request.url === entry) {
-          const { port } = server.address() as AddressInfo;
-          response.setHeader("Content-Type", "application/json");
-          response.end(
-            JSON.stringify({
-              url: `http://127.0.0.1:${port}${file}`,
-              sha256,
-              size,
-            }),
-          );
-          return;
-        }
-        response.setHeader("Content-Type", "application/zip");
-        response.setHeader("Content-Length", String(size));
-        void pipeline(createReadStream(zip), response).catch((error) =>
-          console.error("updates: the feed could not send the zip", error),
-        );
-      });
-      await new Promise<void>((resolve, reject) => {
-        server.once("error", reject);
-        server.listen(0, "127.0.0.1", resolve);
-      });
+    feed: async (files, folder) => {
+      try {
+        return await serve(bundle, files, folder);
+      } catch (error) {
+        await rm(folder, { recursive: true, force: true });
+        throw error;
+      }
+    },
+  };
+}
+
+/** The feed `mac` makes, which starts serving only once every check has passed. */
+async function serve(
+  bundle: string,
+  [checked]: Checked[],
+  folder: string,
+): Promise<{ url: string; close: () => Promise<void> }> {
+  if (!checked) throw new Error("no zip to offer");
+  const { path: zip, sum: sha256, size } = checked;
+  const hash = createHash("sha256");
+  await pipeline(createReadStream(zip), hash);
+  if (hash.digest("hex") !== sha256 || statSync(zip).size !== size)
+    throw new Mismatch(
+      `${path.basename(zip)} is no longer what the signed list says`,
+    );
+  const access = writeAccess(bundle);
+  if (access) throw new CannotUpdate(access);
+  const entry = `/${randomBytes(32).toString("hex")}.json`;
+  const file = `/${randomBytes(32).toString("hex")}.zip`;
+  const server = createServer((request, response) => {
+    response.setHeader("Cache-Control", "no-store");
+    if (
+      request.method !== "GET" ||
+      (request.url !== entry && request.url !== file)
+    ) {
+      response.statusCode = 404;
+      response.end();
+      return;
+    }
+    if (request.url === entry) {
       const { port } = server.address() as AddressInfo;
-      return {
-        url: `http://127.0.0.1:${port}${entry}`,
-        close: async () => {
-          const closed = new Promise((resolve) => server.close(resolve));
-          server.closeAllConnections();
-          await closed;
-          await rm(folder, { recursive: true, force: true });
-        },
-      };
+      response.setHeader("Content-Type", "application/json");
+      response.end(
+        JSON.stringify({
+          url: `http://127.0.0.1:${port}${file}`,
+          sha256,
+          size,
+        }),
+      );
+      return;
+    }
+    response.setHeader("Content-Type", "application/zip");
+    response.setHeader("Content-Length", String(size));
+    void pipeline(createReadStream(zip), response).catch((error) =>
+      console.error("updates: the feed could not send the zip", error),
+    );
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${port}${entry}`,
+    close: async () => {
+      const closed = new Promise((resolve) => server.close(resolve));
+      server.closeAllConnections();
+      await closed;
+      await rm(folder, { recursive: true, force: true });
     },
   };
 }

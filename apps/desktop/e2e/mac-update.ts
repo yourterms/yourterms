@@ -14,7 +14,7 @@
 //    signature error, A stays, and quit and opened again, it is still A.
 // 4. A gets B ready, but a file attached meanwhile stops the restart; ShipIt's request is then
 //    removed, so Squirrel.Mac refuses the restart on a later turn: the app hears that refusal, and
-//    A, whose windows Electron closed for the restart, shows the failure once opened again.
+//    A, whose windows Electron closed for the restart, opens one again by itself with the failure.
 //
 // `just desktop-mac-update` runs it, on an Apple silicon Mac in CI only, where CI is "true",
 // because it adds a keychain to the user's search list and replaces the user's own app profile;
@@ -757,13 +757,12 @@ try {
   );
   expect(late.app.exitCode, null);
   expect(info(late.bundle, "CFBundleShortVersionString"), A);
-  // Electron closed the windows before Squirrel.Mac refused; opening the app shows one again.
-  run("open", [late.bundle]);
+  // Electron closed the windows before Squirrel.Mac refused; the app opens one again by itself.
   const lateFailure = await settledStatus(await windowOf(A), ["failed"]);
   expect([lateFailure.state, lateFailure.version], ["failed", B]);
   expect(running(late.bundle).length > 0, true);
   log(
-    `A heard Squirrel.Mac's late refusal (${said}), stays A, and opened again shows ${JSON.stringify(lateFailure)}`,
+    `A heard Squirrel.Mac's late refusal (${said}), stays A, and its window came back by itself showing ${JSON.stringify(lateFailure)}`,
   );
 } finally {
   for (const [file, bytes] of saved)

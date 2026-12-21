@@ -79,8 +79,11 @@ test("no feed is made for a saved zip that is no longer what the signed list say
   const zip = join(home, "YourTerms-2027.1.2-mac-arm64.zip");
   const signedZip = checked(zip, "the checked zip of 2027.1.2");
   writeFileSync(zip, "the zip changed after its check");
-  const made = mac(app("Applications")).feed([signedZip], join(home, "feed"));
+  const folder = join(home, "feed");
+  mkdirSync(folder);
+  const made = mac(app("Applications")).feed([signedZip], folder);
   await expect(made).rejects.toBeInstanceOf(Mismatch);
+  expect(existsSync(folder)).toBe(false);
 });
 
 // Write access can go while the app runs; Squirrel.Mac would then ask for an administrator.
@@ -89,9 +92,12 @@ test("no feed is made for an app this account can no longer write", async () => 
   const bundle = app("Applications");
   const signedZip = checked(zip, "the checked zip of 2027.1.2");
   chmodSync(join(home, "Applications"), 0o500);
-  const made = mac(bundle).feed([signedZip], join(home, "feed"));
+  const folder = join(home, "feed");
+  mkdirSync(folder);
+  const made = mac(bundle).feed([signedZip], folder);
   await expect(made).rejects.toBeInstanceOf(CannotUpdate);
   await expect(made).rejects.toMatchObject({ reason: "notWritable" });
+  expect(existsSync(folder)).toBe(false);
 });
 
 /** Writes `bytes` to `file` as the app's download, with the sum and size the signed list gives. */

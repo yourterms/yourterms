@@ -19,7 +19,13 @@ import releaseKeys from "../../../../packages/protocol/src/release-key.json" wit
 };
 import type { Updates } from "../preload/bridge.ts";
 import { isRelease } from "./update-core.ts";
-import { builtIn, CannotUpdate, createUpdater, windows } from "./updates.ts";
+import {
+  builtIn,
+  CannotUpdate,
+  createUpdater,
+  reopenOnFailure,
+  windows,
+} from "./updates.ts";
 
 // Folder removals a test can hold, as a slow disk delays them; each one's promise is kept, so a
 // test can wait for them to end.
@@ -1410,13 +1416,119 @@ test.each([
       version: "2027.1.2",
       reason: "install",
     });
+    expect(native.listenerCount("error")).toBe(0);
     updater.setChannel("latest");
     expect(await settled()).toEqual({ state: "ready", version: "2027.1.2" });
     consent("2027.1.2");
     await expect.poll(() => restarts.length).toBe(late ? 1 : 2);
     expect(native.checks).toBe(1);
+    // Each restart's listener went with its operation; the one under way has its own.
+    expect(native.listenerCount("error")).toBe(1);
   },
 );
+
+// The restart is one of the built-in updater's operations, so a later hand-over's answer cannot
+// reach it: B, installed and held back, restarts only once C's preparation, which the app stopped
+// waiting for, has ended, and C's late error fails C alone.
+test("a restart into an installed version waits for another version's preparation to end, and that one's late error does not fail it", async () => {
+  fakeTime();
+  const github = gitHub([pre, stable], stable);
+  const {
+    updater,
+    consent,
+    settled,
+    status,
+    restarts,
+    native,
+    takeOver,
+    failLaunch,
+  } = startUpdater(github, { starts: ["waits", "hangs"] });
+  expect(await settled()).toEqual({ state: "ready", version: "2027.1.2" });
+  consent("2027.1.2");
+  await expect.poll(() => native.checks).toBe(1);
+  updater.setFilesHeld(true);
+  takeOver();
+  await expect.poll(status).toEqual({ state: "asking", version: "2027.1.2" });
+  updater.setFilesHeld(false);
+  updater.setChannel("latest");
+  expect(await settled()).toEqual({ state: "ready", version: "2027.2.1" });
+  consent("2027.2.1");
+  await expect.poll(() => native.checks).toBe(2);
+  vi.advanceTimersByTime(5 * 60 * 1000);
+  await expect
+    .poll(status)
+    .toMatchObject({ state: "failed", reason: "install" });
+  updater.setChannel("stable");
+  expect(await settled()).toEqual({ state: "ready", version: "2027.1.2" });
+  consent("2027.1.2");
+  for (let turn = 0; turn < 100 && restarts.length === 0; turn++) await flush();
+  expect(restarts).toEqual([]);
+  failLaunch();
+  await expect.poll(() => restarts).toEqual(["restart"]);
+  for (let turn = 0; turn < 10; turn++) await flush();
+  expect(status()).toEqual({ state: "installing", version: "2027.1.2" });
+});
+
+// A version installed late changes what a ready offer rests on: B's Restart, ready because B was
+// installed, is worked out again once C is installed, and leads to a real hand-over, never to a
+// failure that the record could not be written.
+test("a ready offer of the version installed before is worked out again when another version is installed late", async () => {
+  fakeTime();
+  const github = gitHub([pre, stable], stable);
+  const { updater, consent, settled, status, restarts, native, takeOver } =
+    startUpdater(github, { starts: ["waits", "hangs"] });
+  expect(await settled()).toEqual({ state: "ready", version: "2027.1.2" });
+  consent("2027.1.2");
+  await expect.poll(() => native.checks).toBe(1);
+  updater.setFilesHeld(true);
+  takeOver();
+  await expect.poll(status).toEqual({ state: "asking", version: "2027.1.2" });
+  updater.setFilesHeld(false);
+  updater.setChannel("latest");
+  expect(await settled()).toEqual({ state: "ready", version: "2027.2.1" });
+  consent("2027.2.1");
+  await expect.poll(() => native.checks).toBe(2);
+  vi.advanceTimersByTime(5 * 60 * 1000);
+  await expect
+    .poll(status)
+    .toMatchObject({ state: "failed", reason: "install" });
+  updater.setChannel("stable");
+  expect(await settled()).toEqual({ state: "ready", version: "2027.1.2" });
+  const before = updater.state().status;
+  // C's preparation ends after all: C is what Squirrel now has installed.
+  takeOver();
+  await expect.poll(() => updater.state().status).not.toEqual(before);
+  expect(await settled()).toEqual({ state: "ready", version: "2027.1.2" });
+  consent("2027.1.2");
+  await expect.poll(() => restarts).toEqual(["restart"]);
+  expect(native.checks).toBe(3);
+});
+
+// A feed that cannot be made removes what it copied, so a version keeps one copy of its package
+// however often its hand-over finds the kept file changed.
+test("hand-overs whose copies no longer match leave no feed and one package on disk", async () => {
+  const github = gitHub([stable], stable);
+  const { consent, settled, status, native } = startUpdater(github);
+  const under = (suffix: string) =>
+    readdirSync(join(home, "Updates"), { recursive: true })
+      .map(String)
+      .filter((each) => each.endsWith(suffix));
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) consent("2027.1.2");
+    expect(await settled()).toEqual({ state: "ready", version: "2027.1.2" });
+    expect(under(".nupkg")).toHaveLength(1);
+    writeFileSync(join(home, "Updates", under(".nupkg")[0] ?? ""), "changed");
+    consent("2027.1.2");
+    await expect.poll(status).toMatchObject({ reason: "verify" });
+    await expect.poll(() => under(".nupkg").length).toBe(0);
+    expect(
+      readdirSync(join(home, "Updates")).filter((name) =>
+        name.startsWith("feed-"),
+      ),
+    ).toEqual([]);
+  }
+  expect(native.checks).toBe(0);
+});
 
 // What the built-in updater installed stays installed, so the question's Restart has only the
 // restart left: no second write of the record, which holds the version already.
@@ -1959,3 +2071,25 @@ test.each([
     });
   },
 );
+
+// The built-in updater's restart closes the windows before it can fail; the app opens one again,
+// so the failure is in front of the member, and only when the restart fails.
+test("a restart that fails reopens the window, and one that is under way does not", async () => {
+  const reopened: string[] = [];
+  const failing = reopenOnFailure(
+    {
+      prepare: async () => {},
+      restart: () => Promise.reject(new Error("refused later")),
+    },
+    () => reopened.push("window"),
+  );
+  await expect(failing.restart()).rejects.toThrow("refused later");
+  expect(reopened).toEqual(["window"]);
+  const quitting = reopenOnFailure(
+    { prepare: async () => {}, restart: () => new Promise(() => {}) },
+    () => reopened.push("window"),
+  );
+  void quitting.restart();
+  await flush();
+  expect(reopened).toEqual(["window"]);
+});
