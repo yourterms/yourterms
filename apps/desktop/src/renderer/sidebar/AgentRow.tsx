@@ -16,6 +16,7 @@ import {
   statusWords,
   timeOf,
 } from "../agents.ts";
+import { useHandOnFocus } from "../focus.ts";
 import { IconButton } from "../IconButton.tsx";
 import {
   ArchiveIcon,
@@ -109,6 +110,9 @@ export const AgentRow = memo(function AgentRow({
     trigger: actions,
   });
   const row = useRef<HTMLButtonElement>(null);
+  // Hidden, archived or deleted, the agent leaves the list, here or in another window: focus on
+  // its row goes to `returnFocus` as it goes (`focus.ts`).
+  const handOn = useHandOnFocus(() => returnFocus.current);
   // The details a menu opened give focus back to where it was opened from as they close: the
   // row for its right-click menu, the ⋯ button for its own.
   const menuFrom = (from: RefObject<HTMLElement | null>) => (
@@ -145,7 +149,7 @@ export const AgentRow = memo(function AgentRow({
   const [tip, setTip] = useState<string>();
 
   return (
-    <li className="group relative">
+    <li {...handOn} className="group relative">
       <ContextMenuOn items={menuFrom(row)}>
         <button
           ref={row}
@@ -298,7 +302,10 @@ export function previewOf(chat: Thread | null): string {
  * What the agent's menu does, wherever it opens (its row's ⋯ and right-click, its strip tile's
  * right-click, its chat's More): a change without a dialog says why it failed in `alert`, until the
  * next one, and Archive, Reset chat and Delete ask first in `dialogs`. Focus goes back to `trigger`
- * after a dialog, and to `returnFocus` once the agent is hidden, archived or deleted.
+ * after a dialog, and to `returnFocus` once the agent is hidden or archived; once it is deleted to
+ * `afterDelete`, else `returnFocus`, and once its chat is reset to `afterReset`, else `trigger`. In
+ * the chat's header `returnFocus` is More, which stays, and Delete and Reset chat, which replace
+ * the chat, go to its heading and message box.
  */
 export function useAgentActions({
   agent,
@@ -307,6 +314,8 @@ export function useAgentActions({
   onDelete,
   returnFocus,
   trigger,
+  afterReset,
+  afterDelete = () => returnFocus.current,
 }: {
   agent: Agent;
   /** Resolves the changed agent, or the catalogue key of why not. */
@@ -317,6 +326,8 @@ export function useAgentActions({
   onDelete: () => Promise<MessageKey | null>;
   returnFocus: RefObject<HTMLElement | null>;
   trigger: RefObject<HTMLElement | null>;
+  afterReset?: () => HTMLElement | null;
+  afterDelete?: () => HTMLElement | null;
 }) {
   const [asking, setAsking] = useState<Asking>(null);
   const [error, setError] = useState<MessageKey | null>(null);
@@ -324,11 +335,9 @@ export function useAgentActions({
     const changed = await onChange(update);
     return typeof changed === "string" ? changed : null;
   }
+  // Hidden, the agent leaves the list: its row hands focus on as it goes.
   async function quick(update: AgentChange) {
-    const failed = await change(update);
-    setError(failed);
-    // Hidden, the agent leaves the list, so focus goes where it goes after Archive.
-    if (failed === null && update.hidden) returnFocus.current?.focus();
+    setError(await change(update));
   }
   const { name } = agent;
   const alert = error && (
@@ -355,7 +364,7 @@ export function useAgentActions({
         working="dialog.archiving"
         onConfirm={() => change({ archived: true })}
         returnFocus={trigger}
-        afterConfirm={returnFocus}
+        afterConfirm={() => returnFocus.current}
       />
       <ConfirmDialog
         open={asking === "reset"}
@@ -367,6 +376,7 @@ export function useAgentActions({
         danger
         onConfirm={onResetChat}
         returnFocus={trigger}
+        afterConfirm={afterReset}
       />
       <ConfirmDialog
         open={asking === "delete"}
@@ -378,7 +388,7 @@ export function useAgentActions({
         danger
         onConfirm={onDelete}
         returnFocus={trigger}
-        afterConfirm={returnFocus}
+        afterConfirm={afterDelete}
       />
     </>
   );

@@ -18,6 +18,7 @@ import {
   statusWords,
 } from "../agents.ts";
 import type { Connection } from "../connection.ts";
+import { useHandOnFocus } from "../focus.ts";
 import { IconButton } from "../IconButton.tsx";
 import {
   ChevronIcon,
@@ -378,6 +379,8 @@ function Tile({
     returnFocus,
     trigger: tile,
   });
+  // As the row's: hidden, archived or deleted, it hands focus on as it goes (`focus.ts`).
+  const handOn = useHandOnFocus(() => returnFocus.current);
   const words = statusWords(status);
   const tip = [
     agent.name,
@@ -388,7 +391,7 @@ function Tile({
   // As it was when it opened, so it does not change while it shows (as the row's `title`).
   const [shownTip, setShownTip] = useState(tip);
   return (
-    <li className="relative">
+    <li {...handOn} className="relative">
       <Tooltip.Provider delayDuration={300}>
         <Tooltip.Root onOpenChange={(open) => open && setShownTip(tip)}>
           <ContextMenuOn

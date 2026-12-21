@@ -969,76 +969,80 @@ function MemberMessage({
     againOf(item, onUseAgain),
   );
   if (item.deleted && !thread) return null;
+  // The dialog beside the message, not in it: a message a thread hangs on, once deleted, loses its
+  // menu, which remounts the message, and a dialog inside would open again, unconfirmed.
   return (
-    <Message
-      sender={member}
-      at={at}
-      grouped={grouped}
-      menu={item.deleted ? undefined : menu.items}
-      toolbar={
-        item.deleted ? (
-          <MessageTools
-            threads={threads}
-            target={item}
-            replyLabel={t("thread.replyToYours")}
-            copy=""
-          />
-        ) : (
-          <MessageTools
-            threads={threads}
-            target={item}
-            replyLabel={t("thread.replyToYours")}
-            copy={item.text}
-            onForward={menu.forward}
-            more={menu.button}
-          />
-        )
-      }
-    >
-      <div data-message={item.id} className="grid gap-1">
-        {threads && from && (
-          <RepliedToThread
-            line={
-              threads.get(from.threadId)
-                ? threads.parentLine(from.threadId)
-                : null
-            }
-            onOpen={() => threads.onOpen(from.threadId)}
-          />
-        )}
-        {item.deleted ? (
-          <DeletedMessage />
-        ) : (
-          <UserMessage
-            id={item.id}
-            reveal={reveal}
-            text={item.text}
-            file={item.file}
-            attachments={item.attachments}
-            forwarded={item.forwarded}
-            at={item.at ?? at}
-            onReadFile={onReadFile}
-            note={
-              note ?? (item.alsoInChat ? t("thread.alsoInChat") : undefined)
-            }
-          />
-        )}
-        {!item.deleted && (
-          <Reactions
-            reactions={reactions?.filter(({ itemId }) => itemId === item.id)}
-            nameOf={() => agent.sender.name}
-          />
-        )}
-        {threads && thread && (
-          <ThreadLine
-            thread={thread}
-            agent={agent.sender}
-            onOpen={() => threads.onOpen(thread.id)}
-          />
-        )}
-      </div>
+    <>
+      <Message
+        sender={member}
+        at={at}
+        grouped={grouped}
+        menu={item.deleted ? undefined : menu.items}
+        toolbar={
+          item.deleted ? (
+            <MessageTools
+              threads={threads}
+              target={item}
+              replyLabel={t("thread.replyToYours")}
+              copy=""
+            />
+          ) : (
+            <MessageTools
+              threads={threads}
+              target={item}
+              replyLabel={t("thread.replyToYours")}
+              copy={item.text}
+              onForward={menu.forward}
+              more={menu.button}
+            />
+          )
+        }
+      >
+        <div data-message={item.id} className="grid gap-1">
+          {threads && from && (
+            <RepliedToThread
+              line={
+                threads.get(from.threadId)
+                  ? threads.parentLine(from.threadId)
+                  : null
+              }
+              onOpen={() => threads.onOpen(from.threadId)}
+            />
+          )}
+          {item.deleted ? (
+            <DeletedMessage />
+          ) : (
+            <UserMessage
+              id={item.id}
+              reveal={reveal}
+              text={item.text}
+              file={item.file}
+              attachments={item.attachments}
+              forwarded={item.forwarded}
+              at={item.at ?? at}
+              onReadFile={onReadFile}
+              note={
+                note ?? (item.alsoInChat ? t("thread.alsoInChat") : undefined)
+              }
+            />
+          )}
+          {!item.deleted && (
+            <Reactions
+              reactions={reactions?.filter(({ itemId }) => itemId === item.id)}
+              nameOf={() => agent.sender.name}
+            />
+          )}
+          {threads && thread && (
+            <ThreadLine
+              thread={thread}
+              agent={agent.sender}
+              onOpen={() => threads.onOpen(thread.id)}
+            />
+          )}
+        </div>
+      </Message>
       {menu.dialog}
-    </Message>
+    </>
   );
 }
 
@@ -1172,22 +1176,14 @@ export function useMessageMenu(
 ) {
   const [asking, setAsking] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
-  const after = useRef<HTMLElement | null>(null);
+  // The transcript the message is in, kept as it is confirmed: the message and its More actions can
+  // go on the host's event, before the answer.
+  const transcript = useRef<HTMLElement | null>(null);
   const forward = onForward && (() => onForward(openerOf(trigger.current)));
-  const confirm = async () => {
-    const transcript =
-      trigger.current?.closest<HTMLElement>("section[tabindex]");
-    const failed = await onDelete();
-    if (failed !== null) return failed;
-    // The message's events arrive before the answer; its new form renders on the next frame.
-    await new Promise(requestAnimationFrame);
-    after.current =
-      transcript?.querySelector<HTMLElement>(
-        `[data-message="${itemId}"] button`,
-      ) ??
-      transcript ??
-      null;
-    return null;
+  const confirm = () => {
+    transcript.current =
+      trigger.current?.closest<HTMLElement>("section[tabindex]") ?? null;
+    return onDelete();
   };
   const items = (
     <>
@@ -1223,7 +1219,11 @@ export function useMessageMenu(
         danger
         onConfirm={confirm}
         returnFocus={trigger}
-        afterConfirm={after}
+        afterConfirm={() =>
+          transcript.current?.querySelector<HTMLElement>(
+            `[data-message="${itemId}"] button`,
+          ) ?? transcript.current
+        }
       />
     ),
   };
