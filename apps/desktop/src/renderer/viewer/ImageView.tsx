@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { decodable } from "../chat/thumbnails.ts";
-import { Spinner } from "../icons.tsx";
 import { t } from "../messages.ts";
 import {
+  LoadingFile,
   type PreviewProps,
   StateMessage,
   step,
@@ -116,11 +116,8 @@ export function ImageView({
         {...drag}
         className={`h-full overflow-auto focus-visible:-outline-offset-2 ${zoomed ? "cursor-grab active:cursor-grabbing" : ""}`}
       >
-        {url === null ? (
-          <div className="grid h-full place-items-center">
-            <Spinner />
-          </div>
-        ) : (
+        {!natural && <LoadingFile />}
+        {url && (
           <div
             className="grid place-items-center"
             style={{

@@ -328,7 +328,7 @@ export function FindBar({
         event.stopPropagation();
         close();
       }}
-      className="flex min-h-11 items-center gap-2 border-line border-b ps-3 pe-5 motion-safe:animate-fade-in"
+      className="flex min-h-12 items-center gap-2 border-line border-b ps-4 pe-2"
     >
       <div className="relative min-w-0 max-w-[420px] flex-1">
         <span className="pointer-events-none absolute inset-y-0 start-2 grid place-items-center text-fg-2">
@@ -345,7 +345,7 @@ export function FindBar({
           value={query}
           onChange={(event) => onQuery(event.target.value)}
           onKeyDown={onFieldKeyDown}
-          className="h-8 w-full rounded-md border border-line-strong bg-window ps-8 pe-2 text-body focus:focus-ring [&::-webkit-search-cancel-button]:hidden"
+          className="h-8 w-full rounded-lg border border-line-strong bg-window ps-8 pe-2 text-body placeholder:text-fg-3 focus:focus-ring [&::-webkit-search-cancel-button]:hidden"
         />
       </div>
       <span

@@ -7,19 +7,20 @@ import {
 } from "./Message.tsx";
 
 // The shared message: the time of day beside the name, hours unpadded, the full date as tooltip.
-test("a message's time is the time of day, with the full date and time for its tooltip", () => {
+test("a message uses an unpadded 24-hour clock, with a localised date and time in its tooltip", () => {
   const at = new Date(2026, 11, 4, 9, 5).getTime();
-  expect(messageTime(at, "en-GB")).toEqual({
+  expect(messageTime(at, "en-GB")).toMatchObject({
     time: "9:05",
-    short: "9:05",
     full: "Friday, 4 December 2026 at 09:05",
   });
-  expect(messageTime(at, "en-US").time).toBe("9:05 AM");
-  // A grouped message's gutter has no room for AM or PM.
-  expect(messageTime(at, "en-US").short).toBe("9:05");
+  const evening = new Date(2026, 11, 4, 21, 5).getTime();
+  expect(messageTime(evening, "en-US")).toMatchObject({
+    time: "21:05",
+    full: expect.stringContaining("21:05"),
+  });
 });
 
-// The formats are kept between messages; a change of the system's time zone, as when the laptop
+// The tooltip format is kept between messages; a change of the system's time zone, as when the laptop
 // travels, must still show at once, in the time and in the tooltip's date.
 test("a message's time follows a change of the system's time zone", () => {
   const at = Date.UTC(2026, 11, 5, 1, 5);

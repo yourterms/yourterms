@@ -12,7 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Avatar } from "../Avatar.tsx";
+import { AgentLabel, Avatar } from "../Avatar.tsx";
 import { IconButton } from "../IconButton.tsx";
 import { CloseIcon, ErrorIcon, Spinner } from "../icons.tsx";
 import { dialogOverlay, primaryButton } from "../look.ts";
@@ -100,16 +100,17 @@ export function ForwardedCard({
   return (
     <figure
       aria-label={t("forward.card", { name })}
-      className="grid min-w-0 gap-1 justify-self-stretch border-line-strong border-s-4 ps-3"
+      className="grid min-w-0 gap-1 justify-self-stretch border-line-strong border-s ps-3"
     >
-      <figcaption className="flex min-w-0 items-center gap-1.5">
+      <figcaption className="flex min-w-0 items-center gap-2">
         <Avatar
           name={card.author.name}
           color={card.author.color}
           kind={kind}
-          size="xs"
+          size="sm"
         />
-        <span className="truncate font-bold text-ui">{name}</span>
+        <span className="truncate font-semibold text-body">{name}</span>
+        {kind === "agent" && <AgentLabel />}
       </figcaption>
       {card.text !== "" &&
         (card.sender === "agent" ? (
@@ -117,7 +118,7 @@ export function ForwardedCard({
             <Markdown text={card.text} />
           </div>
         ) : (
-          <p className="select-text whitespace-pre-wrap text-body [overflow-wrap:anywhere]">
+          <p className="message-text select-text whitespace-pre-wrap [overflow-wrap:anywhere]">
             {card.text}
           </p>
         ))}
@@ -135,7 +136,7 @@ export function ForwardedCard({
       )}
       {/* Each part after the first carries its separator, the same space on each side of it, so a
           line never ends in one. */}
-      <p className="flex flex-wrap items-baseline gap-x-1.5 text-fg-2 text-small">
+      <p className="flex flex-wrap items-baseline gap-x-2 text-fg-2 text-small">
         <span>
           {t(card.inThread ? "forward.inThread" : "forward.inChat", {
             name: card.agent.name,
@@ -143,7 +144,9 @@ export function ForwardedCard({
         </span>
         <span className="whitespace-nowrap">
           <Separator />
-          <time title={messageTime(card.at).full}>{when}</time>
+          <time title={messageTime(card.at).full} className="tabular-nums">
+            {when}
+          </time>
         </span>
         {view && failed !== "forward.unavailable" && (
           <span className="whitespace-nowrap">
@@ -151,7 +154,7 @@ export function ForwardedCard({
             <button
               type="button"
               onClick={async () => setFailed(await view(card))}
-              className="control rounded-sm font-medium text-fg underline-offset-2 hover:underline"
+              className="link"
             >
               {t("forward.view")}
             </button>
@@ -171,7 +174,7 @@ export function ForwardedCard({
 /** The "·" between the parts of a card's footer, as wide on its right as the gap on its left. */
 function Separator() {
   return (
-    <span aria-hidden="true" className="me-1.5">
+    <span aria-hidden="true" className="me-2">
       ·
     </span>
   );
@@ -283,10 +286,10 @@ function ForwardContent({
           event.preventDefault();
           close();
         }}
-        className="fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100vh-48px)] w-[min(560px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_minmax(0,1fr)_auto] gap-4 rounded-xl border border-line bg-card p-5 text-fg shadow-xl data-[state=closed]:animate-fade-out data-[state=open]:animate-fade-in"
+        className="dialog-panel grid h-fit max-w-[560px] grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_minmax(0,1fr)_auto] gap-4 p-5 short:grid-rows-none"
       >
-        <div className="flex items-center gap-3">
-          <Dialog.Title className="min-w-0 flex-1 truncate font-semibold text-h1">
+        <div className="flex items-center gap-2">
+          <Dialog.Title className="title min-w-0 flex-1 truncate">
             {t(message ? "forward.title" : "forward.shareTitle")}
           </Dialog.Title>
           <IconButton
@@ -310,9 +313,9 @@ function ForwardContent({
           }}
           onRemove={() => setTo(null)}
           disabled={busy}
-          className="rounded-lg border border-line-strong px-3 focus-within:border-fg-3"
+          className="rounded-lg border border-line-strong px-3 focus-within:focus-ring"
         />
-        <div className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)] rounded-lg border border-line-strong focus-within:border-fg-3">
+        <div className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)] rounded-xl border border-line-strong focus-within:focus-ring">
           <textarea
             ref={noteBox}
             aria-label={t("forward.noteLabel")}
@@ -332,7 +335,7 @@ function ForwardContent({
               event.preventDefault();
               void send();
             }}
-            className="field-sizing-content max-h-40 min-h-14 resize-none bg-transparent px-3 pt-2.5 pb-1 text-body outline-none placeholder:text-fg-3"
+            className="message-text field-sizing-content max-h-40 min-h-14 resize-none bg-transparent px-3 pt-2 pb-1 outline-none placeholder:text-fg-3"
           />
           {/* What goes, as the chat will show it; inert, so Tab passes its links and buttons by. */}
           <section
@@ -357,7 +360,7 @@ function ForwardContent({
             )}
           </section>
         </div>
-        <div className="flex items-center justify-end gap-3">
+        <div className="flex items-center justify-end gap-2">
           {error && (
             <p
               role="alert"

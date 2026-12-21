@@ -1,17 +1,18 @@
-// The menu standard's numbers (the rules are in the README's "Look and text"): every menu in the
-// window takes its look from these classes, so a new menu gets the standard by using them. A card
-// 192 to 320 px wide that fades in over 140 ms and out over 120 ms; items 32 px high with 14 px
-// text and a 16 px icon, the pale highlight at once for pointer and keyboard alike; a destructive
-// item in the error ink, tinted pale crimson when highlighted; an item that waits dimmed in place,
-// its reason in a 12 px line under it.
-export const menuContent =
-  "z-50 min-w-48 max-w-80 rounded-lg border border-line bg-card p-1 text-fg shadow-lg data-[state=closed]:animate-fade-out data-[state=open]:animate-fade-in";
+/** Keep 8 px clear of each edge and the top bar, which takes native clicks. */
+export const menuPadding = { top: 48, right: 8, bottom: 8, left: 8 };
+
+// Radix measures the space left on the side where the menu opens. At high zoom a
+// menu can outgrow even the larger side, so let its items scroll inside that space.
+const panel =
+  "z-50 max-h-(--radix-popper-available-height) max-w-[min(320px,var(--radix-popper-available-width))] overflow-auto rounded-xl border border-line-strong bg-card p-1 text-fg shadow-lg data-[state=open]:animate-fade-in";
+
+export const menuContent = `${panel} min-w-[min(192px,var(--radix-popper-available-width))]`;
 
 /** A select's menu: at least as wide as its button. */
-export const selectContent = `${menuContent} min-w-(--radix-dropdown-menu-trigger-width)`;
+export const selectContent = `${panel} min-w-(--radix-dropdown-menu-trigger-width)`;
 
 const item =
-  "flex h-8 items-center gap-2 whitespace-nowrap rounded-md px-2 text-body outline-none data-[highlighted]:bg-surface-2 data-[disabled]:text-fg-3 aria-disabled:text-fg-3 [&>svg]:flex-none data-[disabled]:[&>svg]:text-fg-3 aria-disabled:[&>svg]:text-fg-3";
+  "flex min-h-8 items-center gap-2 whitespace-nowrap rounded-row px-3 text-body data-[highlighted]:bg-hover data-[disabled]:text-fg-3 aria-disabled:text-fg-3 max-[300px]:whitespace-normal [&>svg]:flex-none data-[disabled]:[&>svg]:text-fg-3 aria-disabled:[&>svg]:text-fg-3";
 
 export const menuItem = `${item} [&>svg]:text-fg-2`;
 
@@ -26,4 +27,4 @@ export const dangerItem = `${item} text-error-fg [&>svg]:text-error-fg data-[hig
 export const menuSeparator = "my-1 h-px bg-line";
 
 /** Why items wait: under the first item it explains, or at the top when it covers the whole menu. */
-export const menuReason = "max-w-72 px-2 pb-1.5 text-fg-2 text-small";
+export const menuReason = "max-w-72 px-3 pb-2 text-fg-2 text-small";

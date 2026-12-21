@@ -42,9 +42,9 @@ export function SystemLine({
     <Row
       toolbar={toolbar}
       label={t("system.line")}
-      className="grid grid-cols-[32px_minmax(0,1fr)] gap-x-2 px-(--column-pad) py-1"
+      className="grid grid-cols-[28px_minmax(0,1fr)] gap-x-3 py-1 @max-[441px]:gap-x-2"
     >
-      <span className="flex h-6 items-center justify-center text-fg-3 [&_svg]:size-3.5">
+      <span className="flex h-6 items-center justify-center text-fg-3">
         {icon}
       </span>
       <div className={`min-w-0 ${quietLine}`}>
@@ -53,7 +53,7 @@ export function SystemLine({
             type="button"
             aria-expanded={expanded}
             onClick={onOpen}
-            className="control -mx-1 flex min-w-0 items-center gap-1.5 rounded-md px-1 text-start hover:text-fg"
+            className="control -mx-1 flex min-w-0 items-center gap-2 rounded-row px-1 text-start hover:text-fg"
           >
             {children}
             {expanded !== undefined && <Disclosure open={expanded} />}
@@ -63,7 +63,7 @@ export function SystemLine({
         )}
         {after}
         {time && (
-          <time title={time.full} className="flex-none text-fg-3">
+          <time title={time.full} className="flex-none text-fg-3 tabular-nums">
             {time.time}
           </time>
         )}

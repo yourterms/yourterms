@@ -82,7 +82,7 @@ test("a run waiting on its card holds its routine and its Test until the card is
   await expect(quote).toContainText("Test");
   const line = transcript.getByRole("group", { name: "Event in the chat" });
   await expect(
-    line.getByRole("button", { name: /Waiting on you/ }),
+    line.getByRole("button", { name: /Waiting for you/ }),
   ).toBeVisible();
   const actions = line
     .or(quote)

@@ -114,7 +114,7 @@ export function UpdateIcon() {
   const words = updates && iconWords(updates);
   const status = updates?.status;
   if (!status || !words) return null;
-  const box = "grid h-8 w-9 place-items-center rounded-lg";
+  const box = "grid size-8 place-items-center rounded-lg";
   let icon: ReactNode;
   if (status.state === "downloading")
     icon = (
@@ -153,11 +153,11 @@ export function UpdateIcon() {
         className={`control group/update ${box} hover:bg-hover active:bg-press`}
       >
         {status.state !== "failed" ? (
-          <span className="grid size-6 place-items-center rounded-full bg-accent text-on-accent group-hover/update:bg-accent-hover [&>svg]:size-3.5">
+          <span className="grid size-6 place-items-center rounded-full bg-accent text-on-accent group-hover/update:bg-accent-hover">
             <DownloadIcon />
           </span>
         ) : updates.checking ? (
-          <Spinner />
+          <Spinner standalone />
         ) : (
           <ErrorIcon />
         )}
@@ -170,7 +170,7 @@ export function UpdateIcon() {
         aria-label={words}
         className={`control ${box} text-fg-2`}
       >
-        <Spinner />
+        <Spinner standalone />
       </span>
     );
   return (
@@ -183,7 +183,7 @@ export function UpdateIcon() {
           <Tooltip.Content
             side="right"
             sideOffset={6}
-            className="z-50 rounded-md bg-fg px-2 py-1 text-small text-window data-[state=closed]:animate-fade-out data-[state=delayed-open]:animate-fade-in"
+            className="z-50 max-w-64 rounded-lg bg-fg px-3 py-1 font-medium text-ui text-window animate-fade-in"
           >
             {words}
           </Tooltip.Content>

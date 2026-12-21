@@ -158,7 +158,6 @@ const en = {
   "thread.new": "New",
   "thread.needsYou": "Needs you",
   "thread.failed": "Failed",
-  "thread.waitingOnYou": "Waiting on you",
   "thread.answered": "✓ Answered",
   "thread.answeredWith": "✓ {answer}",
   "thread.repliedTo": "Replied to a thread:",
@@ -303,7 +302,7 @@ const en = {
     ? "Return to send now, ⌘Return to send after this reply"
     : "Enter to send now, Ctrl+Enter to send after this reply",
   "composer.send": "Send",
-  "composer.stop": "Stop",
+  "composer.stop": "Stop reply",
   "composer.stopKey": "Esc",
   // The Send menu: each way to send with its key.
   "composer.moreWays": "More ways to send",
@@ -445,6 +444,9 @@ const en = {
   "agent.unavailable":
     "The app isn’t connected to the agent host. This agent’s actions come back once it reconnects.",
   "agent.working": "Working…",
+  "agent.workingPreview": "Working · {text}",
+  "agent.newResultPreview": "New result · {text}",
+  "agent.donePreview": "Done · {text}",
   "agent.needsApproval": "Needs your approval",
   "agent.question": "Asked you a question",
   "agent.questions": "{count} questions for you",
@@ -456,7 +458,7 @@ const en = {
   "agent.unreadMessages": "{count} unread messages",
   "agent.forYou": "Unread messages and open requests, {count}",
   "agent.needsSignIn": "Needs you to sign in",
-  "agent.waiting": "{count} waiting on you",
+  "agent.waiting": "{count} waiting for you",
   "agent.pinned": "Pinned",
   "agent.hiddenGroup": "Hidden ({count})",
   "agent.archivedGroup": "Archived ({count})",
@@ -499,6 +501,7 @@ const en = {
   "file.tryAgain": "Try again.",
 
   // The file viewer (viewer/FileViewer.tsx).
+  "viewer.loading": "Loading file…",
   "viewer.download": "Download",
   "viewer.more": "More actions",
   "viewer.openWith": "Open with your default app",

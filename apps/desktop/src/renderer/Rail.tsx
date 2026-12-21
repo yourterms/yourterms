@@ -2,7 +2,8 @@ import * as Menu from "@radix-ui/react-dropdown-menu";
 import { type ReactNode, useRef } from "react";
 import { Avatar } from "./Avatar.tsx";
 import { AgentsIcon, BellIcon, GearIcon, PersonIcon } from "./icons.tsx";
-import { menuContent, menuItem, menuSeparator } from "./menu.ts";
+import { CountBadge } from "./ListRow.tsx";
+import { menuContent, menuItem, menuPadding, menuSeparator } from "./menu.ts";
 import { type MessageKey, t } from "./messages.ts";
 import { memberName, useProfile } from "./profile.ts";
 
@@ -15,12 +16,9 @@ export function badgeOf(count: number): string | null {
   return count > 99 ? t("activity.manyUnread") : String(count);
 }
 
-// The rail, as Slack's: 64 px on the top
-// bar's ground, one item per destination, a 36 × 32 px tile with its icon and its name under it and
-// a mark on the tile's corner. Agents adds up the counts on the listed agents and Activity
-// counts its unread rows. Later destinations join the same
-// column. `foot` holds what sits at its foot. Its top stays empty: the brand is in the app's
-// icon (icon/), and New agent ends the agents list.
+// The rail, as Slack's: 64 px on the frame, a 32 px tile per destination, its name below.
+// Agents counts unread messages and open requests across agents (`agentsMark`), Activity its
+// unread rows. The brand stays in the app's icon and New agent ends the agents list.
 export function Rail({
   view,
   onView,
@@ -31,7 +29,7 @@ export function Rail({
 }: {
   view: View;
   onView: (view: View) => void;
-  agents: number;
+  agents: { count: number; waiting: number };
   unreadActivity: number;
   /** In the narrow window's drawer, its Close button, on top. */
   close: ReactNode;
@@ -44,13 +42,15 @@ export function Rail({
     count: number;
     /** What the count is, for screen readers. */
     counted: MessageKey;
+    waiting: boolean;
   }[] = [
     {
       id: "agents",
       label: "rail.agents",
       icon: <AgentsIcon />,
-      count: agents,
+      count: agents.count,
       counted: "agent.forYou",
+      waiting: agents.waiting > 0,
     },
     {
       id: "activity",
@@ -58,17 +58,16 @@ export function Rail({
       icon: <BellIcon />,
       count: unreadActivity,
       counted: "activity.unreadCount",
+      waiting: false,
     },
   ];
   return (
     <nav
       aria-label={t("rail.label")}
-      className="flex w-16 flex-none flex-col items-center gap-1 bg-surface-2 pt-1 pb-3"
+      className="flex w-16 flex-none scroll-py-1 flex-col items-center gap-2 overflow-x-hidden overflow-y-auto px-1 pt-2 pb-3"
     >
-      {close && (
-        <span className="mb-2 grid h-8 w-9 place-items-center">{close}</span>
-      )}
-      {items.map(({ id, label, icon, count, counted }) => {
+      {close && <span className="grid size-8 place-items-center">{close}</span>}
+      {items.map(({ id, label, icon, count, counted, waiting }) => {
         const badge = badgeOf(count);
         const current = view === id;
         return (
@@ -77,18 +76,18 @@ export function Rail({
             type="button"
             aria-current={current ? "page" : undefined}
             onClick={() => onView(id)}
-            className={`group/item grid w-14 justify-items-center gap-0.5 rounded-md py-0.5 font-medium text-small ${current ? "text-fg" : "text-fg-2"}`}
+            className={`group/item grid w-full justify-items-center gap-1 rounded-lg text-small ${current ? "font-semibold text-fg" : "font-medium text-fg-2"}`}
           >
             <span
-              className={`relative grid h-8 w-9 place-items-center rounded-lg [&>svg]:size-5 ${current ? "bg-selected group-hover/item:bg-selected-hover group-active/item:bg-selected-press" : "group-hover/item:bg-hover group-active/item:bg-press"}`}
+              className={`relative grid size-8 place-items-center rounded-lg ${current ? "bg-window/70 text-cue ring-1 ring-fg/5" : "group-hover/item:bg-hover group-active/item:bg-press"}`}
             >
               {icon}
               {badge !== null && (
                 <span
                   aria-hidden="true"
-                  className="absolute -end-1.5 -top-1 grid h-4 min-w-4 place-items-center rounded-full bg-fg px-1 font-bold text-[10px] text-window leading-none ring-2 ring-surface-2"
+                  className="absolute -end-3 -top-2 grid"
                 >
-                  {badge}
+                  <CountBadge count={badge} waiting={waiting} />
                 </span>
               )}
             </span>
@@ -131,23 +130,28 @@ export function ProfileMenu({
       <Menu.Trigger
         ref={trigger}
         aria-label={t("rail.profile", { name: memberName(profile) })}
-        className="control rounded-full"
+        className="control grid size-8 place-items-center rounded-full hover:bg-hover"
       >
-        <Avatar name={profile.name} color={profile.color} kind="person" />
+        <Avatar
+          name={profile.name}
+          color={profile.color}
+          kind="person"
+          size="md"
+        />
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Content
           side="right"
           align="end"
           sideOffset={8}
-          collisionPadding={8}
+          collisionPadding={menuPadding}
           onCloseAutoFocus={(event) => {
             if (chosen.current) event.preventDefault();
             chosen.current = false;
           }}
           className={menuContent}
         >
-          <div className="flex items-center gap-2.5 px-2 py-1.5">
+          <div className="flex items-center gap-2 px-2 py-2">
             <Avatar name={profile.name} color={profile.color} kind="person" />
             <span className="min-w-0 truncate font-semibold">
               {memberName(profile)}
@@ -161,7 +165,7 @@ export function ProfileMenu({
           <Menu.Item className={menuItem} onSelect={choose(onSettings)}>
             <GearIcon />
             <span className="flex-1">{t("appSettings.open")}</span>
-            <span className="ps-4 text-fg-3 text-small">
+            <span className="ps-4 text-fg-3 text-small max-[256px]:hidden">
               {t("appSettings.shortcut")}
             </span>
           </Menu.Item>

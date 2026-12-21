@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import { IconButton } from "../IconButton.tsx";
 import { ArchiveIcon, CloseIcon, Spinner } from "../icons.tsx";
+import { secondaryButton } from "../look.ts";
 import { type MessageKey, t } from "../messages.ts";
 import type { ChatPaneProps } from "./ChatPane.tsx";
 import { RecoverPrompt } from "./Turn.tsx";
@@ -17,8 +18,8 @@ export function ArchivedBanner({
   const reason = useId();
   const [error, setError] = useState<MessageKey | null>(null);
   return (
-    <div className="border-line border-b bg-sunk pe-2.5">
-      <div className="flex min-h-11 items-center gap-2 px-(--column-pad) py-1.5 [&>svg]:text-fg-2">
+    <div className="border-line border-b bg-window">
+      <div className="reading-column flex min-h-12 flex-wrap items-center gap-2 py-2 [&>svg]:text-fg-2">
         <ArchiveIcon />
         <span className="font-medium">{t("chat.archived")}</span>
         {(error || !ready) && (
@@ -35,7 +36,7 @@ export function ArchivedBanner({
           aria-disabled={!ready}
           aria-describedby={ready ? undefined : reason}
           onClick={async () => ready && setError(await onRestore())}
-          className="control ms-auto h-8 flex-none rounded-lg border border-line-strong bg-card px-3 font-medium hover:bg-hover aria-disabled:text-fg-2 aria-disabled:hover:bg-card"
+          className={`${secondaryButton} ms-auto`}
         >
           {t("agent.restore")}
         </button>
@@ -54,7 +55,7 @@ export function JumpNotice({
   return (
     <p
       role="status"
-      className="flex select-text items-center gap-2 border-line border-b px-5 py-2 text-fg-2 text-small"
+      className="flex select-text items-center gap-2 border-line border-b px-(--column-pad) py-2 text-fg-2 text-small"
     >
       {status === "loading" && <Spinner />}
       {t(status === "loading" ? "chat.loadingEarlier" : status)}
@@ -134,7 +135,7 @@ export function recoveryNotice({
 export function RecoveryNotice({ notice }: { notice: "restoring" | null }) {
   if (notice === null) return null;
   return (
-    <p className="mt-2 flex min-h-11 items-center gap-2.5 rounded-lg border border-line bg-sunk py-1.5 ps-3 pe-1.5 font-semibold motion-safe:animate-status-in">
+    <p className="mt-2 flex min-h-10 items-center gap-2 rounded-xl border border-line-strong bg-card px-4 py-2 font-medium motion-safe:animate-status-in">
       <Spinner />
       {t("chat.restoring")}
     </p>

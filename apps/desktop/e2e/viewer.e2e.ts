@@ -158,6 +158,11 @@ test("a program is never opened in its app, whatever the window asks, and a huge
   await expect(
     program.getByRole("button", { name: "Show in folder" }),
   ).toBeVisible();
+  await window.setViewportSize({ width: 192, height: 192 });
+  const close = program.getByRole("button", { name: "Close (Esc)" });
+  await expect(close).toBeInViewport({ ratio: 1 });
+  // Electron reserves the top 40 px for dragging and the system buttons.
+  expect((await close.boundingBox())?.y).toBeGreaterThanOrEqual(40);
   await program.getByRole("button", { name: "More actions" }).click();
   await expect(window.getByRole("menuitem")).toHaveText(["Show in folder"]);
   await window.keyboard.press("Escape");

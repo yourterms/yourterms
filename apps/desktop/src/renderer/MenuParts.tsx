@@ -15,6 +15,7 @@ import {
   dangerItem,
   menuContent,
   menuItem,
+  menuPadding,
   menuReason,
   menuSeparator,
 } from "./menu.ts";
@@ -90,7 +91,7 @@ export function DropdownOn({
         <DropdownMenu.Content
           align="end"
           sideOffset={4}
-          collisionPadding={8}
+          collisionPadding={menuPadding}
           className={menuContent}
         >
           {items}
@@ -122,7 +123,10 @@ export function ContextMenuOn({
         {children}
       </ContextMenu.Trigger>
       <ContextMenu.Portal>
-        <ContextMenu.Content collisionPadding={8} className={menuContent}>
+        <ContextMenu.Content
+          collisionPadding={menuPadding}
+          className={menuContent}
+        >
           <Parts.Provider value={ContextMenu}>{items}</Parts.Provider>
         </ContextMenu.Content>
       </ContextMenu.Portal>

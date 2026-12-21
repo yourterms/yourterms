@@ -192,7 +192,7 @@ test("in a narrow window's sidebar, an agent deleted or archived gives focus to 
   await window.getByRole("button", { name: "Open sidebar" }).click();
   const drawer = window.getByRole("dialog", { name: "Agents" });
   const newAgent = drawer.getByRole("button", { name: "New agent" });
-  // From the keyboard, as then the sidebar's own dialog takes focus as the row goes.
+  // Use the keyboard so focus follows the row as it disappears.
   const act = async (name: string, item: string, confirm: string) => {
     await drawer
       .getByRole("button", { name: `Actions for ${name}` })
@@ -206,6 +206,13 @@ test("in a narrow window's sidebar, an agent deleted or archived gives focus to 
 
   await act("Bea", "Delete agent…", "Delete agent");
   await expect(newAgent).toBeFocused();
+  // Before there is an Archived group, New agent ends the drawer. Both keys wrap inside it.
+  await window.keyboard.press("Tab");
+  await expect(
+    drawer.getByRole("button", { name: "Close", exact: true }),
+  ).toBeFocused();
+  await window.keyboard.press("Shift+Tab");
+  await expect(newAgent).toBeFocused();
 
   const archive = await profile.holdReplies(["agent/update"]);
   await act("Cy", "Archive agent…", "Archive agent");
@@ -217,6 +224,9 @@ test("in a narrow window's sidebar, an agent deleted or archived gives focus to 
   await act("Dee", "Delete agent…", "Delete agent");
   await expect(newAgent).toBeFocused();
   await window.keyboard.press("Shift+Tab");
+  await expect(
+    drawer.getByRole("button", { name: "Actions for Assistant" }),
+  ).toBeFocused();
   await choiceSurvives(window, remove.release);
 });
 
@@ -260,21 +270,31 @@ test("Reset chat and Delete agent in the chat's header give focus to the chat th
   await choiceSurvives(window, remove.release);
 });
 
-test("Hide from list gives focus to New agent as the agent's row goes, and the answer moves none", async ({
+test("Hide from list gives focus to New agent as the row or tile goes", async ({
   profile,
 }) => {
   const host = await profile.startHost();
   const client = await profile.hostClient();
   await client.request("agent/create", { name: "Bea" });
+  await client.request("agent/create", { name: "Cy" });
   const window = await profile.launch({ host });
   const { sidebar, editor } = parts(window);
+  const newAgent = sidebar.getByRole("button", { name: "New agent" });
   const answer = await profile.holdReplies(["agent/update"]);
   await sidebar.getByRole("button", { name: "Actions for Bea" }).click();
   await window.getByRole("menuitem", { name: "Hide from list" }).click();
   await expect(agentRow(window, "Bea")).toHaveCount(0);
+  await expect(newAgent).toBeFocused();
+
+  await profile.chooseMenuItem("Collapse agents list");
   await expect(
-    sidebar.getByRole("button", { name: "New agent" }),
-  ).toBeFocused();
+    sidebar.getByRole("button", { name: "Actions for Cy" }),
+  ).toHaveCount(0);
+  const tile = sidebar.getByRole("button", { name: /^Cy,/ });
+  await tile.press("Shift+F10");
+  await window.getByRole("menuitem", { name: "Hide from list" }).press("Enter");
+  await expect(tile).toHaveCount(0);
+  await expect(newAgent).toBeFocused();
   await editor.click();
   await choiceSurvives(window, answer.release);
 });
@@ -588,18 +608,31 @@ test("with a host that sends a missed time's line before its run, Run now on the
   await expect(focusedLine).toContainText("Reminded first.");
 });
 
-test("a message a thread hangs on, deleted from the chat, gives focus to its thread's line", async ({
+test("deleting a shared reply in chat keeps the dialog busy and returns focus to its thread line", async ({
   profile,
 }) => {
   const { window, client, agent, ids } = await chatWith(profile, [
     "Plan the move",
   ]);
   const [move] = ids as [string];
-  await threadFrom(client, agent, move, "Book the movers");
+  await client.request("thread/start", {
+    submissionId: crypto.randomUUID(),
+    agentId: agent.id,
+    text: "Move on Friday",
+    parent: { threadId: agent.chatId, itemId: move },
+    alsoToChat: true,
+  });
+  const { snapshot } = await client.request("thread/subscribe", {
+    threadId: agent.chatId,
+    afterSeq: null,
+  });
+  const copy = snapshot?.turns.at(-1)?.items[0];
+  if (!copy) throw new Error("no reply in chat");
+  await threadFrom(client, agent, copy.id, "Book the movers");
   const { transcript } = parts(window);
   const mine = transcript
     .getByRole("group", { name: "Message from You" })
-    .filter({ hasText: "Plan the move" });
+    .filter({ hasText: "Move on Friday" });
   await (await toolbarOf(mine))
     .getByRole("button", { name: "More actions" })
     .click();
@@ -609,11 +642,11 @@ test("a message a thread hangs on, deleted from the chat, gives focus to its thr
     .getByRole("dialog", { name: "Delete this message?" })
     .getByRole("button", { name: "Delete message" })
     .click();
-  // The message shows deleted while the dialog waits for the answer; the dialog hides the window
-  // behind it from the accessibility tree, so by its element.
-  await expect(window.locator("main")).toContainText(
+  // The dialog hides the chat from the accessibility tree until the host answers.
+  await expect(window.getByRole("main", { includeHidden: true })).toContainText(
     "This message was deleted",
   );
+  await expect(window.getByRole("button", { name: "Deleting…" })).toBeFocused();
   await answer.release();
   await expect(
     transcript

@@ -7,6 +7,7 @@ import {
   useMemo,
 } from "react";
 import { Avatar, type AvatarKind } from "./Avatar.tsx";
+import { clockOf } from "./agents.ts";
 import { ContextMenuOn } from "./MenuParts.tsx";
 import { t } from "./messages.ts";
 import { memberName, useProfile } from "./profile.ts";
@@ -29,61 +30,25 @@ export function useMemberSender(): Sender {
   return useMemo(() => ({ name, color, kind: "person" }), [name, color]);
 }
 
-/**
- * A message's time beside its sender's name: the time of day in the member's locale, hours
- * unpadded; the same without AM or PM for a grouped message's gutter; and the full date and time
- * for its tooltip.
- */
-export function messageTime(
-  at: number,
-  locale?: string,
-): { time: string; short: string; full: string } {
-  // The formats show UTC, and the moment is moved by the system's offset at that moment, read
-  // now, so a change of the system's time zone shows at once although the formats are kept.
-  const date = new Date(at - new Date(at).getTimezoneOffset() * 60_000);
-  const { hours, full } = formatsOf(locale);
-  return {
-    time: hours.format(date),
-    // In a grouped message's gutter, as Slack's: without AM or PM, so it fits the 32 px.
-    short: hours
-      .formatToParts(date)
-      .filter(({ type }) => type !== "dayPeriod")
-      .map(({ value }) => value)
-      .join("")
-      .trim(),
-    full: full.format(date),
-  };
-}
+// Reuse the tooltip formatter across messages in each locale.
+const formats = new Map<string, Intl.DateTimeFormat>();
 
-/**
- * The formats `messageTime` uses, made once per locale, because making one costs far more than
- * using it. Without a locale they are the default
- * locale's, made again when the window's language changes.
- */
-const formats = new Map<
-  string,
-  { hours: Intl.DateTimeFormat; full: Intl.DateTimeFormat }
->();
-
-function formatsOf(locale: string | undefined) {
+/** One 24-hour clock for a sender's header and a grouped message's gutter. */
+export function messageTime(at: number, locale?: string) {
   const key = locale ?? `default ${navigator.language}`;
-  let made = formats.get(key);
-  if (!made) {
-    made = {
-      hours: new Intl.DateTimeFormat(locale, {
-        hour: "numeric",
-        minute: "2-digit",
-        timeZone: "UTC",
-      }),
-      full: new Intl.DateTimeFormat(locale, {
-        dateStyle: "full",
-        timeStyle: "short",
-        timeZone: "UTC",
-      }),
-    };
-    formats.set(key, made);
+  let format = formats.get(key);
+  if (!format) {
+    format = new Intl.DateTimeFormat(locale, {
+      dateStyle: "full",
+      timeStyle: "short",
+      hourCycle: "h23",
+      timeZone: "UTC",
+    });
+    formats.set(key, format);
   }
-  return made;
+  // Apply the current system's offset at this instant so a cached formatter follows zone changes.
+  const date = new Date(at - new Date(at).getTimezoneOffset() * 60_000);
+  return { time: clockOf(at), full: format.format(date) };
 }
 
 /**
@@ -289,7 +254,7 @@ export function Row({
       onPointerLeave={toolbar ? yieldToControls : undefined}
       className="group/message -outline-offset-2 has-focus-visible:bg-hover has-[[data-toolbar]_[aria-expanded=true]]:bg-hover focus-visible:bg-hover data-hover:bg-hover"
     >
-      <div className={`relative ${className}`}>
+      <div className={`reading-column relative ${className}`}>
         {children}
         {toolbar && (
           // The bar's track runs from its place above the row to the row's end, so on a tall
@@ -302,7 +267,7 @@ export function Row({
               data-toolbar
               role="group"
               aria-label={t("message.actions")}
-              className="sticky top-1 flex rounded-xl border border-line bg-card p-1 opacity-0 shadow-toolbar group-focus-visible/message:[&_button]:pointer-events-auto group-has-focus-visible/message:[&_button]:pointer-events-auto group-has-[[data-toolbar]_[aria-expanded=true]]/message:[&_button]:pointer-events-auto group-data-hover/message:[&_button]:pointer-events-auto data-yield:[&_button]:pointer-events-none! group-focus-visible/message:opacity-100 group-has-focus-visible/message:opacity-100 group-has-[[data-toolbar]_[aria-expanded=true]]/message:opacity-100 group-data-hover/message:opacity-100 in-data-selecting:hidden"
+              className="sticky top-1 flex rounded-xl border border-line-strong bg-card p-1 opacity-0 shadow-toolbar group-focus-visible/message:[&_button]:pointer-events-auto group-has-focus-visible/message:[&_button]:pointer-events-auto group-has-[[data-toolbar]_[aria-expanded=true]]/message:[&_button]:pointer-events-auto group-data-hover/message:[&_button]:pointer-events-auto data-yield:[&_button]:pointer-events-none! group-focus-visible/message:opacity-100 group-has-focus-visible/message:opacity-100 group-has-[[data-toolbar]_[aria-expanded=true]]/message:opacity-100 group-data-hover/message:opacity-100 in-data-selecting:hidden"
             >
               {toolbar}
             </div>
@@ -314,13 +279,13 @@ export function Row({
 }
 
 // A message with its sender, one layout for the member, people and agents, as Slack lays out
-// every message: a 32 px gutter with the sender's avatar, then the name in bold and the time on the
+// every message: a 28 px gutter with the sender's avatar, then the name in bold and the time on the
 // first line and the content under it, so all text shares one edge. A chat is one-to-one, so an
 // agent's name carries no Agent label here: the chat's heading says it once; where senders
 // mix, as in search results and Activity, the label stays. A message `grouped` under the sender's
 // last one, within 5 minutes, has no avatar, name or time: its gutter shows the time while the row
-// is pointed at or focused. Only the content differs between senders. The row spans the pane from
-// the sidebar, as Slack's (`--column-pad` at each side, no column), with its toolbar (`Row`). A
+// is pointed at or focused. Only the content differs between senders. The hover fill spans the pane.
+// Its content and toolbar stay in the same column as the composer (`Row`). A
 // name left empty is the member before Settings › Profile names them: "You" by the person icon.
 // The row (`data-row`) is what a jump to the message washes on arrival (`highlightOnArrival`). A
 // message with a `menu` opens it on right-click or Shift+F10, the items of its More actions; a
@@ -353,24 +318,32 @@ export function Message({
       toolbar={toolbar}
       grouped={grouped}
       label={t("message.from", { name })}
-      className={`grid grid-cols-[32px_minmax(0,1fr)] gap-x-2 px-(--column-pad) ${grouped ? "pt-0.5 pb-1.5" : "py-1.5"}`}
+      className={`grid grid-cols-[28px_minmax(0,1fr)] gap-x-3 @max-[441px]:gap-x-2 ${grouped ? "pb-2 [@media(max-height:760px)]:pb-1" : "py-2 [@media(max-height:760px)]:py-1"}`}
     >
       {grouped ? (
         <time
           title={time?.full}
-          className="invisible pt-0.5 text-end text-fg-3 text-small group-has-focus-visible/message:visible group-data-hover/message:visible"
+          className="invisible -ms-2 text-end text-fg-3 text-small leading-[22px] tabular-nums [@media(max-height:760px)]:leading-5 group-has-focus-visible/message:visible group-data-hover/message:visible"
         >
-          {time?.short}
+          {time?.time}
         </time>
       ) : (
-        <Avatar name={sender.name} color={sender.color} kind={sender.kind} />
+        <Avatar
+          name={sender.name}
+          color={sender.color}
+          kind={sender.kind}
+          size="md"
+        />
       )}
       <div className="min-w-0">
         <div className={grouped ? "sr-only" : "flex items-baseline gap-2"}>
-          <h2 className="truncate font-bold text-body">{name}</h2>
+          <h2 className="truncate font-semibold text-body">{name}</h2>
           {mark}
           {time && !grouped && (
-            <time title={time.full} className="flex-none text-fg-3 text-small">
+            <time
+              title={time.full}
+              className="flex-none text-fg-3 text-small tabular-nums"
+            >
               {time.time}
             </time>
           )}

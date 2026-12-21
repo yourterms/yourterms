@@ -1,6 +1,5 @@
 import { type PDFDocumentProxy, TextLayer } from "pdfjs-dist";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Spinner } from "../icons.tsx";
 import { t } from "../messages.ts";
 import { useStable } from "../useStable.ts";
 import {
@@ -8,6 +7,7 @@ import {
   FindBar,
   FindButton,
   findRanges,
+  LoadingFile,
   markRanges,
   matchOffsets,
   type PreviewProps,
@@ -58,12 +58,7 @@ export function PdfView(props: PreviewProps) {
       void current?.loadingTask.destroy();
     };
   }, [bytes]);
-  if (doc === null)
-    return (
-      <div className="grid flex-1 place-items-center">
-        <Spinner />
-      </div>
-    );
+  if (doc === null) return <LoadingFile />;
   if (typeof doc === "string")
     return (
       <StateMessage
@@ -248,7 +243,7 @@ function Pages({
       {thumbnails && sizes && (
         <Thumbnails doc={doc} sizes={sizes} page={page} onPick={goTo} />
       )}
-      <div className="relative min-w-0 flex-1">
+      <div className="relative flex min-w-0 flex-1 flex-col">
         <div
           ref={scroller}
           // biome-ignore lint/a11y/noNoninteractiveTabindex: the pages scroll by keyboard, as a document does
@@ -257,7 +252,7 @@ function Pages({
           aria-label={t("viewer.pages")}
           onScroll={onScroll}
           {...ground}
-          className="h-full overflow-auto focus-visible:-outline-offset-2"
+          className="min-h-0 flex-1 overflow-auto focus-visible:-outline-offset-2"
         >
           <div
             data-ground=""
@@ -419,7 +414,7 @@ function PdfPage({
       <canvas ref={canvas} className="absolute inset-0 size-full" />
       <div ref={text} className="textLayer" />
       {failed && (
-        <p className="absolute inset-x-0 top-1/3 text-center text-[#63635c] text-ui">
+        <p className="absolute inset-x-0 top-1/3 text-center text-fg-3 text-ui scheme-only-light">
           {t("viewer.pageFailed")}
         </p>
       )}
@@ -545,14 +540,14 @@ function Thumbnail({
       aria-selected={current}
       aria-label={t("viewer.page", { page: number })}
       onClick={() => onPick(number)}
-      className="group grid justify-items-center gap-1.5 text-fg-2 text-small"
+      className="group grid justify-items-center gap-2 text-fg-2 text-small tabular-nums"
     >
       <canvas
         ref={canvas}
-        className={`rounded-xs bg-[#fff] shadow-[0_1px_2px_rgb(0_0_0/0.2)] outline-2 outline-offset-3 transition-[outline-color] duration-100 ${current ? "outline-fg" : "outline-transparent group-hover:outline-line-strong"}`}
+        className={`rounded-sm bg-[#fff] shadow-[0_1px_2px_rgb(0_0_0/0.2)] outline-2 outline-offset-2 ${current ? "outline-cue" : "outline-transparent group-hover:outline-line-strong"}`}
         style={{ width: size.width * scale, height: size.height * scale }}
       />
-      <span className={current ? "font-semibold text-fg" : ""}>{number}</span>
+      <span className={current ? "font-medium text-fg" : ""}>{number}</span>
     </div>
   );
 }

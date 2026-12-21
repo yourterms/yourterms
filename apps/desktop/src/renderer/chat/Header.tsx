@@ -7,14 +7,17 @@ import {
   useRef,
   useState,
 } from "react";
-import { AgentLabel, Avatar } from "../Avatar.tsx";
+import { AgentLabel } from "../Avatar.tsx";
 import { IconButton } from "../IconButton.tsx";
 import {
+  BackgroundIcon,
   ChevronDownIcon,
   CloseIcon,
   MoreIcon,
+  MsgIcon,
   PencilIcon,
   SearchIcon,
+  ThreadIcon,
   TrashIcon,
 } from "../icons.tsx";
 import { CountBadge } from "../ListRow.tsx";
@@ -34,7 +37,7 @@ import { ToField } from "./ToField.tsx";
 import type { ThreadsMark } from "./waiting.ts";
 
 // The chat's header, as a Slack channel's: the agent's name as a button with its
-// avatar, its Agent label and a chevron, which opens the agent's details, and at the
+// Agent label and a chevron, which opens the agent's details, and at the
 // trailing end Search chat and threads and the More menu. While New message is open, New message
 // and its To: field take the header's place, as Slack's and Grok Bot's do. The thread pane has its
 // own.
@@ -48,11 +51,10 @@ export function Header(props: ChatPaneProps & { onFind: () => void }) {
     );
   const { agent } = props.agent;
   return (
-    <header className="relative flex h-12 flex-none items-center gap-1 ps-3 pe-3">
-      {/* The name's button spans the avatar, the label and the chevron too, so the heading holds
+    <header className="relative flex h-12 flex-none items-center gap-1 ps-3 pe-2">
+      {/* The name's button spans the label and the chevron too, so the heading holds
           the name alone, and its hover and press fills cover them all. */}
-      <div className="relative flex h-8 min-w-0 items-center gap-2 rounded-md ps-1 pe-2 has-[button:hover:not(:active)]:bg-hover has-[button:active]:bg-press">
-        <Avatar name={agent.name} color={agent.color} kind="agent" size="sm" />
+      <div className="relative flex h-8 min-w-0 items-center gap-2 rounded-lg px-1 has-[button:focus-visible]:focus-ring has-[button:hover:not(:active)]:bg-hover has-[button:active]:bg-press">
         <h1 ref={props.headingRef} tabIndex={-1} className="min-w-0">
           <button
             type="button"
@@ -60,13 +62,13 @@ export function Header(props: ChatPaneProps & { onFind: () => void }) {
             onClick={(event) =>
               props.agent.onOpenMenu("settings", event.currentTarget)
             }
-            className="flex min-w-0 max-w-full items-center rounded-md after:absolute after:inset-0 after:rounded-md"
+            className="flex max-w-full items-center outline-none after:absolute after:inset-0 after:rounded-lg"
           >
-            <span className="truncate font-semibold text-h3">{agent.name}</span>
+            <span className="title truncate">{agent.name}</span>
           </button>
         </h1>
         <AgentLabel />
-        <span className="flex-none text-fg-2 [&>svg]:size-3">
+        <span className="flex-none text-fg-2">
           <ChevronDownIcon />
         </span>
       </div>
@@ -111,12 +113,7 @@ function MoreMenu(props: ChatPaneProps) {
     <>
       <DropdownOn
         trigger={
-          <IconButton
-            ref={trigger}
-            label={t("header.more")}
-            side="bottom"
-            className="[&_path]:stroke-[3.5]"
-          >
+          <IconButton ref={trigger} label={t("header.more")} side="bottom">
             <MoreIcon />
           </IconButton>
         }
@@ -131,7 +128,7 @@ function MoreMenu(props: ChatPaneProps) {
         }
       />
       {alert && (
-        <div className="absolute end-3 top-11 z-10 max-w-80 rounded-md border border-line bg-card pt-1 shadow-lg">
+        <div className="absolute end-3 top-11 z-10 max-w-80 rounded-xl border border-line-strong bg-card pt-1 shadow-lg">
           {alert}
         </div>
       )}
@@ -143,10 +140,10 @@ function MoreMenu(props: ChatPaneProps) {
 /** The chat's tabs. */
 export type ChatTab = "messages" | "threads" | "background";
 
-const chatTabs: { id: ChatTab; label: MessageKey }[] = [
-  { id: "messages", label: "tabs.messages" },
-  { id: "threads", label: "threads.title" },
-  { id: "background", label: "background.title" },
+const chatTabs: { id: ChatTab; label: MessageKey; Icon: typeof MsgIcon }[] = [
+  { id: "messages", label: "tabs.messages", Icon: MsgIcon },
+  { id: "threads", label: "threads.title", Icon: ThreadIcon },
+  { id: "background", label: "background.title", Icon: BackgroundIcon },
 ];
 
 // The tabs under the chat's name, as a Slack channel's and GitHub's: Messages, Threads and
@@ -206,7 +203,7 @@ export function ChatTabs({
       role="tablist"
       aria-label={t("tabs.label")}
       onKeyDown={onKeyDown}
-      className="flex h-9 flex-none items-stretch gap-4 border-line border-b px-5"
+      className="flex h-8 flex-none items-start gap-2 border-line border-b px-2 @max-[381px]:gap-0"
     >
       {shown.map((each) => (
         <button
@@ -220,11 +217,10 @@ export function ChatTabs({
           aria-selected={each.id === tab}
           tabIndex={each.id === tab ? 0 : -1}
           onClick={() => onTab(each.id)}
-          className="group/tab relative flex items-center gap-1.5 font-medium text-fg-2 text-ui outline-none hover:text-fg aria-selected:text-fg"
+          className="group/tab relative flex h-[26px] min-w-0 items-center gap-2 rounded-lg px-2 font-medium text-fg-2 text-ui hover:bg-hover hover:text-fg aria-selected:font-semibold aria-selected:text-fg @max-[381px]:gap-1 @max-[381px]:px-1 @max-[335px]:[&>svg]:hidden"
         >
-          <span className="rounded-sm group-focus-visible/tab:focus-ring">
-            {t(each.label)}
-          </span>
+          <each.Icon />
+          <span className="truncate">{t(each.label)}</span>
           {each.id === "messages" && messagesMark > 0 && (
             <>
               <span className="sr-only">{t("thread.needsYou")}</span>
@@ -235,7 +231,7 @@ export function ChatTabs({
             <ThreadsTabMark mark={threadsMark} />
           )}
           {each.id === "background" && running > 0 && <Count n={running} />}
-          <span className="absolute inset-x-0 -bottom-px h-0.5 bg-fg opacity-0 group-aria-selected/tab:opacity-100" />
+          <span className="absolute inset-x-2 -bottom-1.5 hidden h-0.5 rounded-full bg-cue group-aria-selected/tab:block @max-[381px]:inset-x-1 forced-colors:bg-[Highlight] forced-colors:forced-color-adjust-none" />
         </button>
       ))}
     </div>
@@ -255,7 +251,7 @@ function ThreadsTabMark({ mark }: { mark: ThreadsMark }) {
   if (!mark.background) return null;
   return (
     <>
-      <span className="size-1.5 rounded-full bg-fg" />
+      <span className="size-2 rounded-full bg-fg" />
       <span className="sr-only">{t("agent.background")}</span>
     </>
   );
@@ -295,16 +291,12 @@ function PaneHeader(props: ChatPaneProps & { pane: ThreadPane }) {
     </>
   );
   const header = (
-    <header className="flex h-12 flex-none items-center gap-2 border-line border-b ps-4 pe-3">
+    <header className="flex h-12 flex-none items-center gap-2 ps-4 pe-2">
       <div className="min-w-0 flex-1">
-        <h1
-          ref={props.headingRef}
-          tabIndex={-1}
-          className="truncate font-semibold text-body"
-        >
+        <h1 ref={props.headingRef} tabIndex={-1} className="title truncate">
           {props.thread?.title ?? t("thread.title")}
         </h1>
-        <p className="flex min-w-0 items-center gap-1.5 text-fg-2 text-small">
+        <p className="flex min-w-0 items-center gap-2 text-fg-3 text-small">
           <span className="truncate">{props.agent.agent.name}</span>
           <AgentLabel />
         </p>

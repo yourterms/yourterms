@@ -16,8 +16,8 @@ export function HostAddress({
       <div className="grid w-[min(420px,100%)] gap-4">
         <Logo className="size-10" />
         <div className="grid gap-1">
-          <h1 className="font-semibold text-h1">{t("hostAddress.title")}</h1>
-          <p className="text-fg-2">{t("hostAddress.description")}</p>
+          <h1 className="title">{t("hostAddress.title")}</h1>
+          <p className="text-fg-2 text-prose">{t("hostAddress.description")}</p>
         </div>
         <AddressForm address={null} onSave={onSave} onCancel={null} />
       </div>
@@ -65,10 +65,10 @@ export function AddressForm({
         placeholder={t("hostAddress.example")}
         value={text}
         onChange={(event) => setText(event.target.value)}
-        className="h-9 rounded-lg border border-line-strong bg-window px-3 text-body aria-invalid:border-error-edge"
+        className="h-8 min-w-0 rounded-lg border border-line-strong bg-window px-3 placeholder:text-fg-3 aria-invalid:border-error-edge"
       />
       {invalid && (
-        <p id={error} role="alert" className="text-error-fg">
+        <p id={error} role="alert" className="text-error-fg text-ui">
           {t("hostAddress.invalid")}
         </p>
       )}

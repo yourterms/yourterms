@@ -172,12 +172,12 @@ export function AgentMenu({
             event.preventDefault();
             opener.focus();
           }}
-          className="fixed top-1/2 left-1/2 z-50 flex h-[min(560px,calc(100vh-64px))] w-[min(640px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-line bg-card text-fg shadow-xl data-[state=closed]:animate-fade-out data-[state=open]:animate-fade-in"
+          className="dialog-panel flex h-[560px] max-w-[640px] flex-col"
         >
           {agent && (
             <>
               <div className="px-5 pt-5">
-                <div className="flex items-center gap-3 pe-8">
+                <div className="flex items-center gap-3 pe-8 max-[300px]:[&>:first-child]:hidden">
                   <Avatar
                     name={agent.name}
                     color={agent.color}
@@ -185,7 +185,7 @@ export function AgentMenu({
                     size="lg"
                   />
                   <div className="grid min-w-0">
-                    <Dialog.Title className="truncate font-semibold text-h1">
+                    <Dialog.Title className="title truncate">
                       {agent.name}
                     </Dialog.Title>
                     <p className="flex min-w-0 items-center gap-1.5 text-fg-2 text-small">
@@ -197,7 +197,9 @@ export function AgentMenu({
                           <span aria-hidden="true">·</span>
                           <span className="inline-flex flex-none items-center gap-1 [&>svg]:size-3">
                             <StarIcon />
-                            {t("agent.primary")}
+                            <span className="max-[300px]:sr-only">
+                              {t("agent.primary")}
+                            </span>
                           </span>
                         </>
                       )}
@@ -213,7 +215,7 @@ export function AgentMenu({
                   aria-label={t("agentMenu.tabs")}
                   tabIndex={-1}
                   onKeyDown={onTabKey}
-                  className="mt-4 flex h-9 gap-4 border-line border-b"
+                  className="mt-2 flex gap-4 overflow-x-auto overflow-y-hidden border-line border-b"
                 >
                   {tabs.map((each) => (
                     <button
@@ -227,11 +229,9 @@ export function AgentMenu({
                       aria-controls={`${id}-panel`}
                       tabIndex={each.id === tab ? 0 : -1}
                       onClick={() => onTab(each.id)}
-                      className="group/tab relative flex items-center gap-1.5 font-medium text-fg-2 text-ui outline-none hover:text-fg aria-selected:text-fg"
+                      className="group/tab relative flex h-8 flex-none items-center gap-2 font-medium text-fg-2 text-ui hover:text-fg aria-selected:font-semibold aria-selected:text-fg focus-visible:-outline-offset-2"
                     >
-                      <span className="rounded-sm group-focus-visible/tab:focus-ring">
-                        {t(each.label)}
-                      </span>
+                      {t(each.label)}
                       {each.id === "connections" && needsSignIn && (
                         <span className="size-1.5 rounded-full bg-fg">
                           <span className="sr-only">
@@ -239,7 +239,7 @@ export function AgentMenu({
                           </span>
                         </span>
                       )}
-                      <span className="absolute inset-x-0 -bottom-px h-0.5 bg-fg opacity-0 group-aria-selected/tab:opacity-100" />
+                      <span className="absolute inset-x-0 bottom-0 hidden h-0.5 bg-cue group-aria-selected/tab:block forced-colors:bg-[Highlight] forced-colors:forced-color-adjust-none" />
                     </button>
                   ))}
                 </div>
@@ -248,7 +248,8 @@ export function AgentMenu({
                 id={`${id}-panel`}
                 role="tabpanel"
                 aria-labelledby={`${id}-${tab}`}
-                className="min-h-0 flex-1 overflow-y-auto px-5 pt-4 pb-5"
+                // Tabbing to a setting scrolls it clear of the sticky Save changes bar.
+                className={`min-h-0 flex-1 overflow-y-auto px-5 pt-4 pb-5 short:flex-none ${tab === "settings" ? "scroll-pb-24" : ""}`}
               >
                 {!ready && (
                   <p className="mb-3 text-fg-2 text-small">
@@ -545,7 +546,7 @@ function SkillsTab({
       ) : skills.length === 0 ? (
         <p className="text-fg-2">{t("skills.empty")}</p>
       ) : (
-        <ul className="grid divide-y divide-line rounded-lg border border-line">
+        <ul className="grid divide-y divide-line rounded-xl border border-line-strong">
           {skills.map((skill) => (
             <li key={skill.name} className="grid gap-1 px-3 py-2.5">
               <div className="flex items-start gap-2">
@@ -715,7 +716,7 @@ function ServerRow({
   // object's menu on right-click; a right-click on its selected address keeps Copy.
   return (
     <ContextMenuOn items={items}>
-      <li className="grid gap-2 rounded-lg border border-line px-3 py-2.5">
+      <li className="grid gap-2 rounded-xl border border-line-strong px-3 py-3">
         <div className="flex items-center gap-2">
           <div className="grid min-w-0 flex-1 gap-0.5">
             <span className="truncate font-semibold">{server.name}</span>

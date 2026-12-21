@@ -4,6 +4,7 @@ import { Fragment, useId, useRef, useState } from "react";
 import { IconButton } from "../IconButton.tsx";
 import { ErrorIcon, Spinner } from "../icons.tsx";
 import { errorBox, secondaryButton } from "../look.ts";
+import { menuPadding } from "../menu.ts";
 import { type MessageKey, t } from "../messages.ts";
 import { tabFocusOnly } from "../tooltip.ts";
 import {
@@ -123,7 +124,7 @@ export function ContextPanel({
           side="top"
           align="end"
           sideOffset={6}
-          collisionPadding={16}
+          collisionPadding={menuPadding}
           aria-label={t("context.title")}
           // Focus starts on the heading, not Compact chat, so Enter right after opening does
           // nothing (WAI-ARIA: the least consequential element).
@@ -131,7 +132,7 @@ export function ContextPanel({
             event.preventDefault();
             heading.current?.focus();
           }}
-          className="z-50 grid w-[272px] gap-1 rounded-xl border border-line bg-card p-3 text-fg shadow-lg outline-none data-[state=closed]:animate-fade-out data-[state=open]:animate-fade-in"
+          className="z-50 grid max-h-(--radix-popover-content-available-height) w-[min(272px,var(--radix-popover-content-available-width))] gap-1 overflow-auto rounded-xl border border-line-strong bg-card p-3 text-fg shadow-lg outline-none data-[state=open]:animate-fade-in"
         >
           <div className="flex items-baseline justify-between gap-2">
             <h2 ref={heading} tabIndex={-1} className="text-ui outline-none">

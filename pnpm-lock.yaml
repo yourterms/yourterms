@@ -33,12 +33,12 @@ catalogs:
     '@fontsource/atkinson-hyperlegible-next':
       specifier: 5.3.1
       version: 5.3.1
+    '@fontsource/newsreader':
+      specifier: 5.3.1
+      version: 5.3.1
     '@fontsource/noto-color-emoji':
       specifier: 5.3.4
       version: 5.3.4
-    '@fontsource/schibsted-grotesk':
-      specifier: 5.3.1
-      version: 5.3.1
     '@modelcontextprotocol/client':
       specifier: 2.5.0
       version: 2.5.0
@@ -155,12 +155,12 @@ importers:
       '@fontsource/atkinson-hyperlegible-next':
         specifier: 'catalog:'
         version: 5.3.1
+      '@fontsource/newsreader':
+        specifier: 'catalog:'
+        version: 5.3.1
       '@fontsource/noto-color-emoji':
         specifier: 'catalog:'
         version: 5.3.4
-      '@fontsource/schibsted-grotesk':
-        specifier: 'catalog:'
-        version: 5.3.1
       '@playwright/test':
         specifier: 'catalog:'
         version: 1.65.2
@@ -501,11 +501,11 @@ packages:
   '@fontsource/atkinson-hyperlegible-next@5.3.1':
     resolution: {integrity: sha512-1rns40sm/+KEdu4BfW71d5UTU/+VzuilnIyPSs/kWNl0hzJs43MPhzD9FlUopzNWK+zLOILcYFauymy8tLJN/A==}
 
+  '@fontsource/newsreader@5.3.1':
+    resolution: {integrity: sha512-J5p6/1kMOBRwz09Jg+7S2TI3nIe/zYrIIW9ZK1LA4Xm2onRR2vd5BYMoisQ3/jeu/i9bzbTuf6i8b6BJCrdRdw==}
+
   '@fontsource/noto-color-emoji@5.3.4':
     resolution: {integrity: sha512-SmpcRtZayq21607P1zXEY9YqaW+33RDIueZnObdkmtbhXoC1PMNAz3QNNoitUanPJiJdjOr095nrxsuGWIDn/w==}
-
-  '@fontsource/schibsted-grotesk@5.3.1':
-    resolution: {integrity: sha512-YrQIiSMt6wiMdAnYQo/rQaYHH/M7iVbM/or4V52pIVX4Ee+0gEUCEQH0ypVcr6mbzeBa9cDVuXFu4N2vJwpfJw==}
 
   '@isaacs/nonrecursive-glob-match@1.1.0':
     resolution: {integrity: sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw==}
@@ -2510,9 +2510,9 @@ snapshots:
 
   '@fontsource/atkinson-hyperlegible-next@5.3.1': {}
 
-  '@fontsource/noto-color-emoji@5.3.4': {}
+  '@fontsource/newsreader@5.3.1': {}
 
-  '@fontsource/schibsted-grotesk@5.3.1': {}
+  '@fontsource/noto-color-emoji@5.3.4': {}
 
   '@isaacs/nonrecursive-glob-match@1.1.0': {}
 

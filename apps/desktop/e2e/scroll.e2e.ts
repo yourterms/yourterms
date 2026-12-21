@@ -201,14 +201,16 @@ test("a send attaches the view to the reply, a turn of the wheel up detaches it 
   // A window made taller that brings the detached view up to the end leaves it detached: the
   // reply's first words come below it and the button shows. From the keyboard, so the pointer
   // stays where it rests, the button attaches the view again.
-  await window.setViewportSize({ width: 1280, height: 1150 });
+  // Fit all 30 earlier paragraphs even after the taller layout increases their line height.
+  await window.setViewportSize({ width: 1280, height: 1450 });
   await settled(transcript);
   expect(await below(transcript)).toBeLessThan(1);
   await reply.write(
     `# ${heading}\n\nSee [the docs][docs] for more.\n\n<pre>\nfirst\n\nsecond\n</pre>\n\n${plan(1, 12)}`,
   );
   await expect(jump).toBeVisible();
-  await window.setViewportSize({ width: 1280, height: 800 });
+  // The streamed paragraphs alone must fill the transcript at the shorter line spacing.
+  await window.setViewportSize({ width: 1280, height: 700 });
   await jump.press("Enter");
   await expect(jump).toBeHidden();
 
@@ -314,7 +316,7 @@ test("Jump to newest message goes to the newest text of a reply still streaming,
   profile.model.replies.push({ text: tall("Alpha") });
   const window = await profile.launch({ host });
   await window.setViewportSize({ width: 1280, height: 800 });
-  const { editor, transcript, stop } = parts(window);
+  const { editor, transcript, stop, send, title } = parts(window);
   const jump = window.getByRole("button", { name: jumpName });
   await exchange(window, "First", "Alpha line 30");
   await expect.poll(() => below(transcript)).toBeLessThan(1);
@@ -356,6 +358,24 @@ test("Jump to newest message goes to the newest text of a reply still streaming,
   await expect(stop).toBeHidden();
   await expect.poll(() => below(transcript)).toBeLessThan(1);
   await expect(jump).toBeHidden();
+
+  // At 250% zoom in the smallest window the chat used to lose its transcript
+  // and clip Send. Jump back to the last line, then scroll to the composer.
+  await window.setViewportSize({ width: 192, height: 192 });
+  await settled(transcript);
+  await transcript.press("Home");
+  await expect(jump).toBeInViewport({ ratio: 1 });
+  await settled(transcript);
+  await jump.click();
+  await settled(transcript);
+  await expect(transcript.getByText("Gamma line 30,")).toBeInViewport();
+  await title.hover();
+  await window.mouse.wheel(0, 480);
+  await expect(editor).toBeInViewport();
+  await expect(send).toBeInViewport({ ratio: 1 });
+  await expect(
+    window.getByRole("button", { name: "More ways to send" }),
+  ).toBeInViewport({ ratio: 1 });
 });
 
 /**
@@ -639,7 +659,7 @@ test("a new thread's reply leaves no room under it once its placeholder has give
   await reply.write("Done: the figures add up, and the movers come on Friday.");
   const last = paneTranscript.getByText(/Friday\.$/);
   await expect(last).toBeVisible();
-  const stop = pane.getByRole("button", { name: "Stop" });
+  const stop = pane.getByRole("button", { name: "Stop reply" });
   await expect(stop).toBeVisible();
   await reply.close();
   await expect(stop).toBeHidden();

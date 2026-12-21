@@ -13,7 +13,10 @@ import {
   ChevronDownIcon,
   ChevronUpIcon,
   CloseIcon,
+  MinusIcon,
+  PlusIcon,
   SearchIcon,
+  Spinner,
 } from "../icons.tsx";
 import { t } from "../messages.ts";
 
@@ -142,7 +145,7 @@ export function Toolbar({ children }: { children: ReactNode }) {
     <div
       role="toolbar"
       aria-label={t("viewer.tools")}
-      className="-translate-x-1/2 absolute bottom-4 left-1/2 z-10 flex items-center gap-0.5 rounded-xl border border-line bg-card p-1 shadow-lg"
+      className="-translate-x-1/2 absolute bottom-4 left-1/2 z-10 flex items-center gap-2 rounded-xl border border-line-strong bg-card p-1 shadow-lg"
     >
       {children}
     </div>
@@ -150,7 +153,7 @@ export function Toolbar({ children }: { children: ReactNode }) {
 }
 
 export function ToolbarDivider() {
-  return <span aria-hidden="true" className="mx-1 h-5 w-px bg-line" />;
+  return <span aria-hidden="true" className="h-5 w-px bg-line" />;
 }
 
 /** Zoom out, the zoom as a percentage (which fits the file again), zoom in, each with its key. */
@@ -168,15 +171,13 @@ export function ZoomControl({
         toolbar
         onClick={() => onZoom("out")}
       >
-        <svg viewBox="0 0 24 24" aria-hidden="true" className={glyph}>
-          <path d="M6 12h12" />
-        </svg>
+        <MinusIcon />
       </IconButton>
       <button
         type="button"
         title={t("viewer.zoomReset")}
         onClick={() => onZoom("reset")}
-        className="control h-8 min-w-14 rounded-lg px-1.5 text-center font-medium text-fg-2 text-ui tabular-nums hover:bg-hover hover:text-fg"
+        className="control h-8 min-w-16 rounded-lg px-3 text-center font-semibold text-fg-2 text-ui tabular-nums hover:bg-hover hover:text-fg"
       >
         {t("viewer.percent", { percent: Math.round(percent * 100) })}
       </button>
@@ -185,16 +186,11 @@ export function ZoomControl({
         toolbar
         onClick={() => onZoom("in")}
       >
-        <svg viewBox="0 0 24 24" aria-hidden="true" className={glyph}>
-          <path d="M6 12h12M12 6v12" />
-        </svg>
+        <PlusIcon />
       </IconButton>
     </>
   );
 }
-
-const glyph =
-  "size-4 fill-none stroke-current stroke-[1.75] [stroke-linecap:round]";
 
 /** Opens Find, in the toolbar. */
 export function FindButton({ onOpen }: { onOpen: () => void }) {
@@ -257,7 +253,7 @@ export function FindBar({
       });
   };
   return (
-    <search className="absolute top-3 right-4 z-10 flex h-10 items-center gap-1 rounded-xl border border-line bg-card ps-3 pe-1 shadow-lg motion-safe:animate-fade-in">
+    <search className="order-first me-4 my-2 flex max-w-[calc(100%-32px)] flex-none items-center gap-2 self-end rounded-xl border border-line-strong bg-card p-1 ps-3 has-[input:focus]:focus-ring">
       <span className="text-fg-3">
         <SearchIcon />
       </span>
@@ -274,11 +270,11 @@ export function FindBar({
           event.preventDefault();
           go(!event.shiftKey);
         }}
-        className="w-44 bg-transparent text-ui outline-none placeholder:text-fg-3"
+        className="h-8 w-44 min-w-0 bg-transparent outline-none placeholder:text-fg-3"
       />
       <span
         role="status"
-        className="min-w-16 text-end text-fg-2 text-small tabular-nums"
+        className="min-w-16 flex-none text-end text-fg-2 text-small tabular-nums"
       >
         {find.query === ""
           ? ""
@@ -307,6 +303,19 @@ export function FindBar({
   );
 }
 
+/** Show what the viewer is doing even before its spinner starts. */
+export function LoadingFile() {
+  return (
+    <p
+      role="status"
+      className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 text-fg-2 text-ui"
+    >
+      <Spinner />
+      {t("viewer.loading")}
+    </p>
+  );
+}
+
 /** A state in the body: what happened in plain words, and the ways out (crimson only for a problem). */
 export function StateMessage({
   title,
@@ -322,15 +331,17 @@ export function StateMessage({
   children?: ReactNode;
 }) {
   return (
-    <div className="grid h-full place-content-center justify-items-center gap-2 p-8 text-center">
+    <div className="grid h-full place-content-center-safe justify-items-center gap-1 overflow-y-auto bg-card p-6 text-center">
       {icon && <div className="mb-2">{icon}</div>}
       <p
         role={problem ? "alert" : "status"}
-        className={`max-w-md font-semibold text-h2 ${problem ? "text-error-fg" : ""}`}
+        className={`title max-w-md ${problem ? "text-error-fg" : ""}`}
       >
         {title}
       </p>
-      {text && <p className="max-w-md select-text text-fg-2">{text}</p>}
+      {text && (
+        <p className="max-w-md select-text text-fg-2 text-prose">{text}</p>
+      )}
       {children && (
         <div className="mt-3 flex flex-wrap justify-center gap-2">
           {children}

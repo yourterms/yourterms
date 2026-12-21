@@ -14,6 +14,7 @@ import type { AgentMenuTab } from "../agent/AgentMenu.tsx";
 import {
   type arrange,
   badgeOf,
+  foldedActivity,
   type ListedAgent,
   statusWords,
 } from "../agents.ts";
@@ -21,7 +22,8 @@ import type { Connection } from "../connection.ts";
 import { useHandOnFocus } from "../focus.ts";
 import { IconButton } from "../IconButton.tsx";
 import {
-  ChevronIcon,
+  CheckIcon,
+  ChevronDownIcon,
   ErrorIcon,
   NewChatIcon,
   PlusIcon,
@@ -43,6 +45,8 @@ import {
 } from "./AgentRow.tsx";
 
 export type AgentsSidebarProps = {
+  /** The workspace whose folds the list remembers. */
+  runnerId: string | null;
   /** The host's agents; null until the first list arrives. */
   agents: Agent[] | null;
   /** The agents in the list's order, with their chats and statuses (`arrange`). */
@@ -87,7 +91,18 @@ export type AgentsSidebarProps = {
   openedRow: number | null;
 };
 
-// The list beside the rail, as Slack's: a 48 px header with the list's title and its actions, then
+const sectionNames = {
+  listed: "sidebar.label",
+  hidden: "agent.hiddenGroup",
+  archived: "agent.archivedGroup",
+} as const;
+type Section = keyof typeof sectionNames;
+const sections = Object.keys(sectionNames) as Section[];
+
+const listPanel =
+  "workspace-list @container flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl ring-1 ring-fg/5";
+
+// The list beside the rail, as Slack's: a 48 px header with the title and its actions, then
 // its rows. Agents: every agent in one list, as Grok Bot lists its Bots, the primary agent set
 // apart at the top, then the pinned ones, then by latest activity; hidden and archived agents in
 // groups of their own; New message in the header, as Slack's compose icon, and New agent as a
@@ -111,16 +126,33 @@ export const AgentsSidebar = memo(function AgentsSidebar(
   const ready = connection === "ready";
   const title = view === "agents" ? "sidebar.label" : "activity.heading";
 
+  // The sidebar is keyed by host. Keep Hidden and Archived closed until explicitly opened.
+  const key = (section: Section) =>
+    `agentsListFolded:${props.runnerId}:${section}`;
+  const [folded, setFolded] = useState(() => ({
+    listed: localStorage.getItem(key("listed")) === "true",
+    hidden: localStorage.getItem(key("hidden")) !== "false",
+    archived: localStorage.getItem(key("archived")) !== "false",
+  }));
+  function fold(section: Section, closed: boolean, all = false) {
+    const next = { ...folded };
+    for (const name of all ? sections : [section]) {
+      if (!groups[name].length || next[name] === closed) continue;
+      next[name] = closed;
+      localStorage.setItem(key(name), String(closed));
+    }
+    setFolded(next);
+  }
+
   if (view === "agents" && props.collapsed)
     return <Strip rows={groups.listed} ready={ready} {...props} />;
 
   return (
-    <nav
-      aria-label={t(title)}
-      className="flex min-h-0 min-w-0 flex-1 flex-col bg-sidebar"
-    >
-      <header className="flex h-12 flex-none items-center gap-0.5 ps-4 pe-2">
-        <h2 className="me-auto truncate font-semibold text-h2">{t(title)}</h2>
+    <nav aria-label={t(title)} className={listPanel}>
+      <header className="flex h-12 flex-none items-center gap-1 border-line border-b ps-4 pe-2">
+        <h2 className="title me-auto truncate">
+          {t(view === "agents" ? "app.name" : title)}
+        </h2>
         {view === "agents" ? (
           <IconButton
             label={t("newMessage.open")}
@@ -134,14 +166,20 @@ export const AgentsSidebar = memo(function AgentsSidebar(
           props.activity.unread > 0 && (
             <button
               type="button"
+              title={t("activity.markAllRead")}
               onClick={() => {
                 // The button goes once nothing is unread: focus moves to the first row first.
                 panel.current?.querySelector<HTMLElement>("li button")?.focus();
                 props.onReadAllActivity();
               }}
-              className="control h-7 rounded-md px-2 font-medium text-fg-2 text-small hover:bg-hover hover:text-fg"
+              className="control grid h-8 flex-none place-items-center rounded-lg px-2 font-semibold text-fg-2 text-ui hover:bg-hover hover:text-fg"
             >
-              {t("activity.markAllRead")}
+              <span className="@max-[212px]:sr-only">
+                {t("activity.markAllRead")}
+              </span>
+              <span className="@min-[212px]:hidden">
+                <CheckIcon />
+              </span>
             </button>
           )
         )}
@@ -152,7 +190,7 @@ export const AgentsSidebar = memo(function AgentsSidebar(
           if (view === "activity")
             activityScroll.current = event.currentTarget.scrollTop;
         }}
-        className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-2 pb-4"
+        className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-2 pt-2 pb-3"
       >
         {view === "activity" ? (
           <ActivityList
@@ -166,42 +204,33 @@ export const AgentsSidebar = memo(function AgentsSidebar(
         ) : agents === null ? (
           <Note>{t("agent.loading")}</Note>
         ) : (
-          <>
-            <AgentList
-              rows={groups.listed}
-              ready={ready}
-              returnFocus={newAgent}
-              {...props}
-            />
-            <button
-              ref={newAgent}
-              type="button"
-              aria-disabled={!ready}
-              onClick={() => ready && props.onNewAgent()}
-              className="mt-0.5 grid h-8 w-full grid-cols-[32px_minmax(0,1fr)] items-center gap-2.5 rounded-md px-2 text-start text-fg-2 hover:bg-hover hover:text-fg active:bg-press aria-disabled:text-fg-3 aria-disabled:hover:bg-transparent"
-            >
-              <span className="grid place-items-center">
-                <PlusIcon />
-              </span>
-              {t("agent.new")}
-            </button>
-            <Group title="agent.hiddenGroup" rows={groups.hidden}>
+          sections.map((section) => (
+            <Fragment key={section}>
               <AgentList
-                rows={groups.hidden}
+                section={section}
+                folded={folded[section]}
+                onFold={(closed, all) => fold(section, closed, all)}
+                rows={groups[section]}
                 ready={ready}
                 returnFocus={newAgent}
                 {...props}
               />
-            </Group>
-            <Group title="agent.archivedGroup" rows={groups.archived}>
-              <AgentList
-                rows={groups.archived}
-                ready={ready}
-                returnFocus={newAgent}
-                {...props}
-              />
-            </Group>
-          </>
+              {section === "listed" && (
+                <button
+                  ref={newAgent}
+                  type="button"
+                  aria-disabled={!ready}
+                  onClick={() => ready && props.onNewAgent()}
+                  className="grid h-8 w-full grid-cols-[24px_minmax(0,1fr)] items-center gap-2 rounded-row px-2 text-start text-fg-2 text-ui hover:bg-hover hover:text-fg active:bg-press focus-visible:-outline-offset-2 aria-disabled:text-fg-3 aria-disabled:hover:bg-transparent"
+                >
+                  <span className="grid place-items-center">
+                    <PlusIcon />
+                  </span>
+                  {t("agent.new")}
+                </button>
+              )}
+            </Fragment>
+          ))
         )}
       </div>
     </nav>
@@ -212,40 +241,10 @@ function Note({ children }: { children: ReactNode }) {
   return <p className="px-2 py-3 text-fg-2">{children}</p>;
 }
 
-// Hidden or Archived at the end of the list, closed until opened, with how many it holds; none
-// when it holds none.
-function Group({
-  title,
-  rows,
-  children,
-}: {
-  title: MessageKey;
-  rows: ListedAgent[];
-  children: ReactNode;
-}) {
-  const [open, setOpen] = useState(false);
-  if (rows.length === 0) return null;
-  return (
-    <section className="mt-3">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-        className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 font-medium text-fg-3 text-small hover:bg-hover"
-      >
-        <span
-          className={`flex-none [&>svg]:size-3.5 ${open ? "rotate-90" : ""}`}
-        >
-          <ChevronIcon />
-        </span>
-        {t(title, { count: String(rows.length) })}
-      </button>
-      {open && children}
-    </section>
-  );
-}
-
 type ListProps = Omit<AgentsSidebarProps, "groups"> & {
+  section: Section;
+  folded: boolean;
+  onFold: (closed: boolean, all?: boolean) => void;
   rows: ListedAgent[];
   ready: boolean;
   /** Where focus goes once an agent is deleted, hidden or archived. */
@@ -254,30 +253,67 @@ type ListProps = Omit<AgentsSidebarProps, "groups"> & {
 
 // The agents of a group in their order; the primary agent leads the list, apart from the others
 // below a divider, as Grok Bot sets its primary Bot apart at the top of its sidebar.
-function AgentList({ rows, ...props }: ListProps) {
+function AgentList({ section, folded, onFold, rows, ...props }: ListProps) {
+  if (!rows.length) return null;
+  const current = props.composing ? null : props.selectedAgentId;
+  const activity = folded ? foldedActivity(rows, current) : null;
+  const shown = folded
+    ? rows.filter(({ agent }) => agent.id === current)
+    : rows;
+  const id = `agents-${section}`;
   return (
-    <ul className="grid grid-cols-1 gap-px">
-      {rows.map(({ agent, chat, status }) => (
-        <Fragment key={agent.id}>
-          <AgentRow
-            agent={agent}
-            chat={chat}
-            {...status}
-            selected={props.selectedAgentId === agent.id && !props.composing}
-            ready={props.ready}
-            returnFocus={props.returnFocus}
-            onSelectAgent={props.onSelectAgent}
-            onUpdateAgent={props.onUpdateAgent}
-            onDeleteAgent={props.onDeleteAgent}
-            onResetChat={props.onResetChat}
-            onOpenAgentMenu={props.onOpenAgentMenu}
-          />
-          {agent.primary && rows.length > 1 && (
-            <li aria-hidden="true" className="mx-2 my-2 h-px bg-line" />
-          )}
-        </Fragment>
-      ))}
-    </ul>
+    <section className="not-first:mt-3 [@media(max-height:745px)]:not-first:mt-1">
+      <button
+        type="button"
+        aria-expanded={!folded}
+        aria-controls={id}
+        title={activity?.description || undefined}
+        aria-description={activity?.description || undefined}
+        onClick={(event) => onFold(!folded, event.altKey)}
+        onKeyDown={(event) => {
+          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+          event.preventDefault();
+          onFold(event.key === "ArrowLeft");
+        }}
+        className={`flex h-7 w-full items-center gap-2 rounded-row px-2 text-small hover:bg-hover hover:text-fg focus-visible:-outline-offset-2 ${activity?.description ? "font-bold text-fg" : "font-semibold text-fg-2"}`}
+      >
+        <span
+          className={`grid size-6 flex-none place-items-center transition-transform duration-150 ease-out ${folded ? "-rotate-90" : ""}`}
+        >
+          <ChevronDownIcon />
+        </span>
+        <span className="truncate">
+          {t(sectionNames[section], { count: String(rows.length) })}
+        </span>
+        {activity && activity.waiting > 0 && (
+          <span aria-hidden="true" className="ms-auto">
+            <CountBadge count={activity.waiting} />
+          </span>
+        )}
+      </button>
+      <ul id={id} className="grid grid-cols-1">
+        {shown.map(({ agent, chat, status }) => (
+          <Fragment key={agent.id}>
+            <AgentRow
+              agent={agent}
+              chat={chat}
+              {...status}
+              selected={current === agent.id}
+              ready={props.ready}
+              returnFocus={props.returnFocus}
+              onSelectAgent={props.onSelectAgent}
+              onUpdateAgent={props.onUpdateAgent}
+              onDeleteAgent={props.onDeleteAgent}
+              onResetChat={props.onResetChat}
+              onOpenAgentMenu={props.onOpenAgentMenu}
+            />
+            {agent.primary && shown.length > 1 && (
+              <li aria-hidden="true" className="mx-2 my-2 h-px bg-line" />
+            )}
+          </Fragment>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -298,9 +334,9 @@ function Strip({
   return (
     <nav
       aria-label={t("sidebar.label")}
-      className="flex min-h-0 min-w-0 flex-1 flex-col items-center bg-sidebar"
+      className={`${listPanel} items-center`}
     >
-      <header className="grid h-12 flex-none place-items-center">
+      <header className="grid h-12 w-full flex-none place-items-center border-line border-b">
         <IconButton
           label={t("newMessage.open")}
           side="right"
@@ -311,7 +347,7 @@ function Strip({
           <NewChatIcon />
         </IconButton>
       </header>
-      <ul className="grid min-h-0 flex-1 content-start justify-items-center gap-1 overflow-y-auto overflow-x-hidden px-2 pb-4">
+      <ul className="grid min-h-0 w-full flex-1 content-start justify-items-center gap-1 overflow-y-auto overflow-x-hidden px-1 py-2">
         {rows.map((row) => (
           <Fragment key={row.agent.id}>
             <Tile
@@ -337,7 +373,7 @@ function Strip({
             side="right"
             aria-disabled={!ready}
             onClick={() => ready && props.onNewAgent()}
-            className="size-10 rounded-lg aria-disabled:text-fg-3 aria-disabled:hover:bg-transparent"
+            className="size-10 focus-visible:-outline-offset-2 aria-disabled:text-fg-3 aria-disabled:hover:bg-transparent"
           >
             <PlusIcon />
           </IconButton>
@@ -414,7 +450,7 @@ function Tile({
                 aria-label={describeRow(agent, chat, status).join(", ")}
                 aria-current={selected ? "page" : undefined}
                 onClick={() => props.onSelectAgent(agent.id)}
-                className={`relative grid size-10 place-items-center rounded-lg ${rowFill(selected)}`}
+                className={`relative grid size-10 place-items-center rounded-row focus-visible:-outline-offset-2 ${rowFill(selected)}`}
               >
                 <Avatar name={agent.name} color={agent.color} kind="agent" />
                 <TileMarks status={status} />
@@ -425,7 +461,7 @@ function Tile({
             <Tooltip.Content
               side="right"
               sideOffset={6}
-              className="z-50 max-w-64 whitespace-pre-line rounded-md bg-fg px-2 py-1 text-small text-window data-[state=closed]:animate-fade-out data-[state=delayed-open]:animate-fade-in"
+              className="z-50 max-w-64 whitespace-pre-line rounded-lg bg-fg px-3 py-1 font-medium text-ui text-window animate-fade-in"
             >
               {shownTip}
             </Tooltip.Content>
@@ -433,7 +469,7 @@ function Tile({
         </Tooltip.Root>
       </Tooltip.Provider>
       {alert && (
-        <div className="absolute start-12 top-0 z-10 w-64 rounded-md border border-line bg-card pt-1 shadow-lg">
+        <div className="absolute start-12 top-0 z-10 w-64 rounded-xl border border-line-strong bg-card pt-1 shadow-lg">
           {alert}
         </div>
       )}
@@ -443,8 +479,8 @@ function Tile({
 }
 
 // A tile's marks on its two trailing corners, never on the initials, each ringed in the strip's
-// ground: on top the count badge of what waits for the member, also at 1, the agent row's badge,
-// else the unread dot; below, the error mark while failed, else the turning ring while a turn or
+// ground: on top the agent row's count of unread messages and open requests;
+// below, the error mark while failed, else the turning ring while a turn or
 // background work runs.
 function TileMarks({ status }: { status: ListedAgent["status"] }) {
   const top = topMark(status);
@@ -467,5 +503,7 @@ function TileMarks({ status }: { status: ListedAgent["status"] }) {
 
 function topMark(status: ListedAgent["status"]): ReactNode {
   const count = badgeOf(status);
-  return count > 0 ? <CountBadge count={count} /> : null;
+  return count > 0 ? (
+    <CountBadge count={count} waiting={status.waiting > 0} />
+  ) : null;
 }

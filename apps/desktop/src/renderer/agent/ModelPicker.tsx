@@ -17,6 +17,8 @@ import {
   ChevronUpIcon,
   SearchIcon,
 } from "../icons.tsx";
+import { searchField, selectTrigger } from "../look.ts";
+import { menuPadding } from "../menu.ts";
 import { t } from "../messages.ts";
 import {
   folded,
@@ -79,7 +81,7 @@ export function retirementDay(day: string): string {
 // field first that spans every provider, then one section per provider in one scrolling list,
 // each with its first models and the rest under "N more models" (50 at a time up to 200, past
 // which the search narrows them, so a long list stays quick, and Show fewer folds it again), and
-// beside the list a details pane, always open, for the highlighted model. It lists the models
+// a details pane beside the list (below it in narrow windows) for the highlighted model. It lists the models
 // switched on on the Models page and the agent's saved model `kept` (`pickable`); a search
 // replaces the sections with matches, each naming its provider, 50 at a time. A model that cannot
 // run an agent shows, but cannot be picked, and its details say why. The field keeps focus: typing
@@ -256,7 +258,7 @@ function PickerContent({
 
   const row = (option: Option) => {
     const selected = option === current;
-    const className = `relative flex h-8 cursor-default select-none items-center gap-2 rounded-md px-2 text-ui ${selected ? "bg-selected" : ""}`;
+    const className = `relative flex h-8 cursor-default select-none items-center gap-2 rounded-row px-3 text-body ${selected ? "bg-selected font-medium" : ""}`;
     if (option.kind !== "model")
       return (
         // biome-ignore lint/a11y/useKeyWithClickEvents: the keys reach an option through the field (aria-activedescendant)
@@ -321,7 +323,7 @@ function PickerContent({
     <Popover.Content
       align="start"
       sideOffset={4}
-      collisionPadding={16}
+      collisionPadding={boundary ? 16 : menuPadding}
       collisionBoundary={boundary}
       aria-label={t("modelPicker.title")}
       onOpenAutoFocus={(event) => {
@@ -329,16 +331,16 @@ function PickerContent({
         field.current?.focus();
       }}
       onCloseAutoFocus={(event) => managing.current && event.preventDefault()}
-      className="z-50 flex h-[min(440px,var(--radix-popover-content-available-height))] w-[min(600px,calc(100vw-32px))] flex-col overflow-hidden rounded-xl border border-line bg-card text-fg shadow-lg outline-none data-[state=closed]:animate-fade-out data-[state=open]:animate-fade-in"
+      className="z-50 flex h-[min(440px,var(--radix-popover-content-available-height))] w-[min(600px,var(--radix-popover-content-available-width))] flex-col overflow-auto rounded-xl border border-line-strong bg-card text-fg shadow-lg outline-none data-[state=open]:animate-fade-in"
     >
       {note && (
         <div className="flex-none border-line border-b bg-sunk px-3 py-2 text-fg-2 text-small">
           {note}
         </div>
       )}
-      <div className="flex min-h-0 flex-1">
-        <div className="flex w-[320px] min-w-0 flex-none flex-col border-line border-e">
-          <div className="relative flex-none border-line border-b">
+      <div className="flex min-h-32 flex-1 max-[600px]:min-h-64 max-[600px]:flex-col">
+        <div className="flex w-[320px] min-w-0 flex-none flex-col border-line border-e max-[600px]:h-1/2 max-[600px]:w-full max-[600px]:border-e-0 max-[600px]:border-b">
+          <div className="relative mx-2 mt-2 flex-none">
             <span className="pointer-events-none absolute inset-y-0 start-3 grid place-items-center text-fg-2">
               <SearchIcon />
             </span>
@@ -354,10 +356,10 @@ function PickerContent({
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={onKeyDown}
-              className="h-10 w-full bg-transparent ps-9 pe-3 text-body outline-none"
+              className={searchField}
             />
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+          <div className="min-h-0 flex-1 overflow-y-auto p-2">
             <div id={list} role="listbox" aria-label={t("modelPicker.title")}>
               {groups.map((group) =>
                 group.provider === null ? (
@@ -388,7 +390,7 @@ function PickerContent({
               managing.current = true;
               onManage();
             }}
-            className="control flex h-8 w-full items-center rounded-md px-2 text-start text-ui hover:bg-hover"
+            className="control flex h-8 w-full items-center rounded-row px-3 text-start text-body hover:bg-hover"
           >
             {t("modelPicker.manage")}
           </button>
@@ -407,7 +409,7 @@ function Section({ name, children }: { name: string; children: ReactNode }) {
       <div
         id={heading}
         role="presentation"
-        className="px-2 pt-2 pb-1 font-semibold text-fg-2 text-label uppercase tracking-wide"
+        className="px-3 pt-2 pb-1 font-semibold text-fg-2 text-small uppercase tracking-wide"
       >
         {name}
       </div>
@@ -419,7 +421,7 @@ function Section({ name, children }: { name: string; children: ReactNode }) {
 /** A quiet chip on a row, such as Retiring. */
 export function Badge({ children }: { children: ReactNode }) {
   return (
-    <span className="inline-flex h-4 flex-none items-center rounded-full border border-line-strong px-[5px] font-semibold text-fg-2 text-label">
+    <span className="inline-flex h-4 flex-none items-center rounded-full border border-line-strong px-[5px] font-semibold text-fg-2 text-small">
       {children}
     </span>
   );
@@ -489,7 +491,7 @@ export function ModelField({
     <button
       type="button"
       {...props}
-      className={`control flex items-center gap-3 rounded-lg border border-line-contrast bg-window px-3 py-1.5 text-start hover:bg-hover disabled:text-fg-2 data-[state=open]:bg-hover ${className}`}
+      className={`${selectTrigger} text-start disabled:text-fg-2 ${className}`}
     >
       <span id={valueId} className="grid min-w-0 flex-1">
         {model ? (

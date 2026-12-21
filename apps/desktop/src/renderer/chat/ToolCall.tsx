@@ -156,7 +156,7 @@ export function WorkRun({
         <Disclosure open={open} />
       </button>
       {open && (
-        <div className="grid w-full grid-cols-[minmax(0,1fr)] ps-5 motion-safe:animate-fade-in">
+        <div className="grid w-full grid-cols-[minmax(0,1fr)] ps-6">
           {runEntries(items).map(({ item, changes, task }) =>
             isChange(item) ? (
               <ChangeLine
@@ -165,9 +165,7 @@ export function WorkRun({
                 onOpenMenu={onOpenMenu}
               />
             ) : item.type === "request" || item.type === "task" ? (
-              <div key={item.id} className="py-0.5">
-                {cardRow(item)}
-              </div>
+              <div key={item.id}>{cardRow(item)}</div>
             ) : item.type === "toolCall" ? (
               // A search or Show in chat finds a task by its own item, in its call's row, which
               // stays the same element as the task joins it.
@@ -219,7 +217,7 @@ export function ChangeLine({
     >
       {memory ? <MemoryIcon /> : <SkillIcon />}
       {/* Wraps rather than cuts, so a long skill name never hides a warning. */}
-      <span className="min-w-0 py-0.5 [overflow-wrap:anywhere]">
+      <span className="min-w-0 [overflow-wrap:anywhere]">
         {changes.map(changeWords).join(" · ")}
       </span>
     </button>
@@ -325,8 +323,7 @@ function CallLine({
 /**
  * A row's icon, the tool's own in every state, which breathes while the call runs; how it ended is
  * the row's grey words, as Codex desktop's: a step the agent dealt with is no failure the member
- * must fix, so it is never crimson. A connector's own icon shows as it is, in the 16 px of a drawn
- * one.
+ * must fix, so it is never crimson. A connector's own icon is a small source mark.
  */
 function RowMark({
   status,
@@ -344,7 +341,7 @@ function RowMark({
         <img
           src={Icon}
           alt=""
-          className={`size-4 rounded-sm object-contain ${status === "running" || status === "completed" ? "" : "grayscale"}`}
+          className={`size-3 rounded-sm object-contain ${status === "running" || status === "completed" ? "" : "grayscale"}`}
         />
       ) : (
         <Icon />
@@ -417,7 +414,7 @@ function ToolCallRow({
         <Disclosure open={open} />
       </button>
       {open && (
-        <div className="mt-1 grid w-full gap-3 rounded-lg border border-line bg-sunk p-3 motion-safe:animate-fade-in">
+        <div className="mt-1 grid w-full gap-3 rounded-xl border border-line-strong bg-card p-4">
           {changes.map((change) => (
             <button
               key={change.id}
@@ -427,7 +424,7 @@ function ToolCallRow({
                   change.type === "memoryChanged" ? "memory" : "skills",
                 )
               }
-              className="control flex items-start gap-1.5 justify-self-start rounded-md text-start text-small hover:underline [&>svg]:mt-px [&>svg]:size-3.5"
+              className="link flex items-start gap-2 justify-self-start text-start [&>svg]:mt-px"
             >
               {change.type === "memoryChanged" ? <MemoryIcon /> : <SkillIcon />}
               <span className="[overflow-wrap:anywhere]">
@@ -436,10 +433,10 @@ function ToolCallRow({
             </button>
           ))}
           <section className="grid gap-1">
-            <h3 className="font-medium text-fg-3 text-small">
+            <h3 className="font-semibold text-fg-2 text-small">
               {t("tool.details")}
             </h3>
-            <pre className="max-h-[calc(8lh)] select-text overflow-auto whitespace-pre-wrap font-mono text-small leading-relaxed [overflow-wrap:anywhere]">
+            <pre className="max-h-[calc(8lh)] select-text overflow-auto whitespace-pre-wrap font-mono text-small [overflow-wrap:anywhere]">
               {detailsOf(call)}
             </pre>
             {call.server?.unchecked && (
@@ -493,8 +490,10 @@ function Output({
   const empty = output === "";
   return (
     <section className="grid gap-1">
-      <div className="flex h-6 items-center justify-between">
-        <h3 className="font-medium text-fg-3 text-small">{t("tool.output")}</h3>
+      <div className="flex h-8 items-center justify-between">
+        <h3 className="font-semibold text-fg-2 text-small">
+          {t("tool.output")}
+        </h3>
         {!empty && (
           // Copy takes the whole output: a long one loads first, and then shows whole too.
           <CopyButton
@@ -517,7 +516,7 @@ function Output({
               element.scrollHeight - element.scrollTop - element.clientHeight <=
               48;
           }}
-          className="max-h-[calc(12lh+2px)] select-text overflow-auto whitespace-pre-wrap font-mono text-small leading-relaxed [overflow-wrap:anywhere]"
+          className="max-h-[calc(12lh+2px)] select-text overflow-auto whitespace-pre-wrap font-mono text-small [overflow-wrap:anywhere]"
         >
           {output}
         </pre>
@@ -564,7 +563,7 @@ export function useWholeText(
         type="button"
         aria-disabled={busy}
         onClick={() => !busy && show(file.id, onRead)}
-        className="control inline-flex h-7 items-center gap-1.5 rounded-md px-1 -mx-1 text-fg-2 text-small hover:text-fg"
+        className="link inline-flex min-h-8 items-center gap-2 aria-disabled:text-fg-3"
       >
         {busy && <Spinner />}
         {t(label, { size: formatSize(file.size) })}
@@ -601,7 +600,7 @@ function ReasoningRow({
         <Disclosure open={open} />
       </button>
       {open && (
-        <p className="mt-1 select-text whitespace-pre-wrap border-line-strong border-s-2 ps-3 text-fg-2 text-ui [overflow-wrap:anywhere] motion-safe:animate-fade-in">
+        <p className="mt-1 select-text whitespace-pre-wrap border-line-strong border-s ps-3 text-fg-2 text-ui [overflow-wrap:anywhere]">
           {text}
         </p>
       )}
@@ -612,7 +611,7 @@ function ReasoningRow({
 export function Disclosure({ open }: { open: boolean }) {
   return (
     <span
-      className={`flex-none text-fg-3 [&>svg]:size-3.5 ${open ? "rotate-90" : ""}`}
+      className={`flex-none text-fg-3 transition-transform duration-150 ease-out ${open ? "rotate-90" : ""}`}
     >
       <ChevronIcon />
     </span>
@@ -621,8 +620,8 @@ export function Disclosure({ open }: { open: boolean }) {
 
 function Breathing() {
   return (
-    <span className="grid size-3.5 flex-none place-items-center">
-      <span className="size-1.5 rounded-full bg-fg-2 motion-safe:animate-breathe" />
+    <span className="grid size-4 flex-none place-items-center">
+      <span className="size-2 rounded-full bg-fg-2 motion-safe:animate-breathe" />
     </span>
   );
 }
@@ -636,7 +635,7 @@ export function StatusMark({ status }: { status: ToolCall["status"] }) {
       return <ErrorIcon />;
     case "cancelled":
       return (
-        <span className="grid size-3.5 flex-none place-items-center">
+        <span className="flex-none [&>svg]:size-3.5">
           <StopIcon />
         </span>
       );

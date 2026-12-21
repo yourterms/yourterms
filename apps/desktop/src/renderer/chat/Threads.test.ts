@@ -44,7 +44,7 @@ test("a thread's row is named with every live state and count it shows", () => {
       now,
     ),
   ).toBe(
-    "Office lease, Failed, Working…, 2 in background, 3 waiting on you, Unread replies, 4 replies, Yesterday, Signed.",
+    "Office lease, Failed, Working…, 2 in background, 3 waiting for you, Unread replies, 4 replies, Yesterday, Signed.",
   );
   expect(describeThread(thread(), now)).toBe(
     "Office lease, 4 replies, Yesterday, Signed.",

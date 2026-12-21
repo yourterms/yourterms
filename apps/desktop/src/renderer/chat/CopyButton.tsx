@@ -44,7 +44,7 @@ export function CopyButton({
   }
 
   return (
-    <span className="inline-flex items-center gap-1">
+    <span className="inline-flex items-center">
       <IconButton
         label={label}
         quiet={!toolbar}
@@ -58,14 +58,17 @@ export function CopyButton({
       >
         {result === "copied" ? <CheckIcon /> : <CopyIcon />}
       </IconButton>
-      <span role="status" className={toolbar ? "sr-only" : "text-small"}>
+      <span
+        role="status"
+        className={toolbar ? "sr-only" : "order-first text-small [&>span]:me-2"}
+      >
         {result === "copied" && (
           <span className="text-fg-2 motion-safe:animate-status-in">
             {t("chat.copied")}
           </span>
         )}
         {result === "failed" && (
-          <span className="inline-flex items-center gap-1 text-error-fg">
+          <span className="inline-flex items-center gap-2 text-error-fg">
             <ErrorIcon />
             {t("chat.copyFailed")}
           </span>

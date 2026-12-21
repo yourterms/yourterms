@@ -9,8 +9,10 @@ import {
 } from "react";
 import { IconButton } from "./IconButton.tsx";
 import { CloseIcon, SidebarIcon } from "./icons.tsx";
+import { CountBadge } from "./ListRow.tsx";
 import { dialogOverlay } from "./look.ts";
 import { t } from "./messages.ts";
+import { badgeOf } from "./Rail.tsx";
 import { clampWidth, Splitter, savedWidth } from "./Splitter.tsx";
 import { TopBar, useMenuCommands } from "./TopBar.tsx";
 
@@ -58,21 +60,21 @@ const widthKey = "agentsListWidth";
  * The agents list's width: 248 px at first, 180 to 450 px as Slack's sidebar.
  */
 const listBounds = { initial: 248, min: 180, max: 450 };
-/** The collapsed strip's 56 px with the list's 1 px border. */
-const stripWidth = 56 + 1;
-/** The rail and the panel's border beside the list. */
-const railWidth = 64 + 1;
+/** The collapsed strip, including its edge. */
+const stripWidth = 57;
+/** The rail, the gap after the list and the frame along the far edge. */
+const frameWidth = 64 + 4 + 4;
 /**
  * The least the conversation keeps beside the list: the chat's 440 px, and with the thread pane
  * beside it the chat's 300 px there and the pane's least 320 px (App.tsx's `Split`).
  */
-const conversationWidth = { alone: 440, withThread: 300 + 320 };
+const conversationWidth = { alone: 440, withThread: 300 + 4 + 320 };
 
 // The window's layout, as Slack's:
-// the top bar across the window, the rail under it at the leading edge, and beside the rail one
-// panel with a rounded top-leading corner holding the list of the rail's choice, as wide as the
-// member drags it, and the conversation. The top bar's toggle collapses the agents list to a
-// strip of avatars, and so does dragging its border past half its least width, as Telegram
+// the top bar across the window, the rail under it at the leading edge, and beside the rail the
+// list of its choice, as wide as the member drags it, and the conversation on separate surfaces.
+// The top bar's toggle collapses the agents list to a strip of avatars, and so does dragging
+// its border past half its least width, as Telegram
 // Desktop's chat list; dragging the strip's border out brings the list back. It stays so
 // across launches; below 760 px the rail and the full list move into a drawer of 320 px, which the
 // toggle opens and a selection, Escape or Close dismisses. The view brings its shortcuts, such as
@@ -81,6 +83,7 @@ export function Shell({
   shortcuts,
   address,
   onSearch,
+  waiting,
   rail,
   list,
   collapsible,
@@ -94,6 +97,8 @@ export function Shell({
   address: string | null;
   /** Opens Search across agents, from the top bar's search field. */
   onSearch: (nav: Nav) => void;
+  /** Open requests across agents, for the toggle when the rail is hidden. */
+  waiting: number;
   rail: (nav: Nav) => ReactNode;
   /** The list of the rail's choice. */
   list: (nav: Nav) => ReactNode;
@@ -180,32 +185,47 @@ export function Shell({
     return () => window.removeEventListener("keydown", onKeyDown);
   });
 
+  const label = t(toggleLabels[narrow ? "drawer" : "list"][shown ? 1 : 0]);
+  const badge = narrow && !shown ? badgeOf(waiting) : null;
   const toggle = (
     <IconButton
       ref={toggleButton}
-      label={t(toggleLabels[narrow ? "drawer" : "list"][shown ? 1 : 0])}
+      label={
+        badge === null
+          ? label
+          : `${label}, ${t("agent.waiting", { count: String(waiting) })}`
+      }
+      className="relative max-[759.98px]:me-6"
       side="bottom"
       disabled={toggleWaits}
       aria-expanded={shown}
       onClick={() => show(!shown)}
     >
       <SidebarIcon />
+      {badge !== null && (
+        <span
+          aria-hidden="true"
+          className="absolute start-6 top-0 grid [app-region:no-drag]"
+        >
+          <CountBadge count={badge} />
+        </span>
+      )}
     </IconButton>
   );
 
   return (
-    <div className="grid h-screen grid-rows-[40px_minmax(0,1fr)] overflow-hidden bg-surface-2">
+    <div className="workspace-frame grid h-screen grid-rows-[40px_minmax(0,1fr)] overflow-hidden">
       <TopBar
         toggle={toggle}
         address={address}
         onSearch={() => onSearch(nav)}
       />
-      <div className="flex min-h-0">
+      <div className="flex min-h-0 pe-1 pb-1 max-[759.98px]:ps-1">
         {!narrow && railPart}
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-ss-lg border-line border-s border-t bg-window">
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
           {banner}
           <div
-            className="grid min-h-0 flex-1"
+            className="grid min-h-0 flex-1 gap-1"
             style={{
               gridTemplateColumns: narrow
                 ? "minmax(0,1fr)"
@@ -213,10 +233,7 @@ export function Shell({
             }}
           >
             {!narrow && (
-              <div
-                id={listId}
-                className="relative flex min-h-0 border-line border-e"
-              >
+              <div id={listId} className="relative flex min-h-0">
                 {listPart}
                 <Splitter label={t("nav.resizeList")} {...handle} />
               </div>
@@ -242,7 +259,7 @@ export function Shell({
               else toggleButton.current?.focus();
             }}
             // Below the top bar, whose drag region would take clicks meant for the drawer.
-            className="fixed start-0 top-10 bottom-0 z-50 flex w-[min(320px,calc(100vw-16px))] bg-surface-2 shadow-xl data-[state=closed]:animate-fade-out data-[state=open]:animate-fade-in"
+            className="fixed start-0 top-10 bottom-0 z-50 flex w-[min(320px,calc(100vw-16px))] rounded-e-xl bg-frame py-1 pe-1 shadow-xl"
           >
             <Dialog.Title className="sr-only">
               {t("sidebar.label")}
@@ -273,7 +290,7 @@ function useListWidth(threadBeside: boolean, collapsible: boolean) {
   const reserved = conversationWidth[threadBeside ? "withThread" : "alone"];
   const bounds = {
     ...listBounds,
-    max: clampWidth(windowWidth - railWidth - reserved, listBounds),
+    max: clampWidth(windowWidth - frameWidth - reserved, listBounds),
   };
   // Only a list that can collapse is at the strip's width, a drag snapping there only then.
   const width = dragged ?? (collapsible && listCollapsed ? stripWidth : saved);

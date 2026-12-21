@@ -31,27 +31,24 @@ export function Starters({
       aria-labelledby="starters-title"
       className="grid justify-items-start gap-3"
     >
-      <div className="flex items-center gap-2.5">
-        <Avatar name={agent.name} color={agent.color} kind="agent" />
-        <h2
-          id="starters-title"
-          className="font-black font-display text-h2 tracking-[-0.01em]"
-        >
+      <div className="flex items-center gap-2">
+        <Avatar name={agent.name} color={agent.color} kind="agent" size="md" />
+        <h2 id="starters-title" className="title">
           {t("starter.title", { name: agent.name })}
         </h2>
       </div>
-      <ol className="grid w-full max-w-[520px] gap-1 rounded-xl border border-line bg-card p-1.5">
+      <ol className="grid w-full max-w-[520px] gap-1 rounded-xl border border-line-strong bg-card p-2">
         {starters.map((key, index) => (
           <li key={key}>
             <button
               type="button"
               aria-disabled={!ready || typing}
               onClick={() => ready && !typing && onChoose(t(key))}
-              className="control flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-start text-body hover:bg-hover aria-disabled:text-fg-3 aria-disabled:hover:bg-transparent"
+              className="control flex w-full items-center gap-2 rounded-row px-3 py-1 text-start focus-visible:-outline-offset-2 text-body hover:bg-hover aria-disabled:text-fg-3 aria-disabled:hover:bg-transparent"
             >
               <span
                 aria-hidden="true"
-                className="grid size-6 flex-none place-items-center rounded-md border border-line-strong font-medium text-fg-2 text-small"
+                className="grid size-6 flex-none place-items-center rounded-lg border border-line-strong font-medium text-fg-2 text-small"
               >
                 {String.fromCharCode(65 + index)}
               </span>
@@ -60,7 +57,7 @@ export function Starters({
           </li>
         ))}
       </ol>
-      <p className="text-fg-2 text-small">{t("starter.hint")}</p>
+      <p className="text-fg-3 text-ui">{t("starter.hint")}</p>
     </section>
   );
 }

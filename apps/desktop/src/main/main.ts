@@ -235,13 +235,13 @@ const iconFolder = app.isPackaged
   : path.join(app.getAppPath(), "icon");
 
 /**
- * The window controls' ground and symbols: the top bar's `surface-2` and `fg-2` of the theme in
+ * The window controls' ground and symbols: the top bar's `frame` and `fg-2` of the theme in
  * use (theme.css); Linux works out its own symbol colour.
  */
 function titleBarColors() {
   return nativeTheme.shouldUseDarkColors
-    ? { height: 40, color: "#2a2a27", symbolColor: "#b9b9b1" }
-    : { height: 40, color: "#e9e9e5", symbolColor: "#474742" };
+    ? { height: 40, color: "#151c20", symbolColor: "#dedfdd" }
+    : { height: 40, color: "#e0e6e5", symbolColor: "#484b48" };
 }
 
 /**

@@ -4,6 +4,7 @@ import {
   agentsMark,
   arrange,
   badgeOf,
+  foldedActivity,
   nextColor,
   primaryAgent,
   readNow,
@@ -14,7 +15,7 @@ import {
   timeOf,
 } from "./agents.ts";
 import { busyOf, waitingIn } from "./chat/waiting.ts";
-import { describeRow } from "./sidebar/AgentRow.tsx";
+import { describeRow, previewOf } from "./sidebar/AgentRow.tsx";
 
 const agent = (id: string, change: Partial<Agent> = {}): Agent => ({
   id,
@@ -123,7 +124,7 @@ test("a row's words name every status apart", () => {
   };
   expect(statusWords(all)).toEqual([
     "2 unread messages",
-    "4 waiting on you",
+    "4 waiting for you",
     "Needs your approval",
     "Needs you to sign in",
     "3 questions for you",
@@ -302,7 +303,8 @@ test("a list's time is the time today, Yesterday, the weekday this week, else th
   const at = (...parts: [number, number, number, number?, number?]) =>
     new Date(...parts).getTime();
   expect(timeOf(at(2026, 11, 2, 9, 5), now, "en-GB")).toBe("9:05");
-  expect(timeOf(at(2026, 11, 2, 15, 3), now, "en-US")).toBe("3:03 PM");
+  expect(timeOf(at(2026, 11, 2, 15, 3), now, "en-US")).toBe("15:03");
+  expect(timeOf(at(2026, 11, 2, 0, 5), now, "en-US")).toBe("0:05");
   expect(timeOf(at(2026, 11, 1, 23, 59), now, "en-GB")).toBe("Yesterday");
   expect(timeOf(at(2026, 10, 30, 9, 5), now, "en-GB")).toBe("Mon");
   expect(timeOf(at(2026, 10, 26, 9, 5), now, "en-GB")).toBe("Thu");
@@ -345,8 +347,67 @@ test("the row, the tabs and the rail count what waits on the member alike, failu
   expect(rows.listed.map(({ status }) => status.waiting)).toEqual([2, 1]);
   expect(rows.listed.map(({ status }) => badgeOf(status))).toEqual([2, 4]);
   expect(rows.archived[0]?.status.waiting).toBe(0);
-  expect(agentsMark(rows.listed)).toBe(6);
-  expect(agentsMark([])).toBe(0);
+  expect(agentsMark(rows.listed)).toEqual({ count: 6, waiting: 3 });
+  expect(agentsMark([])).toEqual({ count: 0, waiting: 0 });
+});
+
+test("the rail counts unread replies without marking them as open requests", () => {
+  const { listed } = arrange([agent("a", { unread: 2 })], []);
+  expect(agentsMark(listed)).toEqual({ count: 2, waiting: 0 });
+});
+
+test("the chat preview distinguishes a new result from work in progress, failed work and a plain reply", () => {
+  const reply = chat("a", {
+    lastMessage: { author: "agent", text: "Three invoices." },
+  });
+  const fresh = agent("a", { unread: 1 });
+  expect(previewOf(reply, fresh)).toBe("New result · Three invoices.");
+  expect(previewOf({ ...reply, activeTurnId: "turn" }, fresh)).toBe("Working…");
+  expect(
+    previewOf(
+      chat("a", {
+        activeTurnId: "turn",
+        lastMessage: { author: "member", text: "Sort them" },
+      }),
+      fresh,
+    ),
+  ).toBe("Working · You: Sort them");
+  expect(previewOf(reply, { ...fresh, failed: true })).toBe("Three invoices.");
+  expect(previewOf(reply, agent("a"))).toBe("Three invoices.");
+  expect(
+    previewOf(
+      chat("a", { lastMessage: { author: "member", text: "Sort them" } }),
+      fresh,
+    ),
+  ).toBe("You: Sort them");
+});
+
+test.each(["Done. Sorted the mail.", "Done: Sorted the mail."])(
+  "only the list shortens the opening of %s",
+  (text) => {
+    const reply = chat("a", { lastMessage: { author: "agent", text } });
+    expect(previewOf(reply, agent("a"))).toBe("Done · Sorted the mail.");
+    expect(previewOf(reply, agent("a", { unread: 1 }))).toBe(
+      "New result · Sorted the mail.",
+    );
+    expect(previewOf(reply)).toBe(text);
+  },
+);
+
+test("a folded section names hidden unread and waiting agents, counting only hidden waits", () => {
+  const { listed } = arrange(
+    [
+      agent("here", { unread: 1 }),
+      agent("read"),
+      agent("unread", { unread: 1 }),
+      agent("waiting"),
+    ],
+    [chat("here", { openCards: 2 }), chat("waiting", { openCards: 3 })],
+  );
+  expect(foldedActivity(listed, "here")).toEqual({
+    waiting: 3,
+    description: "Agent unread, Unread\nAgent waiting, 3 waiting for you",
+  });
 });
 
 // A failed thread on a message makes no badge; its row says only that it failed.
@@ -356,7 +417,7 @@ test("a row's badge and words leave out a failed thread with no card", () => {
   if (row === undefined) throw new Error("no row");
   expect(badgeOf(row.status)).toBe(0);
   expect(describeRow(row.agent, row.chat, row.status)).not.toContain(
-    "1 waiting on you",
+    "1 waiting for you",
   );
 });
 

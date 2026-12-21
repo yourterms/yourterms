@@ -162,9 +162,9 @@ export function App() {
 // screen, and the window after a failure.
 function BareWindow({ children }: { children: ReactNode }) {
   return (
-    <div className="flex h-screen flex-col bg-surface-2">
+    <div className="workspace-frame flex h-screen flex-col">
       <TopBar toggle={null} address={null} onSearch={null} />
-      <div className="min-h-0 flex-1 rounded-ss-lg border-line border-t bg-window">
+      <div className="mx-1 mb-1 min-h-0 flex-1 rounded-xl bg-window ring-1 ring-fg/5">
         {children}
       </div>
     </div>
@@ -211,8 +211,8 @@ function Notice({
     <main className="grid h-full place-items-center p-6">
       <div role="alert" className="grid w-[min(420px,100%)] gap-4">
         <div className="grid gap-1">
-          <h1 className="font-semibold text-h1">{t(title)}</h1>
-          <p className="text-fg-2">{t(description)}</p>
+          <h1 className="title">{t(title)}</h1>
+          <p className="text-fg-2 text-prose">{t(description)}</p>
         </div>
         <button
           type="button"
@@ -501,6 +501,7 @@ function AgentsView({
         }}
         address={address}
         onSearch={searchDialog.open}
+        waiting={agentsWaiting.waiting}
         rail={(nav) => (
           <Rail
             view={view}
@@ -542,6 +543,8 @@ function AgentsView({
           sidebarNav.current = nav;
           return (
             <AgentsSidebar
+              key={runnerId}
+              runnerId={runnerId}
               agents={state.agents}
               groups={rows}
               selectedAgentId={agent?.id ?? null}
@@ -1288,13 +1291,13 @@ function Split({
   const [dragged, setDragged] = useState<number | null>(null);
   const bounds = {
     ...paneBounds,
-    max: clampWidth(room - chatWidth, paneBounds),
+    max: clampWidth(room - chatWidth - 4, paneBounds),
   };
   const width = clampWidth(dragged ?? saved, bounds);
   return (
     <div
       ref={box}
-      className="grid min-h-0 min-w-0"
+      className="grid min-h-0 min-w-0 gap-1"
       style={{
         gridTemplateColumns: beside
           ? `minmax(0,1fr) ${width}px`
@@ -1305,10 +1308,7 @@ function Split({
         {children}
       </div>
       {open && (
-        <div
-          id={threadPaneId}
-          className="relative grid min-h-0 min-w-0 border-line border-s"
-        >
+        <div id={threadPaneId} className="relative grid min-h-0 min-w-0">
           {beside && (
             <Splitter
               label={t("nav.resizeThread")}
@@ -1381,7 +1381,7 @@ function whenListed<T>(agents: Agent[] | null, value: T): T | null {
 // With no model on the host no agent can be made, so it says that rather than inviting one.
 function NoAgent({ loading, noModel }: { loading: boolean; noModel: boolean }) {
   return (
-    <main className="flex min-h-0 min-w-0 flex-col">
+    <main className="flex min-h-0 min-w-0 flex-col rounded-xl bg-window ring-1 ring-fg/5">
       <p className="grid flex-1 place-items-center p-6 text-fg-2">
         {t(
           loading

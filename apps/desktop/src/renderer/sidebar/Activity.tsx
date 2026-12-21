@@ -174,7 +174,7 @@ export function ActivityList({
         type="button"
         aria-disabled={loadingMore}
         onClick={onMore}
-        className="control mt-1 w-full rounded-md px-2 py-1 text-start font-medium text-fg-2 text-small hover:bg-hover hover:text-fg"
+        className="control mt-1 h-8 w-full rounded-row px-2 text-start font-medium text-fg-2 text-ui hover:bg-hover hover:text-fg focus-visible:-outline-offset-2"
       >
         {t("activity.more")}
       </button>
@@ -222,20 +222,20 @@ export function ActivityList({
                 aria-label={whole.replaceAll("\n", ", ")}
                 aria-current={row.id === openedRow ? "true" : undefined}
                 onClick={() => onOpen(row)}
-                className={`grid w-full gap-2 rounded-md px-2 py-3 text-start ${rowFill(row.id === openedRow)}`}
+                className={`grid w-full gap-2 rounded-row px-2 py-3 text-start focus-visible:-outline-offset-2 ${rowFill(row.id === openedRow)}`}
               >
                 <span
                   className={`flex min-w-0 items-center gap-1 text-small ${row.read ? "text-fg-2" : "font-semibold text-fg"}`}
                 >
-                  <span className="flex-none text-fg-3 [&>svg]:size-3.5">
+                  <span className="flex-none text-fg-3">
                     <Icon />
                   </span>
                   <span className="min-w-0 flex-1 truncate">{lines.what}</span>
-                  <span className="flex-none font-normal text-fg-3">
+                  <span className="flex-none font-normal text-fg-3 tabular-nums">
                     {time}
                   </span>
                   <span
-                    className={`size-2 flex-none rounded-full ${row.read ? "" : "bg-fg"}`}
+                    className={`size-2 flex-none rounded-full ${row.read ? "" : "bg-waiting"}`}
                   />
                 </span>
                 <ListRow
@@ -268,7 +268,7 @@ export function ActivityList({
                     const why = await onAction(row, action);
                     if (why !== null) setFailed({ id: row.id, error: why });
                   }}
-                  className="control mb-2 ms-12 rounded-md border border-line px-2 py-0.5 font-medium text-small hover:bg-hover"
+                  className="control mb-2 ms-12 rounded-lg border border-line-strong px-2 py-0.5 font-medium text-small hover:bg-hover"
                 >
                   {t(
                     action === "reconnect"
@@ -304,7 +304,7 @@ function Failed({
       <button
         type="button"
         onClick={onRetry}
-        className="control justify-self-start rounded-md font-medium text-fg hover:underline"
+        className="link justify-self-start"
       >
         {t("runner.tryAgain")}
       </button>

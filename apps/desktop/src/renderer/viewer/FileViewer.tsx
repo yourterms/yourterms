@@ -25,20 +25,25 @@ import {
   CloseIcon,
   DownloadIcon,
   ErrorIcon,
+  ExternalLinkIcon,
   FolderIcon,
   ForwardIcon,
   MoreIcon,
-  Spinner,
 } from "../icons.tsx";
 import { dialogOverlay, primaryButton, secondaryButton } from "../look.ts";
 import { messageTime } from "../Message.tsx";
-import { menuContent, menuItem } from "../menu.ts";
+import { menuContent, menuItem, menuPadding } from "../menu.ts";
 import { type MessageKey, t } from "../messages.ts";
 import { memberName } from "../profile.ts";
 import { ImageView } from "./ImageView.tsx";
 import { type Preview, previewOf } from "./kinds.ts";
 import { PdfView } from "./PdfView.tsx";
-import { type Keys, type PreviewProps, StateMessage } from "./parts.tsx";
+import {
+  type Keys,
+  LoadingFile,
+  type PreviewProps,
+  StateMessage,
+} from "./parts.tsx";
 import { type Opened, type Shared, viewer } from "./store.ts";
 import { TextView } from "./TextView.tsx";
 
@@ -194,7 +199,7 @@ function FileViewer({ opened }: { opened: Opened }) {
           event.preventDefault();
           event.stopPropagation();
         }}
-        className="fixed inset-x-12 inset-y-7 z-40 mx-auto flex max-w-[1280px] flex-col overflow-hidden rounded-xl border border-line bg-card text-fg shadow-xl outline-none data-[state=closed]:animate-fade-out data-[state=open]:animate-fade-in max-[900px]:inset-0 max-[900px]:rounded-none max-[900px]:border-0"
+        className="fixed inset-x-12 top-10 bottom-7 z-40 mx-auto flex max-w-[1280px] flex-col overflow-hidden rounded-xl border border-line-strong bg-card text-fg shadow-xl outline-none max-[900px]:inset-x-0 max-[900px]:bottom-0 max-[900px]:rounded-none max-[900px]:border-0"
       >
         <Header
           name={name}
@@ -210,7 +215,7 @@ function FileViewer({ opened }: { opened: Opened }) {
         {notice && (
           <p
             role="alert"
-            className="flex flex-none items-center gap-2 border-line border-b bg-error-bg px-4 py-1.5 text-ui"
+            className="flex flex-none items-center gap-2 border-line border-b bg-error-bg px-4 py-2 text-ui"
           >
             <ErrorIcon />
             {t(notice)}
@@ -266,12 +271,7 @@ function Body({
       ),
     [read],
   );
-  if (read === null)
-    return (
-      <div className="grid flex-1 place-items-center">
-        <Spinner />
-      </div>
-    );
+  if (read === null) return <LoadingFile />;
   if ("error" in read)
     return read.error === "file.gone" ? (
       <StateMessage title={t("viewer.deleted")} />
@@ -328,19 +328,30 @@ function Header({
       : null;
   const place = [when, where].filter(Boolean).join(" ");
   return (
-    <div className="flex h-15 flex-none items-center gap-3 border-line border-b ps-4 pe-3">
+    <div className="flex h-12 flex-none items-center gap-2 border-line border-b ps-4 pe-3 max-[300px]:gap-1 max-[300px]:px-1 max-[300px]:[&>:first-child]:hidden">
       <Avatar
         name={shared.sender.name}
         color={shared.sender.color}
         kind={shared.sender.kind}
       />
       <div className="grid min-w-0 flex-1">
-        <p className="truncate font-bold text-body leading-snug">
-          {memberName(shared.sender)}
-        </p>
+        <p className="truncate font-semibold">{memberName(shared.sender)}</p>
         <div className="flex min-w-0 items-baseline gap-1 text-fg-2 text-small">
-          {place && <span className="flex-none">{place} –</span>}
-          <Dialog.Title className="min-w-0 select-text truncate font-medium text-fg">
+          {place && (
+            <>
+              <span
+                className="truncate tabular-nums max-[300px]:hidden"
+                title={place}
+              >
+                {place}
+              </span>
+              <span className="max-[300px]:hidden">–</span>
+            </>
+          )}
+          <Dialog.Title
+            className="min-w-[30%] select-text truncate font-medium text-fg"
+            title={name}
+          >
             {name}
           </Dialog.Title>
         </div>
@@ -376,7 +387,8 @@ function Header({
           <Menu.Content
             align="end"
             sideOffset={4}
-            className={`${menuContent} z-50`}
+            collisionPadding={menuPadding}
+            className={menuContent}
           >
             {!program && (
               <Menu.Item
@@ -384,7 +396,7 @@ function Header({
                 disabled={!ready}
                 onSelect={onOpenWith}
               >
-                <OpenWithIcon />
+                <ExternalLinkIcon />
                 {t("viewer.openWith")}
               </Menu.Item>
             )}
@@ -399,7 +411,10 @@ function Header({
           </Menu.Content>
         </Menu.Portal>
       </Menu.Root>
-      <span className="mx-1 h-6 w-px flex-none bg-line" aria-hidden="true" />
+      <span
+        className="mx-1 h-6 w-px flex-none bg-line max-[300px]:hidden"
+        aria-hidden="true"
+      />
       <Dialog.Close asChild>
         <IconButton label={t("viewer.close")} side="bottom">
           <CloseIcon />
@@ -420,32 +435,18 @@ function NoPreview({
   fallback: ReactNode;
 }) {
   return (
-    <div className="grid h-full place-content-center justify-items-center p-8 text-center">
+    <div className="grid h-full place-content-center-safe justify-items-center overflow-y-auto bg-card p-6 text-center">
       <FileTypeIcon name={file.name} mediaType={file.mediaType} large />
-      <p className="mt-5 max-w-md select-text font-semibold text-h2 [overflow-wrap:anywhere]">
+      <p className="title mt-4 max-w-md select-text [overflow-wrap:anywhere]">
         {file.name}
       </p>
-      <p className="mt-0.5 text-fg-2 text-small">
+      <p className="mt-1 text-fg-2 text-small tabular-nums">
         {kindOf(file.name)} · {formatSize(file.size)}
       </p>
-      <p role="status" className="mt-4 text-fg-2">
+      <p role="status" className="mt-4 text-fg-2 text-prose">
         {t("viewer.noPreview")}
       </p>
-      <div className="mt-5 flex flex-wrap justify-center gap-2">{fallback}</div>
+      <div className="mt-4 flex flex-wrap justify-center gap-2">{fallback}</div>
     </div>
-  );
-}
-
-function OpenWithIcon() {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      aria-hidden="true"
-      className="size-4 flex-none fill-none stroke-current stroke-[1.75] [stroke-linecap:round] [stroke-linejoin:round]"
-    >
-      <path d="M13 4h7v7" />
-      <path d="M20 4l-9 9" />
-      <path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4" />
-    </svg>
   );
 }

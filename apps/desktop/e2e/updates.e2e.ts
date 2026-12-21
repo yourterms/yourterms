@@ -11,6 +11,7 @@ import {
   agentRow,
   test as base,
   expect,
+  expectBusyIcon,
   freePort,
   parts,
   pick,
@@ -61,6 +62,8 @@ function icon(window: Page) {
   const rail = window.getByRole("navigation", { name: "Main" });
   return {
     downloading: rail.getByRole("progressbar", { name: "Downloading update" }),
+    checking: rail.getByRole("button", { name: "Checking for updates…" }),
+    restarting: rail.getByRole("img", { name: "Restarting to update…" }),
     ready: rail.getByRole("button", {
       name: `Restart to update to ${RELEASED}`,
     }),
@@ -140,10 +143,13 @@ test("a failed install opens the old version again with the failed icon, and one
   await icon(window).ready.click();
 
   const reopened = await profile.reopened(port);
-  const { failed, ready } = icon(reopened);
+  const { failed, checking, ready } = icon(reopened);
   await expect(failed).toBeVisible();
   expect(await version(reopened)).toBe(RUNNING);
+  const letGo = releases.hold("check");
   await failed.click();
+  await expectBusyIcon(checking);
+  letGo();
   await expect(ready).toBeVisible();
   expect(releases.downloads()).toBe(2);
 });
@@ -158,10 +164,18 @@ test("Restart to update asks first while a message not sent has files attached: 
     { name: "plan.txt", mimeType: "text/plain", buffer: Buffer.from("Plan") },
   ]);
   await expect(parts(window).chat).toContainText("plan.txt");
+  // A 640 × 480 window at 200% zoom puts the rail in a short drawer.
+  await window.setViewportSize({ width: 320, height: 240 });
+  await window.getByRole("button", { name: "Open sidebar" }).click();
   const { ready } = icon(window);
   const ask = window.getByRole("dialog", { name: "Restart to update?" });
 
-  await ready.click();
+  await expect(ready).toBeVisible();
+  await window.getByRole("button", { name: "Activity" }).focus();
+  await window.keyboard.press("Tab");
+  await expect(ready).toBeFocused();
+  await expect(ready).toBeInViewport({ ratio: 1 });
+  await window.keyboard.press("Enter");
   await expect(ask).toContainText(
     "Files attached to messages you haven’t sent will be removed.",
   );
@@ -235,11 +249,7 @@ test("a file attached while the installer starts stops the restart and asks, wit
   const window = await launch();
   const letGo = releases.holdTakeOver();
   await icon(window).ready.click();
-  await expect(
-    window
-      .getByRole("navigation", { name: "Main" })
-      .getByRole("img", { name: "Restarting to update…" }),
-  ).toBeVisible();
+  await expectBusyIcon(icon(window).restarting);
   await pick(window, [
     { name: "plan.txt", mimeType: "text/plain", buffer: Buffer.from("Plan") },
   ]);
