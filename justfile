@@ -153,8 +153,8 @@ desktop-mac-sign identity timestamp="apple":
         # whole. Its designated requirement names this build alone, so it cannot update itself.
         codesign --force --deep --sign - "$app"
     else
-        # A certificate: the hardened runtime, which Developer ID distribution needs, and the
-        # entitlements Electron's processes need under it; every piece signed inside-out, nested
+        # A certificate: the hardened runtime, which notarization needs, and the one entitlement
+        # Electron's processes need under it, JIT for V8; every piece signed inside-out, nested
         # code before what holds it, as Apple asks, never with --deep. A secure timestamp keeps the
         # signature valid after the certificate expires; Apple's server gives one to Apple's
         # certificates only, so a test certificate goes without.
@@ -166,13 +166,7 @@ desktop-mac-sign identity timestamp="apple":
             if [ -f "$file" ]; then sign "$file"; fi
         done
         for framework in "$app"/Contents/Frameworks/*.framework; do sign "$framework"; done
-        for helper in "$app"/Contents/Frameworks/*.app; do
-            case "$helper" in
-                *"(Plugin).app") sign --entitlements "$entitlements/plugin.plist" "$helper" ;;
-                *) sign --entitlements "$entitlements/app.plist" "$helper" ;;
-            esac
-        done
-        sign --entitlements "$entitlements/app.plist" "$app"
+        for helper in "$app"/Contents/Frameworks/*.app "$app"; do sign --entitlements "$entitlements/app.plist" "$helper"; done
     fi
     # With a broken signature macOS would call the download damaged and offer no way to open it.
     codesign --verify --deep --strict --verbose=2 "$app"

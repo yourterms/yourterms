@@ -152,6 +152,8 @@ jobs:
       # The app updating itself with Electron's built-in updater, signed as a release is, with a
       # throwaway certificate (apps/desktop/e2e/mac-update.ts).
       - run: just desktop-mac-update
+      # The update flows (`just e2e`), whose stand-ins serve and read the Mac's feed here.
+      - run: just e2e updates
 
   # Every check of the release gate has a test that fails without it (docs/releasing.md#the-gate).
   release-gate:

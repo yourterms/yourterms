@@ -139,11 +139,7 @@ const updatesSupported = unsupported === null;
 
 // An installed release runs once per profile, as Slack's does: starting it again brings the open
 // window forward. So one process owns the profile, and with it the updater's download folder.
-if (
-  !squirrelEvent &&
-  updatesSupported &&
-  !app.requestSingleInstanceLock()
-)
+if (!squirrelEvent && updatesSupported && !app.requestSingleInstanceLock())
   app.exit();
 // The taskbar groups the window with the shortcuts Squirrel made, which carry this id.
 if (updatesSupported && process.platform === "win32")

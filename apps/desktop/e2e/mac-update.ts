@@ -5,14 +5,25 @@
 // with one throwaway code-signing certificate made here, not Apple's; C is B signed with another.
 // Each case starts from A in an Applications folder of its own, on the app's own profile:
 //
-// 1. A downloads B by itself, is quit without the member's click and opened again: still A.
+// 0. A copy that cannot update says why: from its read-only disk image, in a folder this account
+//    cannot write, and signed ad hoc.
+// 1. A downloads B by itself and stays open a minute: no feed and no ShipIt job appear, as nothing
+//    of the built-in updater runs before the member's click; quit and opened again, it is still A.
 // 2. The member clicks the rail's Restart to update: B comes up in A's place, on A's profile.
-// 3. A downloads C, which another certificate signed: the click fails, A stays.
+// 3. A downloads C, which another certificate signed: the click fails with Squirrel.Mac's code
+//    signature error, A stays, and quit and opened again, it is still A.
 //
-// `just desktop-mac-update` runs it, on an Apple silicon Mac in CI only, as it adds a keychain to
-// the user's search list and uses the user's own app profile; the full tier's macos-app job does.
-// The checkout's files it changes for the builds are put back when it ends.
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+// `just desktop-mac-update` runs it, on an Apple silicon Mac in CI only, where CI is "true",
+// because it adds a keychain to the user's search list and replaces the user's own app profile;
+// it refuses an account that already holds that profile. The full tier's macos-app job runs it
+// (docs/testing.md#tiers-and-time-limits). The checkout's files it changes for the builds are put
+// back when it ends.
+import {
+  type ChildProcess,
+  execFileSync,
+  spawn,
+  spawnSync,
+} from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -28,7 +39,8 @@ import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 
-if (!process.env.CI) throw new Error("mac-update runs in CI only");
+if (process.env.CI !== "true")
+  throw new Error("mac-update runs in CI only, where CI is true");
 const root = path.resolve(import.meta.dirname, "../../..");
 const out = path.join(root, "apps/desktop/out");
 const [A, B] = ["2027.1.1", "2027.1.2"];
@@ -36,6 +48,14 @@ const zipName = `YourTerms-${B}-mac-arm64.zip`;
 const work = mkdtempSync(path.join(tmpdir(), "mac-update-"));
 /** The app's own profile, where a relaunched app finds its data: Squirrel.Mac starts it with no arguments. */
 const profile = path.join(homedir(), "Library/Application Support/YourTerms");
+/** Where Squirrel.Mac unpacks an update and leaves ShipIt's request, and the name of ShipIt's job. */
+const shipItJob = "be.yourterms.desktop.ShipIt";
+const shipIt = path.join(homedir(), "Library/Caches", shipItJob);
+for (const left of [profile, shipIt])
+  if (existsSync(left))
+    throw new Error(
+      `${left} exists: mac-update replaces it, so it runs only on an account that holds none`,
+    );
 
 const run = (command: string, args: string[], cwd = root) =>
   execFileSync(command, args, {
@@ -238,6 +258,69 @@ function keep(as: string, version: string) {
   };
 }
 
+/** The version installed at `bundle`, or undefined while ShipIt has moved one app out and not yet the other in. */
+function versionAt(bundle: string): string | undefined {
+  try {
+    return info(bundle, "CFBundleShortVersionString");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Watches, every 200 ms until `stop`, for any sign of the built-in updater's work: a feed folder in
+ * the app's Updates folder, which the app makes before it gives Squirrel.Mac the feed's address;
+ * something Squirrel.Mac unpacked or ShipIt's request in its cache; or ShipIt's job. `stop` says
+ * what it saw, or null.
+ */
+function watchHandOver(): { stop: () => string | null } {
+  let seen: string | null = null;
+  const look = () => {
+    const updates = path.join(profile, "Updates");
+    const feed = existsSync(updates)
+      ? readdirSync(updates).find((name) => name.startsWith("feed-"))
+      : undefined;
+    const cached = existsSync(shipIt) ? readdirSync(shipIt) : [];
+    if (feed) seen ??= `the feed ${feed}`;
+    else if (cached.length) seen ??= `${cached.join(", ")} in ShipIt's cache`;
+    else if (spawnSync("launchctl", ["list", shipItJob]).status === 0)
+      seen ??= `the job ${shipItJob}`;
+  };
+  look();
+  const timer = setInterval(look, 200);
+  return {
+    stop: () => {
+      clearInterval(timer);
+      look();
+      return seen;
+    },
+  };
+}
+
+/** The entitlements each piece of the app at `bundle` was signed with, by its path in the bundle. */
+function entitlements(bundle: string): Record<string, string[]> {
+  const pieces = [
+    bundle,
+    ...readdirSync(path.join(bundle, "Contents/Frameworks"))
+      .filter((name) => name.endsWith(".app"))
+      .map((name) => path.join(bundle, "Contents/Frameworks", name)),
+  ];
+  return Object.fromEntries(
+    pieces.map((piece) => [
+      path.relative(bundle, piece) || ".",
+      [
+        ...run("codesign", [
+          "-d",
+          "--entitlements",
+          "-",
+          "--xml",
+          piece,
+        ]).matchAll(/<key>([^<]+)<\/key>/g),
+      ].map((match) => match[1] ?? ""),
+    ]),
+  );
+}
+
 const info = (bundle: string, key: string) =>
   run("plutil", [
     "-extract",
@@ -372,16 +455,37 @@ function startA(name: string, a: string) {
   return { bundle, app: launch(bundle) };
 }
 
+/** What the apps started here wrote to standard error, which they also pass on to this one's. */
+let appErrors = "";
+
 /**
  * Starts the app at `bundle` on its own profile, with Chromium's debugging endpoint and an agent
  * host's address that no host answers, so the window shows its agents view and the rail.
  */
 function launch(bundle: string): ChildProcess {
-  return spawn(
+  const app = spawn(
     path.join(bundle, "Contents/MacOS/YourTerms"),
     ["--remote-debugging-port=0", "--host=127.0.0.1:9"],
-    { stdio: "inherit" },
+    { stdio: ["ignore", "inherit", "pipe"] },
   );
+  app.stderr?.on("data", (chunk: Buffer) => {
+    appErrors += chunk.toString();
+    process.stderr.write(chunk);
+  });
+  return app;
+}
+
+/** Why the app in `window` says it does not update itself, or null. */
+const unsupportedIn = (window: string) =>
+  evaluate(
+    window,
+    "new Promise((resolve) => { const stop = window.updates.onChange((updates) => { stop(); resolve(updates.unsupported); }); })",
+  );
+
+/** Quits `app` as the system asks an app to, and waits until it has ended. */
+async function quit(app: ChildProcess): Promise<void> {
+  app.kill("SIGTERM");
+  await ended(app);
 }
 
 const ended = (app: ChildProcess) =>
@@ -469,31 +573,76 @@ try {
   log(
     "B meets A's designated requirement; C, signed with another certificate, does not",
   );
+  // The hardened runtime with JIT alone, for the app and each of its helpers.
+  const granted = entitlements(b.bundle);
+  for (const [piece, keys] of Object.entries(granted))
+    if (JSON.stringify(keys) !== '["com.apple.security.cs.allow-jit"]')
+      throw new Error(`${piece} is signed with ${JSON.stringify(keys)}`);
+  log(`signed with JIT alone: ${Object.keys(granted).join(", ")}`);
 
-  // 1. A downloads B by itself; quit without a click and opened again, it is still A.
+  // 0. Each copy that cannot update says why.
+  const image = path.join(out, `YourTerms-${A}-arm64.dmg`);
+  const volume = path.join(work, "volume");
+  run("hdiutil", [
+    "attach",
+    "-nobrowse",
+    "-readonly",
+    "-mountpoint",
+    volume,
+    image,
+  ]);
+  const locked = path.join(work, "locked", "Applications");
+  mkdirSync(locked, { recursive: true });
+  run("ditto", [a.bundle, path.join(locked, "YourTerms.app")]);
+  run("chmod", ["0555", locked]);
+  const adHoc = path.join(work, "adhoc", "YourTerms.app");
+  run("ditto", [a.bundle, adHoc]);
+  run("codesign", ["--force", "--deep", "--sign", "-", adHoc]);
+  for (const [bundle, reason] of [
+    [path.join(volume, "YourTerms.app"), "readOnly"],
+    [path.join(locked, "YourTerms.app"), "notWritable"],
+    [adHoc, "unsigned"],
+  ] as const) {
+    rmSync(profile, { recursive: true, force: true });
+    const app = launch(bundle);
+    started.push(app);
+    expect(await unsupportedIn(await windowOf(A)), reason);
+    await quit(app);
+    log(`A ${path.relative(work, bundle)} does not update itself: ${reason}`);
+  }
+  run("hdiutil", ["detach", volume]);
+
+  // 1. A downloads B by itself and stays open; nothing of the built-in updater runs before the
+  // member's click, the half-minute looks for an automatic restart included, and quit and opened
+  // again it is still A.
   offer(b.zip);
   const quiet = startA("quit", a.bundle);
   started.push(quiet.app);
   let window = await windowOf(A);
+  const watched = watchHandOver();
   const ready = await settledStatus(window, ["ready", "failed"]);
   expect([ready.state, ready.version], ["ready", B]);
-  quiet.app.kill("SIGTERM");
-  await ended(quiet.app);
-  // Nothing of the built-in updater ran: nothing replaces the app as it quits.
-  await new Promise((resolve) => setTimeout(resolve, 10_000));
+  await new Promise((resolve) => setTimeout(resolve, 60_000));
+  expect(quiet.app.exitCode, null);
+  await quit(quiet.app);
+  expect(watched.stop(), null);
   expect(info(quiet.bundle, "CFBundleShortVersionString"), A);
   const again = launch(quiet.bundle);
   started.push(again);
   window = await windowOf(A);
-  log("A, quit without a click once B was ready, opened again as A");
-  again.kill("SIGTERM");
-  await ended(again);
+  expect(info(quiet.bundle, "CFBundleShortVersionString"), A);
+  log(
+    "A, open a minute with B ready, made no feed and no ShipIt job, and quit and opened again as A",
+  );
+  await quit(again);
 
   // 2. The member's click: B comes up in A's place, on A's profile, as macOS starts it.
   const good = startA("update", a.bundle);
   started.push(good.app);
   window = await windowOf(A);
   expect((await settledStatus(window, ["ready", "failed"])).state, "ready");
+  // What case 1 watches for does show here, after the click.
+  const handing = watchHandOver();
   const clicked = await restartToUpdate(window);
   await until("A quitting for the update", 120, () =>
     good.app.exitCode !== null || good.app.signalCode !== null
@@ -501,8 +650,11 @@ try {
       : undefined,
   );
   await until("B in A's place", 120, () =>
-    info(good.bundle, "CFBundleShortVersionString") === B ? true : undefined,
+    versionAt(good.bundle) === B ? true : undefined,
   );
+  const handed = handing.stop();
+  if (!handed) throw new Error("the hand-over to B showed nothing to watch");
+  log(`the hand-over showed ${handed}`);
   await until("B running", 120, () =>
     running(good.bundle).length ? true : undefined,
   );
@@ -533,12 +685,27 @@ try {
   started.push(refusing.app);
   window = await windowOf(A);
   expect((await settledStatus(window, ["ready", "failed"])).state, "ready");
+  const errorsBefore = appErrors.length;
   await restartToUpdate(window);
   const failed = await settledStatus(window, ["failed"]);
   expect([failed.state, failed.version], ["failed", B]);
   expect(refusing.app.exitCode, null);
   expect(info(refusing.bundle, "CFBundleShortVersionString"), A);
-  log(`A refused C: ${JSON.stringify(failed)}, and kept running as A`);
+  // Squirrel.Mac's own refusal: C does not meet A's designated requirement.
+  const refusal = appErrors
+    .slice(errorsBefore)
+    .match(
+      /could not get it ready[^\n]*did not pass validation[^\n]*\n\s*code: (-?\d+),\n\s*domain: '(\w+)'/,
+    );
+  expect([refusal?.[1], refusal?.[2]], ["-1", "SQRLCodeSignatureErrorDomain"]);
+  await quit(refusing.app);
+  const reopened = launch(refusing.bundle);
+  started.push(reopened);
+  await windowOf(A);
+  expect(info(refusing.bundle, "CFBundleShortVersionString"), A);
+  log(
+    `A refused C with SQRLCodeSignatureErrorDomain -1: ${JSON.stringify(failed)}; quit and opened again as A`,
+  );
 } finally {
   for (const [file, bytes] of saved)
     writeFileSync(path.join(root, file), bytes);
