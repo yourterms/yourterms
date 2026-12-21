@@ -197,8 +197,9 @@ test("an agent works on an attached file, shares the result, and is deleted with
   profile,
 }) => {
   const host = await profile.startHost();
-  // The command holds until the test lets it go, so the flow sees it running.
+  // Hold a command on either side of sharing the file to see each one running.
   const go = join(profile.root, "go");
+  const check = join(profile.root, "check");
   profile.model.replies.push(
     {
       reasoning: "The notes are attached, so I will read them first.",
@@ -211,6 +212,13 @@ test("an agent works on an attached file, shares the result, and is deleted with
           },
         },
         { name: "share_file", arguments: { path: "summary.txt" } },
+        {
+          name: "shell",
+          arguments: {
+            command: `until [ -e '${check}' ]; do sleep 0.1; done; wc -l summary.txt`,
+            description: "Count summary lines",
+          },
+        },
       ],
     },
     { text: "The summary is shared." },
@@ -278,6 +286,19 @@ test("an agent works on an attached file, shares the result, and is deleted with
   await expect(transcript.getByText(notes.trim())).toBeVisible();
   await expect(call).toContainText("Running");
   writeFileSync(go, "");
+
+  // The file card arrives below the run. Its line must still name the command
+  // in progress, even though the run is no longer the last part of the reply.
+  await expect(
+    transcript.getByRole("button", { name: "Open summary.txt" }),
+  ).toBeVisible();
+  await expect(
+    transcript.getByRole("button", {
+      name: "Running a command Count summary lines",
+      expanded: true,
+    }),
+  ).toBeVisible();
+  writeFileSync(check, "");
 
   // The finished reply keeps its answer and the shared file, and the run's line now says only how
   // long the turn worked, still open as the member left it with the call they opened

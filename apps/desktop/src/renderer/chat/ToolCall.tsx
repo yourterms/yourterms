@@ -45,8 +45,7 @@ import { useRowState } from "./virtualRows.tsx";
 
 // The work in a reply, as Codex's desktop app shows it: each run of tool calls and reasoning
 // between two texts is one quiet line, no card, whose words change in place and whose height never
-// does. While the run is the reply's latest, the line names what happens now: the first call still
-// running (the calls of one step all start at once), else the latest call, or Thinking… while the
+// does. A live run names its first unfinished call, else the latest call, or Thinking… while the
 // model reasons. Once the reply moved on, it says only its outcome: "Worked for 12s", with no mark
 // and no count of failed calls, the turn's first run the whole turn's time once the turn has ended,
 // as Codex's line; a failed call's own row inside keeps its mark. The agent's own words between
@@ -88,10 +87,10 @@ function useOpen(id: string): [boolean, () => void] {
 }
 
 /**
- * One run of work; `live` while it is the latest part of a reply that is still coming; `time`, how
- * long it worked once the reply moved on, when known. `servers` are the agent's MCP servers as last
- * read, for its connectors' icons; a run with a connector's call reads them while they are
- * undefined. `cardRow` draws a card's or a background task's row, and `tasks` reads a background
+ * A run stays live while a call is running or the reply is still on this run.
+ * `time` gives the duration once the reply has moved on, when known.
+ * `servers` holds the agent's last known MCP servers for the connector icons.
+ * A run with a connector call loads the list if missing. `cardRow` draws a card's or a background task's row, and `tasks` reads a background
  * task's output in the row of the call that started it; `reveal`, an item a search or Activity
  * shows, opens the run that holds it.
  */

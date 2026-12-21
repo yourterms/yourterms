@@ -542,8 +542,8 @@ export function runEntries(items: RunItem[]): RunEntry[] {
 }
 
 /**
- * What a live run's one line names: the first call still running (the calls of one step all start
- * at once), else its latest item, a call or reasoning.
+ * Calls can appear together as a step streams in. The host executes them in order,
+ * so the first unfinished call is the one doing the work.
  */
 export function runNow(items: Work[]): Work | undefined {
   return (

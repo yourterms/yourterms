@@ -1330,8 +1330,8 @@ export function DeletedMessage() {
 }
 
 // Reply items in order, each run of reasoning, tool calls, cards and background tasks gathered into
-// one line with the changes it made; the last run is live while the reply is still coming. A change
-// without a run before it, as in a reply saved before runs took them, keeps a line of its own.
+// one line with its changes. A run can still be working after a shared file has appeared below
+// it. A change without a run before it keeps a line of its own.
 function Reply({
   items,
   live,
@@ -1361,7 +1361,13 @@ function Reply({
       <WorkRun
         key={part[0]?.id}
         items={part}
-        live={live && index === parts.length - 1}
+        live={
+          live &&
+          (index === parts.length - 1 ||
+            part.some(
+              (item) => item.type === "toolCall" && item.status === "running",
+            ))
+        }
         time={timeOf(part)}
         onReadFile={onReadFile}
         servers={agent.servers}
