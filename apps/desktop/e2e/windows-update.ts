@@ -433,10 +433,6 @@ async function check(): Promise<void> {
     readFileSync(path.join(home, "packages", "RELEASES"), "utf8").match(
       /\S+\.nupkg/g,
     ) ?? [];
-  const squirrelLog = () =>
-    existsSync(path.join(home, "SquirrelSetup.log"))
-      ? readFileSync(path.join(home, "SquirrelSetup.log"), "utf8")
-      : "";
   const shortcutsOf = () =>
     [
       path.join(
@@ -612,23 +608,16 @@ async function check(): Promise<void> {
         await gone(pid);
         expect(await until("B's window", 60, () => windowFrom()), `app-${B}`);
         expect(runningFrom(second), `app-${A}`);
-        const before = squirrelLog().length;
         await click(other.window, other.offer);
         const then = await settledStatus(other.window, ["failed"]);
-        // Squirrel's log is not UTF-8, so the profile's folder is matched by its plain name.
-        const read = squirrelLog()
-          .slice(before)
-          .split("\n")
-          .some(
-            (line) =>
-              line.includes("Reading RELEASES file from") &&
-              line.includes(
-                `${path.sep}second${path.sep}Updates${path.sep}feed-`,
-              ),
-          );
+        // Its version was written first, so the failure came after, from Squirrel, which finds B
+        // installed already: `unrecorded` would be a failed write, before Squirrel.
+        const recorded = JSON.parse(
+          readFileSync(path.join(second, "updates.json"), "utf8"),
+        ).unresolved;
         expect(
-          [then.state, then.reason, read, runningFrom(second)],
-          ["failed", "install", true, `app-${A}`],
+          [then.state, then.reason, recorded, runningFrom(second)],
+          ["failed", "install", [B], `app-${A}`],
         );
       },
     ],
@@ -882,6 +871,13 @@ async function check(): Promise<void> {
         log(`${name}: FAILED in ${seconds(since)}: ${error}`);
         failed.push(name);
       }
+      // Squirrel's log of the case, before the next one's Setup removes it.
+      const squirrel = path.join(home, "SquirrelSetup.log");
+      if (existsSync(squirrel))
+        copyFileSync(
+          squirrel,
+          path.join(folder, `SquirrelSetup ${name.replace(/\W+/g, "-")}.log`),
+        );
     }
     log(`all cases ran in ${seconds(started)}`);
     if (failed.length > 0) throw new Error(`failed: ${failed.join(", ")}`);
@@ -889,9 +885,6 @@ async function check(): Promise<void> {
     stopAll();
     server.close();
     // Squirrel's own log, of every case.
-    const squirrelLog = path.join(home, "SquirrelSetup.log");
-    if (existsSync(squirrelLog))
-      copyFileSync(squirrelLog, path.join(folder, "SquirrelSetup.log"));
     rmSync(work, { recursive: true, force: true, maxRetries: 5 });
   }
 }
