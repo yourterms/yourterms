@@ -1,10 +1,27 @@
 // The agent's home in its computer, where its memory (memory.ts) and skills (skills.ts) live.
 import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
+import type { AgentFeatures } from "@yourterms/protocol";
 import type { Computer, ExecResult } from "./computer-types.ts";
 import { keyedQueue } from "./queue.ts";
 
 export const HOME = "/home/box";
+
+/** Relative paths in the agent's computer start where commands run. */
+export const resolveFile = (path: string) => posix.resolve("/workspace", path);
+
+/** Check the resolved path. Direct file edits would bypass invocation rules and undo. */
+export function filePath(path: string, features: AgentFeatures, write = false) {
+  const file = resolveFile(path);
+  const [store] = posix.relative(HOME, file).split("/", 1);
+  if (store !== "skills" && store !== "memory") return file;
+  if (!features[store]) throw new Error(`The user has disabled ${store}.`);
+  if (write)
+    throw new Error(
+      `Use the ${store === "skills" ? "skill" : "memory"} tool to change ${store}.`,
+    );
+  return file;
+}
 
 /** How long a command of the runner's own in the computer may take. */
 const TIMEOUT_MS = 60_000;

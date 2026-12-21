@@ -6,7 +6,15 @@ import { posix } from "node:path";
 import { MAX_FILE_BYTES, type Skill, skill } from "@yourterms/protocol";
 import * as z from "zod";
 import type { Computer } from "./computer-types.ts";
-import { fromHome, HOME, inHome, oneAtATime, readIfAny } from "./home.ts";
+import {
+  filePath,
+  fromHome,
+  HOME,
+  inHome,
+  oneAtATime,
+  readIfAny,
+  resolveFile,
+} from "./home.ts";
 import { outsideContent } from "./prompt.ts";
 import type { ComputerCall, HostTool } from "./tools.ts";
 import { isZip, unzip, type ZipEntry } from "./unzip.ts";
@@ -23,7 +31,7 @@ export const skillFile = (name: string) => `${folderOf(name)}/SKILL.md`;
  */
 export function skillRead(path: unknown): string | undefined {
   if (typeof path !== "string") return undefined;
-  const file = posix.resolve("/workspace", path);
+  const file = resolveFile(path);
   const name = posix.basename(posix.dirname(file));
   return file === skillFile(name) && skill.shape.name.safeParse(name).success
     ? name
@@ -416,12 +424,10 @@ export const installSkillTool: HostTool<ComputerCall> = {
     `Install the skill in ${posix.basename((input as { path: string }).path)}`,
   // The file's name as the path resolves, as installing opens it: `bundle.zip/.` is bundle.zip.
   target: (input) =>
-    posix.basename(
-      posix.resolve("/workspace", (input as { path: string }).path),
-    ),
+    posix.basename(resolveFile((input as { path: string }).path)),
   run: async (input, call) => {
+    const file = filePath((input as { path: string }).path, call.features);
     const computer = await call.computer();
-    const file = posix.resolve("/workspace", (input as { path: string }).path);
     // One byte past the limit is enough for addSkill to refuse a larger file.
     const { data } = await computer.readPart(file, MAX_FILE_BYTES + 1);
     if (
