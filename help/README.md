@@ -4,7 +4,7 @@ YourTerms gives you AI agents, each with a chat of its own, that do work for you
 
 These pages come with each release of the agent host and describe the version it runs. Ask an agent about YourTerms and it can look up these pages for the version on your agent host.
 
-- [Installing YourTerms](installing.md): set up the agent host and the app, and connect them.
+- [Installing YourTerms](installing.md): set up the agent host and the app, connect them, and remove the agent host.
 - [Adding a model key](model-keys.md): give your agents an AI model to think with.
 - [Routines](routines.md) explains how to schedule work, find reports and get a routine running again.
 - [An agent's computer](agents-computer.md): what an agent can do on its computer, and what it cannot reach.

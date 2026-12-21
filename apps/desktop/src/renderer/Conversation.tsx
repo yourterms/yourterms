@@ -271,6 +271,8 @@ export type PaneOf = {
   onClose: () => void;
   /** Delete thread; null before the thread's first reply. */
   onDelete: (() => Promise<MessageKey | null>) | null;
+  /** Where focus goes once the thread is deleted: back in the chat. */
+  afterDelete: () => HTMLElement | null;
   /** Rename thread…; null before the thread exists. */
   onRename: ((title: string) => Promise<MessageKey | null>) | null;
   /** Delete on the member's message the thread hangs on, in its chat. */
@@ -513,21 +515,13 @@ export function Conversation({
           // The header's More menu: the agent's row items.
           onUpdateAgent: (change: AgentChange) =>
             store.updateAgent(agent.id, change),
-          onResetChat: async () => {
-            const failed = await store.resetChat(agent.id);
-            // The emptied chat shows in a conversation of its own: focus goes to its message box.
-            if (failed === null)
-              requestAnimationFrame(() => editorRef.current?.focus());
-            return failed;
-          },
-          onDeleteAgent: async () => {
-            const failed = await store.deleteAgent(agent.id);
-            // The chat that replaces it shows in a conversation of its own: focus goes to its
-            // heading, as More went with the deleted one (Cancel still gives focus back to More).
-            if (failed === null)
-              requestAnimationFrame(() => headingRef.current?.focus());
-            return failed;
-          },
+          onResetChat: () => store.resetChat(agent.id),
+          onDeleteAgent: () => store.deleteAgent(agent.id),
+          // The chat that follows shows in a conversation of its own, which takes the dialog with
+          // it: focus goes to its message box after a reset, and to its heading after the agent
+          // is deleted, as More went with the deleted one (Cancel still gives focus back to More).
+          afterReset: () => editorRef.current,
+          afterDelete: () => headingRef.current,
           onRestore: async () => {
             const restored = await store.updateAgent(agent.id, {
               archived: false,
@@ -685,12 +679,14 @@ function paneProps(
   onAlsoToChat: (on: boolean) => void,
 ): ThreadPane | undefined {
   if (!pane) return undefined;
-  const { parent, line, onClose, onDelete, onRename, onDeleteParent } = pane;
+  const { parent, line, onClose, onDelete, afterDelete, onRename } = pane;
+  const { onDeleteParent } = pane;
   return {
     parent,
     line,
     onClose,
     onDelete,
+    afterDelete,
     onRename,
     onDeleteParent,
     alsoToChat,
