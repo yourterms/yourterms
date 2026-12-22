@@ -664,6 +664,12 @@ const en = {
   "update.version": "YourTerms {version}",
   "update.unsupported":
     "This copy of YourTerms doesn’t update itself. The app installed on Windows from a release does.",
+  "update.unsupportedUnsigned":
+    "This copy of YourTerms can’t update itself because it isn’t signed. Install it from a release’s disk image.",
+  "update.unsupportedNotWritable":
+    "YourTerms can’t update itself because your account can’t change it or the folder it is in. Keep it in a folder you can change, or ask whoever manages this Mac.",
+  "update.unsupportedReadOnly":
+    "YourTerms can’t update itself while it runs from its disk image or another read-only place. Drag it to your Applications folder and open it from there.",
   "update.checking": "Checking for updates…",
   "update.current": "No update available on this channel.",
   "update.check": "Check for updates",
@@ -679,12 +685,11 @@ const en = {
   "update.checkFailed":
     "Couldn’t check for updates. Check your internet connection and try again.",
   "update.downloadFailed": "Couldn’t download YourTerms {version}.",
-  "update.installFailed":
-    "Couldn’t start the installer for YourTerms {version}.",
+  "update.installFailed": "Couldn’t install YourTerms {version}.",
   "update.unrecorded":
     "Couldn’t get YourTerms {version} ready to install, so nothing changed. Closing other programs that may be using YourTerms’ files can help; then select Try again.",
   "update.unfinished":
-    "The update to YourTerms {version} didn’t finish. YourTerms won’t try it again by itself: select Try again to download it again.",
+    "The update to YourTerms {version} didn’t finish. YourTerms won’t try it again by itself: select Try again.",
   "update.unread":
     "Updates are paused because YourTerms can’t read its update settings. It keeps trying by itself; closing other programs that may be using YourTerms’ files can help.",
   "update.verifyFailed":

@@ -45,7 +45,55 @@ const pdfjs = path.dirname(
 // packages it finds (README: Third-party licences): Tailwind, whose generated CSS (its preflight)
 // the style sheet holds, and the third-party code and data PDF.js bundles beyond its own licence,
 // through the `pdfjs-data` modules below. PDF.js's Liberation fonts (GPL with a font exception)
-// are not bundled at all (src/renderer/viewer/pdf.ts).
+// are not bundled at all (src/renderer/viewer/pdf.ts). Squirrel.Windows, whose Update.exe and
+// launcher the Windows install carries, comes from Forge's Squirrel maker after this build, and
+// electron-winstaller ships none of its licences, so the repository keeps them (notices/):
+// Squirrel.Windows 2.0.1's programs: Setup and the launcher, as electron-winstaller vendors them,
+// with its loading image and the semver library in the launcher, and our own build of Update.exe
+// (squirrel/), with the libraries its build merges (Update.csproj's ILRepack step and
+// squirrel/inputs.txt) and the code of others in the sources of all of these, which their headers
+// and comments credit. Each licence is its project's at that version.
+const squirrel: [string, ...string[]][] = [
+  ["Squirrel.Windows 2.0.1", "Squirrel.Windows-COPYING"],
+  [
+    "semver (in Squirrel.Windows' launcher)",
+    "Squirrel.Windows-semver-LICENSE.md",
+  ],
+  [
+    "unzip, from zlib 1.1.3 (in Squirrel.Windows' Setup)",
+    "Squirrel.Windows-unzip-LICENSE.txt",
+  ],
+  [
+    "WTL 9.0 (in Squirrel.Windows' Setup)",
+    "WTL-9.0-NOTICE.txt",
+    "WTL-9.0-CPL.TXT",
+  ],
+  [
+    "Mono.Cecil 0.11.2 (in Update.exe)",
+    "Mono.Cecil-0.11.2-LICENSE.txt",
+    "Mono.Cecil-CryptoConvert-LICENSE.txt",
+  ],
+  [
+    "NuGet, Squirrel's fork (in Update.exe)",
+    "NuGet.Squirrel-LICENSE.txt",
+    "NuGet.Squirrel-COPYRIGHT.txt",
+    "NuGet.Squirrel-CHANGES.txt",
+  ],
+  ["WpfAnimatedGif 1.4.15 (in Update.exe)", "WpfAnimatedGif-LICENSE.txt"],
+  ["Mono.Options (in Update.exe)", "Mono.Options-LICENSE"],
+  ["Splat (in Update.exe)", "Splat-COPYING"],
+  [
+    "Reactive Extensions (a few functions, in Update.exe)",
+    "Rx-license.txt",
+    "NuGet.Squirrel-LICENSE.txt",
+  ],
+  ["vbAccelerator's ShellLink (in Update.exe)", "vbAccelerator-LICENSE.txt"],
+  [
+    "electron-winstaller 5.4.4 (its loading image, in Setup)",
+    "electron-winstaller-LICENSE",
+  ],
+];
+
 const notices: Notice[] = [
   [
     "tailwindcss",
@@ -83,6 +131,12 @@ const notices: Notice[] = [
       path.join(pdfjs, "wasm/LICENSE_PDFJS_QCMS"),
     ],
   ],
+  ...squirrel.map(
+    ([name, ...files]): Notice => [
+      name,
+      files.map((file) => path.join(import.meta.dirname, "notices", file)),
+    ],
+  ),
 ];
 
 const pdfjsData = {

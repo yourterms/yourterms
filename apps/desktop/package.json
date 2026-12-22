@@ -14,6 +14,7 @@
   },
   "devDependencies": {
     "@electron-forge/cli": "catalog:",
+    "@electron-forge/maker-squirrel": "catalog:",
     "@electron-forge/plugin-fuses": "catalog:",
     "@electron-forge/plugin-vite": "catalog:",
     "@electron/fuses": "catalog:",

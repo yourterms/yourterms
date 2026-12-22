@@ -1,5 +1,5 @@
 ---
-description: "Adding, updating or removing a third-party npm package, Rust crate or GitHub Action: how versions are pinned, how lockfiles change, how a security advisory is fixed, and what needs the founder."
+description: "Adding, updating or removing a third-party npm package, Rust crate or GitHub Action, or what the Windows app's Update.exe is built from: how versions are pinned, how lockfiles change, how a security advisory is fixed, and what needs the founder."
 paths:
   - ".github/workflows/*.yml"
   - "deny.toml"
@@ -9,13 +9,14 @@ paths:
   - "**/Cargo.toml"
   - "Cargo.lock"
   - ".cargo/config.toml"
+  - "apps/desktop/squirrel/**"
 ---
 
 # Dependencies
 
 A third-party package or crate is code we did not write that runs on developers' machines, in CI and in the product, so each one arrives the same way. Whether one is justified at all is the simplest-solution rule in the root `AGENTS.md`. Our own apps and packages depend on each other through the workspace (`workspace:*` in npm, a `path` in Cargo), not through these steps.
 
-- **Licence:** pick a maintained package under a permissive licence, because our code is published under the Elastic License 2.0 ([LICENSE](../../LICENSE)) and other people's code is not ours to relicense; a copyleft licence's obligations can conflict with how we license our own code. Two weaker licences are fine as well: OFL-1.1 for fonts bundled unmodified, whose licence text must then ship with the app ([how the desktop app ships it](../../apps/desktop/README.md#third-party-licences)), and MPL-2.0 for build tools used unmodified, whose copyleft reaches only their own files; strong copyleft (GPL, AGPL) is not. `cargo deny` checks Rust licences; for npm packages, check by hand.
+- **Licence:** pick a maintained package under a permissive licence, because our code is published under the Elastic License 2.0 ([LICENSE](../../LICENSE)) and other people's code is not ours to relicense; a copyleft licence's obligations can conflict with how we license our own code. Two weaker licences are fine as well: OFL-1.1 for fonts bundled unmodified, whose licence text must then ship with the app ([how the desktop app ships it](../../apps/desktop/README.md#third-party-licences)), and MPL-2.0 for build tools used unmodified, whose copyleft reaches only their own files; strong copyleft (GPL, AGPL) is not. One library is accepted in one place only: WTL 9.0, under the Common Public License 1.0, as compiled into the prebuilt Setup of Squirrel.Windows 2.0.1, because Electron's Windows packaging ships that Setup, which is built on it ([what its licence asks of us](../../apps/desktop/README.md#third-party-licences)); anywhere else, or in another version, it is judged by this rule again. `cargo deny` checks Rust licences; for npm packages, check by hand.
 - **The release chain:** a package that would run where releases are built, packaged, signed, published or updated follows [the supply-chain rule](../../docs/releasing.md#the-supply-chain-rule).
 - **npm:** put the exact version in `catalog:` in `pnpm-workspace.yaml` and write `catalog:` as the version in the member's `package.json`, so every app uses one version.
 - **Rust:** put the exact version (`=1.2.3`) in `[workspace.dependencies]` of the root `Cargo.toml` and write `<crate>.workspace = true` in the member. `cargo deny` must pass ([when it runs](../../docs/code-style.md#rust)).

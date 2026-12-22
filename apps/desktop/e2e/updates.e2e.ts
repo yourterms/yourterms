@@ -1,7 +1,7 @@
-// The app's own update (docs/releasing.md#the-windows-app) through the built app, on a stand-in for
-// GitHub's releases (releases.ts) and for the installer's hand-off (src/main/update-stand-in.ts),
-// which runs the installer once the app has quit and opens the app again, as the installer does on
-// Windows: the rail's icon in each state, the question before a restart that would remove attached
+// The app's own update (docs/releasing.md#what-the-updates-promise) through the built app, on a
+// stand-in for GitHub's releases (releases.ts) and for Electron's built-in updater
+// (src/main/update-stand-in.ts), which runs the update once the app has quit and opens the app
+// again: the rail's icon in each state, the question before a restart that would remove attached
 // files, the restart and what comes back after it.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -113,7 +113,7 @@ test("an update downloads by itself, its ring following the bytes; the app stays
   await expect(window.getByRole("tooltip")).toHaveText(
     `Restart to update to ${RELEASED}`,
   );
-  // The hand-off would have quit the app by now: the download's end restarts nothing.
+  // The download's end restarts nothing.
   await expect(parts(window).title).toHaveText("Researcher");
 
   await ready.click();
@@ -131,7 +131,7 @@ test("an update downloads by itself, its ring following the bytes; the app stays
   ).toEqual(place);
 });
 
-test("a failed install opens the old version again with the failed icon, and one click downloads the update once more", async ({
+test("a failed install opens the old version again with the failed icon, and one click offers the update again from the checked download it kept", async ({
   profile,
   update,
 }) => {
@@ -145,7 +145,7 @@ test("a failed install opens the old version again with the failed icon, and one
   expect(await version(reopened)).toBe(RUNNING);
   await failed.click();
   await expect(ready).toBeVisible();
-  expect(releases.downloads()).toBe(2);
+  expect(releases.downloads()).toBe(1);
 });
 
 test("Restart to update asks first while a message not sent has files attached: Cancel keeps the app, Restart restarts it", async ({
@@ -225,15 +225,15 @@ test("a click before the window has heard of an attached file asks first, and re
   ).toBeVisible();
 });
 
-// A plain Restart to update accepts no loss of files: one attached while the installer starts
-// stops it at take-over, and the updater asks.
-test("a file attached while the installer starts stops the restart and asks, with the restarting spinner shown meanwhile", async ({
+// A plain Restart to update accepts no loss of files: one attached while the built-in updater gets
+// the update ready stops the restart once it is ready, and the updater asks.
+test("a file attached while the update gets ready stops the restart and asks, with the restarting spinner shown meanwhile", async ({
   profile,
   update,
 }) => {
   const { releases, port, launch } = await update();
   const window = await launch();
-  const letGo = releases.holdTakeOver();
+  const letGo = releases.holdPrepare();
   await icon(window).ready.click();
   await expect(
     window

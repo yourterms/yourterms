@@ -1,7 +1,7 @@
-// The updater's rules (docs/releasing.md#the-windows-app), checked on every order of events up to
-// a fixed length. A walk starts from each seed and applies every event the world can send next:
-// the member's clicks and choices, the clock, the window's files, a restart, and the results of
-// the requests, downloads and installs the updater started, an earlier one's included. Beside
+// The updater's rules (docs/releasing.md#what-the-updates-promise), checked on every order of events
+// up to a fixed length. A walk starts from each seed and applies every event the world can send
+// next: the member's clicks and choices, the clock, the window's files, a restart, and the results
+// of the requests, downloads and hand-overs the updater started, an earlier one's included. Beside
 // the updater's state it keeps its own record of what has been observed (which version and sum the
 // live check verified, what the member clicked, which version was handed over), and it checks
 // each step's effects and the window against that record, never against the updater's own
@@ -20,6 +20,7 @@ import {
   type Saved,
   type State,
   step,
+  type Verified,
   view,
 } from "./update-core.ts";
 
@@ -29,15 +30,29 @@ const B = "2027.2.1";
 const AWAY = 600;
 const MONTH = 30 * 24 * 60 * 60 * 1000;
 
+/** The verified files as one identity, as the walk tells offers apart. */
+const sumOf = (files: Verified[]) => files.map((each) => each.sum).join(" ");
+
 /** An operation the updater started whose result has not come. */
 type Pending =
   | { kind: "release"; g: number }
   | { kind: "list"; g: number; version: string }
   | { kind: "transfer"; job: number }
-  /** `before` is what the profile held before the handover wrote it; `added` the version it added. */
-  | { kind: "handedOver"; job: number; before: Saved; added: string | null }
+  /**
+   * `before` is what the profile held before the handover wrote it; `added` the version it added;
+   * `restarting` once the built-in updater was asked to restart, whose only answer is a refusal.
+   */
+  | {
+      kind: "handedOver";
+      job: number;
+      before: Saved;
+      added: string | null;
+      restarting?: boolean;
+    }
   | { kind: "cleanedUp" }
-  | { kind: "load" };
+  | { kind: "load" }
+  /** The built-in updater's report that it installed `version`, which can come at any time after. */
+  | { kind: "installed"; version: string };
 
 /** What the walk has observed, from events and effects only. */
 type Ghost = {
@@ -77,19 +92,28 @@ type Ghost = {
     sum: string;
     percent: number | null;
   } | null;
-  /** The checked installer a download left. */
-  file: { job: number; version: string; sum: string } | null;
+  /** The checked files a download left. */
+  file: {
+    job: number;
+    version: string;
+    sum: string;
+    /** Ready because the built-in updater installed it, with no download behind it. */
+    installed?: boolean;
+  } | null;
   /** The last failed download, and the newest check generation issued when it failed. */
   failure: { version: string; sum: string; after: number } | null;
-  /** The job whose installer was handed over, until its result; `done` once the app closes for it. */
+  /**
+   * The job handed to the built-in updater, until its result; `done` once the app restarts for it,
+   * until the built-in updater refuses.
+   */
   handing: number | null;
   done: boolean;
   /** How the handover under way began: the member's click, and the version it recorded. */
   handed: Handed | null;
-  /** An installer that just took over, until the app closes for it or stops it. */
+  /** A hand-over the built-in updater just got ready, until the app restarts or holds it back. */
   takeover: Handed | null;
-  /** The version an automatic install that was stopped recorded, until its take-back is written. */
-  takingBack: string | null;
+  /** The version the built-in updater reported installed in this run. */
+  installed: string | null;
   /** The versions this profile handed over and has not seen running. */
   blocked: string[];
   maxG: number;
@@ -140,7 +164,7 @@ const pendingOn = (saved: Saved) =>
   saved.unresolved.filter((each) => isNewer(each, RUNNING));
 
 function seed(saved: Saved, supported = true): Node {
-  const state = initial(RUNNING, supported);
+  const state = initial(RUNNING, supported ? null : "copy");
   const ghost: Ghost = {
     supported,
     loaded: false,
@@ -161,7 +185,7 @@ function seed(saved: Saved, supported = true): Node {
     handing: null,
     handed: null,
     takeover: null,
-    takingBack: null,
+    installed: null,
     done: false,
     blocked: pendingOn(saved),
     maxG: 0,
@@ -218,6 +242,7 @@ function apply(node: Node, label: string, event: Event): Node {
     | undefined;
   if (!stale) observer?.(next.ghost, event, node);
   for (const effect of effects) perform(next, effect, broken);
+  readyInstalled(next);
   promises(node, next, event, effects, broken);
   window(next, broken);
   return next;
@@ -299,7 +324,7 @@ const observers: {
     const retry = g.retry;
     g.retry = null;
     if (result === "refused" || result === "unreadable") return withdraw(g);
-    const { sum } = result;
+    const sum = sumOf(result.files);
     if (g.verified?.version === version && g.verified.sum !== sum)
       reached.add("the same version verified with another sum");
     if (g.blocked.includes(version))
@@ -335,6 +360,7 @@ const observers: {
   },
   handedOver(g, { result }) {
     g.handing = null;
+    g.done = false;
     if (result === "started") g.takeover = g.handed;
   },
   // The window takes a click on the action it shows: Restart to update on the download it shows
@@ -361,6 +387,17 @@ const observers: {
       if (g.live) reached.add("Restart to update while a check runs");
     }
   },
+  // What a ready offer rested on changed: an offer of the version installed before or now is
+  // worked out again, its download or readiness included (the effects show which).
+  installed(g, { version }) {
+    if (!isNewer(version, RUNNING) || g.installed === version) return;
+    const before = g.installed;
+    g.installed = version;
+    if (g.file?.version === before || g.file?.version === version)
+      reached.add(
+        "a version installed late while its offer or another's waited",
+      );
+  },
   cancel(g, { version, action }, before) {
     const shown = offered(before);
     if (shown?.label !== "Restart") return;
@@ -371,6 +408,46 @@ const observers: {
 };
 
 type Broke = (rule: string) => never;
+
+/**
+ * A version the built-in updater installed restarts without a hand-over, on the member's consent
+ * to that offer, or by itself as an automatic install may: what started it, or null when the
+ * restart is not of such a version.
+ */
+function installedRestart(
+  next: Node,
+  job: number,
+  broken: Broke,
+): Handed | null {
+  const g = next.ghost;
+  const file = g.file;
+  if (file?.job !== job || file.version !== g.installed) return null;
+  const { version, sum } = file;
+  named(g, "restart", version, sum, broken);
+  const clicked = consented(g, version, sum, job);
+  if (clicked) confirmedIfFilesHeld(g, version, broken);
+  else installsAlone(g, version, next.away, broken);
+  const by = !clicked ? "away" : g.grant?.confirmed ? "confirmation" : "click";
+  g.grant = null;
+  g.live = null;
+  g.retry = null;
+  reached.add("a restart into an installed version with no hand-over");
+  return { by, added: null };
+}
+
+/**
+ * A version the built-in updater installed needs no download: an offer of it waits ready under a
+ * job no download has, which the record takes from the window's action as its checked file.
+ */
+function readyInstalled(next: Node): void {
+  const g = next.ghost;
+  const phase = next.state.offer?.phase;
+  const v = g.verified;
+  if (g.file || g.job || !v || v.version !== g.installed) return;
+  if (phase?.kind !== "ready" && phase?.kind !== "asking") return;
+  g.file = { version: v.version, sum: v.sum, job: phase.job, installed: true };
+  reached.add("an installed version ready with no download");
+}
 
 /** Checks that `version` and `sum` are what the live check verified, and newer than the app. */
 function named(
@@ -399,7 +476,7 @@ function installsAlone(
     broken(
       `I4 ${version} installed without Restart to update while Automatic updates were off`,
     );
-  if (g.blocked.includes(version))
+  if (g.blocked.includes(version) && version !== g.installed)
     broken(`I6 ${version} installed again by itself after its install failed`);
   if (!away)
     broken(
@@ -410,7 +487,7 @@ function installsAlone(
   reached.add("an automatic install");
 }
 
-/** Whether the app may close for an installer that took over, as what started it allows. */
+/** Whether the app may close for an update the built-in updater got ready, as what started it allows. */
 function mayClose(g: Ghost, takeover: Handed, away: boolean): boolean {
   if (takeover.by === "confirmation") return true;
   if (g.filesHeld) return false;
@@ -467,8 +544,9 @@ const performers: {
     const version = next.ghost.live?.candidate ?? "";
     push(next, { kind: "list", g: generation, version });
   },
-  download(next, { job, version, sum }, broken) {
+  download(next, { job, version, files }, broken) {
     const g = next.ghost;
+    const sum = sumOf(files);
     named(g, "download", version, sum, broken);
     const fetch = g.fetch;
     if (fetch?.job === null && fetch.version === version && fetch.sum === sum)
@@ -508,6 +586,14 @@ const performers: {
     }
     const { version, sum } = file;
     named(g, "handover", version, sum, broken);
+    if (version === g.installed)
+      broken(
+        `I4 ${version} handed over again, though the built-in updater installed it`,
+      );
+    if (file.installed)
+      broken(
+        `I1 a handover of ${version}, which no download is behind, as its installed version changed`,
+      );
     const clicked = consented(g, version, sum, job);
     if (clicked) confirmedIfFilesHeld(g, version, broken);
     const by = !clicked
@@ -523,6 +609,7 @@ const performers: {
       broken("I6 a handover's record dropped an unresolved version");
     const added = g.blocked.includes(version) ? null : version;
     next.pending.push({ kind: "handedOver", job, before: next.saved, added });
+    push(next, { kind: "installed", version });
     g.handed = { by, added };
     next.saved = saved;
     g.blocked = [...new Set([...g.blocked, version])];
@@ -530,57 +617,31 @@ const performers: {
     g.live = null;
     g.retry = null;
   },
-  quit(next, _, broken) {
+  restart(next, { job }, broken) {
     const g = next.ghost;
-    const takeover = g.takeover;
-    if (!takeover) return broken("I8 the app closed for no installer");
+    const takeover = g.takeover ?? installedRestart(next, job, broken);
+    if (!takeover)
+      return broken(
+        "I8 the app restarted for no update the built-in updater got ready",
+      );
     if (g.filesHeld && takeover.by !== "confirmation")
       broken(
-        "I4 the app closed for an installer while attached files were held, without a confirmation of that offer",
+        "I4 the app restarted while attached files were held, without a confirmation of that offer",
       );
     if (takeover.by === "away" && !(g.automatic && next.away))
       broken(
-        "I4 an automatic install closed the app after the member came back or turned Automatic updates off",
+        "I4 an automatic update restarted the app after the member came back or turned Automatic updates off",
       );
     g.takeover = null;
     g.done = true;
-  },
-  stop(next, _, broken) {
-    const g = next.ghost;
-    const takeover = g.takeover;
-    if (!takeover)
-      return broken("I8 an installer stopped that had not taken over");
-    if (mayClose(g, takeover, next.away))
-      broken(
-        "I4 an installer that took over was stopped, though the app could close",
-      );
-    reached.add(
-      takeover.by === "click"
-        ? "a click's install taken back as files came"
-        : "an automatic install taken back",
-    );
-    // The click's restart asks, as the click would have with these files.
-    const file = g.file;
-    if (takeover.by === "click" && file)
-      g.asking = { version: file.version, sum: file.sum, job: file.job };
-    g.takeover = null;
-    g.takingBack = takeover.added;
-  },
-  // The version stays recorded until its write is done: `completions` gives the write's two ends.
-  takeBack(next, { saved }, broken) {
-    const g = next.ghost;
-    const version = g.takingBack;
-    g.takingBack = null;
-    if (version === null || saved.unresolved.includes(version))
-      broken(
-        "I6 a take-back that does not take back the version just recorded",
-      );
-    if (
-      g.blocked.some(
-        (each) => each !== version && !saved.unresolved.includes(each),
-      )
-    )
-      broken("I6 a take-back dropped another unresolved version");
+    g.handing = job;
+    next.pending.push({
+      kind: "handedOver",
+      job,
+      before: next.saved,
+      added: null,
+      restarting: true,
+    });
   },
 };
 
@@ -592,8 +653,12 @@ function perform(next: Node, effect: Effect, broken: Broke): void {
     broken(`I7 ${effect.type} before the profile was read`);
   if (g.handing !== null || g.done)
     broken(`I8 ${effect.type} while the installer was handed over`);
-  if (g.takeover && !["quit", "stop", "takeBack"].includes(effect.type))
-    broken(`I8 ${effect.type} while an installer took over`);
+  if (effect.type === "download" && effect.version === g.installed)
+    broken(
+      `I3 ${effect.version} downloaded, though the built-in updater installed it`,
+    );
+  if (g.takeover && effect.type !== "restart")
+    broken(`I8 ${effect.type} while the built-in updater was ready to restart`);
   (performers[effect.type] as (n: Node, e: Effect, b: Broke) => void)(
     next,
     effect,
@@ -618,10 +683,7 @@ function promises(
   broken: Broke,
 ): void {
   const g = next.ghost;
-  if (g.takeover)
-    broken(
-      "I4 an installer took over, and the app neither closed nor stopped it",
-    );
+  heldBack(next, broken);
   clicksActed(event, g, broken);
   if (event.type === "poll" && waitingWhileAway(next))
     broken(
@@ -639,6 +701,31 @@ function promises(
     downloads(before, next, event.g, broken);
   sameDownloadKept(before, effects, broken);
   if (event.type === "poll") pollReads(before, effects, broken);
+}
+
+/**
+ * An update the built-in updater got ready that did not restart the app: only because the files
+ * held or the member's return no longer allow it. The click's restart then asks, as the click would
+ * have with these files, and the version stays recorded, as the built-in updater may have installed
+ * it.
+ */
+function heldBack(next: Node, broken: Broke): void {
+  const g = next.ghost;
+  const takeover = g.takeover;
+  if (!takeover) return;
+  if (mayClose(g, takeover, next.away))
+    broken(
+      "I4 the update was ready and the app could close, and it stayed open",
+    );
+  reached.add(
+    takeover.by === "click"
+      ? "a click's restart held back as files came"
+      : "an automatic restart held back",
+  );
+  const file = g.file;
+  if (takeover.by === "click" && file)
+    g.asking = { version: file.version, sum: file.sum, job: file.job };
+  g.takeover = null;
 }
 
 /** While the profile could not be read, the half-minute look reads it again. */
@@ -662,7 +749,7 @@ function sameDownloadKept(
   for (const effect of effects) {
     if (effect.type !== "download") continue;
     const same = (each: { version: string; sum: string } | null) =>
-      each?.version === effect.version && each.sum === effect.sum;
+      each?.version === effect.version && each.sum === sumOf(effect.files);
     if (same(g.job) || same(g.file))
       broken(
         `I3 ${effect.version} under way or ready was thrown away and downloaded again`,
@@ -779,6 +866,11 @@ function askShown(
   return asking;
 }
 
+/** Whether the checked download may install without a click: not recorded, or installed already. */
+const mayInstallAlone = ({ file, blocked, installed }: Ghost) =>
+  file !== null &&
+  (!blocked.includes(file.version) || file.version === installed);
+
 /** The window shows a download exactly while one is under way, with its last percentage, then ready. */
 function downloadShown(
   g: Ghost,
@@ -801,8 +893,7 @@ function downloadShown(
     broken(
       `I10 the window shows ${status.state} while a checked download is ${ready ? "" : "not "}ready`,
     );
-  const alone =
-    g.automatic && g.file !== null && !g.blocked.includes(g.file.version);
+  const alone = g.automatic && mayInstallAlone(g);
   if (status.state === "ready" && status.installsWhenAway !== alone)
     broken(
       `I10 the window says a ready update ${alone ? "waits for a click" : "installs when the member is away"}, which it does not`,
@@ -925,8 +1016,8 @@ function moves(node: Node): Move[] {
   // A handover's result naming another download than the one handed over.
   const handing = node.ghost.handing;
   if (handing !== null)
-    for (const result of ["started", "failed", "unrecorded"] as const)
-      add(`installer of another download: ${result}`, {
+    for (const result of ["started", "failed", "verify", "unrecorded"] as const)
+      add(`hand-over of another download: ${result}`, {
         type: "handedOver",
         job: handing + 1,
         result,
@@ -981,6 +1072,13 @@ function results(pending: Pending, saved: Saved): [string, Event][] {
   switch (pending.kind) {
     case "cleanedUp":
       return [["folder cleaned", { type: "cleanedUp" }]];
+    case "installed":
+      return [
+        [
+          `built-in updater installed ${pending.version}`,
+          { type: "installed", version: pending.version },
+        ],
+      ];
     case "load":
       return [
         ["record read", { type: "loaded", saved }],
@@ -1005,9 +1103,14 @@ function results(pending: Pending, saved: Saved): [string, Event][] {
             r === "refused" || r === "unreadable"
               ? r
               : {
-                  sum: `${pending.version} ${r}`,
-                  url: pending.version,
-                  size: 100,
+                  files: [
+                    {
+                      name: pending.version,
+                      sum: `${pending.version} ${r}`,
+                      url: pending.version,
+                      size: 100,
+                    },
+                  ],
                 },
         },
       ]);
@@ -1017,14 +1120,31 @@ function results(pending: Pending, saved: Saved): [string, Event][] {
         { type: "transfer", job: pending.job, result: r },
       ]);
     case "handedOver":
+      // A restart that happens ends the app; one refused, at once or later, or that does not
+      // happen in time ends as a failure.
+      if (pending.restarting)
+        return [
+          [
+            "restart refused or not happening",
+            { type: "handedOver", job: pending.job, result: "failed" },
+          ],
+        ];
       return [
         [
-          "installer started",
+          "built-in updater ready",
           { type: "handedOver", job: pending.job, result: "started" },
         ],
         [
-          "installer did not start",
+          "built-in updater failed",
           { type: "handedOver", job: pending.job, result: "failed" },
+        ],
+        [
+          "files no longer match",
+          { type: "handedOver", job: pending.job, result: "verify" },
+        ],
+        [
+          "app no longer writable",
+          { type: "handedOver", job: pending.job, result: "notWritable" },
         ],
         [
           "record not written",
@@ -1046,35 +1166,6 @@ function completions(node: Node, pending: Pending, out: Move[]): void {
       `${label}${suffix}`,
       () => apply(unwritten(from, pending, event), `${label}${suffix}`, event),
     ]);
-    // An installer stopped as the member came back: its take-back is written, and reported, or
-    // the write fails, which leaves the version recorded.
-    const at = { now: node.t, idle: node.away ? AWAY : 0 };
-    const back = step(node.state, event, at).effects.find(
-      (each) => each.type === "takeBack",
-    );
-    if (event.type === "handedOver" && back?.type === "takeBack")
-      out.push([
-        `${label}${suffix}, its take-back written`,
-        () => {
-          const after = apply(from, `${label}${suffix}`, event);
-          const g = after.ghost;
-          const written = {
-            ...after,
-            saved: back.saved,
-            ghost: {
-              ...g,
-              blocked: g.blocked.filter((each) =>
-                back.saved.unresolved.includes(each),
-              ),
-            },
-          };
-          reached.add("an automatic install's take-back written");
-          return apply(written, "take-back written", {
-            type: "takenBack",
-            job: back.job,
-          });
-        },
-      ]);
   }
   progressed(node, pending, out);
 }
@@ -1121,7 +1212,7 @@ function isDue({ state, t }: Node): boolean {
 }
 
 /**
- * The app starts again on the same profile, as after an installer that did not finish: a new
+ * The app starts again on the same profile, as after a restart that did not open the new version: a new
  * updater on what was saved, whose earlier operations never answer.
  */
 function restart(node: Node): Node {
@@ -1234,7 +1325,7 @@ const found = (saved: Saved) => last(replay(saved, FOUND));
 
 const REACHED = [
   "Restart to update while a check runs",
-  "a click's install taken back as files came",
+  "a click's restart held back as files came",
   "a question cancelled",
   "a restart confirmed while files were held",
   "Try again's check verified the failed version",
@@ -1251,8 +1342,10 @@ const REACHED = [
   "a restart with an unresolved version",
   "a version whose install failed verified again",
   "an automatic install",
-  "an automatic install taken back",
-  "an automatic install's take-back written",
+  "an automatic restart held back",
+  "an installed version ready with no download",
+  "a restart into an installed version with no hand-over",
+  "a version installed late while its offer or another's waited",
   "the check timer fired after an install failed",
   "the check timer fired after the clock was set back",
   "the profile could not be read",
@@ -1414,7 +1507,7 @@ test("Restart to update whose install fails needs Try again: files attached, che
     ...FOUND,
     "download: ready",
     `Restart to update on ${A}`,
-    "installer did not start",
+    "built-in updater failed",
   ]);
   const nodes = replay(last(failed), [
     "files attached",
@@ -1525,9 +1618,10 @@ test("a Restart to update from before a question, sent once the question has end
   expect(view(late.state).status).toEqual(status(nodes));
 });
 
-// A file attached after a plain Restart to update, while the installer starts, is not dropped:
-// at take-over the installer stops and the updater asks, for the same offer.
-test("a file attached while a click's installer starts stops it and asks, and only the question's Restart closes the app", () => {
+// A file attached after a plain Restart to update, while the built-in updater gets it ready, is not
+// dropped: once it is ready the app stays open and the updater asks, for the same offer; the
+// question's Restart then restarts without handing the update over again.
+test("a file attached while the built-in updater gets a click's update ready holds the restart and asks, and only the question's Restart restarts", () => {
   const handed = replay(OFF, [
     ...FOUND,
     "download: ready",
@@ -1535,19 +1629,16 @@ test("a file attached while a click's installer starts stops it and asks, and on
   ]);
   const nodes = replay(last(handed), [
     "files attached",
-    "installer started, its take-back written",
+    "built-in updater ready",
   ]);
-  // The take-back's own move ends with its written report, after the stop and the write.
-  expect(last(nodes).parent?.effects.map((each) => each.type)).toEqual([
-    "stop",
-    "takeBack",
-  ]);
+  expect(last(nodes).effects).toEqual([]);
   expect(status(nodes)).toMatchObject({ state: "asking", version: A });
+  expect(last(nodes).saved.unresolved).toEqual([A]);
   const confirmed = replay(last(nodes), [
     `Restart on ${A}`,
-    "installer started",
+    "built-in updater ready",
   ]);
-  expect(last(confirmed).effects.map((each) => each.type)).toEqual(["quit"]);
+  expect(last(confirmed).effects.map((each) => each.type)).toEqual(["restart"]);
 });
 
 test("Restart to update clicked while a check runs installs at once, and that check's answer changes nothing", () => {
@@ -1595,7 +1686,7 @@ test.each([
       `signed list of ${A}: sum 1`,
       "download: ready",
       "30-second look",
-      "installer did not start",
+      "built-in updater failed",
       "switch to latest",
       `release list: ${B}`,
       `signed list of ${B}: sum 1`,
@@ -1631,7 +1722,7 @@ test.each([
   ({ first, events }) => {
     const failed = replay(LATEST_ON, [
       ...installsB,
-      "installer did not start",
+      "built-in updater failed",
       ...first,
     ]);
     const nodes = replay(last(failed), events);
@@ -1642,7 +1733,7 @@ test.each([
 );
 
 test("an install that started and did not end with the app running as its version shows as failed once a check verifies it, after restarts that could not check", () => {
-  const handed = replay(LATEST_ON, [...installsB, "installer started"]);
+  const handed = replay(LATEST_ON, [...installsB, "built-in updater ready"]);
   const nodes = replay(last(handed), [
     "restart",
     "record read",
@@ -1668,7 +1759,7 @@ test("a failed install blocks only its own version: a newer one installs by itse
     "download: ready",
     "member leaves",
     "30-second look",
-    "installer did not start",
+    "built-in updater failed",
   ]);
   const nodes = replay(last(failed), [...checkFinds(B), "download: ready"]);
   expect(started(nodes)).toEqual({ downloads: [B], installs: [B] });
@@ -1713,7 +1804,7 @@ test("an event that does not change the record does not read it", () => {
     },
   });
   const running: State = {
-    ...initial(RUNNING, true),
+    ...initial(RUNNING, null),
     run: "running",
     unresolved,
   };
@@ -1787,16 +1878,14 @@ test("a waiting download's looks and file changes do not read the record", () =>
     },
   });
   const waiting: State = {
-    ...initial(RUNNING, true),
+    ...initial(RUNNING, null),
     run: "running",
     automatic: true,
     unresolved,
     offer: {
       id: 1,
       version: A,
-      sum: "s",
-      url: "u",
-      size: 1,
+      files: [{ name: "f", sum: "s", url: "u", size: 1 }],
       held: false,
       phase: { kind: "ready", id: 2, job: 3 },
     },
@@ -1811,4 +1900,140 @@ test("a waiting download's looks and file changes do not read the record", () =>
   checkDue(held);
   view(held);
   expect(reads).toBe(0);
+});
+
+// The walk does not send `installed`, the built-in updater's report of what it installed, so these
+// tests cover the paths that turn on it.
+const at = (node: Node) => ({ now: node.t, idle: node.away ? AWAY : 0 });
+const send = (state: State, event: Event, idle = 0) =>
+  step(state, event, { now: 0, idle });
+
+test("a version the built-in updater installed, offered again after a switch of channel, waits ready with no download and restarts on a click without a second hand-over", () => {
+  const handed = replay(OFF, [
+    ...FOUND,
+    "download: ready",
+    `Restart to update on ${A}`,
+    "files attached",
+  ]);
+  let state = send(last(handed).state, { type: "installed", version: A }).state;
+  const phase = state.offer?.phase;
+  if (phase?.kind !== "handingOver") throw new Error("not handed over");
+  state = send(state, {
+    type: "handedOver",
+    job: phase.job,
+    result: "started",
+  }).state;
+  expect(view(state).status).toMatchObject({ state: "asking", version: A });
+  state = send(state, { type: "filesHeld", held: false }).state;
+  // The member's return or files held kept the app open; then they switch channel.
+  state = send(state, { type: "choose", choice: { channel: "latest" } }).state;
+  const switched = send(state, {
+    type: "saved",
+    choices: { channel: "latest", automatic: false },
+  });
+  const g = switched.effects.find((each) => each.type === "fetchRelease");
+  if (g?.type !== "fetchRelease") throw new Error("no check");
+  state = send(switched.state, {
+    type: "release",
+    g: g.g,
+    result: { version: A },
+  }).state;
+  const listed = send(state, {
+    type: "list",
+    g: g.g,
+    result: {
+      files: [{ name: A, sum: `${A} sum 1`, url: A, size: 100 }],
+    },
+  });
+  expect(listed.effects.map((each) => each.type)).toEqual([]);
+  const ready = view(listed.state).status;
+  expect(ready).toMatchObject({ state: "ready", version: A });
+  if (!("action" in ready)) throw new Error("no action");
+  const clicked = send(listed.state, {
+    type: "click",
+    version: A,
+    action: ready.action,
+  });
+  expect(clicked.effects.map((each) => each.type)).toEqual(["restart"]);
+});
+
+test("a version the built-in updater installed whose restart the member's return held back restarts by itself once they are away again", () => {
+  const nodes = replay(ON, [
+    ...FOUND,
+    "download: ready",
+    "member leaves",
+    "30-second look",
+  ]);
+  let state = last(nodes).state;
+  state = send(state, { type: "installed", version: A }).state;
+  const phase = state.offer?.phase;
+  if (phase?.kind !== "handingOver") throw new Error("not handed over");
+  // Back at the computer as it got ready: the app stays open.
+  const back = send(state, {
+    type: "handedOver",
+    job: phase.job,
+    result: "started",
+  });
+  expect(back.effects).toEqual([]);
+  expect(view(back.state).status).toMatchObject({
+    state: "ready",
+    installsWhenAway: true,
+  });
+  const away = send(back.state, { type: "poll" }, AWAY);
+  expect(away.effects.map((each) => each.type)).toEqual(["restart"]);
+});
+
+test("Try again is used up once accepted: sent again after its check failed, it starts no second check", () => {
+  const failed = replay(OFF, [...FOUND, "download: download"]);
+  const before = view(last(failed).state).status;
+  if (!("action" in before)) throw new Error("no action");
+  const retried = replay(last(failed), [
+    `Try again on ${A}`,
+    "release list: unknown",
+  ]);
+  const again = step(
+    last(retried).state,
+    { type: "click", version: A, action: before.action },
+    at(last(retried)),
+  );
+  expect(again.effects).toEqual([]);
+  expect(view(last(retried).state).status).toMatchObject({
+    state: "failed",
+    version: A,
+  });
+});
+
+test("a ready offer of a version the built-in updater installed is worked out again when another version is installed, and its old action does nothing", () => {
+  const handed = replay(OFF, [
+    ...FOUND,
+    "download: ready",
+    `Restart to update on ${A}`,
+    "files attached",
+  ]);
+  let state = send(last(handed).state, { type: "installed", version: A }).state;
+  const phase = state.offer?.phase;
+  if (phase?.kind !== "handingOver") throw new Error("not handed over");
+  state = send(state, {
+    type: "handedOver",
+    job: phase.job,
+    result: "started",
+  }).state;
+  state = send(state, { type: "filesHeld", held: false }).state;
+  const ready = view(state).status;
+  if (ready.state !== "ready") throw new Error("not ready");
+  const later = send(state, { type: "installed", version: B });
+  expect(later.effects.map((each) => each.type)).toEqual([
+    "discard",
+    "download",
+  ]);
+  expect(view(later.state).status).toMatchObject({
+    state: "downloading",
+    version: A,
+  });
+  const late = send(later.state, {
+    type: "click",
+    version: A,
+    action: ready.action,
+  });
+  expect(late.effects).toEqual([]);
 });

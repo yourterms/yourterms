@@ -1,6 +1,6 @@
 # The full tier (docs/testing.md, "Tiers and time limits"), on demand for a branch
 # (`gh workflow run full.yml --ref <branch>`) and before a release: the fast tier's jobs (ci.yml),
-# the end-to-end flows, the builds of the Windows installer and the macOS disk image, the Windows
+# the end-to-end flows, the builds of the Windows Setup and the macOS disk image, the Windows
 # app updating itself on Windows, the proof that each check of the release gate has a test, the
 # container tests and the machine test, so one run gives the whole tier's result for its commit.
 name: full
@@ -56,51 +56,40 @@ jobs:
           path: apps/desktop/e2e/test-results/
           retention-days: 7
 
-  # The desktop app's Windows installer, built on Linux as docs/releasing.md#the-windows-app says,
-  # with NSIS from Ubuntu's archive; kept as the run's artifact so the build can be tried on Windows.
+  # The desktop app's Windows installer and update package, built on Windows as
+  # docs/releasing.md#the-windows-app says; kept as the run's artifact so the build can be tried.
   windows-installer:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    runs-on: windows-2025
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
-        with:
-          tool: just@1.59.0
-          fallback: none
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm install --frozen-lockfile
-      - name: Install NSIS from Ubuntu's archive
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nsis
-      - run: just desktop-installer
+      # As `just desktop-installer` builds it; install-action cannot install just on this image.
+      - run: pnpm --filter @yourterms/desktop exec electron-forge make --platform=win32 --arch=x64
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: apps/desktop/out/YourTerms-Setup-*-x64.exe
+          name: windows-installer
+          path: |
+            apps/desktop/out/make/squirrel.windows/x64/YourTerms-Setup-*-x64.exe
+            apps/desktop/out/make/squirrel.windows/x64/YourTerms-*-full.nupkg
+            apps/desktop/out/make/squirrel.windows/x64/YourTerms-*-x64-RELEASES
           if-no-files-found: error
-          # The installer itself, named as it is, rather than a zip holding it.
-          archive: false
-      # Two more builds, versions A and B, for windows-update below.
-      - run: node apps/desktop/e2e/windows-update.ts build apps/desktop/out/windows-update
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-update
-          path: apps/desktop/out/windows-update/
-          if-no-files-found: error
-          retention-days: 1
 
-  # The Windows app updating itself on Windows (docs/releasing.md#installing-an-update): version A
-  # of the installer the job above built updates to B; comes back when Windows will not start B or
-  # the disk fills while B is written; and an installer cut off, or a second one, loses nothing
-  # (apps/desktop/e2e/windows-update.ts).
+  # The Windows app updating itself on Windows (docs/releasing.md#installing-an-update): versions A
+  # and B built with the Squirrel maker, A installed by its Setup and updated to B by the member's
+  # click, what a download alone, a restart held back and a second profile do, what Squirrel leaves
+  # when B's folder is cut off, damaged or will not start, and the move from the releases NSIS
+  # installed (apps/desktop/e2e/windows-update.ts).
   windows-update:
-    needs: windows-installer
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -109,16 +98,30 @@ jobs:
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: windows-update
-          path: apps/desktop/out/windows-update
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - run: pnpm install --frozen-lockfile
+      - run: node apps/desktop/e2e/windows-update.ts build apps/desktop/out/windows-update
+      # The Setups of the two releases NSIS installed, which the test moves from, fetched here so
+      # the test itself stays offline, each checked against its release's published SHA256SUMS.
+      - name: Fetch the releases NSIS installed
+        shell: bash
+        working-directory: apps/desktop/out/windows-update
+        run: |
+          mkdir nsis
+          for version in 2026.12.1 2026.12.2; do
+            setup="YourTerms-Setup-$version-x64.exe"
+            url="https://github.com/yourterms/yourterms/releases/download/v$version"
+            curl -fsSL -o "nsis/$setup" "$url/$setup"
+            curl -fsSL "$url/SHA256SUMS" | grep "  $setup\$" | sed "s|  |  nsis/|" | sha256sum -c --strict -
+          done
       - run: node apps/desktop/e2e/windows-update.ts run apps/desktop/out/windows-update
-      - if: failure()
+      - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows-update-records
-          path: apps/desktop/out/windows-update/records/
+          name: windows-update-log
+          path: apps/desktop/out/windows-update/*.log
+          if-no-files-found: ignore
+          retention-days: 7
 
   # The desktop app's macOS disk image, built on a Mac and started once as docs/releasing.md#the-macos-app
   # says; kept as the run's artifact so the build can be tried on a Mac.

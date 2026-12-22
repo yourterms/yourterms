@@ -1,11 +1,12 @@
+import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
-import originalFs from "node:original-fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import buildStamp from "virtual:build-stamp";
 import {
   app,
+  autoUpdater,
   BrowserWindow,
   type ContextMenuParams,
   type IpcMainInvokeEvent,
@@ -13,7 +14,6 @@ import {
   Menu,
   type MenuItemConstructorOptions,
   nativeTheme,
-  net,
   powerMonitor,
   type Rectangle,
   screen,
@@ -41,10 +41,11 @@ import { createRunnerLink } from "./runner-link.ts";
 import { isRelease } from "./update-core.ts";
 import { updateStandIn } from "./update-stand-in.ts";
 import {
+  builtIn,
   createUpdater,
   RELEASES,
-  removeReplaced,
-  runInstaller,
+  reopenOnFailure,
+  windows,
 } from "./updates.ts";
 import { fitInto } from "./window-place.ts";
 
@@ -53,6 +54,47 @@ declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string | undefined;
 declare const MAIN_WINDOW_VITE_NAME: string;
 /** Set by vite.node.config.ts: `<branch> @ <commit>` in a debug build (`just desktop-debug`), else null. */
 declare const YOURTERMS_DEBUG_BUILD: string | null;
+
+/**
+ * The switch with which Squirrel's install, update or uninstall runs this version once on Windows
+ * and waits for it (docs/releasing.md#the-windows-app), or null for any other start. That run makes
+ * or removes the Start menu and desktop shortcuts, as Electron Forge's electron-squirrel-startup
+ * does, gives the uninstall entry the app's icon, and quits: it opens no window, takes no profile,
+ * connects to no host and writes no update record, so a running app is left alone.
+ */
+const squirrelEvent =
+  process.platform === "win32" &&
+  /^--squirrel-(install|updated|uninstall|obsolete)$/.test(
+    process.argv[1] ?? "",
+  )
+    ? process.argv[1]
+    : null;
+if (squirrelEvent === "--squirrel-obsolete") app.exit();
+else if (squirrelEvent) {
+  const root = path.resolve(path.dirname(process.execPath), "..");
+  const exe = path.basename(process.execPath);
+  const runs =
+    squirrelEvent === "--squirrel-uninstall"
+      ? [[path.join(root, "Update.exe"), `--removeShortcut=${exe}`]]
+      : [
+          [path.join(root, "Update.exe"), `--createShortcut=${exe}`],
+          [
+            "reg",
+            "add",
+            "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\YourTerms",
+            "/v",
+            "DisplayIcon",
+            "/d",
+            path.join(root, exe),
+            "/f",
+          ],
+        ];
+  let left = runs.length;
+  for (const [program, ...args] of runs)
+    spawn(program as string, args, { detached: true }).on("close", () => {
+      if (--left === 0) app.exit();
+    });
+}
 
 // A debug build keeps its user data beside a release's, under its own name, unless a
 // --user-data-dir says where.
@@ -85,15 +127,18 @@ function isAppPage(url: string | undefined): boolean {
 app.enableSandbox();
 
 /**
- * Whether this app updates itself (updates.ts): an installed release on Windows, the one platform
- * with an installer; a checkout's version is 0.0.0, which no release carries.
+ * Whether this app updates itself (updates.ts): a release on Windows, installed by its Setup; a
+ * checkout's version is 0.0.0, which no release carries.
  */
 const updatesSupported =
   process.platform === "win32" && isRelease(app.getVersion());
 
 // An installed release runs once per profile, as Slack's does: starting it again brings the open
 // window forward. So one process owns the profile, and with it the updater's download folder.
-if (updatesSupported && !app.requestSingleInstanceLock()) app.exit();
+if (!squirrelEvent && updatesSupported && !app.requestSingleInstanceLock())
+  app.exit();
+// The taskbar groups the window with the shortcuts Squirrel made, which carry this id.
+if (updatesSupported) app.setAppUserModelId("com.squirrel.YourTerms.YourTerms");
 app.on("second-instance", () => {
   const [window] = BrowserWindow.getAllWindows();
   if (window?.isMinimized()) window.restore();
@@ -573,6 +618,7 @@ function fileName(
 }
 
 void app.whenReady().then(() => {
+  if (squirrelEvent) return;
   session.defaultSession.setPermissionRequestHandler(
     (_contents, permission, callback, details) =>
       callback(permitted(permission, details.requestingUrl)),
@@ -614,25 +660,25 @@ function stampBuild(): void {
 // (update-stand-in.ts) in a build that is not packaged. The window shows its state and takes the
 // member's choices and clicks on the `updates` IPC channels.
 function updateApp(): void {
-  const standIn = updateStandIn(app.isPackaged);
+  const standIn = updateStandIn(app.isPackaged, () => app.quit());
   const updater = createUpdater({
     version: standIn?.version ?? app.getVersion(),
-    supported: standIn !== null || updatesSupported,
+    unsupported: standIn !== null || updatesSupported ? null : "copy",
     settingsFile: path.join(app.getPath("userData"), "updates.json"),
     folder: path.join(app.getPath("userData"), "Updates"),
     releases: standIn?.releases ?? RELEASES,
     keys: standIn?.keys,
-    fetch: (url, init) => net.fetch(url, init),
+    // An in-memory session of its own, which keeps no cookies on disk: on a Mac a new version's
+    // default cookie store can wait on a Keychain prompt at its first signed start. It takes the
+    // system's proxy settings as the default session does, which sets none of its own.
+    fetch: (url, init) => session.fromPartition("updates").fetch(url, init),
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
-    install: standIn?.install ?? runInstaller,
-    quit: () => app.quit(),
-    // Electron's own fs reads app.asar as a folder, which rm cannot remove; original-fs does not.
-    removeEarlier: () =>
-      removeReplaced(
-        process.execPath,
-        path.join(process.env.LOCALAPPDATA ?? "", "Programs", "YourTerms"),
-        originalFs,
-      ),
+    platform: windows,
+    // A restart that fails after its quit closed the windows opens one again, so the member who
+    // clicked sees the failure and Try again.
+    builtIn: reopenOnFailure(standIn?.builtIn ?? builtIn(autoUpdater), () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    }),
     onChange: (updates) => {
       for (const window of BrowserWindow.getAllWindows())
         if (!window.webContents.isDestroyed())
