@@ -1,4 +1,4 @@
-import { copyFileSync, renameSync } from "node:fs";
+import { copyFileSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,6 +13,9 @@ import desktop from "./package.json" with { type: "json" };
 // another name, so it installs and keeps its user data beside one; the main process allows it
 // DevTools and shows the host and the build in its title.
 const debugBuild = Boolean(process.env.YOURTERMS_DEBUG_BUILD);
+
+// The programs Squirrel packs with, gathered by preMake below.
+const squirrelTools = path.join(import.meta.dirname, "out/squirrel-tools");
 
 export default {
   packagerConfig: {
@@ -52,6 +55,7 @@ export default {
       nuspecTemplate: path.join(import.meta.dirname, "squirrel.nuspec"),
       noMsi: true,
       noDelta: true,
+      vendorDirectory: squirrelTools,
     }),
   ],
   hooks: {
@@ -71,8 +75,10 @@ export default {
         });
       return results;
     },
-    // Squirrel packs with the 7-Zip that electron-winstaller vendors, under the name its install
-    // script would copy it to; that script stays blocked (pnpm-workspace.yaml), so this copies it.
+    // Gathers the programs Squirrel packs with: our own Update.exe, under the name it packs it from
+    // (docs/releasing.md#the-windows-app), and the others from electron-winstaller, its 7-Zip under
+    // the name its install script would copy it to; that script stays blocked (pnpm-workspace.yaml).
+    // electron-winstaller's own Update.exe never gets here, so without ours the build fails.
     preMake: async () => {
       const maker = fileURLToPath(
         import.meta.resolve("@electron-forge/maker-squirrel"),
@@ -81,11 +87,19 @@ export default {
         path.dirname(createRequire(maker).resolve("electron-winstaller")),
         "../vendor",
       );
-      for (const file of ["exe", "dll"])
-        copyFileSync(
-          path.join(vendor, `7z-${process.arch}.${file}`),
-          path.join(vendor, `7z.${file}`),
-        );
+      rmSync(squirrelTools, { recursive: true, force: true });
+      mkdirSync(squirrelTools, { recursive: true });
+      for (const [from, name] of [
+        [path.join(import.meta.dirname, "squirrel/Update.exe"), "Squirrel.exe"],
+        [path.join(vendor, "Setup.exe"), "Setup.exe"],
+        [path.join(vendor, "StubExecutable.exe"), "StubExecutable.exe"],
+        [path.join(vendor, "WriteZipToSetup.exe"), "WriteZipToSetup.exe"],
+        [path.join(vendor, "nuget.exe"), "nuget.exe"],
+        [path.join(vendor, "rcedit.exe"), "rcedit.exe"],
+        [path.join(vendor, `7z-${process.arch}.exe`), "7z.exe"],
+        [path.join(vendor, `7z-${process.arch}.dll`), "7z.dll"],
+      ] as const)
+        copyFileSync(from, path.join(squirrelTools, name));
     },
   },
   plugins: [

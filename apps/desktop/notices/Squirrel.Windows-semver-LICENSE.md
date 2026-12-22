@@ -2,7 +2,7 @@ This executable uses the semver library from https://github.com/zmarko/semver, u
 
 The MIT License (MIT)
 
-Copyright (c) 2015 Marko Živanovc
+Copyright (c) 2015 Marko Živanović
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
