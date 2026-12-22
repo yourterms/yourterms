@@ -63,6 +63,11 @@ const squirrel: [string, ...string[]][] = [
     "unzip, from zlib 1.1.3 (in Squirrel.Windows' Setup)",
     "Squirrel.Windows-unzip-LICENSE.txt",
   ],
+  [
+    "WTL 9.0 (in Squirrel.Windows' Setup)",
+    "WTL-9.0-NOTICE.txt",
+    "WTL-9.0-CPL.TXT",
+  ],
   ["Mono.Cecil 0.11.2 (in Update.exe)", "Mono.Cecil-0.11.2-LICENSE.txt"],
   ["SharpCompress 0.17.1 (in Update.exe)", "SharpCompress-0.17.1-LICENSE.txt"],
   ["Bouncy Castle (in SharpCompress)", "BouncyCastle-License.txt"],
