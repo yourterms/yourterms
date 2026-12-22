@@ -34,7 +34,7 @@ import { unavailableReason } from "./connection.ts";
 import { createDrafts, draftKey } from "./drafts.ts";
 import { type MessageKey, t } from "./messages.ts";
 import { type OpenThread, syncedHeader } from "./runner/projection.ts";
-import { host } from "./runner/runner.ts";
+import { agentMenu, host, useAgentMenu } from "./runner/runner.ts";
 import {
   draftOf,
   latestSend,
@@ -337,6 +337,9 @@ export function Conversation({
   // Leaving a chat saves its draft at once.
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs as the chat changes (`key`), saving the draft of the one it leaves
   useEffect(() => () => drafts.save(), [key]);
+  // The chat and its thread pane use the same list to word the agent's routine lines.
+  const routines = useAgentMenu((menu) => menu.routines[agent.id] ?? null);
+  useEffect(() => agentMenu.watchRoutines(agent.id), [agent.id]);
   const onReadFile = useCallback(
     (fileId: string) => readFile(store, fileId),
     [store],
@@ -500,6 +503,7 @@ export function Conversation({
         thread={thread}
         agent={{
           agent,
+          routines,
           ...parts.chatOf(threadId),
           attachments: chips,
           sendingFiles,

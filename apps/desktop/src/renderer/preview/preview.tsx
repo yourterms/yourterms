@@ -59,6 +59,15 @@ const noSearch = {
   bar: null,
 };
 
+const noActivity = {
+  rows: [],
+  unread: 0,
+  loaded: true,
+  next: null,
+  loadingMore: false,
+  error: null,
+};
+
 const stoppedTurn = (turn: Turn): Turn => ({
   ...turn,
   status: "interrupted",
@@ -374,7 +383,7 @@ function Preview() {
         <Rail
           view="agents"
           onView={() => {}}
-          agents={{ waiting: 1, unread: true }}
+          agents={1}
           unreadActivity={3}
           close={nav.close}
         />
@@ -400,15 +409,9 @@ function Preview() {
           onDeleteAgent={async () => "host.error"}
           onResetChat={async () => "host.error"}
           onOpenAgentMenu={() => {}}
-          activity={{
-            rows: [],
-            unread: 0,
-            loaded: true,
-            next: null,
-            loadingMore: false,
-            error: null,
-          }}
+          activity={noActivity}
           onOpenActivity={() => {}}
+          onActivityAction={() => Promise.resolve(null)}
           onReadAllActivity={() => {}}
           onMoreActivity={() => {}}
           view="agents"
@@ -425,6 +428,7 @@ function Preview() {
           thread={thread}
           agent={{
             agent,
+            routines: null,
             attachments: [],
             sendingFiles: false,
             onAddFiles: () => {},

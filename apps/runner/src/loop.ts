@@ -98,6 +98,7 @@ import {
 import { cut, ends, OUTPUT_KEPT } from "./output.ts";
 import {
   type ChatRequest,
+  FAILED_RUN,
   isSilentReply,
   NO_TOOL_RESULT,
   outputForModel,
@@ -168,6 +169,8 @@ type TurnEnding =
       incomplete?: { reason: "output_limit" | "step_limit" };
       silent?: true;
       reacted?: true;
+      quiet?: true;
+      runFailed?: true;
     }
   | { status: "failed"; error: TurnError }
   | {
@@ -200,6 +203,8 @@ type TurnRun = {
   files: AgentFile[];
   /** A Compact turn (`thread/compact`): the pointer pass and a summary, and no reply. */
   compact: boolean;
+  /** Only a run's own turn reads the marks at the start of its reply. */
+  routineRun: boolean;
   /**
    * The key the provider's cache is reached by (`prompt_cache_key`): the chat's ID, which a
    * thread on one of its messages shares, so the fork's first request finds the chat's cache.
@@ -357,6 +362,8 @@ type TurnState = {
   silenced: boolean;
   /** A text of the turn was shown, so the turn is not silent. */
   shown: boolean;
+  /** How the latest model call marked the routine's result, if at all. */
+  runMark: "quiet" | "failed" | null;
   /**
    * The latest model call's `react` added the agent's reaction, or found it there, as that call's
    * whole response: the turn ends after it, silent unless a text of the turn showed, and
@@ -406,6 +413,10 @@ async function streamReply(run: TurnRun): Promise<TurnEnding> {
  * reacted (`reacted`, which later requests replay) or gave the reply `SILENT_REPLY`.
  */
 function completed(state: TurnState | undefined): TurnEnding {
+  if (state?.runMark === "failed")
+    return { status: "completed", runFailed: true };
+  if (state?.runMark === "quiet" && state.shown)
+    return { status: "completed", quiet: true };
   if (state === undefined || state.shown) return { status: "completed" };
   if (state.reacted)
     return { status: "completed", silent: true, reacted: true };
@@ -458,6 +469,7 @@ async function turnState(run: TurnRun): Promise<TurnState> {
       run.store.claimedLength(run.turnId),
     silenced: false,
     shown: false,
+    runMark: null,
     reacted: false,
   };
 }
@@ -1329,9 +1341,10 @@ function replyText(
     open = null;
     openRows = [];
   };
-  // A call's text is held while it may still be the whole reply `SILENT_REPLY`, each part
-  // as it came, and each streams as an item of its own once it cannot be.
-  const silence = silenceFilter();
+  // Keep the run's mark with the turn, so a restart can settle the run from the visible reply.
+  const silence = silenceFilter(run.routineRun, (mark) => {
+    state.runMark = mark;
+  });
   const writeParts = (parts: string[]) => {
     for (const part of parts) {
       close();
@@ -1398,6 +1411,7 @@ function replyText(
     callStarted: () => {
       silence.callStarted();
       state.silenced = false;
+      state.runMark = null;
     },
     // A reasoning part ends the text before it, so text after it is an item of its own that the
     // part's row goes before.
@@ -1887,17 +1901,30 @@ function claimWaiting(run: TurnRun, room: number, copied: Set<string>) {
  * `SILENT_REPLY`, so the member never sees the word: `hold` takes each delta and gives what
  * to stream (null: the delta itself), `settle` decides at the call's text end, `flush` gives what a
  * broken stream left held. Each part, the text between reasoning parts, streams as its own item.
+ * A routine's run can also start its reply with a mark, which stays out of the stream even
+ * when split across deltas or reasoning parts.
  */
-function silenceFilter() {
+function silenceFilter(
+  routineRun: boolean,
+  mark: (value: "quiet" | "failed") => void,
+) {
   let parts: string[] = [];
   let text = "";
   let deciding = false;
   let newPart = true;
-  const release = () => {
+  const release = (ending: boolean) => {
+    if (!deciding) return [];
+    const lead = routineRun ? RUN_LEAD.exec(text) : null;
+    if (!ending && (lead?.[0] === text || mayBeMarker(text, routineRun)))
+      return [];
     const held = parts;
     parts = [];
     deciding = false;
-    return held;
+    if (lead === null) return held;
+    mark(lead[1]?.toUpperCase() === FAILED_RUN ? "failed" : "quiet");
+    // Every earlier part still held was part of the mark. Only this delta can have text after it.
+    const after = text.slice(lead[0].length);
+    return after === "" ? [] : [after];
   };
   return {
     /** A model call starts: its text is held until decided. */
@@ -1917,24 +1944,29 @@ function silenceFilter() {
       if (newPart) parts.push(delta);
       else parts[parts.length - 1] += delta;
       newPart = false;
-      return mayBeSilent(text) ? [] : release();
+      return release(false);
     },
     settle(): { parts: string[]; silent: boolean } {
       const silent = deciding && parts.length > 0 && isSilentReply(text);
-      const held = release();
+      const held = release(true);
       return { parts: silent ? [] : held, silent };
     },
-    flush: release,
+    flush: () => release(true),
   };
 }
 
-/** Whether `text` may still become the whole reply `SILENT_REPLY` with what follows. */
-function mayBeSilent(text: string): boolean {
+/** Only a whole mark, with any punctuation attached to it. Leave the reply's own punctuation. */
+const RUN_LEAD = new RegExp(
+  `^\\s*(${FAILED_RUN}|${SILENT_REPLY})(?:[:.,;\\-–—]|(?=\\s|$))\\s*`,
+  "i",
+);
+
+/** Whether the next delta could still complete a mark or leave a silent reply. */
+function mayBeMarker(text: string, routineRun: boolean): boolean {
   const upper = text.trimStart().toUpperCase();
   return (
     SILENT_REPLY.startsWith(upper) ||
-    (upper.startsWith(SILENT_REPLY) &&
-      upper.slice(SILENT_REPLY.length).trim() === "")
+    (routineRun ? FAILED_RUN.startsWith(upper) : isSilentReply(text))
   );
 }
 

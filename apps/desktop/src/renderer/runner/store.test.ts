@@ -179,8 +179,9 @@ const agent = (id: string): Agent => ({
   pinned: false,
   hidden: false,
   archived: false,
-  unread: false,
+  unread: 0,
   failed: false,
+  signIns: 0,
   createdAt: 1,
 });
 
@@ -2651,6 +2652,35 @@ test("Activity: the first page after each Ready, a row of a shown conversation r
   expect(reads().at(-1)).toEqual({ id: 13 });
 });
 
+// A sign-in's or a run failure's row, kept in the shown chat, opens the agent's
+// details, so arriving while the chat shows, it stays unread.
+test("Activity: a row that opens the agent's details stays unread as it arrives in a shown conversation", async () => {
+  const runner = await openThread(idleSnapshot);
+  runner.store.showing(["t1"]);
+  runner.sent("activity/list")[0]?.answer({
+    outcome: "result",
+    result: { activities: [], next: null, unread: 0 },
+  });
+  await settle();
+  runner.notify({
+    method: "activity/updated",
+    params: {
+      unread: 1,
+      added: {
+        ...activityRow(11, "t1"),
+        kind: "signIn",
+        turnId: null,
+        itemId: null,
+      },
+    },
+  });
+  expect(runner.store.getState().activity.rows[0]).toMatchObject({
+    id: 11,
+    read: false,
+  });
+  expect(runner.sent("activity/read")).toEqual([]);
+});
+
 test("Activity: arrivals keep at most two pages of rows and the cursor reaches the rest; leaving the tab keeps one; an agent's deletion takes its rows", async () => {
   const runner = await openThread(idleSnapshot);
   runner.sent("activity/list")[0]?.answer({
@@ -3024,58 +3054,143 @@ test("each Ready counts, also one after a loss the window never saw", async () =
   expect(runner.store.getState().readies).toBe(first + 2);
 });
 
-// Code review of the tabs: a quiet reconnect replayed the end of a reply the member never saw, and
-// the window read the agent; only a turn's end heard live counts (`endedLive`, for `readNow`).
-test("a turn's end heard live is kept for the read, and one a replay after a loss brings is not", async () => {
+// A copy from Also send to the chat can arrive while a different turn is writing the reply.
+// Only the turn with the reply can read the chat, even if it is no longer the last turn.
+test("a member's copy leaves Mark as unread alone and the live reply still counts", async () => {
   const runner = await openThread();
-  const completed = (id: string): ThreadEvent => ({
+  runner.reply(3, "Ready.");
+  const copy = { id: "copy", submissionId: "s2", modelId: "m1", startedAt: 2 };
+  runner.emit(4, {
+    type: "turn/started",
+    turn: {
+      ...copy,
+      status: "inProgress",
+      items: [
+        {
+          type: "userMessage",
+          id: "i3",
+          text: "Check the date",
+          fromThread: { threadId: "p1", itemId: "p2" },
+        },
+      ],
+    },
+  });
+  runner.emit(5, {
+    type: "turn/completed",
+    turn: { ...copy, status: "completed", completedAt: 2 },
+  });
+  expect(runner.store.getState().endedLive).toEqual({});
+  runner.emit(6, {
     type: "turn/completed",
     turn: {
-      id,
-      submissionId: `s-${id}`,
+      id: "u1",
+      submissionId: "earlier",
       modelId: "m1",
       startedAt: 1,
       status: "completed",
-      completedAt: 2,
+      completedAt: 3,
     },
   });
-  runner.emit(3, completed("u1"));
   expect(runner.store.getState().endedLive).toEqual({ t1: "u1" });
+});
 
-  // A loss the window never saw: the replay brings another turn's start and end.
+// An end that creates no unread message left the window waiting for the next manual mark.
+test.each([
+  ["a silent wake", [], { status: "completed", silent: true }, {}],
+  [
+    "a routine's own line",
+    [{ type: "routine", id: "r", routineId: "r1" }],
+    { status: "completed" },
+    {},
+  ],
+  [
+    "a blank reply",
+    [{ type: "agentMessage", id: "i2", text: "  " }],
+    { status: "completed" },
+    {},
+  ],
+  [
+    "a reply the member stopped",
+    [{ type: "agentMessage", id: "i2", text: "One" }],
+    { status: "interrupted", reason: "user_cancelled" },
+    {},
+  ],
+  [
+    "an interruption before a reply",
+    [],
+    { status: "interrupted", reason: "time_limit" },
+    {},
+  ],
+  [
+    "a failure before a reply",
+    [],
+    {
+      status: "failed",
+      error: { code: "provider_error", message: "Unavailable" },
+    },
+    { t1: "u1" },
+  ],
+  [
+    "an interrupted reply",
+    [{ type: "agentMessage", id: "i2", text: "One" }],
+    { status: "interrupted", reason: "time_limit" },
+    { t1: "u1" },
+  ],
+] as const)(
+  "the live endings that can read the chat after %s",
+  async (_, items, ending, expected) => {
+    const runner = await openThread({
+      ...snapshot,
+      turns: [{ ...turn, items: [...items] }],
+    });
+    const { items: _items, ...header } = turn;
+    runner.emit(3, {
+      type: "turn/completed",
+      turn: { ...header, ...ending, completedAt: 2 },
+    });
+    expect(runner.store.getState().endedLive).toEqual(expected);
+  },
+);
+
+// A quiet reconnect can replay the end of a reply the member never saw.
+test("a routine's post heard live is kept for the read, and one a replay brings is not", async () => {
+  const runner = await openThread(idleSnapshot);
+  const post = (seq: number, id: string) => {
+    const header = {
+      id,
+      submissionId: `s-${id}`,
+      modelId: "m1",
+      startedAt: seq,
+    };
+    const item = {
+      type: "agentMessage" as const,
+      id: `i-${id}`,
+      text: "Finished.",
+      routine: { id: "r1", name: "Invoices", runId: `run-${id}` },
+    };
+    runner.emit(seq, {
+      type: "turn/started",
+      turn: { ...header, status: "inProgress", items: [] },
+    });
+    runner.emit(seq + 1, { type: "item/started", turnId: id, item });
+    runner.emit(seq + 2, { type: "item/completed", turnId: id, item });
+    runner.emit(seq + 3, {
+      type: "turn/completed",
+      turn: { ...header, status: "completed", completedAt: seq + 3 },
+    });
+  };
+  post(7, "u2");
+  expect(runner.store.getState().endedLive).toEqual({ t1: "u2" });
   runner.ready();
   runner
     .sent("thread/subscribe")
     .at(-1)
-    ?.answer({ outcome: "result", result: { snapshot: null, lastSeq: 5 } });
+    ?.answer({ outcome: "result", result: { snapshot: null, lastSeq: 14 } });
   await settle();
-  runner.emit(4, {
-    type: "turn/started",
-    turn: {
-      id: "u2",
-      submissionId: "s-u2",
-      modelId: "m1",
-      status: "inProgress",
-      startedAt: 3,
-      items: [],
-    },
-  });
-  runner.emit(5, completed("u2"));
-  expect(runner.store.getState().endedLive).toEqual({ t1: "u1" });
-  // After the replay, an end comes live again.
-  runner.emit(6, {
-    type: "turn/started",
-    turn: {
-      id: "u3",
-      submissionId: "s-u3",
-      modelId: "m1",
-      status: "inProgress",
-      startedAt: 4,
-      items: [],
-    },
-  });
-  runner.emit(7, completed("u3"));
-  expect(runner.store.getState().endedLive).toEqual({ t1: "u3" });
+  post(11, "u3");
+  expect(runner.store.getState().endedLive).toEqual({ t1: "u2" });
+  post(15, "u4");
+  expect(runner.store.getState().endedLive).toEqual({ t1: "u4" });
 });
 
 // Practices review: the chat's line, the Activity rows and the copies of a thread's message took a

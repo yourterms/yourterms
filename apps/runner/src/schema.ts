@@ -18,13 +18,155 @@ import { DatabaseSync } from "node:sqlite";
  */
 export const BASELINE_VERSION = 62;
 
+const routineThreads = `
+CREATE INDEX threads_not_on_messages ON threads (
+  thread ->> '$.archived', thread ->> '$.lastActivityAt' DESC, id
+) WHERE thread ->> '$.parent' IS NULL AND thread ->> '$.routineId' IS NULL;
+CREATE INDEX threads_busy ON threads (thread ->> '$.archived')
+  WHERE (thread ->> '$.parent' IS NOT NULL OR thread ->> '$.routineId' IS NOT NULL)
+    AND (thread ->> '$.activeTurnId' IS NOT NULL
+      OR thread ->> '$.openCards' > 0 OR thread ->> '$.runningTasks' > 0);
+CREATE INDEX threads_by_routine ON threads (thread ->> '$.routineId')
+  WHERE thread ->> '$.routineId' IS NOT NULL;
+CREATE INDEX threads_waiting_routine ON threads (thread ->> '$.routineId')
+  WHERE thread ->> '$.routineId' IS NOT NULL AND thread ->> '$.openCards' > 0;
+`;
+
+const readPositions = `
+-- Unread messages from a read position: each turn that said something to the member, with the order
+-- of its end in its thread and whether it failed (said_turns, Store.#said), and each conversation
+-- the member read, with the order of the newest event it had then (reads), so an agent's unread
+-- messages are its chat's said turns after that position, read from their index alone.
+CREATE TABLE said_turns (
+  turn_id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  failed INTEGER NOT NULL
+) STRICT;
+CREATE INDEX said_turns_by_thread ON said_turns (thread_id, seq);
+CREATE TABLE reads (thread_id TEXT PRIMARY KEY, seq INTEGER NOT NULL) STRICT;
+`;
+
+const requestIndexes = `
+-- A sign-in's open rows by their agent and connection, which its capped count reads and one
+-- connection's request is found and settled by, so none reads the agent's connections or its other
+-- requests; and each conversation's unread rows that open in it, which opening it reads, so the
+-- rows that open the agent's details are never scanned again.
+CREATE INDEX activity_sign_ins
+  ON activity (activity ->> '$.agentId', activity ->> '$.serverId')
+  WHERE activity ->> '$.kind' = 'signIn' AND activity ->> '$.status' IS NULL;
+CREATE INDEX activity_unread_in_place ON activity (thread_id, n)
+  WHERE read = 0 AND activity ->> '$.turnId' IS NOT NULL;
+`;
+
+const dueRoutines = `
+CREATE INDEX routines_due ON routines (next_at) WHERE next_at IS NOT NULL AND archived = 0;
+`;
+
+const runTurns = `
+CREATE INDEX routine_runs_by_turn ON routine_runs (turn_id) WHERE turn_id IS NOT NULL;
+CREATE TABLE run_turns (turn_id TEXT PRIMARY KEY, notice TEXT NOT NULL) STRICT;
+`;
+
 /**
  * The storage steps, in order: `STEPS[i]` takes a database from version `BASELINE_VERSION + i` to
  * the next, in the transaction that takes it to `SCHEMA_VERSION`, and `SCHEMA` makes the same
  * change for a new database. A change of the schema is a new step at the end, with its test on the
  * database the version before it left (the README's Storage); a step is never changed once merged.
  */
-export const STEPS: string[] = [];
+export const STEPS: string[] = [
+  `
+-- 62 to 63. Keep each run's own thread and its history, including threads whose runs have
+-- fallen out of the history. The first turn in each such thread did the work.
+ALTER TABLE run_notices ADD COLUMN turn_id TEXT;
+UPDATE run_notices SET turn_id = (
+  SELECT id FROM turns WHERE thread_id = run_notices.thread_id ORDER BY rowid LIMIT 1
+);
+${runTurns}
+INSERT INTO run_turns SELECT turn_id, notice FROM run_notices WHERE turn_id IS NOT NULL;
+
+-- The scheduled failure into which later failures folded can itself have left the old,
+-- shorter history. Keep that line too. The last result shown stays even if its run is gone.
+INSERT INTO routine_runs (id, routine_id, thread_id, status, run)
+  SELECT streak ->> '$.id', routine_id, streak ->> '$.threadId', 'failed', streak
+  FROM routine_state WHERE streak IS NOT NULL AND streak ->> '$.id' NOT IN (SELECT id FROM routine_runs);
+ALTER TABLE routine_state DROP COLUMN streak;
+UPDATE routine_runs SET turn_id = (
+  SELECT turn_id FROM run_notices WHERE thread_id = routine_runs.thread_id
+) WHERE turn_id IS NULL AND thread_id IS NOT NULL;
+UPDATE routine_runs SET run = json_set(run, '$.turnId', turn_id);
+UPDATE routine_runs SET run = json_set(run, '$.asked', json('true'))
+  WHERE thread_id IN (SELECT thread_id FROM run_notices WHERE waiting = 1);
+UPDATE routine_runs SET run = json_set(run, '$.quiet', json('true'))
+  FROM turns WHERE turns.id = routine_runs.turn_id AND turns.turn ->> '$.silent'
+    AND status = 'completed' AND run ->> '$.message' IS NULL;
+UPDATE routine_runs SET run = json_set(run, '$.end', 'stopped')
+  FROM turns WHERE turns.id = routine_runs.turn_id AND turns.turn ->> '$.reason' = 'user_cancelled';
+
+-- Preserve the summary's link to its run in every form of the message, including the result a
+-- later update filled in. Tool inputs can nest deeper than SQLite's JSON reader accepts.
+CREATE INDEX notices_by_run ON run_notices (run_id);
+UPDATE events SET event = json_patch(event, json_object('item', json_object('routine',
+  json_object('threadId', n.thread_id, 'turnId', n.turn_id, 'itemId', (
+    SELECT i.id FROM items i JOIN events e ON e.thread_id = i.thread_id AND e.seq = i.seq
+    WHERE i.turn_id = n.turn_id AND i.type = 'agentMessage' AND has_text(e.event ->> '$.item.text')
+    ORDER BY i.n DESC LIMIT 1
+  )))))
+  FROM run_notices n WHERE type IN ('item/started', 'item/completed', 'item/updated')
+    AND n.run_id = CASE WHEN json_valid(event) THEN event ->> '$.item.routine.runId' END;
+DROP TABLE run_notices;
+
+-- Upgrade both the headers and events a reconnect replays. A quiet run hung on no message,
+-- so its title has no entry yet in the thread search.
+DROP INDEX threads_not_on_messages;
+DROP INDEX threads_busy;
+INSERT INTO thread_titles (rowid, agent, title)
+  SELECT rowid, replace(thread ->> '$.agentId', '-', ''), thread ->> '$.title'
+  FROM threads WHERE thread ->> '$.quiet';
+UPDATE threads SET thread = json_remove(
+  json_set(thread, '$.routineId', thread ->> '$.run.routineId'), '$.run', '$.quiet')
+  WHERE thread ->> '$.run' IS NOT NULL;
+UPDATE events SET event = json_remove(
+  json_set(event, '$.thread.routineId', event ->> '$.thread.run.routineId'), '$.thread.run', '$.thread.quiet')
+  WHERE type = 'thread/updated' AND event ->> '$.thread.run' IS NOT NULL;
+${routineThreads}
+
+-- Reconstruct the same turns that Store.#said counts, from their ends and their latest items.
+-- Version 62 kept just one unread bit. Keep one unread message where possible, as Mark as unread
+-- does, and leave the rest of the chat read.
+${readPositions}
+INSERT INTO said_turns
+  SELECT event ->> '$.turn.id', thread_id, seq, event ->> '$.turn.status' = 'failed'
+  FROM events AS ended WHERE type = 'turn/completed' AND event ->> '$.turn.silent' IS NULL
+    AND event ->> '$.turn.reason' IS NOT 'user_cancelled'
+    AND (event ->> '$.turn.status' = 'failed' OR EXISTS (
+      SELECT 1 FROM items i JOIN events e ON e.thread_id = i.thread_id AND e.seq = i.seq
+      WHERE i.turn_id = ended.event ->> '$.turn.id' AND i.type = 'agentMessage'
+        AND has_text(e.event ->> '$.item.text')
+    ));
+INSERT INTO reads
+  SELECT threads.id, coalesce(
+    CASE WHEN agent ->> '$.unread' THEN (
+      SELECT seq - 1 FROM said_turns WHERE thread_id = threads.id ORDER BY seq DESC LIMIT 1
+    ) END, last_seq)
+  FROM agents JOIN threads ON threads.id = agent ->> '$.chatId';
+UPDATE agents SET agent = json_remove(agent, '$.unread', '$.failed');
+
+-- A connection already waiting for sign-in will not change state again until the member acts.
+${requestIndexes}
+INSERT INTO activity (thread_id, activity)
+  SELECT agent ->> '$.chatId', json_object(
+    'kind', 'signIn', 'text', server ->> '$.name', 'status', NULL, 'turnId', NULL, 'itemId', NULL,
+    'serverId', m.id, 'agentId', agent_id, 'threadId', agent ->> '$.chatId', 'at', server ->> '$.createdAt')
+  FROM mcp_servers m JOIN agents ON agents.id = m.agent_id
+  WHERE server ->> '$.state' = 'needs_sign_in' ORDER BY server ->> '$.createdAt', m.rowid;
+
+DROP INDEX routines_due;
+ALTER TABLE routines ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+UPDATE routines SET archived = 1 WHERE agent_id IN (SELECT id FROM agents WHERE agent ->> '$.archived');
+${dueRoutines}
+`,
+];
 
 /** The schema's version, one more than the baseline for each step. */
 export const SCHEMA_VERSION = BASELINE_VERSION + STEPS.length;
@@ -135,9 +277,10 @@ CREATE INDEX events_opening_messages ON events (thread_id, seq)
     AND event ->> '$.turn.items[0].startedThread' IS NULL;
 
 -- Each thread as the protocol's Thread. The threads on a chat's messages are indexed by the chat
--- and by the message; the thread list reads the threads not on a message, which leaves out a quiet
--- routine run's thread (Thread.quiet), and the busy ones on a message or quiet; Waiting on you
--- reads each chat's failed threads on its messages, newest first, a page at a time.
+-- and by the message; the thread list reads the threads not on a message nor a routine's
+-- (Thread.routineId), and the busy ones on a message or a routine's; a routine finds its thread by
+-- its ID; Waiting on you reads each chat's failed threads on its messages, newest first, a page at
+-- a time.
 CREATE TABLE threads (id TEXT PRIMARY KEY, last_seq INTEGER NOT NULL, thread TEXT NOT NULL) STRICT;
 CREATE INDEX threads_by_agent ON threads (thread ->> '$.agentId');
 CREATE INDEX threads_by_activity ON threads (thread ->> '$.archived', thread ->> '$.lastActivityAt' DESC, id);
@@ -148,13 +291,7 @@ CREATE INDEX threads_on_messages ON threads (
 ) WHERE thread ->> '$.parent' IS NOT NULL;
 CREATE INDEX threads_by_message ON threads (thread ->> '$.parent.itemId')
   WHERE thread ->> '$.parent' IS NOT NULL;
-CREATE INDEX threads_not_on_messages ON threads (
-  thread ->> '$.archived', thread ->> '$.lastActivityAt' DESC, id
-) WHERE thread ->> '$.parent' IS NULL AND thread ->> '$.quiet' IS NULL;
-CREATE INDEX threads_busy ON threads (thread ->> '$.archived')
-  WHERE (thread ->> '$.parent' IS NOT NULL OR thread ->> '$.quiet' IS NOT NULL)
-    AND (thread ->> '$.activeTurnId' IS NOT NULL
-      OR thread ->> '$.openCards' > 0 OR thread ->> '$.runningTasks' > 0);
+${routineThreads}
 CREATE INDEX threads_failed ON threads (
   thread ->> '$.parent.threadId', thread ->> '$.lastActivityAt' DESC, id
 ) WHERE thread ->> '$.parent' IS NOT NULL AND thread ->> '$.failed'
@@ -166,6 +303,8 @@ CREATE TABLE turns (
   turn TEXT NOT NULL
 ) STRICT;
 CREATE INDEX turns_by_thread ON turns (thread_id);
+
+${readPositions}
 
 -- The item index: an item's row points at the event of its first form (start_seq) and of its
 -- current form (seq); n is the order items started, which the search index's rows match, and never
@@ -422,6 +561,7 @@ CREATE INDEX activity_unread_replies ON activity (thread_id, n)
   WHERE read = 0 AND activity ->> '$.kind' = 'reply';
 CREATE INDEX activity_read_replies ON activity (thread_id, n)
   WHERE read = 1 AND activity ->> '$.kind' = 'reply';
+${requestIndexes}
 
 -- What deleting a member's message needs: the files each message references (attachments), the
 -- copies in agents' computers still to remove (removals), and which item gave each span of a
@@ -460,28 +600,26 @@ CREATE TABLE reactions (
 ) STRICT;
 CREATE INDEX reactions_by_turn ON reactions (turn_id);
 
--- Routines: each with its agent and its next scheduled time, null while paused, so the scheduler
--- finds the next due one in the partial index routines_due, however many routines and runs there
--- are; each routine's runs, the newest MAX_ROUTINE_RUNS that ended kept beside a running one, each
--- with its thread and first turn while it has them, so a deletion lets go of the thread and a turn's
--- end finds its run, and the running ones in a partial index of their own, which a restart settles;
--- each run thread's notice as its run started, its routine and run, the summary a quiet run posted
--- once it needed the member, and whether its run waits on a card, so its line and message follow
--- the thread until it no longer does (run_notices), kept as long as the thread is, whatever happens
--- to the routine or its history, with the runs that wait on a card the member has not answered,
--- which hold their routine, in a partial index; when each run of the last hour started
--- (routine_starts), which the hourly caps count, also across a restart and an agent's deletion; and
--- what a routine keeps apart from its history (routine_state): its streak, the scheduled failure
--- its later failures fold into until a run completes, and the last result of its runs that showed
--- in the chat, with that run's time, which a run's notice names.
+-- Routines: each with its agent, its next scheduled time, null while paused, and whether its agent
+-- is archived (archived, which the agent's save keeps), so the scheduler finds the next due one in
+-- the partial index routines_due, however many routines, runs and archived agents there are; each routine's runs, the newest MAX_ROUTINE_RUNS
+-- that ended kept beside a running one, each
+-- with the routine's thread and the run's turn there while they have them, so a deletion lets go of
+-- the thread and a turn's end finds its run (routine_runs_by_turn), and the running ones in a
+-- partial index of their own, which a restart settles; the notice each run's turn started with
+-- (run_turns), kept as long as its turn is, whatever happens to the routine or its history; when
+-- each run of the last hour started (routine_starts), which the hourly caps count, also across a
+-- restart and an agent's deletion; and the last result of its runs that showed in the chat, kept
+-- apart from its history (routine_state), which a run's notice names.
 CREATE TABLE routines (
   id TEXT PRIMARY KEY,
   agent_id TEXT NOT NULL,
   routine TEXT NOT NULL,
-  next_at INTEGER
+  next_at INTEGER,
+  archived INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE INDEX routines_by_agent ON routines (agent_id);
-CREATE INDEX routines_due ON routines (next_at) WHERE next_at IS NOT NULL;
+${dueRoutines}
 CREATE TABLE routine_runs (
   n INTEGER PRIMARY KEY AUTOINCREMENT,
   id TEXT NOT NULL UNIQUE,
@@ -494,15 +632,7 @@ CREATE TABLE routine_runs (
 CREATE INDEX routine_runs_by_routine ON routine_runs (routine_id, n);
 CREATE INDEX routine_runs_by_thread ON routine_runs (thread_id) WHERE thread_id IS NOT NULL;
 CREATE INDEX routine_runs_running ON routine_runs (n) WHERE status = 'running';
-CREATE TABLE run_notices (
-  thread_id TEXT PRIMARY KEY,
-  notice TEXT NOT NULL,
-  routine_id TEXT NOT NULL,
-  run_id TEXT NOT NULL,
-  summary_id TEXT,
-  waiting INTEGER NOT NULL DEFAULT 0
-) STRICT;
-CREATE INDEX run_notices_waiting ON run_notices (routine_id) WHERE waiting = 1;
+${runTurns}
 CREATE TABLE routine_starts (
   n INTEGER PRIMARY KEY,
   routine_id TEXT NOT NULL,
@@ -510,9 +640,5 @@ CREATE TABLE routine_starts (
 ) STRICT;
 CREATE INDEX routine_starts_by_routine ON routine_starts (routine_id, at);
 CREATE INDEX routine_starts_at ON routine_starts (at);
-CREATE TABLE routine_state (
-  routine_id TEXT PRIMARY KEY,
-  streak TEXT,
-  shown TEXT
-) STRICT;
+CREATE TABLE routine_state (routine_id TEXT PRIMARY KEY, shown TEXT) STRICT;
 `;

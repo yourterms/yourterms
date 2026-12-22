@@ -35,7 +35,7 @@ function fakeHost(
   options: {
     oauthClientId?: string;
     redirectTo?: string;
-    callback?: "refuse";
+    callback?: "refuse" | "failed";
   } = {},
 ) {
   const relayed: ClientParams<"mcpServer/signInCallback">[] = [];
@@ -60,7 +60,12 @@ function fakeHost(
         outcome: "error",
         error: { code: errorCodes.sign_in_failed, message: "no" },
       } as RunnerReply<M>;
-    return result({ server: { ...server(null), state: "connected" } });
+    return result({
+      server: {
+        ...server(null),
+        state: options.callback === "failed" ? "failed" : "connected",
+      },
+    });
   };
   return { request, relayed };
 }
@@ -145,6 +150,19 @@ test("an authorization URL that would not come back to the app is not opened", a
     ),
   ).toBe("badRedirect");
   expect(page.opened).toEqual([]);
+});
+
+// A sign-in the host took whose connection then failed resolved as signed in, so Reconnect showed no
+// error while the request stayed open.
+test("a sign-in whose connection did not connect comes back as not connected", async () => {
+  const host = fakeHost({ callback: "failed" });
+  const page = browser("code=code-1&state=state-1");
+  expect(
+    await mcpSignIn({ request: host.request, openBrowser: page.openBrowser })(
+      "agent",
+      "srv",
+    ),
+  ).toBe("notConnected");
 });
 
 test("the host's refusal comes back with its code", async () => {

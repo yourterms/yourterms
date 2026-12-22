@@ -475,9 +475,8 @@ test("the replies divider dates the first reply the pane shows, past a turn that
   ).toEqual([null, null]);
 });
 
-// A routine's run is the agent's message from its start, "Working…" before its result, its
-// thread hanging on it.
-test("a routine's run speaks as the agent before its result", () => {
+// A summary from before routines had their own threads can still have a thread on it.
+test("a run's original summary counts as the agent's message even with no text", () => {
   const run: Item = {
     type: "agentMessage",
     id: "s1",
@@ -490,4 +489,65 @@ test("a routine's run speaks as the agent before its result", () => {
     firstId: "s1",
     lastId: "s1",
   });
+});
+
+// Slack groups at exactly 300 s and breaks at 301 s, measured from the message before.
+test("a message exactly 5 minutes after the one before groups, and one a second later does not", () => {
+  const turns = [
+    turn("t1", at(3, 9), [reply("a1")]),
+    turn("t2", at(3, 9, 5), [reply("a2")]),
+    turn("t3", at(3, 9, 10) + 1000, [reply("a3")]),
+  ];
+  expect(layoutOf(turns, now, () => false, [], "en-GB")).toEqual([
+    { day: "Yesterday", grouped: false },
+    { day: null, grouped: true },
+    { day: null, grouped: false },
+  ]);
+});
+
+test.each<[string, Item]>([
+  ["a routine's system line", { type: "routine", id: "line", routineId: "r" }],
+  [
+    "a run's quote",
+    {
+      type: "agentMessage",
+      id: "p",
+      text: "New sale: Initech, € 3,100.",
+      routine: { id: "r", runId: "run", name: "New sales", threadId: "rt" },
+    },
+  ],
+])(
+  "%s and the agent's next message stand apart even without the thread",
+  (_, item) => {
+    const turns = [
+      turn("t1", at(3, 9), [reply("a1")]),
+      turn("t2", at(3, 9, 1), [item]),
+      turn("t3", at(3, 9, 2), [reply("a3")]),
+    ];
+    expect(layoutOf(turns, now, () => false, [], "en-GB")).toEqual([
+      { day: "Yesterday", grouped: false },
+      { day: null, grouped: false },
+      { day: null, grouped: false },
+    ]);
+  },
+);
+
+// As with a broadcast in Slack, the next message can group under a reply sent to the chat.
+test("a message a thread sent to the chat shows its header, and the message after it may group", () => {
+  const posted: Item = {
+    type: "agentMessage",
+    id: "f",
+    text: "We move on Friday.",
+    fromThread: { threadId: "th", itemId: "c" },
+  };
+  const turns = [
+    turn("t1", at(3, 9), [reply("a1")]),
+    turn("t2", at(3, 9, 1), [posted]),
+    turn("t3", at(3, 9, 2), [reply("a3")]),
+  ];
+  expect(layoutOf(turns, now, () => false, [], "en-GB")).toEqual([
+    { day: "Yesterday", grouped: false },
+    { day: null, grouped: false },
+    { day: null, grouped: true },
+  ]);
 });

@@ -251,17 +251,21 @@ test("a server whose name the host refuses says to check the name and address", 
   expect(await adding).toBe("connections.invalid");
 });
 
+// A sign-in the host took whose connection then failed said nothing, so the member saw no reason
+// the request stayed open.
 test.each([
-  [false, "connected", null],
-  [true, "needs_sign_in", "connections.signInFailed"],
+  ["connections", false, "connected", null],
+  ["connections", true, "needs_sign_in", "connections.signInFailed"],
   // The host refused and marked the server failed, its row saying why, such as to add it again.
-  [true, "failed", null],
+  ["connections", true, "failed", null],
+  // Activity has no server row to say why Reconnect failed.
+  ["activity", true, "failed", "connections.failed"],
 ] as const)(
-  "a sign-in that failed: %s reads the servers again (%s), and says Try again only when the row does not say why",
-  async (failed, serverState, reason) => {
+  "a sign-in from %s (failed: %s) reads the servers again (%s) and says why unless the row does",
+  async (from, failed, serverState, reason) => {
     const host = fakeHost();
 
-    const signingIn = host.menu.signIn("a1", "s1");
+    const signingIn = host.menu.signIn("a1", "s1", from);
     await settle();
     expect(host.sent("mcpServer/list")).toHaveLength(0);
     host.finishSignIn(failed);
@@ -327,6 +331,7 @@ function routine(id: string, change: Partial<Routine> = {}): Routine {
   return {
     id,
     agentId: "a1",
+    threadId: null,
     name: `Routine ${id}`,
     instruction: "List the open invoices.",
     when: "Every Monday at 9:00",
@@ -349,6 +354,7 @@ function run(id: string, change: Partial<RoutineRun> = {}): RoutineRun {
     status: "completed",
     result: "Nothing is overdue.",
     threadId: null,
+    turnId: null,
     message: null,
     ...change,
   };
@@ -358,7 +364,7 @@ function run(id: string, change: Partial<RoutineRun> = {}): RoutineRun {
 // run as it starts and as it ends without reading the list again, and holds one routine's only.
 test("a routine's update keeps its list and its history current, its run once however often it changes", async () => {
   const host = fakeHost();
-  void host.menu.loadRoutines("a1");
+  host.menu.watchRoutines("a1");
   host.sent("routine/list")[0]?.answer({
     outcome: "result",
     result: { routines: [routine("r1"), routine("r2")] },
@@ -366,7 +372,7 @@ test("a routine's update keeps its list and its history current, its run once ho
   void host.menu.loadRuns("r1");
   host.sent("routine/runs")[0]?.answer({
     outcome: "result",
-    result: { runs: [run("old")] },
+    result: { runs: [run("old")], more: false },
   });
   await settle();
 
@@ -395,66 +401,141 @@ test("a routine's update keeps its list and its history current, its run once ho
     ["r1", 100],
     ["r2", 100],
   ]);
+});
 
-  // Another agent's list replaces this one's; its routines' updates change nothing here.
-  void host.menu.loadRoutines("a2");
-  host.sent("routine/list")[1]?.answer({
+test("the chat and a different agent's Routines tab keep their lists through updates and deletes", async () => {
+  const host = fakeHost();
+  host.menu.watchRoutines("a1");
+  const chat = routine("r1");
+  host.sent("routine/list")[0]?.answer({
     outcome: "result",
-    result: { routines: [routine("r3", { agentId: "a2" })] },
+    result: { routines: [chat] },
   });
   await settle();
-  expect(Object.keys(host.menu.getState().routines)).toEqual(["a2"]);
+  const closeTab = host.menu.watchRoutines("a2");
+  const tab = routine("r3", { agentId: "a2" });
+  host.sent("routine/list")[1]?.answer({
+    outcome: "result",
+    result: { routines: [tab] },
+  });
+  await settle();
+  expect(host.menu.getState().routines).toEqual({ a1: [chat], a2: [tab] });
+
+  const paused = { ...chat, paused: true };
+  host.menu.onNotification({
+    method: "routine/updated",
+    params: { routine: paused },
+  });
+  expect(host.menu.getState().routines).toEqual({ a1: [paused], a2: [tab] });
 
   host.menu.onNotification({
     method: "routine/deleted",
     params: { agentId: "a2", routineId: "r3" },
   });
-  expect(host.menu.getState().routines.a2).toEqual([]);
+  expect(host.menu.getState().routines).toEqual({ a1: [paused], a2: [] });
+  closeTab();
+  expect(host.menu.getState().routines).toEqual({ a1: [paused] });
 });
 
-// A failure right after a failure folds into that one's line, which runs until its time: the run's
-// own line leaves the history held (`dropped`).
-test("a run that folded into the line before leaves the history", async () => {
+// The history is read a page at a time; Show more reads the page after the last run held,
+// and a run that started meanwhile stays on top, never twice.
+test("Show more adds the page after the runs held, until none follow", async () => {
+  const host = fakeHost();
+  void host.menu.loadRuns("r1");
+  host.sent("routine/runs")[0]?.answer({
+    outcome: "result",
+    result: { runs: [run("b", { at: 200 })], more: true },
+  });
+  await settle();
+  expect(host.menu.getState().moreRuns.r1).toBe(true);
+  const started = run("c", { status: "running", result: null, at: 300 });
+  host.menu.onNotification({
+    method: "routine/updated",
+    params: { routine: routine("r1"), run: started },
+  });
+
+  void host.menu.loadMoreRuns("r1");
+  const more = host.sent("routine/runs")[1];
+  expect(more?.params).toEqual({ routineId: "r1", before: "b" });
+  more?.answer({
+    outcome: "result",
+    result: { runs: [run("a", { at: 100 })], more: false },
+  });
+  await settle();
+  expect(host.menu.getState().runs.r1?.map(({ id }) => id)).toEqual([
+    "c",
+    "b",
+    "a",
+  ]);
+  expect(host.menu.getState().moreRuns.r1).toBe(false);
+});
+
+// A missed line that stands for several times ends at its last (`until`), so it lists above a Test
+// that ran between its first time and its last, as the host orders the history.
+test("a missed line standing for times up to after a Test lists above it", async () => {
+  const host = fakeHost();
+  void host.menu.loadRuns("r1");
+  const tested = run("test", { status: "completed", at: 200, manual: "test" });
+  host.sent("routine/runs")[0]?.answer({
+    outcome: "result",
+    result: { runs: [tested], more: false },
+  });
+  await settle();
+  const missed = run("missed", {
+    status: "missed",
+    missed: "off",
+    result: null,
+    at: 100,
+    until: 300,
+  });
+  host.menu.onNotification({
+    method: "routine/updated",
+    params: { routine: routine("r1"), run: missed },
+  });
+  expect(host.menu.getState().runs.r1).toEqual([missed, tested]);
+});
+
+// Show more took its cursor from the last line shown, which a notification could have added or
+// moved, such as an old missed line Run now marked, so it skipped pages; and it joined its page to
+// the runs held before it asked, so a run that came meanwhile went.
+test("Show more reads after the last page read, and keeps a run that came while it loaded", async () => {
   const host = fakeHost();
   void host.menu.loadRuns("r1");
   host.sent("routine/runs")[0]?.answer({
     outcome: "result",
     result: {
-      runs: [
-        run("new", { status: "running", result: null }),
-        run("old", { status: "failed" }),
-      ],
+      runs: [run("r50", { at: 500 }), run("r31", { at: 310 })],
+      more: true,
     },
   });
   await settle();
-
-  const folded = run("old", { status: "failed", until: 300 });
+  // Another window's Run now on an old missed line: the line, marked run, and its new run.
   host.menu.onNotification({
     method: "routine/updated",
-    params: { routine: routine("r1"), run: folded, dropped: "new" },
+    params: {
+      routine: routine("r1"),
+      run: run("r3", { status: "missed", result: null, at: 30, rerun: "r51" }),
+    },
   });
-  expect(host.menu.getState().runs.r1).toEqual([folded]);
-});
-
-// QA of 8 Dec: a failed Test between failures listed above the line they folded into, so the
-// history read as if the Test came last. The history holds the run that ended last first.
-test("a folded line that ends after a Test moves above it", async () => {
-  const host = fakeHost();
-  void host.menu.loadRuns("r1");
-  const failed = run("streak", { status: "failed", at: 100 });
-  const tested = run("test", { status: "failed", at: 200, manual: "test" });
-  host.sent("routine/runs")[0]?.answer({
+  void host.menu.loadMoreRuns("r1");
+  const more = host.sent("routine/runs")[1];
+  expect(more?.params).toEqual({ routineId: "r1", before: "r31" });
+  host.menu.onNotification({
+    method: "routine/updated",
+    params: { routine: routine("r1"), run: run("r51", { at: 600 }) },
+  });
+  more?.answer({
     outcome: "result",
-    result: { runs: [tested, failed] },
+    result: { runs: [run("r30", { at: 300 })], more: true },
   });
   await settle();
-
-  const folded = { ...failed, until: 300 };
-  host.menu.onNotification({
-    method: "routine/updated",
-    params: { routine: routine("r1"), run: folded },
-  });
-  expect(host.menu.getState().runs.r1).toEqual([folded, tested]);
+  expect(host.menu.getState().runs.r1?.map(({ id }) => id)).toEqual([
+    "r51",
+    "r50",
+    "r31",
+    "r30",
+    "r3",
+  ]);
 });
 
 // QA of 8 Dec: Resume on a routine whose stored schedule no longer reads said only that something
@@ -471,4 +552,55 @@ test("resuming a routine whose schedule no longer reads says to ask the agent", 
     },
   });
   expect(await resumed).toBe("routines.scheduleUnreadable");
+});
+
+test("reconnecting refreshes the chat and retries another agent's interrupted first read", async () => {
+  const host = fakeHost();
+  host.menu.watchRoutines("a1");
+  host.menu.watchRoutines("a2");
+  host.sent("routine/list")[0]?.answer({
+    outcome: "result",
+    result: { routines: [routine("r1")] },
+  });
+  host.sent("routine/list")[1]?.answer({ outcome: "noReply" });
+  await settle();
+  expect(host.menu.getState().routineErrors.a2).toBe("host.noAnswer");
+  host.menu.onReady();
+  const again = host.sent("routine/list").slice(2);
+  const tab = routine("r2", { agentId: "a2" });
+  const refresh = (agentId: string) =>
+    again.find(
+      ({ params }) => (params as { agentId: string }).agentId === agentId,
+    );
+  refresh("a2")?.answer({ outcome: "result", result: { routines: [tab] } });
+  refresh("a1")?.answer({ outcome: "result", result: { routines: [] } });
+  await settle();
+  expect(host.menu.getState().routines).toEqual({ a1: [], a2: [tab] });
+  expect(host.menu.getState().routineErrors.a2).toBeNull();
+});
+
+test("closing the last view drops a pending list, even if the same agent is opened again", async () => {
+  const host = fakeHost();
+  const closeChat = host.menu.watchRoutines("a1");
+  const closePane = host.menu.watchRoutines("a1");
+  expect(host.sent("routine/list")).toHaveLength(1);
+  host
+    .sent("routine/list")[0]
+    ?.answer({ outcome: "result", result: { routines: [routine("r1")] } });
+  await settle();
+  closePane();
+  expect(host.menu.getState().routines.a1).toEqual([routine("r1")]);
+  host.menu.onReady();
+  const pending = host.sent("routine/list")[1];
+  expect(pending?.params).toEqual({ agentId: "a1" });
+  closeChat();
+  host.menu.watchRoutines("a1");
+  pending?.answer({ outcome: "result", result: { routines: [routine("r1")] } });
+  await settle();
+  expect(host.menu.getState().routines.a1).toBeUndefined();
+  host
+    .sent("routine/list")[2]
+    ?.answer({ outcome: "result", result: { routines: [] } });
+  await settle();
+  expect(host.menu.getState().routines.a1).toEqual([]);
 });

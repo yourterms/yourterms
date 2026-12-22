@@ -17,9 +17,8 @@ export function badgeOf(count: number): string | null {
 
 // The rail, as Slack's: 64 px on the top
 // bar's ground, one item per destination, a 36 × 32 px tile with its icon and its name under it and
-// a mark on the tile's corner: Agents, as Slack's DMs, with the count badge of what waits on the
-// member in every agent's row added up (`agentsMark`), else a dot while an agent is unread, as a
-// strip tile; and Activity with the count of its unread rows. Later destinations join the same
+// a mark on the tile's corner. Agents adds up the counts on the listed agents and Activity
+// counts its unread rows. Later destinations join the same
 // column. `foot` holds what sits at its foot. Its top stays empty: the brand is in the app's
 // icon (icon/), and New agent ends the agents list.
 export function Rail({
@@ -32,7 +31,7 @@ export function Rail({
 }: {
   view: View;
   onView: (view: View) => void;
-  agents: { waiting: number; unread: boolean };
+  agents: number;
   unreadActivity: number;
   /** In the narrow window's drawer, its Close button, on top. */
   close: ReactNode;
@@ -45,15 +44,13 @@ export function Rail({
     count: number;
     /** What the count is, for screen readers. */
     counted: MessageKey;
-    dot?: boolean;
   }[] = [
     {
       id: "agents",
       label: "rail.agents",
       icon: <AgentsIcon />,
-      count: agents.waiting,
-      counted: "agent.waiting",
-      dot: agents.unread,
+      count: agents,
+      counted: "agent.forYou",
     },
     {
       id: "activity",
@@ -71,7 +68,7 @@ export function Rail({
       {close && (
         <span className="mb-2 grid h-8 w-9 place-items-center">{close}</span>
       )}
-      {items.map(({ id, label, icon, count, counted, dot }) => {
+      {items.map(({ id, label, icon, count, counted }) => {
         const badge = badgeOf(count);
         const current = view === id;
         return (
@@ -94,18 +91,10 @@ export function Rail({
                   {badge}
                 </span>
               )}
-              {badge === null && dot && (
-                <span
-                  aria-hidden="true"
-                  className="absolute end-0 top-0 size-2 rounded-full bg-fg ring-2 ring-surface-2"
-                />
-              )}
             </span>
             {t(label)}
-            {badge !== null ? (
+            {badge !== null && (
               <span className="sr-only">{` ${t(counted, { count: badge })}`}</span>
-            ) : (
-              dot && <span className="sr-only">{` ${t("agent.unread")}`}</span>
             )}
           </button>
         );

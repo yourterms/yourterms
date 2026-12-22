@@ -1,8 +1,7 @@
 // The agent's menu on the host: each agent's memory, skills, MCP servers and routines, as the host
 // last answered for them (packages/protocol/README.md, "Memory", "Skills", "MCP servers" and
 // "Routines"). Only routines are pushed by the host (`routine/updated`, `routine/deleted`), so the
-// menu reads each list again when it shows it, and keeps the routines it read current. Each action
-// resolves null when done, or the catalogue key of why not; the window keeps its own progress.
+// menu keeps the open routine lists current and reads the other lists as it shows them.
 import {
   type ClientMethod,
   type ClientParams,
@@ -25,17 +24,21 @@ export type AgentMenuState = {
   skills: Record<string, Skill[]>;
   /** Each agent's MCP servers, oldest first, by agent ID. */
   servers: Record<string, McpServer[]>;
-  /** Each agent's routines, oldest first, by agent ID. */
+  /** Routines for the open chat and Routines tab, oldest first, by agent ID. */
   routines: Record<string, Routine[]>;
-  /** Each routine's run history as read, newest first, by routine ID. */
+  /** Why the host could not list an agent's routines. */
+  routineErrors: Record<string, MessageKey | null>;
+  /** Each routine's run history as read, a page at a time, newest first, by routine ID. */
   runs: Record<string, RoutineRun[]>;
+  /** By routine ID, whether older runs follow those read (Show more). */
+  moreRuns: Record<string, boolean>;
 };
 
 export type AgentMenu = ReturnType<typeof createAgentMenu>;
 
 /**
  * `request` is the host link's; `startSignIn` is the preload's browser sign-in for a server, which
- * resolves once the host has the tokens and rejects when the sign-in did not finish.
+ * resolves once the host has connected and rejects if sign-in or connection failed.
  */
 export function createAgentMenu(
   request: RunnerBridge["request"],
@@ -46,7 +49,9 @@ export function createAgentMenu(
     skills: {},
     servers: {},
     routines: {},
+    routineErrors: {},
     runs: {},
+    moreRuns: {},
   };
   const listeners = new Set<() => void>();
 
@@ -191,38 +196,26 @@ export function createAgentMenu(
     return null;
   }
 
-  // The routines tab holds one agent's routines and one routine's history at a time, so what a
-  // notification changes never grows with the screens opened before.
-  async function loadRoutines(agentId: string): Promise<MessageKey | null> {
-    const reply = await request("routine/list", { agentId });
-    if (reply.outcome !== "result") return failure(reply);
-    update({ routines: { [agentId]: reply.result.routines } });
-    return null;
-  }
-
-  async function loadRuns(routineId: string): Promise<MessageKey | null> {
-    const reply = await request("routine/runs", { routineId });
-    if (reply.outcome !== "result") return failure(reply);
-    update({ runs: { [routineId]: reply.result.runs } });
-    return null;
-  }
+  const { watchRoutines, loadRoutines, onReady } = routineLists(
+    request,
+    () => state,
+    update,
+  );
+  const pages = runPages(request, () => state, update);
+  const { loadRuns, loadMoreRuns } = pages;
 
   /**
    * A routine as the host now has it (`routine/updated`), in the agent's list held; the run that
    * changed with it joins the history held, or replaces its earlier form there, the one that
-   * ended last first (`until`, else `at`, as the host orders it); a run whose line folded into it
-   * (`dropped`) leaves.
+   * ended last first (`until`, else `at`, as the host orders it).
    */
-  function setRoutine(
-    routine: Routine,
-    run?: RoutineRun,
-    dropped?: string,
-  ): void {
+  function setRoutine(routine: Routine, run?: RoutineRun): void {
     const listed = state.routines[routine.agentId];
     const runs = state.runs[routine.id];
     update({
       ...(listed && {
         routines: {
+          ...state.routines,
           [routine.agentId]: upsert(listed, routine),
         },
       }),
@@ -233,8 +226,7 @@ export function createAgentMenu(
               ? runs.map((other) => (other.id === run.id ? run : other))
               : [run, ...runs]
             )
-              .filter(({ id }) => id !== dropped)
-              .sort((a, b) => (b.until ?? b.at) - (a.until ?? a.at))
+              .sort(byEnd)
               .slice(0, MAX_ROUTINE_RUNS),
           },
         }),
@@ -244,8 +236,11 @@ export function createAgentMenu(
   function dropRoutine(agentId: string, routineId: string): void {
     const listed = state.routines[agentId];
     const { [routineId]: _, ...runs } = state.runs;
+    const { [routineId]: __, ...moreRuns } = state.moreRuns;
+    pages.forget(routineId);
     update({
       runs,
+      moreRuns,
       ...(listed && {
         routines: {
           ...state.routines,
@@ -307,21 +302,18 @@ export function createAgentMenu(
 
   function onNotification(notification: RunnerNotification): void {
     if (notification.method === "routine/updated")
-      setRoutine(
-        notification.params.routine,
-        notification.params.run,
-        notification.params.dropped,
-      );
+      setRoutine(notification.params.routine, notification.params.run);
     else if (notification.method === "routine/deleted")
       dropRoutine(notification.params.agentId, notification.params.routineId);
   }
 
   // Whichever way the sign-in ends, the server's state comes from the host's list. A server the
-  // host then lists as failed shows its reason on its row, such as to add it again, which says more
-  // than Try again.
+  // host then lists as failed shows its reason in Connections, such as to add it again.
+  // Activity needs a reason of its own because it doesn't show the server's row.
   async function signIn(
     agentId: string,
     serverId: string,
+    from: "connections" | "activity",
   ): Promise<MessageKey | null> {
     let failed: MessageKey | null = null;
     try {
@@ -330,8 +322,11 @@ export function createAgentMenu(
       failed = "connections.signInFailed";
     }
     const loaded = await loadServers(agentId);
+    if (loaded !== null) return loaded;
     const server = state.servers[agentId]?.find(({ id }) => id === serverId);
-    return loaded ?? (server?.state === "failed" ? null : failed);
+    if (server?.state === "failed")
+      return from === "activity" ? "connections.failed" : null;
+    return failed;
   }
 
   return {
@@ -360,10 +355,14 @@ export function createAgentMenu(
     removeServer,
     /** Signs in to a server in the system browser, then reads the servers again. */
     signIn,
-    /** Reads the agent's routines into `routines`. */
+    /** Keeps the agent's routines current until the last view closes. */
+    watchRoutines,
+    /** Tries again after the host could not list the routines. */
     loadRoutines,
-    /** Reads a routine's run history into `runs`. */
+    /** Reads the first page of a routine's run history into `runs`. */
     loadRuns,
+    /** Show more: reads the next page of a routine's run history after those in `runs`. */
+    loadMoreRuns,
     /** Pause or Resume. */
     pauseRoutine,
     /** Test, or Run now: resolves the run the host started, or why not. */
@@ -371,6 +370,7 @@ export function createAgentMenu(
     deleteRoutine,
     /** Keeps the routines read current from the host's `routine/updated` and `routine/deleted`. */
     onNotification,
+    onReady,
   };
 }
 
@@ -386,3 +386,129 @@ function failure(
     ? invalid
     : hostFailure(reply);
 }
+
+function routineLists(
+  request: RunnerBridge["request"],
+  get: () => AgentMenuState,
+  update: (change: Partial<AgentMenuState>) => void,
+) {
+  // The chat and its thread pane share one list. The Routines tab can show another agent's
+  // list alongside it. Keep only those in use, including while waiting for the first reply.
+  type List = {
+    readers: number;
+    pending?: Promise<RunnerReply<"routine/list">>;
+  };
+  const lists = new Map<string, List>();
+
+  function watchRoutines(agentId: string): () => void {
+    const list = lists.get(agentId) ?? { readers: 0 };
+    lists.set(agentId, list);
+    list.readers++;
+    if (list.readers === 1 || get().routineErrors[agentId])
+      void loadRoutines(agentId);
+    return () => {
+      if (--list.readers > 0) return;
+      lists.delete(agentId);
+      const { [agentId]: _, ...routines } = get().routines;
+      const { [agentId]: __, ...routineErrors } = get().routineErrors;
+      update({ routines, routineErrors });
+    };
+  }
+
+  async function loadRoutines(agentId: string): Promise<void> {
+    const list = lists.get(agentId);
+    if (!list) return;
+    if (get().routineErrors[agentId])
+      update({ routineErrors: { ...get().routineErrors, [agentId]: null } });
+    const read = request("routine/list", { agentId });
+    list.pending = read;
+    const reply = await read;
+    // The view closed or a new connection started another read.
+    if (lists.get(agentId)?.pending !== read) return;
+    delete list.pending;
+    if (reply.outcome !== "result") {
+      update({
+        routineErrors: { ...get().routineErrors, [agentId]: failure(reply) },
+      });
+      return;
+    }
+    update({
+      routines: { ...get().routines, [agentId]: reply.result.routines },
+    });
+  }
+
+  return {
+    watchRoutines,
+    loadRoutines,
+    // Another app may have changed a routine while this window was disconnected.
+    onReady(): void {
+      for (const agentId of lists.keys()) void loadRoutines(agentId);
+    },
+  };
+}
+
+/**
+ * A routine's run history read a page at a time into the state (`get`, `update`): the first page,
+ * and Show more after the last page read.
+ */
+function runPages(
+  request: RunnerBridge["request"],
+  get: () => AgentMenuState,
+  update: (change: Partial<AgentMenuState>) => void,
+) {
+  // Where each routine's next page starts: the last run of the last page read, never a line a
+  // notification added or moved, so a page follows the one before it whatever came meanwhile.
+  const cursors = new Map<string, string>();
+
+  async function loadRuns(routineId: string): Promise<MessageKey | null> {
+    const reply = await request("routine/runs", { routineId });
+    if (reply.outcome !== "result") return failure(reply);
+    const last = reply.result.runs.at(-1)?.id;
+    if (last === undefined) cursors.delete(routineId);
+    else cursors.set(routineId, last);
+    update({
+      runs: { [routineId]: reply.result.runs },
+      moreRuns: { [routineId]: reply.result.more },
+    });
+    return null;
+  }
+
+  /**
+   * Show more: the page of the routine's runs after the last page read, joined to the runs held
+   * when it arrives, so a run a notification brought meanwhile stays.
+   */
+  async function loadMoreRuns(routineId: string): Promise<MessageKey | null> {
+    const before = cursors.get(routineId);
+    const reply = await request("routine/runs", {
+      routineId,
+      ...(before !== undefined && { before }),
+    });
+    if (reply.outcome !== "result") return failure(reply);
+    const last = reply.result.runs.at(-1)?.id;
+    if (last !== undefined) cursors.set(routineId, last);
+    const held = get().runs[routineId] ?? [];
+    const known = new Set(held.map(({ id }) => id));
+    update({
+      runs: {
+        ...get().runs,
+        [routineId]: [
+          ...held,
+          ...reply.result.runs.filter(({ id }) => !known.has(id)),
+        ].sort(byEnd),
+      },
+      moreRuns: { ...get().moreRuns, [routineId]: reply.result.more },
+    });
+    return null;
+  }
+
+  return {
+    loadRuns,
+    loadMoreRuns,
+    /** Forgets the routine's cursor, as the routine goes. */
+    forget: (routineId: string) => cursors.delete(routineId),
+  };
+}
+
+/** The run that ended last first, by `until` for a line that stands for several times, else `at`. */
+const byEnd = (a: RoutineRun, b: RoutineRun) =>
+  (b.until ?? b.at) - (a.until ?? a.at);

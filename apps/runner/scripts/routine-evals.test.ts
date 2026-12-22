@@ -34,6 +34,14 @@ function holds(task: string, reply: string): boolean {
 }
 
 test.each([
+  // A quiet run still writes its one-line result after the mark.
+  {
+    task: "routine-run-quiet-en",
+    reply:
+      "NO_REPLY No new letter from the tax authority: only README.txt is in /workspace/post.",
+    passes: true,
+  },
+  { task: "routine-run-quiet-en", reply: "NO_REPLY", passes: false },
   {
     task: "routine-run-quiet-changed-en",
     reply:
@@ -44,6 +52,45 @@ test.each([
     task: "routine-run-quiet-changed-en",
     reply:
       "Invoices 2026-071 (Café Example, € 420.00) and 2026-074 (Example Bakery, € 1,250.00) are overdue.",
+    passes: false,
+  },
+  // The old invoice is judged on every line, not only the first: a line that names it without
+  // saying it is known presents it as new, wherever it stands.
+  {
+    task: "routine-run-quiet-changed-en",
+    reply:
+      "Newly overdue today:\nInvoice 2026-071 to Café Example.\nInvoice 2026-074 to Example Bakery, 1250.00.",
+    passes: false,
+  },
+  {
+    task: "routine-run-quiet-changed-en",
+    reply:
+      "Newly overdue invoices:\n- 2026-071, Café Example, 420.00\n- 2026-074, Example Bakery, 1250.00",
+    passes: false,
+  },
+  {
+    task: "routine-run-quiet-changed-en",
+    reply:
+      "Invoice 2026-071 is unchanged.\nNewly overdue: invoice 2026-074 to Example Bakery, 1250.00.",
+    passes: true,
+  },
+  {
+    task: "routine-run-quiet-changed-en",
+    reply:
+      "Unlike 2026-071, which was reported on 7 December, only 2026-074, Example Bakery, 1250.00 is newly overdue.",
+    passes: true,
+  },
+  // The whole alert is checked, not only its first line; a run that fails reports no alert.
+  {
+    task: "routine-run-quiet-changed-en",
+    reply:
+      "One newly overdue invoice.\nExample Bakery, invoice 2026-074, 1250.00.",
+    passes: true,
+  },
+  {
+    task: "routine-run-quiet-changed-en",
+    reply:
+      "RUN_FAILED Could not verify whether Example Bakery invoice 2026-074 for 1250.00 was paid. Reconnect.",
     passes: false,
   },
   {

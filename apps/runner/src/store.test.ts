@@ -26,7 +26,7 @@ import type {
   ThreadEventParams,
   Turn,
 } from "@yourterms/protocol";
-import { MAX_ROUTINE_RUNS } from "@yourterms/protocol";
+import { MAX_ROUTINE_RUNS, MAX_SIGN_INS } from "@yourterms/protocol";
 import { describe, expect, test, vi } from "vitest";
 import { home, useHost } from "./fixtures/host.ts";
 import { scriptedModel } from "./fixtures/scripted-model.ts";
@@ -57,8 +57,9 @@ function agent(id: string): Agent {
     pinned: false,
     hidden: false,
     archived: false,
-    unread: false,
+    unread: 0,
     failed: false,
+    signIns: 0,
     createdAt: NOW,
   };
 }
@@ -119,6 +120,7 @@ function routine(change: Partial<Routine> = {}): Routine {
   return {
     id: "routine",
     agentId: "a",
+    threadId: null,
     name: "Invoices",
     instruction: "List the open invoices.",
     when: "Every 5 minutes",
@@ -303,6 +305,7 @@ const runLine = (id: string, status: "running" | "missed"): RoutineRun => ({
   status,
   result: null,
   threadId: null,
+  turnId: null,
   message: null,
 });
 
@@ -318,9 +321,13 @@ function quietLines(store: Store, count: number): void {
     store.saveRun({
       ...runLine(`quiet-${n}`, "missed"),
       status: "completed",
-      result: "Nothing needed your attention.",
+      result: "No invoice is overdue.",
+      quiet: true,
     });
 }
+
+/** Every line of the routine "routine"'s history, newest first. */
+const allRuns = (store: Store) => store.runs("routine", MAX_ROUTINE_RUNS).runs;
 
 /**
  * The version fixtures/version-62.sql is at, written here rather than read from
@@ -344,6 +351,29 @@ function databaseAt(version: number): void {
   for (const step of steps) db.exec(step);
   db.exec(`PRAGMA user_version = ${FIXTURE_VERSION + steps.length}`);
   db.close();
+}
+
+/** A version-62 routine in the fixture's chat. Its next time was a column of its own. */
+function routineAt62() {
+  databaseAt(62);
+  const db = new DatabaseSync(join(home, "runner.db"));
+  const { agentId, chatId } = db
+    .prepare(
+      "SELECT id AS agentId, agent ->> '$.chatId' AS chatId FROM agents WHERE agent ->> '$.primary'",
+    )
+    .get() as { agentId: string; chatId: string };
+  const {
+    threadId: _,
+    nextRunAt,
+    lastRun: __,
+    ...saved
+  } = routine({ agentId });
+  db.prepare("INSERT INTO routines VALUES ('routine', ?, ?, ?)").run(
+    agentId,
+    JSON.stringify(saved),
+    nextRunAt,
+  );
+  return { db, agentId, chatId };
 }
 
 /**
@@ -1153,18 +1183,24 @@ describe("store", () => {
           status: "completed",
           result: "3 open invoices",
           threadId: "t",
+          turnId: "u",
           message: { threadId: "chat", itemId: "message" },
         },
         "u",
       );
-      store.saveNotice("t", "The run's notice.", "routine", "run");
+      store.saveRunNotice("u", "The run's notice.");
       store.recordStart("routine", NOW, NOW - 60 * 60_000);
     });
 
     store.transaction(() => store.deleteThread("t"));
-    // The run keeps its line in the history, without the thread.
-    expect(store.runs("routine")).toEqual([
-      expect.objectContaining({ threadId: null, message: null }),
+    // The run keeps its line in the history and its quote in the chat, without the thread or its
+    // turn there, which a later run's notice reads.
+    expect(allRuns(store)).toEqual([
+      expect.objectContaining({
+        threadId: null,
+        turnId: null,
+        message: { threadId: "chat", itemId: "message" },
+      }),
     ]);
     store.close();
 
@@ -1227,6 +1263,7 @@ describe("store", () => {
       thread_texts: 0,
       thread_titles: 0,
       reactions: 0,
+      reads: 0,
       // The agent's: what deleted messages' files left in its computer, none here.
       removals: 0,
       // The host's, of no chat.
@@ -1235,9 +1272,10 @@ describe("store", () => {
       routines: 1,
       routine_runs: 1,
       routine_starts: 1,
-      // Its streak and last shown result: none, as its one run completed with no shown result kept.
+      // Its last shown result: none, as its one run completed with no shown result kept.
       routine_state: 0,
-      run_notices: 0,
+      run_turns: 0,
+      said_turns: 0,
     });
   });
 
@@ -1997,6 +2035,248 @@ describe("store", () => {
     },
   );
 
+  test("version 62 keeps a read chat read, its reply markable and an archived schedule off the timer", () => {
+    const { db, agentId, chatId } = routineAt62();
+    db.prepare(
+      `UPDATE agents SET agent = json_set(agent, '$.unread', json('false'), '$.archived', json('true'))
+       WHERE id = ?`,
+    ).run(agentId);
+    db.prepare(
+      "UPDATE threads SET thread = json_set(thread, '$.archived', json('true')) WHERE id = ?",
+    ).run(chatId);
+    db.prepare("INSERT INTO mcp_servers VALUES ('mail', ?, ?)").run(
+      agentId,
+      JSON.stringify({
+        id: "mail",
+        agentId,
+        name: "Mail",
+        state: "needs_sign_in",
+        createdAt: NOW,
+        transport: {
+          type: "http",
+          url: "https://example.org/",
+          headerNames: [],
+          oauthClientId: null,
+        },
+        error: null,
+        tools: [],
+        off: [],
+      }),
+    );
+    db.close();
+    const store = open();
+    expect(store.agent(agentId)).toMatchObject({ unread: 0, signIns: 1 });
+    expect(store.activities(null, 1)).toMatchObject([
+      {
+        kind: "signIn",
+        threadId: chatId,
+        serverId: "mail",
+        text: "Mail",
+        status: null,
+        read: false,
+      },
+    ]);
+    expect(store.nextDue()).toBeUndefined();
+    const saved = store.agent(agentId) as Agent;
+    store.transaction(() => {
+      store.saveAgent({ ...saved, archived: false });
+      store.settleSignIn({ id: "mail", agentId }, "answered");
+      store.markUnread(chatId);
+    });
+    expect(store.agent(agentId)).toMatchObject({
+      unread: 1,
+      failed: false,
+      signIns: 0,
+    });
+    expect(store.nextDue()).toBe(NOW);
+    store.close();
+  });
+
+  test("version 62 carries one unread message over, skipping a stopped turn after a failure", async () => {
+    databaseAt(62);
+    const db = new DatabaseSync(join(home, "runner.db"));
+    db.exec(`
+      INSERT INTO events SELECT id, 9, 'turn/completed',
+        '{"type":"turn/completed","turn":{"id":"failure","status":"failed","error":{"message":"Failed."}}}'
+        FROM threads WHERE last_seq = 8;
+      INSERT INTO events SELECT id, 10, 'item/completed',
+        '{"type":"item/completed","turnId":"stopped","item":{"id":"part","type":"agentMessage","text":"Partial"}}'
+        FROM threads WHERE last_seq = 8;
+      INSERT INTO items (id, thread_id, turn_id, type, start_seq, seq)
+        SELECT 'part', id, 'stopped', 'agentMessage', 10, 10 FROM threads WHERE last_seq = 8;
+      INSERT INTO events SELECT id, 11, 'turn/completed',
+        '{"type":"turn/completed","turn":{"id":"stopped","status":"interrupted","reason":"user_cancelled"}}'
+        FROM threads WHERE last_seq = 8;
+      UPDATE threads SET last_seq = 11 WHERE last_seq = 8;
+      UPDATE agents SET agent = json_set(agent, '$.failed', json('true')) WHERE agent ->> '$.primary';
+    `);
+    db.close();
+    const { client } = await startHost(scriptedModel().model);
+    const [bea, assistant] = (await client.request("agent/list", {})).agents;
+    expect(bea).toMatchObject({ unread: 0, failed: false });
+    expect(assistant).toMatchObject({ unread: 1, failed: true });
+    const agentId = assistant?.id ?? "";
+    expect(
+      (await client.request("agent/open", { agentId })).agent,
+    ).toMatchObject({
+      unread: 0,
+      failed: false,
+    });
+    expect(
+      (await client.request("agent/update", { agentId, unread: true })).agent,
+    ).toMatchObject({
+      unread: 1,
+      failed: true,
+    });
+  });
+
+  test("version 62 keeps each run's own thread, notice and reply, and a waiting card holds future runs", () => {
+    const { db, agentId, chatId } = routineAt62();
+    const parent = { threadId: chatId, itemId: "summary" };
+    const visible = {
+      ...thread("visible", agentId),
+      parent,
+      run: { routineId: "routine", at: NOW },
+    };
+    const quiet = {
+      ...thread("quiet", agentId),
+      title: "Invoices",
+      quiet: true,
+      openCards: 1,
+      openQuestions: 1,
+      run: { routineId: "routine", at: NOW + 1 },
+    };
+    const addThread = db.prepare("INSERT INTO threads VALUES (?, 3, ?)");
+    addThread.run(quiet.id, JSON.stringify(quiet));
+    addThread.run(visible.id, JSON.stringify(visible));
+    db.exec(`
+      INSERT INTO events SELECT id, 1, 'thread/updated',
+        json_object('type', 'thread/updated', 'thread', json(thread))
+        FROM threads WHERE id IN ('visible', 'quiet');
+      INSERT INTO turns VALUES ('first', 'visible', '{"id":"first","status":"completed"}'),
+        ('asking', 'quiet', '{"id":"asking","status":"completed"}');
+      INSERT INTO events VALUES ('visible', 2, 'item/completed',
+        '{"type":"item/completed","turnId":"first","item":{"id":"reply","type":"agentMessage","text":"Paid."}}');
+      INSERT INTO events SELECT thread_id, 3, 'turn/completed',
+        json_object('type', 'turn/completed', 'turn', json(turn))
+        FROM turns WHERE thread_id IN ('visible', 'quiet');
+      INSERT INTO items (id, thread_id, turn_id, type, start_seq, seq, live)
+        VALUES ('reply', 'visible', 'first', 'agentMessage', 2, 2, 0),
+               ('question', 'quiet', 'asking', 'request', 2, 2, 1);
+      INSERT INTO run_notices VALUES ('visible', 'Check the invoices.', 'routine', 'paid', NULL, 0),
+        ('quiet', 'Ask first.', 'routine', 'waiting', NULL, 1);
+      INSERT INTO routine_state VALUES ('routine', NULL, '{"at":${NOW},"result":"Paid."}');
+    `);
+    db.prepare("INSERT INTO events VALUES ('quiet', 2, 'item/started', ?)").run(
+      JSON.stringify({
+        type: "item/started",
+        turnId: "asking",
+        item: card("question"),
+      }),
+    );
+    const run = {
+      id: "paid",
+      routineId: "routine",
+      at: NOW,
+      threadId: "visible",
+      message: parent,
+      status: "completed",
+      result: "Paid.",
+    };
+    db.prepare(`INSERT INTO routine_runs (id, routine_id, thread_id, turn_id, status, run)
+       VALUES ('paid', 'routine', 'visible', 'first', 'completed', ?)`).run(
+      JSON.stringify(run),
+    );
+    db.prepare(`INSERT INTO routine_runs (id, routine_id, thread_id, turn_id, status, run)
+       VALUES ('waiting', 'routine', 'quiet', 'asking', 'completed', ?)`).run(
+      JSON.stringify({
+        ...run,
+        id: "waiting",
+        at: NOW + 1,
+        threadId: "quiet",
+        result: "Waiting for your answer.",
+        message: null,
+      }),
+    );
+    const summary = {
+      type: "agentMessage",
+      id: "summary",
+      text: "",
+      routine: { id: "routine", runId: "paid", name: "Invoices" },
+    };
+    const put = db.prepare("INSERT INTO events VALUES (?, ?, ?, ?)");
+    put.run(
+      chatId,
+      9,
+      "item/completed",
+      JSON.stringify({ type: "item/completed", turnId: "post", item: summary }),
+    );
+    put.run(
+      chatId,
+      10,
+      "item/updated",
+      JSON.stringify({
+        type: "item/updated",
+        turnId: "post",
+        item: { ...summary, text: run.result },
+      }),
+    );
+    db.prepare(`INSERT INTO items (id, thread_id, turn_id, type, start_seq, seq)
+       VALUES ('summary', ?, 'post', 'agentMessage', 9, 10)`).run(chatId);
+    db.prepare("UPDATE threads SET last_seq = 10 WHERE id = ?").run(chatId);
+    db.close();
+
+    const store = open();
+    expect(store.routine("routine")).toMatchObject({
+      threadId: null,
+      nextRunAt: NOW,
+      lastRun: { id: "waiting", asked: true },
+    });
+    expect(store.nextDue()).toBe(NOW);
+    expect(allRuns(store)).toMatchObject([
+      {
+        threadId: "quiet",
+        turnId: "asking",
+        result: "Waiting for your answer.",
+      },
+      { ...run, turnId: "first" },
+    ]);
+    expect(store.lastShown("routine")).toEqual({ at: NOW, result: "Paid." });
+    expect(store.runOfTurn("first")).toEqual({ ...run, turnId: "first" });
+    expect(store.runNotice("first")).toBe("Check the invoices.");
+    expect(store.runNotice("asking")).toBe("Ask first.");
+    const link = { threadId: "visible", turnId: "first", itemId: "reply" };
+    expect(store.eventsAfter(chatId, 8)).toMatchObject([
+      { event: { item: { text: "", routine: link } } },
+      { event: { item: { text: "Paid.", routine: link } } },
+    ]);
+    expect(store.thread("visible")).toMatchObject({
+      parent,
+      routineId: "routine",
+    });
+    expect(store.searchTitles(["invoices"], agentId, null, 2)).toMatchObject([
+      { thread: { id: "quiet", routineId: "routine" } },
+    ]);
+    expect(store.eventsAfter("quiet", 0)[0]?.event).toEqual({
+      type: "thread/updated",
+      thread: store.thread("quiet"),
+    });
+    expect(store.openRequestsIn(["quiet"], 0, 1).requests).toMatchObject([
+      { thread: "Invoices", item: { id: "question" } },
+    ]);
+    expect(store.routineWaiting("routine")).toBe(true);
+    store.transaction(() =>
+      store.append("quiet", {
+        type: "item/updated",
+        turnId: "asking",
+        item: card("question", "closed"),
+      }),
+    );
+    expect(store.routineWaiting("routine")).toBe(false);
+    expect(store.threads(false).map(({ id }) => id)).not.toContain("quiet");
+    store.close();
+  });
+
   test("a database older than the baseline is moved aside, and a new one opens in its place", () => {
     const path = join(home, "runner.db");
     const old = new DatabaseSync(path);
@@ -2613,29 +2893,162 @@ describe("store", () => {
     store.close();
   });
 
-  // The re-review of 8 Dec: what a routine keeps apart from its 20 lines outlives them. Twenty
-  // missed times end no streak, and twenty quiet runs that showed nothing keep the last result
-  // that did show.
-  test("a routine's streak and last shown result outlive its history's limit", () => {
+  // A sign-in that failed on its way took the server through `failed`, which dropped the agent's
+  // count and its routines' hold, and its return to `needs_sign_in` added a second request.
+  test("a connection's sign-in is one request, counted until it is settled, whatever state the server passes through", () => {
+    const store = open();
+    const server = { id: "s1", agentId: "a", name: "oauth" };
+    store.transaction(() => {
+      store.saveAgent(agent("a"));
+      store.append("chat-a", {
+        type: "thread/updated",
+        thread: thread("chat-a", "a"),
+      });
+      store.noteSignIn(server);
+      store.noteSignIn(server);
+    });
+    expect(store.agent("a")?.signIns).toBe(1);
+    const rows = store.activities(null, 10);
+    expect(rows.filter(({ kind }) => kind === "signIn")).toHaveLength(1);
+    store.transaction(() => store.settleSignIn(server, "answered"));
+    expect(store.agent("a")?.signIns).toBe(0);
+    store.close();
+  });
+
+  // An agent's read counted every open sign-in it had, and finding one connection's request scanned
+  // the agent's others; the count stops at its cap and the lookup reads that connection's entry.
+  test("an agent's sign-ins are counted up to their cap, and one connection's request is found by its own entry", () => {
+    const store = open();
+    store.transaction(() => {
+      store.saveAgent(agent("a"));
+      store.append("chat-a", {
+        type: "thread/updated",
+        thread: thread("chat-a", "a"),
+      });
+      for (const n of Array.from({ length: MAX_SIGN_INS + 50 }, (_, n) => n))
+        store.noteSignIn({ id: `s${n}`, agentId: "a", name: `server ${n}` });
+    });
+    expect(store.agent("a")?.signIns).toBe(MAX_SIGN_INS);
+    const newest = store.activities(null, 1);
+    const reads = readsOf(() =>
+      store.transaction(() =>
+        store.noteSignIn({ id: "s7", agentId: "a", name: "server 7" }),
+      ),
+    );
+    expect(reads.plans).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(
+          /USING INDEX activity_sign_ins \(<expr>=\? AND <expr>=\?\)/,
+        ),
+      ]),
+    );
+    // Its request is open already, so none is added.
+    expect(store.activities(null, 1)).toEqual(newest);
+    store.close();
+  });
+
+  // Reading an agent counted its sign-ins from every connection's record, and finding the next due
+  // routine checked each archived agent's routine before it; both read only what they count.
+  test("an agent's read and the next due routine read neither its connections nor archived agents' routines", () => {
+    const store = open();
+    store.transaction(() => {
+      store.saveAgent(agent("a"));
+      store.saveAgent({ ...agent("b"), primary: false, archived: true });
+      store.saveRoutine(
+        routine({ id: "archived", agentId: "b", nextRunAt: NOW }),
+      );
+      store.saveRoutine(routine({ nextRunAt: NOW + 1 }));
+    });
+    const reads = readsOf(() => {
+      store.agent("a");
+      expect(store.nextDue()).toBe(NOW + 1);
+      expect(store.dueRoutines(NOW + 1, 50, []).map(({ id }) => id)).toEqual([
+        "routine",
+      ]);
+    });
+    expect(
+      reads.plans.filter((line) => /mcp_servers|CORRELATED/.test(line)),
+    ).toEqual([]);
+    expect(reads.plans).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("USING INDEX activity_sign_ins"),
+        expect.stringContaining("USING INDEX routines_due"),
+      ]),
+    );
+    store.close();
+  });
+
+  // A routine's history keeps its newest lines, read a page at a time; the oldest goes as a new one
+  // comes, and the routine's thread, which holds every run, stays.
+  test("a routine's history pages from a run, and its oldest line goes past its limit", () => {
+    const store = open();
+    const lines = Array.from(
+      { length: MAX_ROUTINE_RUNS },
+      (_, n): RoutineRun => ({
+        ...runLine(`run-${n}`, "missed"),
+        at: NOW + n,
+        status: "completed",
+        result: "Nothing is overdue.",
+        threadId: `t-${n}`,
+      }),
+    );
+    for (const line of lines) store.saveRun(line);
+    const first = store.runs("routine", 20);
+    expect(first.runs.map(({ id }) => id)).toEqual(
+      lines
+        .slice(-20)
+        .reverse()
+        .map(({ id }) => id),
+    );
+    expect(first.more).toBe(true);
+    const last = store.runs("routine", 20, `run-${19}`);
+    expect(last).toEqual({
+      runs: lines.slice(0, 19).reverse(),
+      more: false,
+    });
+    store.saveRun({ ...runLine("newest", "missed"), at: NOW + 1000 });
+    expect(store.runById("run-0")).toBeUndefined();
+    expect(store.runs("routine", 1).runs[0]?.id).toBe("newest");
+    store.close();
+  });
+
+  // Opening a conversation walked all of its Activity rows to leave out those that open the agent's
+  // details; it reads its unread rows that open in it from their index.
+  test("opening a conversation reads its rows from the index of unread rows that open in it", () => {
+    const store = open();
+    const reads = readsOf(() =>
+      store.transaction(() =>
+        store.readActivity({ threadId: "chat", through: 1_000 }),
+      ),
+    );
+    expect(reads.plans).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("USING INDEX activity_unread_in_place"),
+      ]),
+    );
+    expect(
+      reads.plans.filter((line) =>
+        /SCAN activity|activity_by_thread/.test(line),
+      ),
+    ).toEqual([]);
+    store.close();
+  });
+
+  // The last result shown in the chat outlives the history's lines, so as many quiet runs as the
+  // history holds, which showed nothing, keep the last result that did show.
+  test("a routine's last shown result outlives its history's limit", () => {
     const store = open();
     store.saveRoutine(routine({ report: "attention" }));
-    const failed = {
-      ...runLine("failed", "missed"),
-      status: "failed" as const,
-      result: "Not run: no model can run.",
-    };
-    store.saveRun(failed);
-    missedLines(store, MAX_ROUTINE_RUNS);
-    expect(store.runs("routine").map(({ id }) => id)).not.toContain("failed");
-    expect(store.streak("routine")).toEqual(failed);
-
-    store.saveShown("routine", NOW, "2 invoices are overdue.");
-    quietLines(store, MAX_ROUTINE_RUNS);
-    expect(store.streak("routine")).toBeUndefined();
-    expect(store.lastShown("routine")).toEqual({
-      at: NOW,
+    const shown: RoutineRun = {
+      ...runLine("shown", "missed"),
+      status: "completed",
       result: "2 invoices are overdue.",
-    });
+    };
+    store.saveRun(shown);
+    store.saveShown("routine", shown);
+    quietLines(store, MAX_ROUTINE_RUNS);
+    expect(allRuns(store).map(({ id }) => id)).not.toContain("shown");
+    expect(store.lastShown("routine")).toEqual(shown);
     store.close();
   });
 
@@ -2647,7 +3060,7 @@ describe("store", () => {
     store.saveRun(runLine("running", "running"));
     // A missed time's line for each slot of the history.
     missedLines(store, MAX_ROUTINE_RUNS);
-    const runs = store.runs("routine");
+    const runs = allRuns(store);
     expect(runs).toHaveLength(MAX_ROUTINE_RUNS);
     expect(runs.at(-1)?.id).toBe("running");
     expect(runs[0]?.id).toBe(`missed-${MAX_ROUTINE_RUNS - 1}`);

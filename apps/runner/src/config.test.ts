@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import { streamText, type ToolSet, tool } from "ai";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { z } from "zod";
-import { catalogue } from "./catalogue.ts";
+import { cacheLifetime, catalogue } from "./catalogue.ts";
 import { checkKey, configuredModels, ERROR_BODY_LIMIT } from "./config.ts";
 import { type ModelServer, startModelServer } from "./fixtures/model-server.ts";
 import { hostTools, sdkTools } from "./tools.ts";
@@ -620,3 +620,11 @@ test("a request to Google's Gemini API sends every system message, the first one
 });
 
 type BodyMessage = { role: string; content: unknown };
+
+test("a route's cache lifetime is 5 minutes where it caches at breakpoints, an hour elsewhere", () => {
+  const breakpoints = catalogue.find((entry) => entry.cacheBreakpoints);
+  const keyed = catalogue.find((entry) => !entry.cacheBreakpoints);
+  expect(cacheLifetime(breakpoints?.id ?? "")).toBe(5 * 60_000);
+  expect(cacheLifetime(keyed?.id ?? "")).toBe(60 * 60_000);
+  expect(cacheLifetime("not-in-the-catalogue")).toBe(60 * 60_000);
+});

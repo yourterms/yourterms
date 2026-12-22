@@ -2,7 +2,6 @@ import type { Thread } from "@yourterms/protocol";
 import { expect, test } from "vitest";
 import {
   busyOf,
-  replaced,
   tabThreads,
   waitingIn,
   waitsOnYou,
@@ -35,12 +34,13 @@ const thread = (id: string, change: Partial<Thread> = {}): Thread => ({
 
 const ids = (list: Thread[]) => list.map(({ id }) => id);
 
-// The host's failed mark and an open card make a thread wait; an archived thread waits on no
-// one, as its cards cannot be answered until its agent is restored.
-test("a thread waits on the member while it has an open card or is failed, unless archived", () => {
+// Only a request waits on the member, so an open card makes a thread wait and a failure
+// does not; an archived thread waits on no one, as its cards cannot be answered until its agent is
+// restored.
+test("a thread waits on the member while it has an open card, not while it is failed, unless archived", () => {
   expect(waitsOnYou(thread("t"))).toBe(false);
   expect(waitsOnYou(thread("t", { openCards: 1 }))).toBe(true);
-  expect(waitsOnYou(thread("t", { failed: true }))).toBe(true);
+  expect(waitsOnYou(thread("t", { failed: true }))).toBe(false);
   expect(waitsOnYou(thread("t", { openCards: 1, archived: true }))).toBe(false);
 });
 
@@ -63,12 +63,12 @@ test("the Threads tab lists the busy threads and the pages newest activity first
     thread("idle-old", { lastActivityAt: 1 }),
     thread("idle-new", { lastActivityAt: 6 }),
     thread("asking", { openCards: 1, openQuestions: 1, lastActivityAt: 5 }),
-    // A failed thread Show more threads brought before its failed page: it waits all the same.
+    // A failed thread Show more threads brought: listed, waiting on no one.
     thread("older-failed", { failed: true, lastActivityAt: 0 }),
   ];
   const { threads, waiting } = tabThreads(listed, {
     busy,
-    mark: { waiting: 4, background: true },
+    mark: { waiting: 2, background: true },
   });
   expect(ids(threads)).toEqual([
     "exporting",
@@ -82,12 +82,7 @@ test("the Threads tab lists the busy threads and the pages newest activity first
     "older-failed",
   ]);
   expect(threads.find(({ id }) => id === "asking")?.openCards).toBe(1);
-  expect(ids(waiting ?? [])).toEqual([
-    "failed",
-    "asking",
-    "asking-busy",
-    "older-failed",
-  ]);
+  expect(ids(waiting ?? [])).toEqual(["asking", "asking-busy"]);
 });
 
 // Review of the Threads tab: a row whose message the chat had not loaded kept its page's title and
@@ -129,27 +124,21 @@ test("a thread the Threads tab shows only from the busy threads stays, idle, onc
   ]);
 });
 
-// Review of the Threads tab: a failed row read from its page kept Waiting for you showing, with a
-// count of 0, after the member saw the failure.
-test("once the last thread that waits is seen, its row waits no more and Waiting for you goes", () => {
+// A failed thread without a card shows no Waiting for you, whatever the chat counts failed.
+test("failed threads alone make nothing wait, and Waiting for you does not show", () => {
   const chat = thread("chat-a1", { parent: null, failedThreads: 1 });
   const failed = [thread("t1", { failed: true })];
-  const before = busyOf([chat], "chat-a1");
-  expect(tabThreads([], before, failed).waiting).toEqual(failed);
-  // Opened in another app: the chat's count first, then the thread's header.
-  const after = busyOf([{ ...chat, failedThreads: 0 }], "chat-a1");
-  expect(tabThreads([], after, failed).waiting).toBeNull();
-  const seen = replaced(failed, thread("t1"));
-  expect(tabThreads([], after, seen)).toEqual({
-    threads: [thread("t1")],
+  const mark = busyOf([chat, ...failed], "chat-a1");
+  expect(mark.mark.waiting).toBe(0);
+  expect(tabThreads([], mark, failed)).toEqual({
+    threads: failed,
     waiting: null,
   });
 });
 
-// The tab's count is the threads with a card the host lists as busy, and the failed ones
-// the chat counts without the window holding each; Waiting for you lists the busy ones and the
-// failed pages read, so with every page read the two agree.
-test("the Threads tab counts the chat's threads with a card and its failed ones, as Waiting for you lists them, and marks background work", () => {
+// The tab's count is the threads with a card the host lists as busy; Waiting for you
+// lists them, the failed pages read only joining the list, so the two agree.
+test("the Threads tab counts the chat's threads with a card, as Waiting for you lists them, and marks background work", () => {
   const elsewhere = thread("other", {
     openCards: 1,
     parent: { threadId: "chat-a2", itemId: "m" },
@@ -165,14 +154,14 @@ test("the Threads tab counts the chat's threads with a card and its failed ones,
     elsewhere,
   ];
   const { busy, mark } = busyOf(all, "chat-a1");
-  expect(mark).toEqual({ waiting: 3, background: true });
+  expect(mark).toEqual({ waiting: 2, background: true });
   // The failed pages: t1 again, which the busy list holds, and t4, which only fails.
   const failed = [
     thread("t1", { openCards: 3, failed: true }),
     thread("t4", { failed: true }),
   ];
   const { waiting } = tabThreads([], { busy, mark }, failed);
-  expect(ids(waiting ?? []).toSorted()).toEqual(["t1", "t4", "t6"]);
+  expect(ids(waiting ?? []).toSorted()).toEqual(["t1", "t6"]);
   expect(waiting).toHaveLength(mark.waiting);
   expect(busyOf([], "chat-a1").mark).toEqual({ waiting: 0, background: false });
 });
@@ -209,4 +198,16 @@ test("the Messages tab's count is the thread list's, whatever header the open ch
   expect(
     busyOf([{ ...listed, openCards: 2, archived: true }], "chat-a1").messages,
   ).toBe(0);
+});
+
+// A routine's thread hangs on its line in the chat, so its open card waits as any
+// thread's does, on the Threads tab and the agent's row.
+test("a routine's thread with an open card waits as any thread on the chat does", () => {
+  const chat = thread("chat-a1", { parent: null });
+  const routine = thread("routine", { openCards: 1, routineId: "r1" });
+  expect(waitingIn(chat, [chat, routine])).toEqual({
+    messages: 0,
+    threads: 1,
+  });
+  expect(busyOf([chat, routine], "chat-a1").mark.waiting).toBe(1);
 });
