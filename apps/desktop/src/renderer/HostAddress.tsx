@@ -14,7 +14,7 @@ export function HostAddress({
   return (
     <main className="grid h-full place-items-center overflow-y-auto p-6">
       <div className="grid w-[min(420px,100%)] gap-4">
-        <Logo className="size-10" />
+        <Logo className="w-10" />
         <div className="grid gap-1">
           <h1 className="font-semibold text-h1">{t("hostAddress.title")}</h1>
           <p className="text-fg-2">{t("hostAddress.description")}</p>
