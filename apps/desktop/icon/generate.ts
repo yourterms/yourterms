@@ -15,19 +15,19 @@ async function drawing(name: string): Promise<string> {
 }
 
 /**
- * The icon as PNG, `size` px square: the ground with corners of `radius`, `inset` from the edges,
- * and the mark on it. In a slot of 40 px or less, before the screen's scale, it is the small mark,
- * three quarters of the tile wide, and wider up to 20 px so it stays legible, with whole pixels
- * around it.
+ * The icon as PNG, `size` px square: the ground, a fine line of light along its edge, brightest at
+ * the top, and the mark, all cut to a tile `inset` from the edges with corners of `radius`.
+ *
+ * Up to a 36 px tile the mark is the small one, placed so the T's stem starts on a whole pixel and
+ * is a whole or half number of pixels wide, and its top is on a whole pixel. Up to 64 px the mark
+ * is a little larger than on its drawing.
  */
 async function render(
   size: number,
-  slot: number,
   { inset, radius, shadow }: { inset: number; radius: number; shadow: boolean },
 ): Promise<Buffer> {
-  const small = slot <= 40;
   const tile = size - 2 * inset;
-  const width = 2 * Math.round((tile * (slot <= 20 ? 0.84 : 0.75)) / 2);
+  const small = tile <= 36;
   const png: string = await page.webContents.executeJavaScript(`(async () => {
     const load = async (src) => {
       const image = new Image();
@@ -43,20 +43,34 @@ async function render(
     const ground = await load("${await drawing("ground.svg")}");
     const mark = await load("${await drawing(small ? "mark-small.svg" : "icon.icon/Assets/mark.svg")}");
     const tile = canvas();
-    tile.drawImage(ground, ${inset}, ${inset}, ${tile}, ${tile});
+    tile.translate(${inset}, ${inset});
+    tile.drawImage(ground, 0, 0, ${tile}, ${tile});
+    const outline = new Path2D();
+    outline.roundRect(0, 0, ${tile}, ${tile}, ${radius});
+    const light = tile.createLinearGradient(0, 0, 0, ${tile});
+    light.addColorStop(0, "rgb(255 255 255 / 0.42)");
+    light.addColorStop(0.3, "rgb(255 255 255 / 0.1)");
+    light.addColorStop(1, "rgb(255 255 255 / 0.05)");
+    tile.strokeStyle = light;
+    tile.lineWidth = ${2 * Math.max(1, (tile * 7) / 1024)}; // the outer half is cut off below
+    tile.stroke(outline);
     if (${small}) {
-      const height = ${width} * mark.height / mark.width;
-      tile.drawImage(mark, ${(size - width) / 2}, Math.round((${size} - height) / 2), ${width}, height);
+      // In mark-small.svg the T's stem starts at 834 and is 178 wide, and the T's top is at 141.
+      const scale = ${Math.round(tile / 4) / 2} / 178;
+      const left = Math.round((${tile} - mark.width * scale) / 2 + 834 * scale) - 834 * scale;
+      const top = Math.round((${tile} - mark.height * scale) / 2 + 141 * scale) - 141 * scale;
+      tile.drawImage(mark, left, top, mark.width * scale, mark.height * scale);
     } else {
-      tile.drawImage(mark, ${inset}, ${inset}, ${tile}, ${tile});
+      const side = ${tile <= 64 ? tile * 1.04 : tile};
+      tile.drawImage(mark, (${tile} - side) / 2, (${tile} - side) / 2, side, side);
     }
     tile.globalCompositeOperation = "destination-in";
-    tile.roundRect(${inset}, ${inset}, ${tile}, ${tile}, ${radius});
-    tile.fill();
+    tile.fill(outline);
     const icon = canvas();
     if (${shadow}) {
       icon.shadowColor = "rgb(0 0 0 / 0.3)";
-      icon.shadowOffsetY = icon.shadowBlur = ${size / 102.4};
+      icon.shadowOffsetY = ${(size * 12) / 1024};
+      icon.shadowBlur = ${(size * 24) / 1024};
     }
     icon.drawImage(tile.canvas, 0, 0);
     return icon.canvas.toDataURL("image/png");
@@ -64,31 +78,22 @@ async function render(
   return Buffer.from(png.slice(png.indexOf(",") + 1), "base64");
 }
 
-/**
- * The Windows and Linux icon: the tile fills the square, as neither system gives an icon a margin,
- * with corners a fifth of its side, as Claude's on Windows.
- */
+/** The Windows and Linux icon: the tile fills the square, as neither system gives it a margin. */
 function tile(size: number): Promise<Buffer> {
-  return render(size, size, { inset: 0, radius: size / 5, shadow: false });
+  return render(size, { inset: 0, radius: size * 0.17, shadow: false });
 }
 
 /**
- * The macOS icon on Apple's grid: an 824 px tile in the 1024 px square, with the template's corners
- * and shadow; at 16 and 32 pt, where that falls between pixels, a slightly larger one without a
- * shadow.
+ * The macOS icon on Apple's grid: an 824 px tile in the 1024 px square, with a shadow; up to 32 px,
+ * where that falls between pixels, a slightly larger one without a shadow.
  */
-function macTile(points: number, scale: 1 | 2): Promise<Buffer> {
-  const size = points * scale;
-  if (points <= 32) {
+function macTile(size: number): Promise<Buffer> {
+  if (size <= 32) {
     const inset = size / 16;
-    return render(size, points, { inset, radius: 3 * inset, shadow: false });
+    return render(size, { inset, radius: 3 * inset, shadow: false });
   }
   const unit = size / 1024;
-  return render(size, points, {
-    inset: 100 * unit,
-    radius: 185.4 * unit,
-    shadow: true,
-  });
+  return render(size, { inset: 100 * unit, radius: 185 * unit, shadow: true });
 }
 
 /** An .ico of PNG images, which Windows reads since Vista. */
@@ -119,19 +124,19 @@ async function ico(sizes: number[]): Promise<Buffer> {
  * does for ChatGPT's.
  */
 async function icns(): Promise<Buffer> {
-  const types: [string, number, 1 | 2][] = [
-    ["ic11", 16, 2],
-    ["ic12", 32, 2],
-    ["ic07", 128, 1],
-    ["ic13", 128, 2],
-    ["ic08", 256, 1],
-    ["ic14", 256, 2],
-    ["ic09", 512, 1],
-    ["ic10", 512, 2],
+  const types: [string, number][] = [
+    ["ic11", 32],
+    ["ic12", 64],
+    ["ic07", 128],
+    ["ic13", 256],
+    ["ic08", 256],
+    ["ic14", 512],
+    ["ic09", 512],
+    ["ic10", 1024],
   ];
   const parts: Buffer[] = [Buffer.alloc(8)];
-  for (const [type, points, scale] of types) {
-    const png = await macTile(points, scale);
+  for (const [type, size] of types) {
+    const png = await macTile(size);
     const head = Buffer.alloc(8);
     head.write(type, "ascii");
     head.writeUInt32BE(8 + png.length, 4);
@@ -162,6 +167,6 @@ void app.whenReady().then(async () => {
   );
   await writeFile(out("icon.icns"), await icns());
   // The macOS dock in the workspace build, which runs Electron's own app bundle (main.ts).
-  await writeFile(out("png/mac-512.png"), await macTile(256, 2));
+  await writeFile(out("png/mac-512.png"), await macTile(512));
   app.quit();
 });

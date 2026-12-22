@@ -1,6 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <title>YourTerms</title>
-  <!-- The ground the mark lies on, without its corners: the brand's Ink. icon.icon/icon.json holds
-       the same colour as its fill. -->
-  <rect width="1024" height="1024" fill="#1d1e1c"/>
+  <!-- The ground the mark lies on, without its corners: near-black, a shade lighter at the top, as
+       if lit from above. -->
+  <linearGradient id="light" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#4c4e49"/>
+    <stop offset="0.5" stop-color="#30322f"/>
+    <stop offset="1" stop-color="#222321"/>
+  </linearGradient>
+  <rect width="1024" height="1024" fill="url(#light)"/>
 </svg>

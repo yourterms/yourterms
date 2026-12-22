@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <title>YourTerms</title>
-  <!-- The mark of the app icon above 40 px, on its 1024 px square: the brand's YT monogram in
+  <!-- The mark of the app icon above 36 px, on its 1024 px square: the brand's YT monogram in
        Paper. -->
-  <g transform="translate(171.12 273.3787) scale(0.576667)" fill="#f9f8f4">
+  <g transform="translate(132 240.9333) scale(0.633333)" fill="#f9f8f4">
     <path d="M0 0H319V49L271 55Q225 60 248 102L387 349H391L526 110Q553 61 509 55L459 49V0H698V49L657 57Q623 63 595 111L420 416V607Q420 652 451 656L510 663V710H187V663L249 656Q278 652 278 607V417L99 105Q75 62 37 56L0 49Z" transform="scale(1 1.022)"/>
     <path d="M0 211C31 63 110 0 223 0H500Q604 0 667 -23L651 214L599 225Q583 63 452 63H419V610Q419 654 454 658L524 665V710H166V665L238 658Q274 654 274 610V63H218C139 63 91 107 49 218Z" transform="translate(533 146)"/>
   </g>
