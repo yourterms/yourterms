@@ -59,6 +59,10 @@ const squirrel: [string, ...string[]][] = [
     "semver (in Squirrel.Windows' launcher)",
     "Squirrel.Windows-semver-LICENSE.md",
   ],
+  [
+    "unzip, from zlib 1.1.3 (in Squirrel.Windows' Setup)",
+    "Squirrel.Windows-unzip-LICENSE.txt",
+  ],
   ["Mono.Cecil 0.11.2 (in Update.exe)", "Mono.Cecil-0.11.2-LICENSE.txt"],
   ["SharpCompress 0.17.1 (in Update.exe)", "SharpCompress-0.17.1-LICENSE.txt"],
   ["Bouncy Castle (in SharpCompress)", "BouncyCastle-License.txt"],
@@ -72,6 +76,17 @@ const squirrel: [string, ...string[]][] = [
   ["Mono.Options (in Update.exe)", "Mono.Options-LICENSE"],
   ["SimpleJson (in Update.exe)", "SimpleJson-LICENSE"],
   ["Splat (in Update.exe)", "Splat-COPYING"],
+  ["MarkdownSharp (in Update.exe)", "MarkdownSharp-LICENSE"],
+  [
+    "Reactive Extensions (a few functions, in Update.exe)",
+    "Rx-license.txt",
+    "NuGet.Squirrel-LICENSE.txt",
+  ],
+  ["vbAccelerator's ShellLink (in Update.exe)", "vbAccelerator-LICENSE.txt"],
+  [
+    "electron-winstaller 5.4.4 (its loading image, in Setup)",
+    "electron-winstaller-LICENSE",
+  ],
 ];
 
 const notices: Notice[] = [
