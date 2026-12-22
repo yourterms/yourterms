@@ -6,7 +6,7 @@ Which harness, model and effort each kind of work runs on. Agent definitions car
 
 | Work | Harness | Model | Effort | Codex access program |
 | --- | --- | --- | --- | --- |
-| Building, research, docs | Claude Code | `claude-opus-5-5` | `high` | none |
+| Building, research, docs | Claude Code | `claude-opus-5-6` | `high` | none |
 | Reviews, such as `pr-reviewer` and `prompt-reviewer` | Codex | `gpt-6.3-astra` | `xhigh` | `standard` |
 | Reviews of work made on a `gpt-6.3-astra` route | Claude Code | `claude-fable-5-2` | `xhigh` | none |
 | Long unattended work with a checkable end, such as making flaky tests pass, when the founder asks for it | Codex | `gpt-6.3-astra` | `persistent` | `standard` |
