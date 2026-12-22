@@ -1,0 +1,5 @@
+Squirrel.Windows builds NuGet from its own changed copy, https://github.com/Squirrel/NuGet. YourTerms
+changed files of that copy again for the Update.exe in this app, leaving out NuGet's XML document
+transforms and its code for reading from and publishing to package servers. The changes, to
+Squirrel's own files too, are in
+https://github.com/yourterms/yourterms/blob/main/apps/desktop/squirrel/update-exe.patch.
