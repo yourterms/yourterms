@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1255" height="854" viewBox="0 0 1255 854">
+  <title>YourTerms</title>
+  <!-- The mark of the app icon up to 36 px, cut to its edges, which generate.ts puts on whole
+       pixels: the brand's small YT monogram, with heavier strokes and serifs. -->
+  <g fill="#f9f8f4">
+    <path d="M0 0H330V72L285 79Q256 84 273 111L397 342L529 105Q546 77 512 75L478 72V0H717V72L674 79Q649 84 634 108L447 392V600Q447 628 474 632L529 640V712H186V640L245 632Q271 628 271 600V408L80 99Q68 77 45 76L0 72Z"/>
+    <path d="M0 206C39 62 112 0 231 0H499Q585 0 656 -24L644 218L566 226Q553 90 463 90H413V600Q413 628 442 632L516 642V713H130V642L207 632Q235 628 235 600V90H220C156 90 113 132 77 222Z" transform="translate(599 141)"/>
+  </g>
+</svg>

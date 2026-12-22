@@ -4,7 +4,7 @@ This is the standard for everything in this repository that is a prompt for an A
 
 For the files agents follow while developing, it targets current frontier models in Claude Code, Codex and opencode. [Product prompts](#product-prompts) run on the models the product supports, for customers' staff: the principles and the review checklist apply to them with that section's additions, and the parts about harnesses, loading and dispatch do not. How each harness loads these files, their formats, and what `just sync` generates are in [harness compatibility](harness-compatibility.md).
 
-Last checked against the vendor guidance under [Sources](#sources): 2026-11-03.
+Last checked against the vendor guidance under [Sources](#sources): 2026-12-22.
 
 ## Where each instruction goes
 
@@ -154,8 +154,8 @@ Apply to the changed prompt and the files it links. Each item is pass or a findi
 
 ## Sources
 
-Vendor guidance, fetched 2026-11-02:
+Vendor guidance, fetched 2026-12-22:
 
-- Anthropic: [Prompting best practices](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices), [Prompting Claude Opus 5](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5), [Prompting Claude Opus 5.5](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-5), [Effective context engineering](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents), [Skill authoring best practices](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/best-practices), Claude Code [memory](https://code.claude.com/docs/en/memory) and [subagents](https://code.claude.com/docs/en/sub-agents).
-- OpenAI: [Latest model guide](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6-astra), [GPT-5.6 prompt guidance](https://developers.openai.com/api/docs/guides/prompt-guidance-gpt-5p6), Codex [AGENTS.md](https://learn.chatgpt.com/docs/agent-configuration/agents-md) and [best practices](https://learn.chatgpt.com/docs/learn/best-practices).
+- Anthropic: [Prompting best practices](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices), [Prompting Claude Opus 5](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5), [Prompting Claude Opus 5.5](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-5), [Prompting Claude Opus 5.6](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6), [Effective context engineering](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents), [Skill authoring best practices](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/best-practices), Claude Code [memory](https://code.claude.com/docs/en/memory) and [subagents](https://code.claude.com/docs/en/sub-agents).
+- OpenAI: [Latest model guide](https://developers.openai.com/api/docs/guides/latest-model), [GPT-5.6 prompt guidance](https://developers.openai.com/api/docs/guides/prompt-guidance-gpt-5p6), Codex [AGENTS.md](https://learn.chatgpt.com/docs/agent-configuration/agents-md) and [best practices](https://learn.chatgpt.com/docs/learn/best-practices).
 - [agents.md specification](https://agents.md/).

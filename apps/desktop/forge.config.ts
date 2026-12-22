@@ -17,8 +17,9 @@ const debugBuild = Boolean(process.env.YOURTERMS_DEBUG_BUILD);
 export default {
   packagerConfig: {
     asar: true,
-    // The app icon (README.md#look-and-text): the packager takes icon.icns on macOS and icon.ico on
-    // Windows; the window's own icon files go into the app's resources (main.ts).
+    // The app icon (README.md#look-and-text): the packager takes icon.icon and icon.icns on
+    // macOS and icon.ico on Windows; the window's own icon files go into the app's resources
+    // (main.ts).
     icon: "icon/icon",
     extraResource: ["icon/png", "icon/icon.ico"],
     ...(debugBuild && { name: "YourTerms Debug" }),
