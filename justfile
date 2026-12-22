@@ -146,6 +146,7 @@ desktop-mac-sign identity timestamp="apple":
     set -euo pipefail
     version=$(python3 -c 'import json; print(json.load(open("apps/desktop/package.json"))["version"])')
     entitlements=$PWD/apps/desktop/entitlements
+    layout=$PWD/apps/desktop/disk-image
     cd apps/desktop/out
     app=YourTerms-darwin-arm64/YourTerms.app
     if [ "{{ identity }}" = "-" ]; then
@@ -172,15 +173,19 @@ desktop-mac-sign identity timestamp="apple":
     codesign --verify --deep --strict --verbose=2 "$app"
     codesign -d -r- "$app"
     # The update zip and the disk image hold the same signed app; ditto keeps the bundle's links,
-    # modes and attributes. The image also holds a link to Applications to drag it onto.
+    # modes and attributes. The image also holds a link to Applications to drag it onto, and what
+    # Finder lays its window out by; that names the volume, so -volname never changes.
     ditto -c -k --keepParent "$app" "YourTerms-$version-mac-arm64.zip"
     stage=$(mktemp -d)
     trap 'rm -rf "$stage"' EXIT
     ditto "$app" "$stage/YourTerms.app"
     ln -s /Applications "$stage/Applications"
+    cp "$layout/DS_Store" "$stage/.DS_Store"
+    mkdir "$stage/.background"
+    cp "$layout/background.tiff" "$stage/.background/"
     hdiutil create -quiet -volname YourTerms -srcfolder "$stage" -format UDZO -ov "YourTerms-$version-arm64.dmg"
 
-# Start the macOS app from its disk image in apps/desktop/out on a profile of its own, and fail unless its window comes up and it reports the version in its package.json (docs/releasing.md#the-macos-app).
+# Check the macOS disk image in apps/desktop/out: fail unless it holds the checked-in files its window is laid out by, and the app, started from it on a profile of its own, opens its window and reports the version in its package.json (docs/releasing.md#the-macos-app).
 [macos]
 desktop-mac-check:
     #!/usr/bin/env bash
@@ -196,9 +201,11 @@ desktop-mac-check:
         rm -rf "$profile"
     }
     trap cleanup EXIT
+    hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mount" "$dmg"
+    cmp apps/desktop/disk-image/DS_Store "$mount/.DS_Store"
+    cmp apps/desktop/disk-image/background.tiff "$mount/.background/background.tiff"
     # Start the app as the image holds it, on a profile of its own, and ask Chromium's debugging
     # endpoint for its user agent, which carries the app's version, and for its window's page.
-    hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mount" "$dmg"
     codesign --verify --deep --strict "$mount/YourTerms.app"
     "$mount/YourTerms.app/Contents/MacOS/YourTerms" --user-data-dir="$profile" --remote-debugging-port=0 &
     pid=$!
