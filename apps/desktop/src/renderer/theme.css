@@ -115,9 +115,8 @@
      as Slack's highlight, one value for light and dark. */
   --color-arrival: rgb(230 181 93 / 0.2);
 
-  /* The logo: brackets and dot. */
-  --color-logo-bracket: light-dark(#171715, #f4f4f1);
-  --color-logo-dot: light-dark(#d9482a, #f26b4b);
+  /* The logo, in the brand's Ink and Paper. */
+  --color-logo: light-dark(#1d1e1c, #f9f8f4);
 
   /* The fonts; where each is used, and why, is in the desktop README's Look and text. */
   /* Emoji as Slack draws them: Apple's on macOS, where its font is found first, and the bundled

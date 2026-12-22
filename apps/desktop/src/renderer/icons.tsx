@@ -367,13 +367,22 @@ export function Spinner({ small = false }: { small?: boolean }) {
   );
 }
 
-// The bracket mark: ink brackets with a deep tomato dot on light, chalk and tomato on dark.
+// The brand's YT monogram, in the drawing for letters wider than 32 px.
 export function Logo({ className }: { className: string }) {
   return (
-    <svg viewBox="0 0 16 16" aria-hidden="true" className={className}>
-      <path className="fill-logo-bracket" d="M1 2H5V4H3V12H5V14H1Z" />
-      <path className="fill-logo-bracket" d="M15 2H11V4H13V12H11V14H15Z" />
-      <circle className="fill-logo-dot" cx="8" cy="8" r="2.25" />
+    <svg
+      viewBox="0 0 1200 856"
+      aria-hidden="true"
+      className={`fill-logo ${className}`}
+    >
+      <path
+        transform="scale(1 1.022)"
+        d="M0 0H319V49L271 55Q225 60 248 102L387 349H391L526 110Q553 61 509 55L459 49V0H698V49L657 57Q623 63 595 111L420 416V607Q420 652 451 656L510 663V710H187V663L249 656Q278 652 278 607V417L99 105Q75 62 37 56L0 49Z"
+      />
+      <path
+        transform="translate(533 146)"
+        d="M0 211C31 63 110 0 223 0H500Q604 0 667 -23L651 214L599 225Q583 63 452 63H419V610Q419 654 454 658L524 665V710H166V665L238 658Q274 654 274 610V63H218C139 63 91 107 49 218Z"
+      />
     </svg>
   );
 }
