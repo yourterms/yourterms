@@ -1,7 +1,8 @@
 <!doctype html>
 <!-- The background of the macOS disk image's window (docs/releasing.md#the-disk-images-window), at
-     640 by 400: 1 CSS px is 1 pt. Finder draws the title bar and, on the white panel left and right
-     of the arrow, the app and the Applications folder with their names. -->
+     640 by 404: 1 CSS px is 1 pt, and the last 4 show only under a title bar of 28 pt. Finder draws
+     the title bar and, on the white panel left and right of the arrow, the app and the Applications
+     folder with their names. -->
 <html lang="en">
   <head>
     <meta charset="utf-8" />
@@ -14,14 +15,14 @@
       body {
         position: relative;
         width: 640px;
-        height: 400px;
+        height: 404px;
         margin: 0;
         overflow: hidden;
         /* The brand's frame light. */
         background:
           radial-gradient(ellipse 32% 240px at 28% -125px, #ffefd3, transparent),
           radial-gradient(ellipse 44% 415px at 0 -105px, #8cbfb9, transparent 91%),
-          radial-gradient(ellipse 32% 410px at -5% 110%, #c8d4e4, transparent 94%),
+          radial-gradient(ellipse 32% 410px at -5% 440px, #c8d4e4, transparent 94%),
           #e0e6e5;
       }
       .wordmark {
@@ -40,7 +41,7 @@
       }
       .panel {
         position: absolute;
-        inset: 76px 20px 20px;
+        inset: 76px 20px 24px;
         border-radius: 12px;
         background: #ffffff;
         box-shadow: 0 0 0 1px #cfd1cc;
