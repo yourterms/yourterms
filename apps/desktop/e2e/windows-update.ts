@@ -4,8 +4,8 @@
 //
 // - `build <folder>`: builds the app twice from this checkout with Electron Forge's Squirrel maker,
 //   as version A and version B, with a throwaway Stable key built in for the real one and a local
-//   stand-in for GitHub's release list, as the updater's tests put theirs, and signs B's list with
-//   that key. The checkout's files it changes for the builds are put back when it ends.
+//   stand-in for GitHub's release list, as the updater's tests put theirs, checks that both hold our
+//   own Update.exe (squirrel/), and signs B's list with that key. The checkout's files it changes for the builds are put back when it ends.
 // - `run <folder>`: installs A with its Setup and checks, against the stand-in serving B, that a
 //   download alone changes nothing a start opens, that A's Restart to update opens B, what a
 //   restart held back or tried from a second profile does, and what Squirrel leaves when B's folder
@@ -30,6 +30,7 @@ import {
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { inflateRawSync } from "node:zlib";
 
 const root = path.resolve(import.meta.dirname, "../../..");
 const [A, B] = ["2027.1.1", "2027.1.2"];
@@ -83,6 +84,64 @@ async function until<T>(
   throw new Error(`${what} did not happen within ${limit} s`);
 }
 
+/** The bytes of the file `name` in `archive`, a zip or a program that holds one, as Setup does. */
+function inZip(archive: Buffer, name: string): Buffer {
+  const end = archive.lastIndexOf("PK\x05\x06");
+  const list = end - archive.readUInt32LE(end + 12);
+  // Offsets in the zip count from its own start.
+  const start = list - archive.readUInt32LE(end + 16);
+  for (let at = list; at < end; ) {
+    const nameEnd = at + 46 + archive.readUInt16LE(at + 28);
+    const found = archive.toString("utf8", at + 46, nameEnd);
+    if (found.replaceAll("\\", "/") === name) {
+      const file = start + archive.readUInt32LE(at + 42);
+      const data =
+        file +
+        30 +
+        archive.readUInt16LE(file + 26) +
+        archive.readUInt16LE(file + 28);
+      const bytes = archive.subarray(
+        data,
+        data + archive.readUInt32LE(at + 20),
+      );
+      return archive.readUInt16LE(at + 10) === 0
+        ? bytes
+        : inflateRawSync(bytes);
+    }
+    at =
+      nameEnd + archive.readUInt16LE(at + 30) + archive.readUInt16LE(at + 32);
+  }
+  throw new Error(`no ${name} in the zip`);
+}
+
+/**
+ * Checks that the Setup and the package of `version` in `made` hold our own Update.exe: Setup's as
+ * it is, the package's with the app's icon, which electron-winstaller sets with rcedit. An update
+ * installs the package's.
+ */
+function holdOurUpdater(made: string, version: string, work: string): void {
+  const desktop = path.join(root, "apps/desktop");
+  const ours = path.join(desktop, "squirrel/Update.exe");
+  const withIcon = path.join(work, "Update.exe");
+  copyFileSync(ours, withIcon);
+  run(path.join(desktop, "out/squirrel-tools/rcedit.exe"), [
+    withIcon,
+    "--set-icon",
+    path.join(desktop, "icon/icon.ico"),
+  ]);
+  const setup = readFileSync(path.join(made, setupOf(version)));
+  const pack = readFileSync(path.join(made, packageOf(version)));
+  expect(
+    [
+      inZip(setup, "Update.exe").equals(readFileSync(ours)),
+      inZip(setup, packageOf(version)).equals(pack),
+      inZip(pack, "lib/net45/squirrel.exe").equals(readFileSync(withIcon)),
+    ],
+    [true, true, true],
+  );
+  log(`Setup and package of ${version} hold our Update.exe`);
+}
+
 function build(): void {
   mkdirSync(folder, { recursive: true });
   const work = mkdtempSync(path.join(tmpdir(), "windows-update-"));
@@ -124,6 +183,7 @@ function build(): void {
         { cwd: root, stdio: "inherit", shell: true },
       );
       fact(`Forge packaged and made ${version} in ${seconds(since)}`);
+      holdOurUpdater(out, version, work);
       for (const [from, to] of [
         [setupOf(version), setupOf(version)],
         [packageOf(version), packageOf(version)],

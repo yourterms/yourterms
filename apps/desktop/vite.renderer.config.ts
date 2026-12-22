@@ -47,12 +47,12 @@ const pdfjs = path.dirname(
 // through the `pdfjs-data` modules below. PDF.js's Liberation fonts (GPL with a font exception)
 // are not bundled at all (src/renderer/viewer/pdf.ts). Squirrel.Windows, whose Update.exe and
 // launcher the Windows install carries, comes from Forge's Squirrel maker after this build, and
-// electron-winstaller ships none of its licences, so the repository keeps them (notices/).
-// Squirrel.Windows 2.0.1's programs, as electron-winstaller vendors them: its launcher (with the
-// semver library) and Update.exe, into which its build merges the libraries below (Update.csproj's
-// ILRepack step and Squirrel.csproj's packages at 2.0.1, and the code they carry, such as Bouncy
-// Castle's cipher in SharpCompress). Each licence is its project's at that version, except
-// DeltaCompressionDotNet's, which 1.1.0 does not carry: its project's own, MS-PL.
+// electron-winstaller ships none of its licences, so the repository keeps them (notices/):
+// Squirrel.Windows 2.0.1's programs: Setup and the launcher, as electron-winstaller vendors them,
+// with its loading image and the semver library in the launcher, and our own build of Update.exe
+// (squirrel/), with the libraries its build merges (Update.csproj's ILRepack step and
+// squirrel/inputs.txt) and the code of others that these and Squirrel's own sources carry, such as
+// Bouncy Castle's cipher in SharpCompress. Each licence is its project's at that version.
 const squirrel: [string, ...string[]][] = [
   ["Squirrel.Windows 2.0.1", "Squirrel.Windows-COPYING"],
   [
@@ -66,14 +66,7 @@ const squirrel: [string, ...string[]][] = [
     "NuGet, Squirrel's fork (in Update.exe)",
     "NuGet.Squirrel-LICENSE.txt",
     "NuGet.Squirrel-COPYRIGHT.txt",
-  ],
-  [
-    "Microsoft.Web.Xdt 2.1.1 (in Update.exe)",
-    "Microsoft.Web.Xdt-2.1.1-EULA.txt",
-  ],
-  [
-    "DeltaCompressionDotNet 1.1.0 (in Update.exe)",
-    "DeltaCompressionDotNet-LICENSE",
+    "NuGet.Squirrel-CHANGES.txt",
   ],
   ["WpfAnimatedGif 1.4.15 (in Update.exe)", "WpfAnimatedGif-LICENSE.txt"],
   ["Mono.Options (in Update.exe)", "Mono.Options-LICENSE"],

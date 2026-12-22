@@ -88,10 +88,98 @@ jobs:
           fail-on-severity: high
           fail-on-scopes: runtime, development, unknown
 
+  # Whether update-exe, below, has to run: on a pull request or a push, when it changes that job's
+  # folder or this file; in the full tier always. Anything unclear is a yes, or fails here.
+  update-exe-changed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      rebuild: ${{ steps.look.outputs.rebuild }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      # A pull request is checked out merged into its base, so its first parent is the base.
+      - id: look
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        run: |
+          changed=$(git diff --name-only HEAD^1 HEAD -- apps/desktop/squirrel .github/workflows/ci.yml)
+          [ -n "$changed" ] || echo "rebuild=no" >> "$GITHUB_OUTPUT"
+
+  # The Update.exe that the Windows app ships, built again from Squirrel.Windows' source with our
+  # patch and compared with the committed one byte for byte (docs/releasing.md#the-windows-app).
+  # The build gets only what is fetched here, by commit or by checksum. When the bytes differ, the
+  # built file is the run's artifact, to commit with the change that made it differ.
+  update-exe:
+    needs: update-exe-changed
+    if: needs.update-exe-changed.outputs.rebuild != 'no'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      SQUIRREL: eef37460aef77b2f9de8cd2237c1e55b344a6554 # Squirrel.Windows 2.0.1
+      NUGET: 50f8d9e438fe948d7109501bd10f6024d0585b70 # its vendor/nuget submodule
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch the sources and apply the patch
+        run: |
+          fetch() {
+            git init -q "$1"
+            git -C "$1" config core.autocrlf false
+            git -C "$1" config core.eol lf
+            git -C "$1" fetch -q --depth 1 "https://github.com/Squirrel/$2" "$3"
+            git -C "$1" checkout -q FETCH_HEAD
+          }
+          fetch /c/squirrel Squirrel.Windows "$SQUIRREL"
+          fetch /c/squirrel/vendor/nuget NuGet "$NUGET"
+          rm /c/squirrel/vendor/nuget/lib/Microsoft.Web.XmlTransform.dll
+          git -C /c/squirrel apply --ignore-whitespace "$GITHUB_WORKSPACE/apps/desktop/squirrel/update-exe.patch"
+      - name: Fetch the packages and the .NET SDK
+        run: |
+          list="$GITHUB_WORKSPACE/apps/desktop/squirrel/inputs.txt"
+          mkdir /c/inputs /c/dotnet /c/reference
+          cd /c/inputs
+          curl -fsSL --retry 3 --fail-early --remote-name-all $(sed 's/.*  //' "$list")
+          sed 's|  .*/|  |' "$list" | sha256sum -c --strict -
+          /c/Windows/System32/tar.exe -xf dotnet-sdk-*.zip -C /c/dotnet
+          /c/Windows/System32/tar.exe -xf microsoft.netframework.referenceassemblies.*.nupkg -C /c/reference
+      - name: Build
+        working-directory: C:\squirrel
+        env:
+          DOTNET_CLI_TELEMETRY_OPTOUT: 1
+          NUGET_PACKAGES: C:\packages\
+        run: |
+          /c/dotnet/dotnet.exe build src/Update/Update.csproj -c Release \
+            -p:Version=2.0.1 -p:Deterministic=true -p:DebugType=none \
+            '-p:RestoreSources=C:\inputs' \
+            -p:AutomaticallyUseReferenceAssemblyPackages=false \
+            '-p:TargetFrameworkRootPath=C:\reference\build'
+      - name: Compare it with the committed one
+        run: |
+          built=/c/squirrel/build/Release/net45/Update.exe
+          sha256sum "$built" apps/desktop/squirrel/Update.exe
+          if grep -aqE 'DeltaCompressionDotNet|Microsoft\.Web\.XmlTransform' "$built"; then
+            echo "Update.exe holds a library the patch leaves out"
+            exit 1
+          fi
+          cmp "$built" apps/desktop/squirrel/Update.exe
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: update-exe
+          path: C:\squirrel\build\Release\net45\Update.exe
+          if-no-files-found: ignore
+          retention-days: 7
+
   # The one required check: fails when any job above failed or was cancelled.
   ci-ok:
     if: always()
-    needs: [check, secrets, dependency-review]
+    needs: [check, secrets, dependency-review, update-exe-changed, update-exe]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

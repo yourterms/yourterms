@@ -1,0 +1,322 @@
+diff --git a/src/Directory.Build.props b/src/Directory.Build.props
+index 9f2f3bf..62af5f9 100644
+--- a/src/Directory.Build.props
++++ b/src/Directory.Build.props
+@@ -15,11 +15,6 @@
+     <Product>Squirrel</Product>
+   </PropertyGroup>
+ 
+-  <ItemGroup Condition=" '$(MSBuildProjectExtension)'=='.csproj' ">
+-    <PackageReference Include="Microsoft.SourceLink.GitHub" Version="1.0.0-beta2-18618-05" PrivateAssets="All" />
+-    <PackageReference Include="Nerdbank.GitVersioning" Version="2.1.65" PrivateAssets="All" />
+-  </ItemGroup>
+-
+   <PropertyGroup Condition=" '$(MSBuildProjectExtension)'=='.vcxproj' ">
+     <Platform Condition=" '$(Platform)' == '' OR '$(Platform)' == 'AnyCPU' ">Win32</Platform>
+     <IntDir>$(BaseIntermediateOutputPath)$(Configuration)\$(Platform)\</IntDir>
+diff --git a/src/Squirrel/Squirrel.csproj b/src/Squirrel/Squirrel.csproj
+index e0325bc..075d202 100644
+--- a/src/Squirrel/Squirrel.csproj
++++ b/src/Squirrel/Squirrel.csproj
+@@ -13,12 +13,14 @@
+   </ItemGroup>
+ 
+   <ItemGroup>
+-    <PackageReference Include="DeltaCompressionDotNet" Version="1.1.0.0" />
+-    <PackageReference Include="Microsoft.Web.Xdt" Version="2.1.1" />
+     <PackageReference Include="Mono.Cecil" Version="0.11.2" />
+     <PackageReference Include="SharpCompress" Version="0.17.1.0" />
+   </ItemGroup>
+ 
++  <ItemGroup>
++    <Compile Remove="DeltaPackage.cs;BinaryPatchUtility.cs" />
++  </ItemGroup>
++
+   <ItemGroup>
+     <Reference Include="Microsoft.CSharp" />
+     <Reference Include="System.Net.Http" />
+diff --git a/src/Squirrel/UpdateManager.ApplyReleases.cs b/src/Squirrel/UpdateManager.ApplyReleases.cs
+index 43e51c2..73afd23 100644
+--- a/src/Squirrel/UpdateManager.ApplyReleases.cs
++++ b/src/Squirrel/UpdateManager.ApplyReleases.cs
+@@ -335,43 +335,8 @@ async Task<ReleaseEntry> createFullPackagesFromDeltas(IEnumerable<ReleaseEntry>
+                     return releasesToApply.MaxBy(x => x.Version).FirstOrDefault();
+                 }
+ 
+-                if (!releasesToApply.All(x => x.IsDelta)) {
+-                    throw new Exception("Cannot apply combinations of delta and full packages");
+-                }
+-
+-                // Progress calculation is "complex" here. We need to known how many releases, and then give each release a similar amount of
+-                // progress. For example, when applying 5 releases:
+-                //
+-                // release 1: 00 => 20
+-                // release 2: 20 => 40
+-                // release 3: 40 => 60
+-                // release 4: 60 => 80
+-                // release 5: 80 => 100
+-                // 
+-
+-                // Smash together our base full package and the nearest delta
+-                var ret = await Task.Run(() => {
+-                    var basePkg = new ReleasePackage(Path.Combine(rootAppDirectory, "packages", currentVersion.Filename));
+-                    var deltaPkg = new ReleasePackage(Path.Combine(rootAppDirectory, "packages", releasesToApply.First().Filename));
+-
+-                    var deltaBuilder = new DeltaPackageBuilder(Directory.GetParent(this.rootAppDirectory).FullName);
+-
+-                    return deltaBuilder.ApplyDeltaPackage(basePkg, deltaPkg,
+-                        Regex.Replace(deltaPkg.InputPackageFile, @"-delta.nupkg$", ".nupkg", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
+-                        x => progress.ReportReleaseProgress(x));
+-                });
+-
+-                progress.FinishRelease();
+-
+-                if (releasesToApply.Count() == 1) {
+-                    return ReleaseEntry.GenerateFromFile(ret.InputPackageFile);
+-                }
+-
+-                var fi = new FileInfo(ret.InputPackageFile);
+-                var entry = ReleaseEntry.GenerateFromFile(fi.OpenRead(), fi.Name);
+-
+-                // Recursively combine the rest of them
+-                return await createFullPackagesFromDeltas(releasesToApply.Skip(1), entry, progress);
++                // UpdateApp and --update then take the full package instead
++                throw new NotSupportedException("This build applies no delta packages");
+             }
+ 
+             void executeSelfUpdate(SemanticVersion currentVersion)
+diff --git a/src/Update/Program.cs b/src/Update/Program.cs
+index e1330bc..dd91df3 100644
+--- a/src/Update/Program.cs
++++ b/src/Update/Program.cs
+@@ -367,13 +367,8 @@ public void Releasify(string package, string targetDir = null, string packagesDi
+ 
+                 processed.Add(rp.ReleasePackageFile);
+ 
+-                var prev = ReleaseEntry.GetPreviousRelease(previousReleases, rp, targetDir);
+-                if (prev != null && generateDeltas) {
+-                    var deltaBuilder = new DeltaPackageBuilder(null);
+-
+-                    var dp = deltaBuilder.CreateDeltaPackage(prev, rp,
+-                        Path.Combine(di.FullName, rp.SuggestedReleaseFileName.Replace("full", "delta")));
+-                    processed.Insert(0, dp.InputPackageFile);
++                if (generateDeltas && ReleaseEntry.GetPreviousRelease(previousReleases, rp, targetDir) != null) {
++                    throw new NotSupportedException("This build creates no delta packages; pass --no-delta");
+                 }
+             }
+ 
+diff --git a/src/Update/Update.csproj b/src/Update/Update.csproj
+index 01f8c7f..b61705c 100644
+--- a/src/Update/Update.csproj
++++ b/src/Update/Update.csproj
+@@ -26,7 +26,7 @@
+   </ItemGroup>
+ 
+   <ItemGroup>
+-    <PackageReference Include="ILRepack" Version="1.26.0" PrivateAssets="All" />
++    <PackageReference Include="ILRepack" Version="2.0.44" PrivateAssets="All" />
+   </ItemGroup>
+ 
+   <ItemGroup>
+@@ -37,7 +37,7 @@
+   <PropertyGroup Condition=" '$(Configuration)' == 'Release' ">
+     <PostBuildEvent>
+       cd "$(TargetDir)"
+-      "$(NuGetPackageRoot)ilrepack\1.26.0\tools\ILRepack.exe" /internalize /out:$(TargetFileName).tmp $(TargetFileName) WpfAnimatedGif.dll SharpCompress.dll Microsoft.Web.XmlTransform.dll DeltaCompressionDotNet.dll DeltaCompressionDotNet.MsDelta.dll Squirrel.dll NuGet.Squirrel.dll Mono.Cecil.dll
++      "$(NuGetPackageRoot)ilrepack\2.0.44\tools\ILRepack.exe" /internalize /out:$(TargetFileName).tmp $(TargetFileName) WpfAnimatedGif.dll SharpCompress.dll Squirrel.dll NuGet.Squirrel.dll Mono.Cecil.dll
+       del "$(TargetFileName)"
+       ren "$(TargetFileName).tmp" "$(TargetFileName)"
+     </PostBuildEvent>
+diff --git a/vendor/nuget/src/Core/Core.csproj b/vendor/nuget/src/Core/Core.csproj
+index a5972a3e..a2f5ab4b 100644
+--- a/vendor/nuget/src/Core/Core.csproj
++++ b/vendor/nuget/src/Core/Core.csproj
+@@ -134,7 +134,6 @@
+     <Compile Include="Http\Shim\IShimController.cs" />
+     <Compile Include="Http\Shim\IShimControllerProvider.cs" />
+     <Compile Include="Http\Shim\IShimWebRequest.cs" />
+-    <Compile Include="Http\Shim\ShimDataRequestMessage.cs" />
+     <Compile Include="Http\Shim\ShimWebHelpers.cs" />
+     <Compile Include="Http\STSAuthHelper.cs" />
+     <Compile Include="Http\WIFTypeProvider.cs" />
+@@ -226,13 +225,8 @@
+     <Compile Include="Http\IHttpClientEvents.cs" />
+     <Compile Include="Repositories\LazyQueue.cs" />
+     <Compile Include="Repositories\ProgressEventArgs.cs" />
+-    <Compile Include="Repositories\SmartDataServiceQuery.cs" />
+     <Compile Include="Repositories\BufferedEnumerable.cs" />
+-    <Compile Include="Repositories\DataServiceContextWrapper.cs" />
+-    <Compile Include="Repositories\DataServiceQueryWrapper.cs" />
+     <Compile Include="Repositories\ExpressionRewriter.cs" />
+-    <Compile Include="Repositories\IDataServiceContext.cs" />
+-    <Compile Include="Repositories\IDataServiceQuery.cs" />
+     <Compile Include="Repositories\IPackageRepositoryFactory.cs" />
+     <Compile Include="Repositories\ISharedPackageRepository.cs" />
+     <Compile Include="Repositories\OrderingComparer.cs" />
+@@ -264,34 +258,14 @@
+     <Compile Include="Utility\TokenCategory.cs" />
+     <Compile Include="Utility\VersionSpec.cs" />
+     <Compile Include="Utility\WebRequestEventArgs.cs" />
+-    <Compile Include="FileModifiers\XdtTransformer.cs" />
+     <Compile Include="V3Interop\IV3InteropRepository.cs" />
+     <Compile Include="V3Interop\IV3PackageMetadata.cs" />
+-    <Reference Include="Microsoft.Data.Edm, Version=5.6.1.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35, processorArchitecture=MSIL">
+-      <SpecificVersion>True</SpecificVersion>
+-      <HintPath>..\..\..\..\packages\Microsoft.Data.Edm.5.6.1\lib\net40\Microsoft.Data.Edm.dll</HintPath>
+-    </Reference>
+-    <Reference Include="Microsoft.Data.OData, Version=5.6.1.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35, processorArchitecture=MSIL">
+-      <SpecificVersion>True</SpecificVersion>
+-      <HintPath>..\..\..\..\packages\Microsoft.Data.OData.5.6.1\lib\net40\Microsoft.Data.OData.dll</HintPath>
+-    </Reference>
+-    <Reference Include="Microsoft.Data.Services.Client, Version=5.6.1.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35, processorArchitecture=MSIL">
+-      <SpecificVersion>True</SpecificVersion>
+-      <HintPath>..\..\..\..\packages\Microsoft.Data.Services.Client.5.6.1\lib\net40\Microsoft.Data.Services.Client.dll</HintPath>
+-    </Reference>
+-    <Reference Include="Microsoft.Web.XmlTransform">
+-      <HintPath>..\..\lib\Microsoft.Web.XmlTransform.dll</HintPath>
+-    </Reference>
+     <Reference Include="System" />
+     <Reference Include="System.ComponentModel.DataAnnotations" />
+     <Reference Include="System.Core" />
+     <Reference Include="System.Runtime.Serialization" />
+     <Reference Include="System.Security" />
+     <Reference Include="System.ServiceModel" />
+-    <Reference Include="System.Spatial, Version=5.6.1.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35, processorArchitecture=MSIL">
+-      <SpecificVersion>True</SpecificVersion>
+-      <HintPath>..\..\..\..\packages\System.Spatial.5.6.1\lib\net40\System.Spatial.dll</HintPath>
+-    </Reference>
+     <Reference Include="System.Xml.Linq" />
+     <Reference Include="Microsoft.CSharp" />
+     <Reference Include="System.Xml" />
+@@ -308,13 +282,11 @@
+     <Compile Include="Authoring\PathResolver.cs" />
+     <Compile Include="Authoring\Manifest.cs" />
+     <Compile Include="PackageSource\PackageSource.cs" />
+-    <Compile Include="Packages\DataServicePackage.cs" />
+     <Compile Include="Packages\DefaultPackagePathResolver.cs" />
+     <Compile Include="Packages\IPackage.cs" />
+     <Compile Include="Packages\IPackagePathResolver.cs" />
+     <Compile Include="ProjectManager.cs" />
+     <Compile Include="FileModifiers\IPackageFileTransformer.cs" />
+-    <Compile Include="Repositories\DataServicePackageRepository.cs" />
+     <Compile Include="Utility\HashCodeCombiner.cs" />
+     <Compile Include="Http\HttpClient.cs" />
+     <Compile Include="Utility\PackageDownloader.cs" />
+diff --git a/vendor/nuget/src/Core/Http/Shim/HttpShim.cs b/vendor/nuget/src/Core/Http/Shim/HttpShim.cs
+index ff581196..42388fb6 100644
+--- a/vendor/nuget/src/Core/Http/Shim/HttpShim.cs
++++ b/vendor/nuget/src/Core/Http/Shim/HttpShim.cs
+@@ -1,6 +1,5 @@
+ ﻿using System;
+ using System.Collections.Generic;
+-using System.Data.Services.Client;
+ using System.Diagnostics;
+ using System.Linq;
+ using System.Net;
+@@ -16,7 +15,6 @@ namespace NuGet
+     public sealed class HttpShim
+     {
+         private static HttpShim _instance;
+-        private Func<DataServiceClientRequestMessageArgs, DataServiceClientRequestMessage> _dataServiceHandler;
+         private Func<WebRequest, WebResponse> _webHandler;
+ 
+         internal HttpShim()
+@@ -58,57 +56,16 @@ namespace NuGet
+             return response;
+         }
+ 
+-        internal DataServiceClientRequestMessage ShimDataServiceRequest(DataServiceClientRequestMessageArgs args)
+-        {
+-            DataServiceClientRequestMessage message = null;
+-
+-            if (_dataServiceHandler != null)
+-            {
+-                message = _dataServiceHandler(args);
+-            }
+-            else
+-            {
+-                message = new HttpWebRequestMessage(args);
+-            }
+-
+-            // apply proxy and credential settings on the core web request
+-            InitializeMessage(message);
+-
+-            return message;
+-        }
+-
+         public void SetWebRequestHandler(Func<WebRequest, WebResponse> handler)
+         {
+             _webHandler = handler;
+         }
+ 
+-        public void SetDataServiceRequestHandler(Func<DataServiceClientRequestMessageArgs, DataServiceClientRequestMessage> handler)
+-        {
+-            _dataServiceHandler = handler;
+-        }
+-
+         public void ClearHandlers()
+         {
+-            _dataServiceHandler = null;
+             _webHandler = null;
+         }
+ 
+-        // apply proxy settings and credentials here since they can no longer be applied from the context event
+-        private static void InitializeMessage(DataServiceClientRequestMessage message)
+-        {
+-            IShimWebRequest webRequestMessage = message as IShimWebRequest;
+-            HttpWebRequestMessage httpMessage = message as HttpWebRequestMessage;
+-
+-            if (httpMessage != null)
+-            {
+-                InitializeRequest(httpMessage.HttpWebRequest);
+-            }
+-            else if (webRequestMessage != null)
+-            {
+-                InitializeRequest(webRequestMessage.Request);
+-            }
+-        }
+-
+         private static void InitializeRequest(WebRequest request)
+         {
+             try
+diff --git a/vendor/nuget/src/Core/Packages/IPackage.cs b/vendor/nuget/src/Core/Packages/IPackage.cs
+index a0764980..c41b2c9d 100644
+--- a/vendor/nuget/src/Core/Packages/IPackage.cs
++++ b/vendor/nuget/src/Core/Packages/IPackage.cs
+@@ -1,6 +1,5 @@
+ using System;
+ using System.Collections.Generic;
+-using System.Data.Services.Common;
+ using System.Diagnostics.CodeAnalysis;
+ using System.IO;
+ using System.Runtime.Versioning;
+diff --git a/vendor/nuget/src/Core/ProjectManager.cs b/vendor/nuget/src/Core/ProjectManager.cs
+index 31ed0763..9a1e61e1 100644
+--- a/vendor/nuget/src/Core/ProjectManager.cs
++++ b/vendor/nuget/src/Core/ProjectManager.cs
+@@ -31,8 +31,7 @@ namespace NuGet
+             new Dictionary<FileTransformExtensions, IPackageFileTransformer>() 
+         {
+             { new FileTransformExtensions(".transform", ".transform"), new XmlTransformer(GetConfigMappings()) },
+-            { new FileTransformExtensions(".pp", ".pp"), new Preprocessor() },
+-            { new FileTransformExtensions(".install.xdt", ".uninstall.xdt"), new XdtTransformer() }
++            { new FileTransformExtensions(".pp", ".pp"), new Preprocessor() }
+         };
+ 
+         public ProjectManager(IPackageManager packageManager, IPackagePathResolver pathResolver, IProjectSystem project, IPackageRepository localRepository)
+diff --git a/vendor/nuget/src/Core/Repositories/PackageRepositoryFactory.cs b/vendor/nuget/src/Core/Repositories/PackageRepositoryFactory.cs
+index 3d04b604..048169dc 100644
+--- a/vendor/nuget/src/Core/Repositories/PackageRepositoryFactory.cs
++++ b/vendor/nuget/src/Core/Repositories/PackageRepositoryFactory.cs
+@@ -35,10 +35,7 @@ namespace NuGet
+                 return new LocalPackageRepository(uri.LocalPath);
+             }
+ 
+-            var client = HttpClientFactory(uri);
+-
+-            // Make sure we get resolve any fwlinks before creating the repository
+-            return new DataServicePackageRepository(client);
++            throw new NotSupportedException("This build reads packages from folders only");
+         }
+     }
+ }

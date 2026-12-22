@@ -1,0 +1,6 @@
+baa381c5e17130aa80851c4407327725386b0b8d4e91985484b458ef86f63b0c  https://api.nuget.org/v3-flatcontainer/ilrepack/2.0.44/ilrepack.2.0.44.nupkg
+23a9f94ea3e2cb88cd8341af75b811c6fb5cb82516fc696e95ed4620279128e3  https://api.nuget.org/v3-flatcontainer/microsoft.netframework.referenceassemblies.net45/1.0.3/microsoft.netframework.referenceassemblies.net45.1.0.3.nupkg
+aaf423679157209fb2bb8179117bf1ccf5124fde2f98065089d71aa5a46f9184  https://api.nuget.org/v3-flatcontainer/mono.cecil/0.11.2/mono.cecil.0.11.2.nupkg
+44ed9d1faa3fe9a907a95ad85aa125c54f1bd6698ab5fda61bd9b2051f53d1b9  https://api.nuget.org/v3-flatcontainer/sharpcompress/0.17.1/sharpcompress.0.17.1.nupkg
+328bc20415c1213b2232020ac6af6c7c3037e5cf80e909b96d4798ef376afb0a  https://api.nuget.org/v3-flatcontainer/wpfanimatedgif/1.4.15/wpfanimatedgif.1.4.15.nupkg
+d88229e853e254122027af63a802d62bbc70e3e83779b1a7adfebb00def9c794  https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.405/dotnet-sdk-10.0.405-win-x64.zip
