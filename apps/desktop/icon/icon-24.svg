@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
-  <title>YourTerms</title>
-  <!-- The Windows taskbar's 24 px: icon-small.svg redrawn so its edges fall on whole pixels. -->
-  <rect width="24" height="24" rx="4.5" fill="#171715"/>
-  <path fill="#f4f4f1" d="M3 4H9V7H6V17H9V20H3Z"/>
-  <path fill="#f4f4f1" d="M21 4H15V7H18V17H15V20H21Z"/>
-  <rect x="9" y="9" width="6" height="6" rx="2.25" fill="#f26b4b"/>
-</svg>

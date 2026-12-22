@@ -1,9 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
-  <title>YourTerms</title>
-  <!-- The app icon below 64 px: the logo's pixel-fitted drawing, whose edges fall on whole pixels
-       at 16, 32 and 48 px, with a rounded square for the dot, which stays round to the eye. -->
-  <rect width="16" height="16" rx="3" fill="#171715"/>
-  <path fill="#f4f4f1" d="M2 3H6V5H4V11H6V13H2Z"/>
-  <path fill="#f4f4f1" d="M14 3H10V5H12V11H10V13H14Z"/>
-  <rect x="6" y="6" width="4" height="4" rx="1.5" fill="#f26b4b"/>
-</svg>

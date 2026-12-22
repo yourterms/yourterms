@@ -19,9 +19,10 @@ defaults:
     shell: bash
 
 jobs:
-  # The macOS app is packaged on a Mac, unsigned; publish.yml's `macos-sign` signs it on main.
+  # The macOS app is packaged on a Mac, of macOS 26 or later for the layered app icon, unsigned;
+  # publish.yml's `macos-sign` signs it on main.
   macos:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 30
     env:
       TAG: ${{ github.ref_name }}
