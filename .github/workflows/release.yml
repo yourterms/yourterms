@@ -18,9 +18,10 @@ defaults:
     shell: bash
 
 jobs:
-  # The macOS disk image needs Apple's codesign, so it is built on a Mac; `build` lists it with the rest.
+  # The macOS disk image needs Apple's codesign, so it is built on a Mac, of macOS 26 or later for
+  # the layered app icon; `build` lists it with the rest.
   macos:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 30
     env:
       TAG: ${{ github.ref_name }}

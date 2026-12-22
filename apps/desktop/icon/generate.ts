@@ -1,31 +1,94 @@
-// Draws the app icon's files from the SVGs beside this script, with Electron's own Chromium, so it
-// needs no other tool: `pnpm --filter @yourterms/desktop run icons` (on Linux, with a display).
-// Its outputs are committed, so a build needs neither this script nor a display.
+// Draws the app icon's files from its drawings, with Electron's own Chromium, so it needs no other
+// tool: `pnpm --filter @yourterms/desktop run icons` (on Linux, with a display). The drawings are
+// ground.svg, icon.icon/Assets/mark.svg and mark-small.svg; this script gives them each system's
+// shape and sizes. Its outputs are committed, so a build needs neither this script nor a display.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { app, BrowserWindow } from "electron";
 
-/** A hidden window whose canvas draws the SVGs. */
+/** A hidden window whose canvas draws the icon. */
 let page: BrowserWindow;
 
-/** `svg`, a file beside this script, drawn at `size` × `size` px, as PNG. */
-async function render(svg: string, size: number): Promise<Buffer> {
-  const source = await readFile(new URL(svg, import.meta.url));
+/** A drawing beside this script, as an address an image takes. */
+async function drawing(name: string): Promise<string> {
+  const source = await readFile(new URL(name, import.meta.url));
+  return `data:image/svg+xml;base64,${source.toString("base64")}`;
+}
+
+/**
+ * The icon as PNG, `size` px square: the ground with corners of `radius`, `inset` from the edges,
+ * and the mark on it. In a slot of 40 px or less, before the screen's scale, it is the small mark,
+ * three quarters of the tile wide, and wider up to 20 px so it stays legible, with whole pixels
+ * around it.
+ */
+async function render(
+  size: number,
+  slot: number,
+  { inset, radius, shadow }: { inset: number; radius: number; shadow: boolean },
+): Promise<Buffer> {
+  const small = slot <= 40;
+  const tile = size - 2 * inset;
+  const width = 2 * Math.round((tile * (slot <= 20 ? 0.84 : 0.75)) / 2);
   const png: string = await page.webContents.executeJavaScript(`(async () => {
-    const image = new Image();
-    image.src = "data:image/svg+xml;base64,${source.toString("base64")}";
-    await image.decode();
-    const canvas = document.createElement("canvas");
-    canvas.width = canvas.height = ${size};
-    canvas.getContext("2d").drawImage(image, 0, 0, ${size}, ${size});
-    return canvas.toDataURL("image/png");
+    const load = async (src) => {
+      const image = new Image();
+      image.src = src;
+      await image.decode();
+      return image;
+    };
+    const canvas = () => {
+      const element = document.createElement("canvas");
+      element.width = element.height = ${size};
+      return element.getContext("2d");
+    };
+    const ground = await load("${await drawing("ground.svg")}");
+    const mark = await load("${await drawing(small ? "mark-small.svg" : "icon.icon/Assets/mark.svg")}");
+    const tile = canvas();
+    tile.drawImage(ground, ${inset}, ${inset}, ${tile}, ${tile});
+    if (${small}) {
+      const height = ${width} * mark.height / mark.width;
+      tile.drawImage(mark, ${(size - width) / 2}, Math.round((${size} - height) / 2), ${width}, height);
+    } else {
+      tile.drawImage(mark, ${inset}, ${inset}, ${tile}, ${tile});
+    }
+    tile.globalCompositeOperation = "destination-in";
+    tile.roundRect(${inset}, ${inset}, ${tile}, ${tile}, ${radius});
+    tile.fill();
+    const icon = canvas();
+    if (${shadow}) {
+      icon.shadowColor = "rgb(0 0 0 / 0.3)";
+      icon.shadowOffsetY = icon.shadowBlur = ${size / 102.4};
+    }
+    icon.drawImage(tile.canvas, 0, 0);
+    return icon.canvas.toDataURL("image/png");
   })()`);
   return Buffer.from(png.slice(png.indexOf(",") + 1), "base64");
 }
 
-/** The Windows and Linux icon: a pixel-fitted drawing below 64 px, the master from there. */
+/**
+ * The Windows and Linux icon: the tile fills the square, as neither system gives an icon a margin,
+ * with corners a fifth of its side, as Claude's on Windows.
+ */
 function tile(size: number): Promise<Buffer> {
-  if (size === 24) return render("icon-24.svg", size);
-  return render(size < 64 ? "icon-small.svg" : "icon.svg", size);
+  return render(size, size, { inset: 0, radius: size / 5, shadow: false });
+}
+
+/**
+ * The macOS icon on Apple's grid: an 824 px tile in the 1024 px square, with the template's corners
+ * and shadow; at 16 and 32 pt, where that falls between pixels, a slightly larger one without a
+ * shadow.
+ */
+function macTile(points: number, scale: 1 | 2): Promise<Buffer> {
+  const size = points * scale;
+  if (points <= 32) {
+    const inset = size / 16;
+    return render(size, points, { inset, radius: 3 * inset, shadow: false });
+  }
+  const unit = size / 1024;
+  return render(size, points, {
+    inset: 100 * unit,
+    radius: 185.4 * unit,
+    shadow: true,
+  });
 }
 
 /** An .ico of PNG images, which Windows reads since Vista. */
@@ -52,24 +115,21 @@ async function ico(sizes: number[]): Promise<Buffer> {
 
 /** An .icns of PNG images: 16, 32, 128, 256 and 512 pt, each at 1x and 2x, as iconutil makes. */
 async function icns(): Promise<Buffer> {
-  const types: [string, number][] = [
-    ["icp4", 16],
-    ["ic11", 32],
-    ["icp5", 32],
-    ["ic12", 64],
-    ["ic07", 128],
-    ["ic13", 256],
-    ["ic08", 256],
-    ["ic14", 512],
-    ["ic09", 512],
-    ["ic10", 1024],
+  const types: [string, number, 1 | 2][] = [
+    ["icp4", 16, 1],
+    ["ic11", 16, 2],
+    ["icp5", 32, 1],
+    ["ic12", 32, 2],
+    ["ic07", 128, 1],
+    ["ic13", 128, 2],
+    ["ic08", 256, 1],
+    ["ic14", 256, 2],
+    ["ic09", 512, 1],
+    ["ic10", 512, 2],
   ];
   const parts: Buffer[] = [Buffer.alloc(8)];
-  for (const [type, size] of types) {
-    const png = await render(
-      size < 64 ? "icon-mac-small.svg" : "icon-mac.svg",
-      size,
-    );
+  for (const [type, points, scale] of types) {
+    const png = await macTile(points, scale);
     const head = Buffer.alloc(8);
     head.write(type, "ascii");
     head.writeUInt32BE(8 + png.length, 4);
@@ -91,10 +151,15 @@ void app.whenReady().then(async () => {
   for (const size of [16, 32, 48, 64, 128, 256, 512]) {
     await writeFile(out(`png/${size}.png`), await tile(size));
   }
-  // Windows: the sizes the shell asks for, from the 16 px title bar to the 256 px tile.
-  await writeFile(out("icon.ico"), await ico([16, 24, 32, 48, 64, 128, 256]));
+  // Windows: every size the shell asks for at 100 to 400 % scaling, because it shrinks a larger one
+  // for a size that is missing
+  // (https://learn.microsoft.com/windows/apps/design/iconography/app-icon-construction#icon-scaling).
+  await writeFile(
+    out("icon.ico"),
+    await ico([16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256]),
+  );
   await writeFile(out("icon.icns"), await icns());
   // The macOS dock in the workspace build, which runs Electron's own app bundle (main.ts).
-  await writeFile(out("png/mac-512.png"), await render("icon-mac.svg", 512));
+  await writeFile(out("png/mac-512.png"), await macTile(256, 2));
   app.quit();
 });
