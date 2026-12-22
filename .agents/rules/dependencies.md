@@ -1,5 +1,5 @@
 ---
-description: "Adding, updating or removing a third-party npm package, Rust crate or GitHub Action: how versions are pinned, how lockfiles change, how a security advisory is fixed, and what needs the founder."
+description: "Adding, updating or removing a third-party npm package, Rust crate or GitHub Action, or what the Windows app's Update.exe is built from: how versions are pinned, how lockfiles change, how a security advisory is fixed, and what needs the founder."
 paths:
   - ".github/workflows/*.yml"
   - "deny.toml"
@@ -9,6 +9,7 @@ paths:
   - "**/Cargo.toml"
   - "Cargo.lock"
   - ".cargo/config.toml"
+  - "apps/desktop/squirrel/**"
 ---
 
 # Dependencies

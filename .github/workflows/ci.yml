@@ -109,8 +109,8 @@ jobs:
 
   # The Update.exe that the Windows app ships, built again from Squirrel.Windows' source with our
   # patch and compared with the committed one byte for byte (docs/releasing.md#the-windows-app).
-  # The build gets only what is fetched here, by commit or by checksum. When the bytes differ, the
-  # built file is the run's artifact, to commit with the change that made it differ.
+  # The build gets only what is fetched here, by commit or by checksum. When only the bytes differ,
+  # the built file is the run's artifact, to commit with the change that made it differ.
   update-exe:
     needs: update-exe-changed
     if: needs.update-exe-changed.outputs.rebuild != 'no'
@@ -144,8 +144,14 @@ jobs:
           list="$GITHUB_WORKSPACE/apps/desktop/squirrel/inputs.txt"
           mkdir /c/inputs /c/dotnet /c/reference
           cd /c/inputs
-          curl -fsSL --retry 3 --fail-early --remote-name-all $(sed 's/.*  //' "$list")
-          sed 's|  .*/|  |' "$list" | sha256sum -c --strict -
+          if grep -vE '^[0-9a-f]{64}  https://[^ ]+$' "$list"; then
+            echo "Each row of inputs.txt is a SHA-256, two spaces and an address; the ones above are not"
+            exit 1
+          fi
+          while read -r sum url; do
+            curl -fsSL --retry 3 -O "$url"
+            echo "$sum  ${url##*/}" | sha256sum -c -
+          done < "$list"
           /c/Windows/System32/tar.exe -xf dotnet-sdk-*.zip -C /c/dotnet
           /c/Windows/System32/tar.exe -xf microsoft.netframework.referenceassemblies.*.nupkg -C /c/reference
       - name: Build
@@ -159,16 +165,18 @@ jobs:
             '-p:RestoreSources=C:\inputs' \
             -p:AutomaticallyUseReferenceAssemblyPackages=false \
             '-p:TargetFrameworkRootPath=C:\reference\build'
+      - name: Look for the libraries the patch leaves out
+        run: |
+          if grep -aoE 'DeltaCompressionDotNet|Microsoft\.Web\.XmlTransform|SharpCompress' /c/squirrel/build/Release/net45/Update.exe; then
+            exit 1
+          fi
       - name: Compare it with the committed one
+        id: compare
         run: |
           built=/c/squirrel/build/Release/net45/Update.exe
           sha256sum "$built" apps/desktop/squirrel/Update.exe
-          if grep -aqE 'DeltaCompressionDotNet|Microsoft\.Web\.XmlTransform' "$built"; then
-            echo "Update.exe holds a library the patch leaves out"
-            exit 1
-          fi
           cmp "$built" apps/desktop/squirrel/Update.exe
-      - if: failure()
+      - if: failure() && steps.compare.outcome == 'failure'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: update-exe

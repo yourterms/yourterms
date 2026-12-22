@@ -51,8 +51,8 @@ const pdfjs = path.dirname(
 // Squirrel.Windows 2.0.1's programs: Setup and the launcher, as electron-winstaller vendors them,
 // with its loading image and the semver library in the launcher, and our own build of Update.exe
 // (squirrel/), with the libraries its build merges (Update.csproj's ILRepack step and
-// squirrel/inputs.txt) and the code of others that these and Squirrel's own sources carry, such as
-// Bouncy Castle's cipher in SharpCompress. Each licence is its project's at that version.
+// squirrel/inputs.txt) and the code of others in the sources of all of these, which their headers
+// and comments credit. Each licence is its project's at that version.
 const squirrel: [string, ...string[]][] = [
   ["Squirrel.Windows 2.0.1", "Squirrel.Windows-COPYING"],
   [
@@ -68,9 +68,11 @@ const squirrel: [string, ...string[]][] = [
     "WTL-9.0-NOTICE.txt",
     "WTL-9.0-CPL.TXT",
   ],
-  ["Mono.Cecil 0.11.2 (in Update.exe)", "Mono.Cecil-0.11.2-LICENSE.txt"],
-  ["SharpCompress 0.17.1 (in Update.exe)", "SharpCompress-0.17.1-LICENSE.txt"],
-  ["Bouncy Castle (in SharpCompress)", "BouncyCastle-License.txt"],
+  [
+    "Mono.Cecil 0.11.2 (in Update.exe)",
+    "Mono.Cecil-0.11.2-LICENSE.txt",
+    "Mono.Cecil-CryptoConvert-LICENSE.txt",
+  ],
   [
     "NuGet, Squirrel's fork (in Update.exe)",
     "NuGet.Squirrel-LICENSE.txt",
@@ -79,9 +81,7 @@ const squirrel: [string, ...string[]][] = [
   ],
   ["WpfAnimatedGif 1.4.15 (in Update.exe)", "WpfAnimatedGif-LICENSE.txt"],
   ["Mono.Options (in Update.exe)", "Mono.Options-LICENSE"],
-  ["SimpleJson (in Update.exe)", "SimpleJson-LICENSE"],
   ["Splat (in Update.exe)", "Splat-COPYING"],
-  ["MarkdownSharp (in Update.exe)", "MarkdownSharp-LICENSE"],
   [
     "Reactive Extensions (a few functions, in Update.exe)",
     "Rx-license.txt",
