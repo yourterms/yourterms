@@ -46,7 +46,7 @@ just setup                        # git hooks, the generated agent files, then t
 just check && just test           # the checks and tests CI runs on every pull request
 ```
 
-The desktop app's end-to-end flows run with `just e2e` ([tiers](testing.md#tiers-and-time-limits)); on Linux they need the one-time [Linux steps](#linux) first, and on macOS nothing more.
+The desktop app's end-to-end flows run with `just e2e` ([tiers](testing.md#tiers-and-time-limits)); they need the one-time [Linux steps](#linux) first on Linux, and [macOS 26 and Xcode 26](#macos) on a Mac.
 
 CI also scans the git history with Betterleaks ([the workflow](../.github/workflows/ci.yml)).
 
@@ -58,7 +58,7 @@ Signing in is the developer's own step, because each sign-in is interactive and 
 
 ## Desktop app
 
-`just desktop` starts the app in `apps/desktop` ([how it is built](../apps/desktop/README.md)) on this worktree's agent host after `just up`, else on the host address the app saved; it needs no model key, because the key stays with the host. `just desktop-debug` packages a debug build and starts it ([the debug build](../apps/desktop/README.md#the-debug-build)). macOS and Windows need nothing more; what Linux needs depends on the host ([Linux](#linux)).
+`just desktop` starts the app in `apps/desktop` ([how it is built](../apps/desktop/README.md)) on this worktree's agent host after `just up`, else on the host address the app saved; it needs no model key, because the key stays with the host. `just desktop-debug` packages a debug build and starts it ([the debug build](../apps/desktop/README.md#the-debug-build)). Windows needs nothing more; what Linux needs depends on the host ([Linux](#linux)), and a Mac needs more only to package the app ([macOS](#macos)).
 
 **The first build needs the network.** pnpm installs no Electron binary, because install scripts stay blocked. The first command in a clone that runs or packages the app (`just desktop`, `just desktop-debug` or `just e2e`) downloads Electron's release for the pinned version (about 100 MB) into Electron's download cache (`~/.cache/electron` on Linux, `~/Library/Caches/electron` on macOS) and unpacks it into `node_modules`; a clone on a machine whose cache already holds that version only unpacks it. After that, `just e2e` runs offline.
 
@@ -99,6 +99,10 @@ A host without the restriction needs neither profile.
 Do not start the app with `--no-sandbox` instead, because that turns off the renderer sandbox the app's security rests on.
 
 **Linux** needs Xvfb, because the end-to-end flows (`just e2e`) open each app on a virtual screen of its own, with or without a display; install it once per machine with `sudo apt install -y xvfb`. macOS needs nothing for this.
+
+### macOS
+
+Packaging the app on a Mac needs macOS 26 and Xcode 26, or later: `just desktop-debug`, `just e2e` and `just desktop-dmg` do it, and stop with an error without them. The packager compiles the [layered app icon](../apps/desktop/README.md#look-and-text) with Xcode's `actool`, which it runs only there. `just desktop` packages nothing, so it needs neither, and a downloaded app runs on older macOS too ([installing it](#installing-on-macos)).
 
 ### Trying the app over VNC
 
@@ -251,7 +255,7 @@ A Windows or macOS laptop runs the desktop app from a checkout and connects to a
 
 1. On the Linux machine, with `YOURTERMS_HOST_INTERFACE` set as [its address](#its-address) says, in the branch's worktree: `just up`, and wait for its line `host listening on <address>:<port>, …`. Check that it names the private address, else the host answers on loopback only; the port is the stack's. Leave it running, and use another terminal for anything else on that machine.
 2. On the laptop, get the branch from `<remote>`, `origin` after a push or `dev` without one. When the laptop has no local branch of that name yet: `git fetch <remote> <branch> && git switch --track <remote>/<branch>`. When it has one, such as `main` in a fresh clone, and to bring in new commits later: `git switch <branch> && git pull --ff-only`. Then `pnpm install --frozen-lockfile`.
-3. `just desktop`, or `just desktop-debug` for the packaged debug build, which is built on the laptop itself. With no stack in the laptop's checkout, the app starts without `--host`, and on a fresh profile it asks for the host's address: `<machine>:<port>`, with the machine's name or address on that network. It keeps the address in its user data, so later it connects by itself. To use another worktree's stack, choose Settings › Agent host › Change address and enter that stack's port.
+3. `just desktop`, or `just desktop-debug` for the packaged debug build, which is built on the laptop itself and on a Mac needs [macOS 26 and Xcode 26](#macos). With no stack in the laptop's checkout, the app starts without `--host`, and on a fresh profile it asks for the host's address: `<machine>:<port>`, with the machine's name or address on that network. It keeps the address in its user data, so later it connects by itself. To use another worktree's stack, choose Settings › Agent host › Change address and enter that stack's port.
 
 ## Requirements for trying changes
 
