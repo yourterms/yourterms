@@ -113,12 +113,14 @@ async function ico(sizes: number[]): Promise<Buffer> {
   return Buffer.concat([header, ...images.map(({ png }) => png)]);
 }
 
-/** An .icns of PNG images: 16, 32, 128, 256 and 512 pt, each at 1x and 2x, as iconutil makes. */
+/**
+ * An .icns of PNG images: 16, 32, 128, 256 and 512 pt at 1x and 2x, without 16 and 32 pt at 1x,
+ * whose entries macOS shows as noise when they hold a PNG; it shrinks the 2x ones for them, as it
+ * does for ChatGPT's.
+ */
 async function icns(): Promise<Buffer> {
   const types: [string, number, 1 | 2][] = [
-    ["icp4", 16, 1],
     ["ic11", 16, 2],
-    ["icp5", 32, 1],
     ["ic12", 32, 2],
     ["ic07", 128, 1],
     ["ic13", 128, 2],
