@@ -278,7 +278,7 @@ What it only observes, in `fact:` lines of its log, are the timings above, what 
 
 Electron Forge packages the app on a Mac, because Apple Silicon runs only code whose signature is valid, flipping the fuses and the packager's own changes break Electron's signature, and only Apple's `codesign` can sign it again. GitHub's hosted macOS runners build it. Three recipes do it, so the step that holds the certificate runs no npm code ([the supply-chain rule](#the-supply-chain-rule)):
 
-- `just desktop-mac-package` packages the app with Forge, unsigned, and copies Electron's licences, which the packager leaves beside the bundle, into its `Contents/Resources`. It needs macOS 26 and Xcode 26 or later, whose `actool` compiles the [layered app icon](../apps/desktop/README.md#look-and-text);
+- `just desktop-mac-package` packages the app with Forge, unsigned, and copies Electron's licences, which the packager leaves beside the bundle, into its `Contents/Resources`. [Packaging on a Mac](install.md#macos) says what it needs;
 - `just desktop-mac-sign <identity>` signs it and makes the two files below from the same signed app, with only macOS's own `codesign`, `ditto` and `hdiutil`, and stops unless `codesign --verify --deep --strict` passes, because macOS calls an app with a broken signature damaged and offers no way to open it;
 - `just desktop-mac-check` fails unless the mounted image holds the two files [its window](#the-disk-images-window) is laid out by, as they are in the repository, then starts the app from it on a profile of its own and fails unless, before its retries run out, the window's page comes up and Chromium's debugging endpoint reports the app's version, so an image whose app cannot start never ships.
 
