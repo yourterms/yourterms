@@ -2,8 +2,11 @@ Windows Template Library - WTL version 9.0
 Copyright (C) Microsoft Corporation, WTL Team. All rights reserved.
 
 Squirrel.Windows' Setup is compiled with WTL 9.0, unchanged, under the Common Public License 1.0
-below. Its source code is available under that licence from the WTL project, as WTL 9.0.4140 at
-https://sourceforge.net/projects/wtl/files/WTL%209.0/, and with Setup's own source at
+below. The source code of WTL 9.0 is available from YourTerms under that licence: ask for it at
+https://github.com/yourterms/yourterms/discussions.
+
+Others publish the same source too: the WTL project, as WTL 9.0.4140 at
+https://sourceforge.net/projects/wtl/files/WTL%209.0/, and Squirrel, with Setup's own source, at
 https://github.com/Squirrel/Squirrel.Windows/tree/eef37460aef77b2f9de8cd2237c1e55b344a6554/src/Setup.
 
 On behalf of all Contributors to WTL, all warranties and conditions, express and implied, are
