@@ -202,8 +202,13 @@ test("reads the list the release gate collects", () => {
   const root = join(dir, "checkout");
   const built = {
     "YourTerms-2027.1.3-arm64.dmg": "apps/desktop/out",
+    "YourTerms-2027.1.3-full.nupkg":
+      "apps/desktop/out/make/squirrel.windows/x64",
     "YourTerms-2027.1.3-mac-arm64.zip": "apps/desktop/out",
-    "YourTerms-Setup-2027.1.3-x64.exe": "apps/desktop/out",
+    "YourTerms-2027.1.3-x64-RELEASES":
+      "apps/desktop/out/make/squirrel.windows/x64",
+    "YourTerms-Setup-2027.1.3-x64.exe":
+      "apps/desktop/out/make/squirrel.windows/x64",
     "yourterms-host-2027.1.3-linux-x64.tar.gz": "apps/runner/out",
   };
   for (const [name, folder] of Object.entries(built)) {

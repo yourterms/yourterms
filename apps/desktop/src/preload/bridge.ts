@@ -171,9 +171,10 @@ export type UpdateStatus =
    */
   | { state: "downloading"; version: string; percent: number | null }
   /**
-   * Downloaded and checked: it installs on the member's Restart to update, or, when
-   * `installsWhenAway` (Automatic updates on, and a version whose install was not tried before),
-   * once they have been away for 10 minutes.
+   * Downloaded and checked, or installed already by the built-in updater: it installs on the
+   * member's Restart to update, or, when `installsWhenAway`, once they have been away for 10
+   * minutes: with Automatic updates on, for a version whose install was not tried before, or one
+   * the built-in updater installed whose restart was held back, as only the restart is left.
    */
   | {
       state: "ready";
@@ -186,7 +187,7 @@ export type UpdateStatus =
    * removes: the window asks, and only Restart on `action` confirms; Cancel names it too.
    */
   | { state: "asking"; version: string; action: number }
-  /** The app is closing for the installer, which opens the new version when it ends. */
+  /** Electron's built-in updater gets the update ready, then the app restarts into it. */
   | { state: "installing"; version: string }
   /**
    * `check`: the release list or its signed list could not be read, and no newer version is known.
@@ -195,25 +196,43 @@ export type UpdateStatus =
    */
   | { state: "failed"; version: null; reason: "check" | "unread" }
   /**
-   * The update of `version` failed: `download` when the installer could not be fetched, `verify`
-   * when it does not match the signed list, so it is never installed, `install` when the installer
-   * could not be started, `unrecorded` when the version could not be written to the profile first,
-   * so the installer was not started, `unfinished` when the app decided to install it earlier and
-   * has not run it since. Try again checks the release again first and downloads it once.
+   * The update of `version` failed: `download` when its files could not be fetched, `verify`
+   * when they do not match the signed list, so they are never installed, `install` when the
+   * built-in updater could not get it ready or restart into it, `unrecorded` when the version could
+   * not be written to the profile first, so nothing was handed over, `unfinished` when the app
+   * decided to install it earlier and has not run it since, `notWritable` or `readOnly` when the
+   * installation could no longer update itself at the hand-over, as `Unsupported` says. Try again
+   * checks the release again first and downloads it once, or, for a version the built-in updater
+   * installed, only shows it ready to restart again; a failure never restarts by itself.
    */
   | {
       state: "failed";
       version: string;
-      reason: "download" | "verify" | "install" | "unrecorded" | "unfinished";
+      reason:
+        | "download"
+        | "verify"
+        | "install"
+        | "unrecorded"
+        | "unfinished"
+        | "notWritable"
+        | "readOnly";
       action: number;
     };
+
+/**
+ * Why a copy of the app cannot update itself, each with its words in Settings: `copy`, a build
+ * that is not an installed release (a checkout says 0.0.0); on a Mac, `unsigned`, an app not
+ * signed with a certificate, `notWritable`, an app in a folder the account cannot write, and
+ * `readOnly`, an app running from a read-only place such as its disk image.
+ */
+export type Unsupported = "copy" | "unsigned" | "notWritable" | "readOnly";
 
 /** The app's own updates, as the window shows them. */
 export type Updates = {
   /** This app's version: a release's `YYYY.M.N`, or `0.0.0` from a checkout. */
   version: string;
-  /** Whether this app updates itself: an installed release on Windows does; a checkout does not. */
-  supported: boolean;
+  /** Why this app does not update itself, or null when it does. */
+  unsupported: Unsupported | null;
   channel: UpdateChannel;
   /** Restart to install a ready update once the member has been away for 10 minutes. */
   automatic: boolean;
@@ -245,7 +264,8 @@ export type AppUpdates = {
   check(): void;
   /**
    * The member's click on `version` and `action`, the ones the window shows: Restart to update
-   * installs the ready download at once; Try again checks the release again and downloads it once.
+   * installs the ready download at once; Try again checks the release again and downloads it once,
+   * or only shows it ready to restart when the built-in updater installed it.
    * What may follow a failure is in docs/releasing.md#what-the-updates-promise. A click on an
    * action the window does not offer now changes nothing.
    */

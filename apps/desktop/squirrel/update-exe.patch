@@ -1,0 +1,637 @@
+diff --git a/src/Directory.Build.props b/src/Directory.Build.props
+index 9f2f3bf..62af5f9 100644
+--- a/src/Directory.Build.props
++++ b/src/Directory.Build.props
+@@ -15,11 +15,6 @@
+     <Product>Squirrel</Product>
+   </PropertyGroup>
+ 
+-  <ItemGroup Condition=" '$(MSBuildProjectExtension)'=='.csproj' ">
+-    <PackageReference Include="Microsoft.SourceLink.GitHub" Version="1.0.0-beta2-18618-05" PrivateAssets="All" />
+-    <PackageReference Include="Nerdbank.GitVersioning" Version="2.1.65" PrivateAssets="All" />
+-  </ItemGroup>
+-
+   <PropertyGroup Condition=" '$(MSBuildProjectExtension)'=='.vcxproj' ">
+     <Platform Condition=" '$(Platform)' == '' OR '$(Platform)' == 'AnyCPU' ">Win32</Platform>
+     <IntDir>$(BaseIntermediateOutputPath)$(Configuration)\$(Platform)\</IntDir>
+diff --git a/src/Squirrel/ReleasePackage.cs b/src/Squirrel/ReleasePackage.cs
+index 89b7fc1..effacbc 100644
+--- a/src/Squirrel/ReleasePackage.cs
++++ b/src/Squirrel/ReleasePackage.cs
+@@ -4,17 +4,15 @@
+ using System.Diagnostics.Contracts;
+ using System.Globalization;
+ using System.IO;
++using System.IO.Compression;
+ using System.Linq;
+ using System.Runtime.Versioning;
+ using System.Text;
+ using System.Text.RegularExpressions;
+ using System.Xml;
+-using MarkdownSharp;
+ using NuGet;
+ using Squirrel.SimpleSplat;
+ using System.Threading.Tasks;
+-using SharpCompress.Archives.Zip;
+-using SharpCompress.Readers;
+ 
+ namespace Squirrel
+ {
+@@ -88,7 +86,6 @@ public string SuggestedReleaseFileName {
+         public string CreateReleasePackage(string outputFile, string packagesRootDir = null, Func<string, string> releaseNotesProcessor = null, Action<string> contentsPostProcessHook = null)
+         {
+             Contract.Requires(!String.IsNullOrEmpty(outputFile));
+-            releaseNotesProcessor = releaseNotesProcessor ?? (x => (new Markdown()).Transform(x));
+ 
+             if (ReleasePackageFile != null) {
+                 return ReleasePackageFile;
+@@ -168,21 +165,21 @@ public string CreateReleasePackage(string outputFile, string packagesRootDir = n
+         static Task extractZipWithEscaping(string zipFilePath, string outFolder)
+         {
+             return Task.Run(() => {
+-                using (var za = ZipArchive.Open(zipFilePath))
+-                using (var reader = za.ExtractAllEntries()) {
+-                    while (reader.MoveToNextEntry()) {
+-                        var parts = reader.Entry.Key.Split('\\', '/').Select(x => Uri.UnescapeDataString(x));
++                using (var file = File.OpenRead(zipFilePath))
++                using (var za = new ZipArchive(file, ZipArchiveMode.Read, false, Encoding.UTF8)) {
++                    foreach (var entry in za.Entries) {
++                        var parts = entry.FullName.Split('\\', '/').Select(x => Uri.UnescapeDataString(x));
+                         var decoded = String.Join(Path.DirectorySeparatorChar.ToString(), parts);
+ 
+-                        var fullTargetFile = Path.Combine(outFolder, decoded);
++                        var fullTargetFile = pathInside(outFolder, decoded);
+                         var fullTargetDir = Path.GetDirectoryName(fullTargetFile);
+                         Directory.CreateDirectory(fullTargetDir);
+ 
+                         Utility.Retry(() => {
+-                            if (reader.Entry.IsDirectory) {
+-                                Directory.CreateDirectory(Path.Combine(outFolder, decoded));
++                            if (isDirectory(entry)) {
++                                Directory.CreateDirectory(fullTargetFile);
+                             } else {
+-                                reader.WriteEntryToFile(Path.Combine(outFolder, decoded));
++                                writeToFile(entry, fullTargetFile);
+                             }
+                         }, 5);
+                     }
+@@ -190,6 +187,35 @@ static Task extractZipWithEscaping(string zipFilePath, string outFolder)
+             });
+         }
+ 
++        // Refuses an entry whose name leads out of the folder it is extracted to
++        static string pathInside(string folder, string relativePath)
++        {
++            var separator = Path.DirectorySeparatorChar.ToString();
++            var path = Path.GetFullPath(Path.Combine(folder, relativePath));
++
++            if (!(path + separator).StartsWith(Path.GetFullPath(folder) + separator, StringComparison.OrdinalIgnoreCase)) {
++                throw new InvalidDataException("The package holds a file outside its folder: " + relativePath);
++            }
++
++            return path;
++        }
++
++        static bool isDirectory(ZipArchiveEntry entry)
++        {
++            return entry.FullName.EndsWith("/") || (entry.FullName.EndsWith("\\") && entry.Length == 0);
++        }
++
++        static void writeToFile(ZipArchiveEntry entry, string path)
++        {
++            using (var from = entry.Open())
++            using (var to = File.Open(path, FileMode.Create)) {
++                from.CopyTo(to);
++
++                // A stream cut short ends without an error
++                if (to.Length != entry.Length) throw new InvalidDataException("The package is damaged at " + entry.FullName);
++            }
++        }
++
+         public static Task ExtractZipForInstall(string zipFilePath, string outFolder, string rootPackageFolder)
+         {
+             return ExtractZipForInstall(zipFilePath, outFolder, rootPackageFolder, x => { });
+@@ -200,29 +226,29 @@ public static Task ExtractZipForInstall(string zipFilePath, string outFolder, st
+             var re = new Regex(@"lib[\\\/][^\\\/]*[\\\/]", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+ 
+             return Task.Run(() => {
+-                using (var za = ZipArchive.Open(zipFilePath))
+-                using (var reader = za.ExtractAllEntries()) {
++                using (var file = File.OpenRead(zipFilePath))
++                using (var za = new ZipArchive(file, ZipArchiveMode.Read, false, Encoding.UTF8)) {
+                     var totalItems = za.Entries.Count;
+                     var currentItem = 0;
+ 
+-                    while (reader.MoveToNextEntry()) {
++                    foreach (var entry in za.Entries) {
+                         // Report progress early since we might be need to continue for non-matches
+                         currentItem++;
+                         var percentage = (currentItem * 100d) / totalItems;
+                         progress((int)percentage);
+ 
+-                        var parts = reader.Entry.Key.Split('\\', '/');
++                        var parts = entry.FullName.Split('\\', '/');
+                         var decoded = String.Join(Path.DirectorySeparatorChar.ToString(), parts);
+ 
+                         if (!re.IsMatch(decoded)) continue;
+                         decoded = re.Replace(decoded, "", 1);
+ 
+-                        var fullTargetFile = Path.Combine(outFolder, decoded);
++                        var fullTargetFile = pathInside(outFolder, decoded);
+                         var fullTargetDir = Path.GetDirectoryName(fullTargetFile);
+                         Directory.CreateDirectory(fullTargetDir);
+ 
+                         var failureIsOkay = false;
+-                        if (!reader.Entry.IsDirectory && decoded.Contains("_ExecutionStub.exe")) {
++                        if (!isDirectory(entry) && decoded.Contains("_ExecutionStub.exe")) {
+                             // NB: On upgrade, many of these stubs will be in-use, nbd tho.
+                             failureIsOkay = true;
+ 
+@@ -235,10 +261,10 @@ public static Task ExtractZipForInstall(string zipFilePath, string outFolder, st
+ 
+                         try {
+                             Utility.Retry(() => {
+-                                if (reader.Entry.IsDirectory) {
++                                if (isDirectory(entry)) {
+                                     Directory.CreateDirectory(fullTargetFile);
+                                 } else {
+-                                    reader.WriteEntryToFile(fullTargetFile);
++                                    writeToFile(entry, fullTargetFile);
+                                 }
+                             }, 5);
+                         } catch (Exception e) {
+diff --git a/src/Squirrel/Squirrel.csproj b/src/Squirrel/Squirrel.csproj
+index e0325bc..5e08ef7 100644
+--- a/src/Squirrel/Squirrel.csproj
++++ b/src/Squirrel/Squirrel.csproj
+@@ -13,14 +13,16 @@
+   </ItemGroup>
+ 
+   <ItemGroup>
+-    <PackageReference Include="DeltaCompressionDotNet" Version="1.1.0.0" />
+-    <PackageReference Include="Microsoft.Web.Xdt" Version="2.1.1" />
+     <PackageReference Include="Mono.Cecil" Version="0.11.2" />
+-    <PackageReference Include="SharpCompress" Version="0.17.1.0" />
++  </ItemGroup>
++
++  <ItemGroup>
++    <Compile Remove="DeltaPackage.cs;BinaryPatchUtility.cs;MarkdownSharp.cs;TrayHelper.cs;UpdateManager.Factory.cs;SimpleJson/**" />
+   </ItemGroup>
+ 
+   <ItemGroup>
+     <Reference Include="Microsoft.CSharp" />
++    <Reference Include="System.IO.Compression" />
+     <Reference Include="System.Net.Http" />
+     <Reference Include="System.Web" />
+   </ItemGroup>
+diff --git a/src/Squirrel/UpdateManager.ApplyReleases.cs b/src/Squirrel/UpdateManager.ApplyReleases.cs
+index 43e51c2..56ce964 100644
+--- a/src/Squirrel/UpdateManager.ApplyReleases.cs
++++ b/src/Squirrel/UpdateManager.ApplyReleases.cs
+@@ -75,16 +75,6 @@ await this.ErrorIfThrows(() => invokePostInstall(newVersion, attemptingFullInsta
+ 
+                 progress(96);
+ 
+-                this.Log().Info("Fixing up tray icons");
+-
+-                var trayFixer = new TrayStateChanger();
+-                var appDir = new DirectoryInfo(Utility.AppDirForRelease(rootAppDirectory, updateInfo.FutureReleaseEntry));
+-                var allExes = appDir.GetFiles("*.exe").Select(x => x.Name).ToList();
+-
+-                this.ErrorIfThrows(() => trayFixer.RemoveDeadEntries(allExes, rootAppDirectory, updateInfo.FutureReleaseEntry.Version.ToString()));
+-
+-                progress(97);
+-
+                 unshimOurselves();
+ 
+                 progress(98);
+@@ -335,43 +325,8 @@ async Task<ReleaseEntry> createFullPackagesFromDeltas(IEnumerable<ReleaseEntry>
+                     return releasesToApply.MaxBy(x => x.Version).FirstOrDefault();
+                 }
+ 
+-                if (!releasesToApply.All(x => x.IsDelta)) {
+-                    throw new Exception("Cannot apply combinations of delta and full packages");
+-                }
+-
+-                // Progress calculation is "complex" here. We need to known how many releases, and then give each release a similar amount of
+-                // progress. For example, when applying 5 releases:
+-                //
+-                // release 1: 00 => 20
+-                // release 2: 20 => 40
+-                // release 3: 40 => 60
+-                // release 4: 60 => 80
+-                // release 5: 80 => 100
+-                // 
+-
+-                // Smash together our base full package and the nearest delta
+-                var ret = await Task.Run(() => {
+-                    var basePkg = new ReleasePackage(Path.Combine(rootAppDirectory, "packages", currentVersion.Filename));
+-                    var deltaPkg = new ReleasePackage(Path.Combine(rootAppDirectory, "packages", releasesToApply.First().Filename));
+-
+-                    var deltaBuilder = new DeltaPackageBuilder(Directory.GetParent(this.rootAppDirectory).FullName);
+-
+-                    return deltaBuilder.ApplyDeltaPackage(basePkg, deltaPkg,
+-                        Regex.Replace(deltaPkg.InputPackageFile, @"-delta.nupkg$", ".nupkg", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
+-                        x => progress.ReportReleaseProgress(x));
+-                });
+-
+-                progress.FinishRelease();
+-
+-                if (releasesToApply.Count() == 1) {
+-                    return ReleaseEntry.GenerateFromFile(ret.InputPackageFile);
+-                }
+-
+-                var fi = new FileInfo(ret.InputPackageFile);
+-                var entry = ReleaseEntry.GenerateFromFile(fi.OpenRead(), fi.Name);
+-
+-                // Recursively combine the rest of them
+-                return await createFullPackagesFromDeltas(releasesToApply.Skip(1), entry, progress);
++                // UpdateApp and --update then take the full package instead
++                throw new NotSupportedException("This build applies no delta packages");
+             }
+ 
+             void executeSelfUpdate(SemanticVersion currentVersion)
+diff --git a/src/Squirrel/Utility.cs b/src/Squirrel/Utility.cs
+index e843f5f..37aaef7 100644
+--- a/src/Squirrel/Utility.cs
++++ b/src/Squirrel/Utility.cs
+@@ -303,33 +303,23 @@ public static async Task DeleteDirectory(string directoryPath)
+                 return;
+             }
+ 
+-            // From http://stackoverflow.com/questions/329355/cannot-delete-directory-with-directory-deletepath-true/329502#329502
+-            var files = new string[0];
++            var contents = new FileSystemInfo[0];
+             try {
+-                files = Directory.GetFiles(directoryPath);
++                contents = new DirectoryInfo(directoryPath).GetFileSystemInfos();
+             } catch (UnauthorizedAccessException ex) {
+-                var message = String.Format("The files inside {0} could not be read", directoryPath);
++                var message = String.Format("The contents of {0} could not be read", directoryPath);
+                 Log().Warn(message, ex);
+             }
+ 
+-            var dirs = new string[0];
+-            try {
+-                dirs = Directory.GetDirectories(directoryPath);
+-            } catch (UnauthorizedAccessException ex) {
+-                var message = String.Format("The directories inside {0} could not be read", directoryPath);
+-                Log().Warn(message, ex);
+-            }
+-
+-            var fileOperations = files.ForEachAsync(file => {
+-                File.SetAttributes(file, FileAttributes.Normal);
+-                File.Delete(file);
++            await contents.ForEachAsync(async item => {
++                if (item is DirectoryInfo) {
++                    await DeleteDirectory(item.FullName);
++                } else {
++                    item.Attributes = FileAttributes.Normal;
++                    item.Delete();
++                }
+             });
+ 
+-            var directoryOperations =
+-                dirs.ForEachAsync(async dir => await DeleteDirectory(dir));
+-
+-            await Task.WhenAll(fileOperations, directoryOperations);
+-
+             Log().Debug("Now deleting folder: {0}", directoryPath);
+             File.SetAttributes(directoryPath, FileAttributes.Normal);
+ 
+@@ -521,34 +511,17 @@ public static async Task DeleteDirectoryOrJustGiveUp(string dir)
+             }
+         }
+ 
+-        // http://stackoverflow.com/questions/3111669/how-can-i-determine-the-subsystem-used-by-a-given-net-assembly
+         public static bool ExecutableUsesWin32Subsystem(string peImage)
+         {
+-            using (var s = new FileStream(peImage, FileMode.Open, FileAccess.Read)) {
+-                var rawPeSignatureOffset = new byte[4];
+-                s.Seek(0x3c, SeekOrigin.Begin);
+-                s.Read(rawPeSignatureOffset, 0, 4);
+-
+-                int peSignatureOffset = rawPeSignatureOffset[0];
+-                peSignatureOffset |= rawPeSignatureOffset[1] << 8;
+-                peSignatureOffset |= rawPeSignatureOffset[2] << 16;
+-                peSignatureOffset |= rawPeSignatureOffset[3] << 24;
+-
+-                var coffHeader = new byte[24];
+-                s.Seek(peSignatureOffset, SeekOrigin.Begin);
+-                s.Read(coffHeader, 0, 24);
+-
+-                byte[] signature = { (byte)'P', (byte)'E', (byte)'\0', (byte)'\0' };
+-                for (int index = 0; index < 4; index++) {
+-                    if (coffHeader[index] != signature[index]) throw new Exception("File is not a PE image");
+-                }
+-
+-                var subsystemBytes = new byte[2];
+-                s.Seek(68, SeekOrigin.Current);
+-                s.Read(subsystemBytes, 0, 2);
++            using (var reader = new BinaryReader(File.OpenRead(peImage))) {
++                // The DOS header names the place of the PE signature
++                reader.BaseStream.Position = 0x3c;
++                reader.BaseStream.Position = reader.ReadUInt32();
++                if (reader.ReadUInt32() != 0x00004550) throw new Exception("File is not a PE image");
+ 
+-                int subSystem = subsystemBytes[0] | subsystemBytes[1] << 8;
+-                return subSystem == 2; /*IMAGE_SUBSYSTEM_WINDOWS_GUI*/
++                // The 20-byte file header, then the subsystem's place in the optional header
++                reader.BaseStream.Seek(20 + 68, SeekOrigin.Current);
++                return reader.ReadUInt16() == 2; /*IMAGE_SUBSYSTEM_WINDOWS_GUI*/
+             }
+         }
+ 
+diff --git a/src/Update/Program.cs b/src/Update/Program.cs
+index e1330bc..4f1b73b 100644
+--- a/src/Update/Program.cs
++++ b/src/Update/Program.cs
+@@ -1,6 +1,5 @@
+ ﻿using NuGet;
+ using Squirrel.SimpleSplat;
+-using Squirrel.Json;
+ using System;
+ using System.Collections.Generic;
+ using System.Diagnostics;
+@@ -13,6 +12,7 @@
+ using System.Text.RegularExpressions;
+ using System.Threading;
+ using System.Threading.Tasks;
++using System.Web.Script.Serialization;
+ 
+ namespace Squirrel.Update
+ {
+@@ -254,7 +254,7 @@ public async Task<string> Download(string updateUrl, string appName = null)
+                     }).ToArray(),
+                 };
+ 
+-                return SimpleJson.SerializeObject(sanitizedUpdateInfo);
++                return new JavaScriptSerializer().Serialize(sanitizedUpdateInfo);
+             }
+         }
+ 
+@@ -276,7 +276,7 @@ public async Task<string> CheckForUpdate(string updateUrl, string appName = null
+                     }).ToArray(),
+                 };
+ 
+-                return SimpleJson.SerializeObject(sanitizedUpdateInfo);
++                return new JavaScriptSerializer().Serialize(sanitizedUpdateInfo);
+             }
+         }
+ 
+@@ -367,13 +367,8 @@ public void Releasify(string package, string targetDir = null, string packagesDi
+ 
+                 processed.Add(rp.ReleasePackageFile);
+ 
+-                var prev = ReleaseEntry.GetPreviousRelease(previousReleases, rp, targetDir);
+-                if (prev != null && generateDeltas) {
+-                    var deltaBuilder = new DeltaPackageBuilder(null);
+-
+-                    var dp = deltaBuilder.CreateDeltaPackage(prev, rp,
+-                        Path.Combine(di.FullName, rp.SuggestedReleaseFileName.Replace("full", "delta")));
+-                    processed.Insert(0, dp.InputPackageFile);
++                if (generateDeltas && ReleaseEntry.GetPreviousRelease(previousReleases, rp, targetDir) != null) {
++                    throw new NotSupportedException("This build creates no delta packages; pass --no-delta");
+                 }
+             }
+ 
+diff --git a/src/Update/Update.csproj b/src/Update/Update.csproj
+index 01f8c7f..cfc57c0 100644
+--- a/src/Update/Update.csproj
++++ b/src/Update/Update.csproj
+@@ -21,12 +21,16 @@
+     <ProjectReference Include="..\Squirrel\Squirrel.csproj" />
+   </ItemGroup>
+ 
++  <ItemGroup>
++    <Reference Include="System.Web.Extensions" />
++  </ItemGroup>
++
+   <ItemGroup>
+     <PackageReference Include="WpfAnimatedGif" Version="1.4.15.0" />
+   </ItemGroup>
+ 
+   <ItemGroup>
+-    <PackageReference Include="ILRepack" Version="1.26.0" PrivateAssets="All" />
++    <PackageReference Include="ILRepack" Version="2.0.44" PrivateAssets="All" />
+   </ItemGroup>
+ 
+   <ItemGroup>
+@@ -37,7 +41,7 @@
+   <PropertyGroup Condition=" '$(Configuration)' == 'Release' ">
+     <PostBuildEvent>
+       cd "$(TargetDir)"
+-      "$(NuGetPackageRoot)ilrepack\1.26.0\tools\ILRepack.exe" /internalize /out:$(TargetFileName).tmp $(TargetFileName) WpfAnimatedGif.dll SharpCompress.dll Microsoft.Web.XmlTransform.dll DeltaCompressionDotNet.dll DeltaCompressionDotNet.MsDelta.dll Squirrel.dll NuGet.Squirrel.dll Mono.Cecil.dll
++      "$(NuGetPackageRoot)ilrepack\2.0.44\tools\ILRepack.exe" /internalize /out:$(TargetFileName).tmp $(TargetFileName) WpfAnimatedGif.dll Squirrel.dll NuGet.Squirrel.dll Mono.Cecil.dll
+       del "$(TargetFileName)"
+       ren "$(TargetFileName).tmp" "$(TargetFileName)"
+     </PostBuildEvent>
+diff --git a/vendor/nuget/src/Core/Core.csproj b/vendor/nuget/src/Core/Core.csproj
+index a5972a3..9c5b4cb 100644
+--- a/vendor/nuget/src/Core/Core.csproj
++++ b/vendor/nuget/src/Core/Core.csproj
+@@ -125,7 +125,6 @@
+     <Compile Include="Http\ICredentialCache.cs" />
+     <Compile Include="Http\IHttpWebResponse.cs" />
+     <Compile Include="Http\IProxyCache.cs" />
+-    <Compile Include="Http\MultipartWebRequest.cs" />
+     <Compile Include="Http\NullCredentialProvider.cs" />
+     <Compile Include="Http\ProxyCache.cs" />
+     <Compile Include="Http\RepositoryOperationNames.cs" />
+@@ -134,7 +133,6 @@
+     <Compile Include="Http\Shim\IShimController.cs" />
+     <Compile Include="Http\Shim\IShimControllerProvider.cs" />
+     <Compile Include="Http\Shim\IShimWebRequest.cs" />
+-    <Compile Include="Http\Shim\ShimDataRequestMessage.cs" />
+     <Compile Include="Http\Shim\ShimWebHelpers.cs" />
+     <Compile Include="Http\STSAuthHelper.cs" />
+     <Compile Include="Http\WIFTypeProvider.cs" />
+@@ -182,7 +180,6 @@
+     </Compile>
+     <Compile Include="SemanticVersion.cs" />
+     <Compile Include="SemanticVersionTypeConverter.cs" />
+-    <Compile Include="Server\PackageServer.cs" />
+     <Compile Include="GlobalSuppressions.cs" />
+     <Compile Include="IPackageManager.cs" />
+     <Compile Include="IProjectManager.cs" />
+@@ -226,13 +223,8 @@
+     <Compile Include="Http\IHttpClientEvents.cs" />
+     <Compile Include="Repositories\LazyQueue.cs" />
+     <Compile Include="Repositories\ProgressEventArgs.cs" />
+-    <Compile Include="Repositories\SmartDataServiceQuery.cs" />
+     <Compile Include="Repositories\BufferedEnumerable.cs" />
+-    <Compile Include="Repositories\DataServiceContextWrapper.cs" />
+-    <Compile Include="Repositories\DataServiceQueryWrapper.cs" />
+     <Compile Include="Repositories\ExpressionRewriter.cs" />
+-    <Compile Include="Repositories\IDataServiceContext.cs" />
+-    <Compile Include="Repositories\IDataServiceQuery.cs" />
+     <Compile Include="Repositories\IPackageRepositoryFactory.cs" />
+     <Compile Include="Repositories\ISharedPackageRepository.cs" />
+     <Compile Include="Repositories\OrderingComparer.cs" />
+@@ -264,34 +256,14 @@
+     <Compile Include="Utility\TokenCategory.cs" />
+     <Compile Include="Utility\VersionSpec.cs" />
+     <Compile Include="Utility\WebRequestEventArgs.cs" />
+-    <Compile Include="FileModifiers\XdtTransformer.cs" />
+     <Compile Include="V3Interop\IV3InteropRepository.cs" />
+     <Compile Include="V3Interop\IV3PackageMetadata.cs" />
+-    <Reference Include="Microsoft.Data.Edm, Version=5.6.1.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35, processorArchitecture=MSIL">
+-      <SpecificVersion>True</SpecificVersion>
+-      <HintPath>..\..\..\..\packages\Microsoft.Data.Edm.5.6.1\lib\net40\Microsoft.Data.Edm.dll</HintPath>
+-    </Reference>
+-    <Reference Include="Microsoft.Data.OData, Version=5.6.1.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35, processorArchitecture=MSIL">
+-      <SpecificVersion>True</SpecificVersion>
+-      <HintPath>..\..\..\..\packages\Microsoft.Data.OData.5.6.1\lib\net40\Microsoft.Data.OData.dll</HintPath>
+-    </Reference>
+-    <Reference Include="Microsoft.Data.Services.Client, Version=5.6.1.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35, processorArchitecture=MSIL">
+-      <SpecificVersion>True</SpecificVersion>
+-      <HintPath>..\..\..\..\packages\Microsoft.Data.Services.Client.5.6.1\lib\net40\Microsoft.Data.Services.Client.dll</HintPath>
+-    </Reference>
+-    <Reference Include="Microsoft.Web.XmlTransform">
+-      <HintPath>..\..\lib\Microsoft.Web.XmlTransform.dll</HintPath>
+-    </Reference>
+     <Reference Include="System" />
+     <Reference Include="System.ComponentModel.DataAnnotations" />
+     <Reference Include="System.Core" />
+     <Reference Include="System.Runtime.Serialization" />
+     <Reference Include="System.Security" />
+     <Reference Include="System.ServiceModel" />
+-    <Reference Include="System.Spatial, Version=5.6.1.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35, processorArchitecture=MSIL">
+-      <SpecificVersion>True</SpecificVersion>
+-      <HintPath>..\..\..\..\packages\System.Spatial.5.6.1\lib\net40\System.Spatial.dll</HintPath>
+-    </Reference>
+     <Reference Include="System.Xml.Linq" />
+     <Reference Include="Microsoft.CSharp" />
+     <Reference Include="System.Xml" />
+@@ -308,13 +280,11 @@
+     <Compile Include="Authoring\PathResolver.cs" />
+     <Compile Include="Authoring\Manifest.cs" />
+     <Compile Include="PackageSource\PackageSource.cs" />
+-    <Compile Include="Packages\DataServicePackage.cs" />
+     <Compile Include="Packages\DefaultPackagePathResolver.cs" />
+     <Compile Include="Packages\IPackage.cs" />
+     <Compile Include="Packages\IPackagePathResolver.cs" />
+     <Compile Include="ProjectManager.cs" />
+     <Compile Include="FileModifiers\IPackageFileTransformer.cs" />
+-    <Compile Include="Repositories\DataServicePackageRepository.cs" />
+     <Compile Include="Utility\HashCodeCombiner.cs" />
+     <Compile Include="Http\HttpClient.cs" />
+     <Compile Include="Utility\PackageDownloader.cs" />
+diff --git a/vendor/nuget/src/Core/Http/Shim/HttpShim.cs b/vendor/nuget/src/Core/Http/Shim/HttpShim.cs
+index ff58119..c400385 100644
+--- a/vendor/nuget/src/Core/Http/Shim/HttpShim.cs
++++ b/vendor/nuget/src/Core/Http/Shim/HttpShim.cs
+@@ -1,6 +1,5 @@
+ ﻿using System;
+ using System.Collections.Generic;
+-using System.Data.Services.Client;
+ using System.Diagnostics;
+ using System.Linq;
+ using System.Net;
+@@ -16,7 +15,6 @@ namespace NuGet
+     public sealed class HttpShim
+     {
+         private static HttpShim _instance;
+-        private Func<DataServiceClientRequestMessageArgs, DataServiceClientRequestMessage> _dataServiceHandler;
+         private Func<WebRequest, WebResponse> _webHandler;
+ 
+         internal HttpShim()
+@@ -58,57 +56,16 @@ namespace NuGet
+             return response;
+         }
+ 
+-        internal DataServiceClientRequestMessage ShimDataServiceRequest(DataServiceClientRequestMessageArgs args)
+-        {
+-            DataServiceClientRequestMessage message = null;
+-
+-            if (_dataServiceHandler != null)
+-            {
+-                message = _dataServiceHandler(args);
+-            }
+-            else
+-            {
+-                message = new HttpWebRequestMessage(args);
+-            }
+-
+-            // apply proxy and credential settings on the core web request
+-            InitializeMessage(message);
+-
+-            return message;
+-        }
+-
+         public void SetWebRequestHandler(Func<WebRequest, WebResponse> handler)
+         {
+             _webHandler = handler;
+         }
+ 
+-        public void SetDataServiceRequestHandler(Func<DataServiceClientRequestMessageArgs, DataServiceClientRequestMessage> handler)
+-        {
+-            _dataServiceHandler = handler;
+-        }
+-
+         public void ClearHandlers()
+         {
+-            _dataServiceHandler = null;
+             _webHandler = null;
+         }
+ 
+-        // apply proxy settings and credentials here since they can no longer be applied from the context event
+-        private static void InitializeMessage(DataServiceClientRequestMessage message)
+-        {
+-            IShimWebRequest webRequestMessage = message as IShimWebRequest;
+-            HttpWebRequestMessage httpMessage = message as HttpWebRequestMessage;
+-
+-            if (httpMessage != null)
+-            {
+-                InitializeRequest(httpMessage.HttpWebRequest);
+-            }
+-            else if (webRequestMessage != null)
+-            {
+-                InitializeRequest(webRequestMessage.Request);
+-            }
+-        }
+-
+         private static void InitializeRequest(WebRequest request)
+         {
+             try
+diff --git a/vendor/nuget/src/Core/Packages/IPackage.cs b/vendor/nuget/src/Core/Packages/IPackage.cs
+index a076498..0d6ada8 100644
+--- a/vendor/nuget/src/Core/Packages/IPackage.cs
++++ b/vendor/nuget/src/Core/Packages/IPackage.cs
+@@ -1,6 +1,5 @@
+ using System;
+ using System.Collections.Generic;
+-using System.Data.Services.Common;
+ using System.Diagnostics.CodeAnalysis;
+ using System.IO;
+ using System.Runtime.Versioning;
+diff --git a/vendor/nuget/src/Core/ProjectManager.cs b/vendor/nuget/src/Core/ProjectManager.cs
+index 31ed076..f955cdb 100644
+--- a/vendor/nuget/src/Core/ProjectManager.cs
++++ b/vendor/nuget/src/Core/ProjectManager.cs
+@@ -31,8 +31,7 @@ namespace NuGet
+             new Dictionary<FileTransformExtensions, IPackageFileTransformer>() 
+         {
+             { new FileTransformExtensions(".transform", ".transform"), new XmlTransformer(GetConfigMappings()) },
+-            { new FileTransformExtensions(".pp", ".pp"), new Preprocessor() },
+-            { new FileTransformExtensions(".install.xdt", ".uninstall.xdt"), new XdtTransformer() }
++            { new FileTransformExtensions(".pp", ".pp"), new Preprocessor() }
+         };
+ 
+         public ProjectManager(IPackageManager packageManager, IPackagePathResolver pathResolver, IProjectSystem project, IPackageRepository localRepository)
+diff --git a/vendor/nuget/src/Core/Repositories/PackageRepositoryFactory.cs b/vendor/nuget/src/Core/Repositories/PackageRepositoryFactory.cs
+index 3d04b60..2aae6d4 100644
+--- a/vendor/nuget/src/Core/Repositories/PackageRepositoryFactory.cs
++++ b/vendor/nuget/src/Core/Repositories/PackageRepositoryFactory.cs
+@@ -35,10 +35,7 @@ namespace NuGet
+                 return new LocalPackageRepository(uri.LocalPath);
+             }
+ 
+-            var client = HttpClientFactory(uri);
+-
+-            // Make sure we get resolve any fwlinks before creating the repository
+-            return new DataServicePackageRepository(client);
++            throw new NotSupportedException("This build reads packages from folders only");
+         }
+     }
+ }

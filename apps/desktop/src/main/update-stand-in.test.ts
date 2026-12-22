@@ -25,7 +25,7 @@ test.each([
         reopen: [],
       }),
     );
-    const standIn = updateStandIn(packaged, {
+    const standIn = updateStandIn(packaged, () => {}, {
       YOURTERMS_UPDATE_STAND_IN: folder,
     });
     expect(standIn?.version ?? null).toBe(takes ? "2027.1.1" : null);

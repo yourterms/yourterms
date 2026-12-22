@@ -1,13 +1,14 @@
-// The app updater's decisions (docs/releasing.md#the-windows-app), apart from the work that carries
-// them out (updates.ts): `step` takes the state and one event and returns the next state and the
-// effects to perform, with no input or output of its own. A version a check verifies downloads by
-// itself, and a finished download waits for the member's click, or for them to be away with
-// Automatic updates on. Every result names the operation that asked for it, a check by its
+// The app updater's decisions (docs/releasing.md#what-the-updates-promise), apart from the work that
+// carries them out (updates.ts): `step` takes the state and one event and returns the next state and
+// the effects to perform, with no input or output of its own. A version a check verifies downloads
+// by itself, and a finished download waits for the member's click, or for them to be away with
+// Automatic updates on; only then does Electron's built-in updater get it ready and restart into it. Every result names the operation that asked for it, a check by its
 // generation and a download by its job, so a result whose operation was dropped meanwhile changes
 // nothing; a click acts once, on the action the window shows; and what the window shows and which
 // timers run are worked out from the state. update-core.test.ts walks every order of events up to a
 // fixed length and checks the rules on each.
 import type {
+  Unsupported,
   UpdateChannel,
   UpdateStatus,
   Updates,
@@ -52,7 +53,7 @@ export type Choices = { channel: UpdateChannel; automatic: boolean };
 
 /**
  * What the profile keeps in `updates.json`: the member's choices, and each version newer than the
- * running one whose installer this profile started and has not yet seen running. Such a version
+ * running one that this profile handed to the built-in updater and has not yet seen running. Such a version
  * installs again only with the member's Try again, across restarts too; the app starting as that
  * version, or a newer one, clears it. So it holds at most the few versions released after the
  * running one whose install was tried.
@@ -60,11 +61,19 @@ export type Choices = { channel: UpdateChannel; automatic: boolean };
 export type Saved = Choices & { unresolved: string[] };
 
 /**
- * Why the offer's update failed: `install` when its installer could not be started, `unrecorded`
- * when its version could not be written to the profile first, so nothing was started, `unfinished`
- * when an earlier install of it has not ended with the app running as it.
+ * Why the offer's update failed: `install` when the built-in updater could not get it ready or
+ * restart into it, `unrecorded` when its version could not be written to the profile first, so it
+ * was not handed over, `unfinished` when an earlier hand-over of it has not ended with the app
+ * running as it.
  */
-type Failure = "download" | "verify" | "install" | "unrecorded" | "unfinished";
+type Failure =
+  | "download"
+  | "verify"
+  | "install"
+  | "unrecorded"
+  | "unfinished"
+  | "notWritable"
+  | "readOnly";
 
 /**
  * Where the offer stands. `id` is new each time the phase changes: the window's action on it
@@ -74,7 +83,7 @@ type Failure = "download" | "verify" | "install" | "unrecorded" | "unfinished";
  * for the core: its job ends `ready` only once that is done, or fails as `verify`.
  */
 type Phase =
-  /** `percent`: the whole percentage of the installer received, once its size is known. */
+  /** `percent`: the whole percentage of the update's files received, once their size is known. */
   | { kind: "downloading"; id: number; percent: number | null }
   | { kind: "ready"; id: number; job: number }
   /**
@@ -84,10 +93,11 @@ type Phase =
    */
   | { kind: "asking"; id: number; job: number }
   /**
-   * `added`: this handover added the version to `unresolved`, which taking it back undoes.
-   * `by`: what started it, which decides at take-over whether the app may close: the member's
-   * Restart to update (`click`), their Restart on the question, which accepts losing attached
-   * files (`confirmation`), or Automatic updates while they were away (`away`).
+   * The built-in updater gets the update ready, then the app restarts into it.
+   * `added`: this hand-over added the version to `unresolved`.
+   * `by`: what started it, which decides once the built-in updater is ready whether the app may
+   * close: the member's Restart to update (`click`), their Restart on the question, which accepts
+   * losing attached files (`confirmation`), or Automatic updates while they were away (`away`).
    */
   | {
       kind: "handingOver";
@@ -99,17 +109,31 @@ type Phase =
   | { kind: "failed"; id: number; reason: Failure };
 
 /**
- * A release on offer: the version the last check verified, with its installer's signed SHA-256,
- * address and size in bytes (null when the release does not give it). `held`: its version is in
- * `unresolved`, so it is downloaded and installed only on the member's click; kept here so the
- * events of a waiting download do not read the record.
+ * A file of a release that an update installs from, as a check verified it: its name in the
+ * release, its signed SHA-256, its address and its size in bytes (null when the release does not
+ * give it).
+ */
+export type Verified = {
+  name: string;
+  sum: string;
+  url: string;
+  size: number | null;
+};
+
+/** Whether two checks verified the same files, by name and SHA-256. */
+const sameFiles = (a: Verified[], b: Verified[]) =>
+  a.length === b.length &&
+  a.every((each, i) => each.name === b[i]?.name && each.sum === b[i]?.sum);
+
+/**
+ * A release on offer: the version the last check verified, with the files its update installs
+ * from. `held`: its version is in `unresolved`, so it is downloaded and installed only on the
+ * member's click; kept here so the events of a waiting download do not read the record.
  */
 type Offer = {
   id: number;
   version: string;
-  sum: string;
-  url: string;
-  size: number | null;
+  files: Verified[];
   held: boolean;
   phase: Phase;
 };
@@ -126,7 +150,8 @@ type Check = {
 export type State = {
   /** The running version. */
   version: string;
-  supported: boolean;
+  /** Why this copy does not update itself, or null when it does. */
+  unsupported: Unsupported | null;
   /**
    * Where startup stands: reading `updates.json`; `unread` when that failed, so nothing it could
    * forbid happens and nothing is written until it is read; cleaning the download folder; then
@@ -136,6 +161,13 @@ export type State = {
   channel: UpdateChannel;
   automatic: boolean;
   unresolved: string[];
+  /**
+   * The version newer than the running one that the built-in updater has installed in this run of
+   * the app, ready to restart into: a fact about the installation, kept whatever becomes of the
+   * offer or download that led to it. A restart into it needs no download, no hand-over and no
+   * write of the record, which holds it already.
+   */
+  installed: string | null;
   /** An unsent message in the window holds attached files, which a restart loses. */
   filesHeld: boolean;
   /** The last check could not read the release list or its signed list. */
@@ -172,18 +204,15 @@ export type Event =
       g: number;
       result: "unknown" | null | { version: string };
     }
-  /** What check `g`'s signed list gave for the candidate's installer, with its size from the release. */
+  /** What check `g`'s signed list gave for the candidate's update files, with their sizes from the release. */
   | {
       type: "list";
       g: number;
-      result:
-        | "refused"
-        | "unreadable"
-        | { sum: string; url: string; size: number | null };
+      result: "refused" | "unreadable" | { files: Verified[] };
     }
-  /** Download `job` has received this whole percentage of the installer. */
+  /** Download `job` has received this whole percentage of the update's files. */
   | { type: "progress"; job: number; percent: number }
-  /** How download `job` ended: a checked installer, or why not. */
+  /** How download `job` ended: checked files, or why not. */
   | { type: "transfer"; job: number; result: "ready" | "download" | "verify" }
   /**
    * Restart to update, its confirmation or Try again, on the version and action the window showed.
@@ -195,17 +224,29 @@ export type Event =
   /** The half-minute look whether a ready download may install by itself. */
   | { type: "poll" }
   /**
-   * How handing over job `job`'s installer went: `started`, which took over and waits for the app
-   * to close, `failed` to take over once its version was written, or `unrecorded` when the version
-   * could not be written, so nothing was started.
+   * How handing job `job`'s update to the built-in updater went: `started`, which got it ready to
+   * restart into; `failed` once its version was written (an error, a timeout, or a restart the
+   * built-in updater refused or that did not happen); `verify` when its files were no longer what
+   * the signed list says, so nothing reached the built-in updater; `notWritable` or `readOnly`
+   * when the installation can no longer update itself, as `Unsupported` says; or `unrecorded` when
+   * the version could not be written, so nothing was handed over.
    */
   | {
       type: "handedOver";
       job: number;
-      result: "started" | "failed" | "unrecorded";
+      result:
+        | "started"
+        | "failed"
+        | "verify"
+        | "unrecorded"
+        | "notWritable"
+        | "readOnly";
     }
-  /** The version job `job` recorded is no longer in `updates.json` (`takeBack`). */
-  | { type: "takenBack"; job: number };
+  /**
+   * The built-in updater has installed `version`, ready to restart into: told when its work ends,
+   * also when the hand-over that asked for it stopped waiting for it.
+   */
+  | { type: "installed"; version: string };
 
 /** When an event happens, and how long the member has been away from the computer then. */
 export type Sample = { now: number; idle: number };
@@ -215,45 +256,38 @@ export type Effect =
   | { type: "load" }
   /** Write `Saved`; once written, the shell reports the choices with `saved`. */
   | { type: "save"; saved: Saved }
-  /** Empty the download folder, keeping the installers of `keep`, which an installer may still use. */
-  | { type: "cleanUp"; keep: string[] }
+  /** Empty the download folder, but for the newest ready download. */
+  | { type: "cleanUp" }
   | { type: "fetchRelease"; g: number; channel: UpdateChannel }
   /** Read the signed list of the release check `g` just found. */
   | { type: "fetchList"; g: number; channel: UpdateChannel }
   /**
-   * Get the installer: one this profile downloaded earlier whose SHA-256 is `sum`, else from `url`,
-   * reporting its progress against `size`; then `transfer`.
+   * Get the update's files: those this profile downloaded earlier with these SHA-256s, else from
+   * their addresses, reporting the progress against their sizes; then `transfer`.
    */
-  | {
-      type: "download";
-      job: number;
-      version: string;
-      url: string;
-      sum: string;
-      size: number | null;
-    }
+  | { type: "download"; job: number; version: string; files: Verified[] }
   /** Stop job `job` and remove its files once it has ended. */
   | { type: "discard"; job: number }
-  /** Write `Saved`, then start job `job`'s installer, which is not started if writing fails. */
-  | { type: "handOver"; job: number; saved: Saved }
-  /** Close the app, for the installer that took over. */
-  | { type: "quit" }
-  /** End job `job`'s installer, which took over and waits for the app to close; keep its file. */
-  | { type: "stop"; job: number }
   /**
-   * Write `Saved`, which no longer holds the version job `job` recorded when it was handed over;
-   * once written, the shell reports `takenBack`.
+   * Write `Saved`, then hand job `job`'s files to the built-in updater, which is not done if
+   * writing fails; then `handedOver`.
    */
-  | { type: "takeBack"; job: number; saved: Saved };
+  | { type: "handOver"; job: number; saved: Saved }
+  /** Have the built-in updater close the app and open the version it got ready. */
+  | { type: "restart"; job: number };
 
-export function initial(version: string, supported: boolean): State {
+export function initial(
+  version: string,
+  unsupported: Unsupported | null,
+): State {
   return {
     version,
-    supported,
+    unsupported,
     run: "loading",
     channel: "stable",
     automatic: false,
     unresolved: [],
+    installed: null,
     filesHeld: false,
     checkFailed: false,
     check: null,
@@ -269,8 +303,12 @@ const record = (s: State): Saved => ({
   unresolved: s.unresolved,
 });
 
-/** Whether Automatic updates may install the offer: not one recorded as unresolved. */
-const automaticMay = (s: State, offer: Offer) => s.automatic && !offer.held;
+/**
+ * Whether Automatic updates may install the offer: not one recorded as unresolved, unless the
+ * built-in updater has installed it, so that only the restart is left.
+ */
+const automaticMay = (s: State, offer: Offer) =>
+  s.automatic && (!offer.held || offer.version === s.installed);
 
 const handingOver = (s: State) => s.offer?.phase.kind === "handingOver";
 
@@ -294,20 +332,32 @@ function ready(d: Draft, job: number): void {
   if (offer) offer.phase = { kind: "ready", id: fresh(d), job };
 }
 
+// The offer's files come from a download; a version the built-in updater installed needs none, and
+// waits for its restart under a job of its own, which no download has.
 function download(d: Draft, offer: Offer): void {
   const job = fresh(d);
+  if (offer.version === d.s.installed) {
+    offer.phase = { kind: "ready", id: fresh(d), job };
+    return;
+  }
   offer.phase = { kind: "downloading", id: job, percent: null };
-  const { version, url, sum, size } = offer;
-  d.effects.push({ type: "download", job, version, url, sum, size });
+  const { version, files } = offer;
+  d.effects.push({ type: "download", job, version, files });
 }
 
 type HandedBy = "click" | "confirmation" | "away";
 
-// The last step before the installer runs: the check on its way is dropped, so nothing it finds
-// can touch the installer, and the version is recorded before anything starts it.
+// The last step before the built-in updater acts: the check on its way is dropped, so nothing it
+// finds can touch the hand-over, and the version is recorded before the built-in updater sees it.
 function handOver(d: Draft, offer: Offer, job: number, by: HandedBy): void {
   const { s } = d;
   s.check = null;
+  // Installed already: the record holds it, and only the restart is left.
+  if (offer.version === s.installed) {
+    offer.phase = { kind: "handingOver", id: fresh(d), job, added: false, by };
+    d.effects.push({ type: "restart", job });
+    return;
+  }
   const added = !offer.held;
   if (added) s.unresolved = [...s.unresolved, offer.version];
   offer.held = true;
@@ -334,34 +384,32 @@ function endCheck({ s }: Draft, failed: boolean): void {
  * Puts on offer what a check's signed list verified, unless the same is already on offer, and
  * downloads it at once, whatever Automatic updates say, unless its install was tried before.
  */
-function offerVerified(
-  d: Draft,
-  version: string,
-  verified: { sum: string; url: string; size: number | null },
-) {
+function offerVerified(d: Draft, version: string, files: Verified[]) {
   const { s } = d;
-  // The same version with the same sum stays as it is, its download included.
-  if (s.offer && s.offer.sum === verified.sum) return s.offer;
+  // The same version with the same files stays as it is, its download included.
+  if (s.offer?.version === version && sameFiles(s.offer.files, files))
+    return s.offer;
   withdraw(d);
   const held = s.unresolved.includes(version);
   const offer: Offer = {
     id: fresh(d),
     version,
-    ...verified,
+    files,
     held,
     phase: { kind: "failed", id: fresh(d), reason: "unfinished" },
   };
   s.offer = offer;
-  // A version whose install was tried before waits for Try again; any other downloads at once.
-  if (!held) download(d, offer);
+  // A version whose install was tried before waits for Try again, unless the built-in updater has
+  // installed it; any other downloads at once.
+  if (!held || version === s.installed) download(d, offer);
   return offer;
 }
 
 // A finished download never restarts the app by itself: the member's click does, or Automatic
 // updates once the member has been away for 10 minutes and no unsent message holds attached
 // files. The events that can open this are the ones that look: the half-minute look, the files'
-// release, the download's end and Automatic updates turned on. It holds again when the installer
-// has taken over, the moment the app would close (`handedOver`).
+// release, the download's end and Automatic updates turned on. It holds again once the built-in
+// updater is ready, the moment the app would close (`handedOver`).
 const mayRestartAlone = (d: Draft) =>
   d.s.automatic && !d.s.filesHeld && d.at.idle >= AWAY_S;
 
@@ -389,7 +437,7 @@ function load(d: Draft): void {
 
 const on: Handlers = {
   started(d) {
-    if (d.s.supported) d.effects.push({ type: "load" });
+    if (!d.s.unsupported) d.effects.push({ type: "load" });
   },
   loaded(d, { saved }) {
     const { s } = d;
@@ -405,7 +453,7 @@ const on: Handlers = {
     if (s.unresolved.length < saved.unresolved.length)
       d.effects.push({ type: "save", saved: record(s) });
     s.run = "cleaning";
-    d.effects.push({ type: "cleanUp", keep: s.unresolved });
+    d.effects.push({ type: "cleanUp" });
   },
   cleanedUp(d) {
     if (d.s.run !== "cleaning") return;
@@ -427,8 +475,8 @@ const on: Handlers = {
     const { s } = d;
     const next = { channel: s.channel, automatic: s.automatic, ...choice };
     if (next.channel === s.channel && next.automatic === s.automatic) return;
-    // Once the installer is handed over, nothing changes until it has started or failed; and a
-    // file that could not be read is never written over.
+    // Once the update is handed over, nothing changes until it has started or failed; and a file
+    // that could not be read is never written over.
     if (handingOver(s) || s.run === "loading" || s.run === "unread") return;
     d.effects.push({
       type: "save",
@@ -469,7 +517,7 @@ const on: Handlers = {
       withdraw(d);
       return endCheck(d, result === "unreadable");
     }
-    const offer = offerVerified(d, check.candidate, result);
+    const offer = offerVerified(d, check.candidate, result.files);
     const phase = offer.phase;
     endCheck(d, false);
     if (phase.kind !== "failed") return;
@@ -509,9 +557,12 @@ const on: Handlers = {
     else if (phase.kind === "ready") handOver(d, offer, phase.job, "click");
     else if (phase.kind === "asking")
       handOver(d, offer, phase.job, "confirmation");
-    // Try again checks the release again first.
-    else if (phase.kind === "failed")
-      startCheck(d, { offer: offer.id, failure: phase.id });
+    // Try again checks the release again first, and is used up: the failure shows under a new
+    // action, which a check that fails offers again.
+    else if (phase.kind === "failed" && !d.s.check) {
+      offer.phase = { ...phase, id: fresh(d) };
+      startCheck(d, { offer: offer.id, failure: offer.phase.id });
+    }
   },
   cancel(d, { version, action }) {
     const shown = offered(d.s);
@@ -531,47 +582,41 @@ const on: Handlers = {
     load(d);
     autoInstall(d);
   },
-  // Only for the download still waiting from that handover: a later handover recorded it again.
-  takenBack(d, { job }) {
+  // What the offer's readiness rested on changes with the installed version: a ready offer of the
+  // version installed before, or of the one installed now, is worked out again, under a new action,
+  // so a click on the old one does nothing and the new one leads where the installation now is.
+  installed(d, { version }) {
     const { s } = d;
+    if (!isNewer(version, s.version) || version === s.installed) return;
+    const before = s.installed;
+    s.installed = version;
     const offer = s.offer;
     const phase = offer?.phase;
-    if (phase?.kind !== "ready" && phase?.kind !== "asking") return;
-    if (phase.job !== job || !offer) return;
-    s.unresolved = s.unresolved.filter((each) => each !== offer.version);
-    offer.held = false;
+    if (!offer || (phase?.kind !== "ready" && phase?.kind !== "asking")) return;
+    if (offer.version !== before && offer.version !== version) return;
+    d.effects.push({ type: "discard", job: phase.job });
+    download(d, offer);
   },
   handedOver(d, { job, result }) {
     const { s } = d;
     const offer = s.offer;
     if (offer?.phase.kind !== "handingOver" || offer.phase.job !== job) return;
     const phase = offer.phase;
-    // Taken over, the installer waits for this app to close, which it does once the files held
-    // now allow it: on the member's confirmation that attached files go; on their plain click while
-    // no unsent message holds files; by itself while the member is still away with no files held.
-    // Otherwise files came, or the member came back, while the installer started: it stops, having
-    // changed nothing, the version it recorded is taken back, and the click's restart asks, as
-    // the click would have, while an automatic one waits as before.
+    // Ready, the built-in updater restarts the app once the files held now allow it: on the
+    // member's confirmation that attached files go; on their plain click while no unsent message
+    // holds files; by itself while the member is still away with no files held. Otherwise files
+    // came, or the member came back, while it got ready: the app stays open, the click's restart
+    // asks, as the click would have, and an automatic one waits for the member's click. The version
+    // stays recorded, because the built-in updater may already have installed it where the next
+    // start opens it (docs/releasing.md#installing-an-update).
     if (result === "started") {
       const closes =
         phase.by === "confirmation" ||
         (phase.by === "click" ? !s.filesHeld : mayRestartAlone(d));
       if (closes) {
-        d.effects.push({ type: "quit" });
+        d.effects.push({ type: "restart", job });
         return;
       }
-      // The version stays recorded, and held, until the write that takes it back succeeds; a write
-      // that fails leaves it recorded, on disk as here.
-      d.effects.push({ type: "stop", job });
-      if (phase.added)
-        d.effects.push({
-          type: "takeBack",
-          job,
-          saved: {
-            ...record(s),
-            unresolved: s.unresolved.filter((each) => each !== offer.version),
-          },
-        });
       offer.phase = {
         kind: phase.by === "click" ? "asking" : "ready",
         id: fresh(d),
@@ -579,13 +624,13 @@ const on: Handlers = {
       };
       return;
     }
-    // Not started once recorded, the version waits for the member's Try again; not recorded,
-    // nothing was tried, so nothing is held back.
+    // Not ready, or not restarted, once recorded, the version waits for the member's Try again;
+    // not recorded, nothing was tried, so nothing is held back.
     if (result === "unrecorded" && phase.added) {
       s.unresolved = s.unresolved.filter((each) => each !== offer.version);
       offer.held = false;
     }
-    const reason = result === "failed" ? "install" : "unrecorded";
+    const reason = result === "failed" ? "install" : result;
     offer.phase = { kind: "failed", id: fresh(d), reason };
     d.effects.push({ type: "discard", job });
   },
@@ -608,7 +653,7 @@ export function step(
   return { state: d.s, effects: d.effects };
 }
 
-/** When the check timer fires: none before start, during a check or once the installer is handed over. */
+/** When the check timer fires: none before start, during a check or once the update is handed over. */
 export function checkDue(s: State): number | null {
   if (s.run !== "running" || s.check || handingOver(s)) return null;
   return s.deadline;
@@ -646,8 +691,9 @@ function status(s: State): UpdateStatus {
     case "downloading":
       return { state: "downloading", version, percent: phase.percent };
     case "ready":
-      // A version still recorded, as after Try again or a take-back that could not be written,
-      // waits for the member's click even with Automatic updates on.
+      // A version still recorded waits for the member's click even with Automatic updates on, as
+      // after Try again, unless the built-in updater installed it, as when the member's return held
+      // its restart back: then only the restart is left, which Automatic updates may make.
       return {
         state: "ready",
         version,
@@ -672,12 +718,12 @@ function status(s: State): UpdateStatus {
 export function view(s: State): Updates {
   return {
     version: s.version,
-    supported: s.supported,
+    unsupported: s.unsupported,
     channel: s.channel,
     automatic: s.automatic,
     checking:
       s.check !== null ||
-      (s.supported && (s.run === "loading" || s.run === "cleaning")),
+      (!s.unsupported && (s.run === "loading" || s.run === "cleaning")),
     filesHeld: s.filesHeld,
     status: status(s),
   };
