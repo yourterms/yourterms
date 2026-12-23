@@ -31,13 +31,16 @@ class PushBinaries(unittest.TestCase):
         return self.git("-c", f"core.hooksPath={HOOKS}", "push", "origin", *refs, check=check)
 
     def test_counts_intermediate_versions_across_refs_even_when_removed(self):
+        self.git("commit", "--allow-empty", "-qm", "base")
+        self.git("switch", "-qc", "draft")
         image = self.repo / "first"
         image.write_bytes(b"\0" * (6 * MIB))
         self.git("add", ".")
         self.git("commit", "-qm", "first")
-        self.git("branch", "draft")
+        self.git("switch", "-q", "main")
         image.write_bytes(b"\0" * (5 * MIB))
-        self.git("commit", "-qam", "second")
+        self.git("add", ".")
+        self.git("commit", "-qm", "second")
         self.git("rm", "first")
         self.git("commit", "-qm", "remove")
         result = self.push("main", "draft", check=False)
@@ -78,3 +81,20 @@ class PushBinaries(unittest.TestCase):
         result = subprocess.run(command, cwd=self.repo, env=self.env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 3)
         self.assertIn("Over 10 MiB", result.stdout)
+
+    def test_restoring_a_deleted_binary_does_not_add_it_again(self):
+        image = self.repo / "image"
+        image.write_bytes(b"\0" * (10 * MIB + 1))
+        self.git("add", ".")
+        self.git("commit", "-qm", "original")
+        self.git("rm", "image")
+        self.git("commit", "-qm", "remove")
+        self.git("push", "origin", "main")
+        self.git("restore", "--source=HEAD~1", "--staged", "--worktree", "image")
+        self.git("commit", "-qm", "restore")
+        result = self.push("main", check=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        command = [sys.executable, Path(__file__).with_name("push-binaries.py"), "--ci", "HEAD~1"]
+        result = subprocess.run(command, cwd=self.repo, env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(result.stdout, "")
