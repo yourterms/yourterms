@@ -71,6 +71,11 @@ jobs:
       # Medium confidence drops low-confidence generic matches, which flagged repository names in notes.
       - name: Scan the git history
         run: '"${RUNNER_TEMP}/betterleaks" git --no-banner --redact --confidence medium --config .betterleaks.toml .'
+      - name: Check binary additions across the pull request
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/push-binaries.py --ci "$BASE"
 
   # Fails a pull request that adds a dependency version with a known high or critical advisory,
   # whatever its scope (the action's default judges runtime dependencies only, and the dependency
