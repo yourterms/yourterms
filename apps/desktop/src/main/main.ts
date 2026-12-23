@@ -26,6 +26,7 @@ import {
   type MenuCommand,
   opensAsProgram,
   type RunnerReply,
+  type Unsupported,
 } from "../preload/bridge.ts";
 import { copyName, inFolder, saveCopy } from "./files.ts";
 import {
@@ -36,6 +37,7 @@ import {
   saveHostAddress,
 } from "./host.ts";
 import { isWebLink } from "./links.ts";
+import { bundleOf, mac, macUnsupported, signatureOf } from "./mac-update.ts";
 import { mcpSignIn } from "./mcp-sign-in.ts";
 import { createRunnerLink } from "./runner-link.ts";
 import { isRelease } from "./update-core.ts";
@@ -127,18 +129,27 @@ function isAppPage(url: string | undefined): boolean {
 app.enableSandbox();
 
 /**
- * Whether this app updates itself (updates.ts): a release on Windows, installed by its Setup; a
- * checkout's version is 0.0.0, which no release carries.
+ * Why this app does not update itself (updates.ts), or null when it does: a release on Windows,
+ * installed by its Setup, or on macOS, signed with a certificate where this account can write it
+ * (mac-update.ts); a checkout's version is 0.0.0, which no release carries.
  */
-const updatesSupported =
-  process.platform === "win32" && isRelease(app.getVersion());
+function updatesUnsupported(): Unsupported | null {
+  if (!isRelease(app.getVersion())) return "copy";
+  if (process.platform === "win32") return null;
+  if (process.platform !== "darwin") return "copy";
+  const bundle = bundleOf(process.execPath);
+  return macUnsupported(bundle, signatureOf(bundle));
+}
+const unsupported = updatesUnsupported();
+const updatesSupported = unsupported === null;
 
 // An installed release runs once per profile, as Slack's does: starting it again brings the open
 // window forward. So one process owns the profile, and with it the updater's download folder.
 if (!squirrelEvent && updatesSupported && !app.requestSingleInstanceLock())
   app.exit();
 // The taskbar groups the window with the shortcuts Squirrel made, which carry this id.
-if (updatesSupported) app.setAppUserModelId("com.squirrel.YourTerms.YourTerms");
+if (updatesSupported && process.platform === "win32")
+  app.setAppUserModelId("com.squirrel.YourTerms.YourTerms");
 app.on("second-instance", () => {
   const [window] = BrowserWindow.getAllWindows();
   if (window?.isMinimized()) window.restore();
@@ -663,7 +674,7 @@ function updateApp(): void {
   const standIn = updateStandIn(app.isPackaged, () => app.quit());
   const updater = createUpdater({
     version: standIn?.version ?? app.getVersion(),
-    unsupported: standIn !== null || updatesSupported ? null : "copy",
+    unsupported: standIn ? null : unsupported,
     settingsFile: path.join(app.getPath("userData"), "updates.json"),
     folder: path.join(app.getPath("userData"), "Updates"),
     releases: standIn?.releases ?? RELEASES,
@@ -673,7 +684,8 @@ function updateApp(): void {
     // system's proxy settings as the default session does, which sets none of its own.
     fetch: (url, init) => session.fromPartition("updates").fetch(url, init),
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
-    platform: windows,
+    platform:
+      process.platform === "darwin" ? mac(bundleOf(process.execPath)) : windows,
     // A restart that fails after its quit closed the windows opens one again, so the member who
     // clicked sees the failure and Try again.
     builtIn: reopenOnFailure(standIn?.builtIn ?? builtIn(autoUpdater), () => {

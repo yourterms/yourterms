@@ -1,7 +1,8 @@
 // A stand-in for GitHub's releases, for the flows of the app's own update (updates.e2e.ts): a
 // local server that lists one Stable release, newer than the app, or a newer one once published,
-// with its package and a list of SHA-256 sums signed by a throwaway key, as the release skill and promotion sign a real one
-// (docs/releasing.md#the-signed-list). The app takes it through `YOURTERMS_UPDATE_STAND_IN`
+// with the files the running platform's update takes, as the app's own update names them (Windows'
+// package and its list, or the Mac's zip), and a list of SHA-256 sums signed by a throwaway key, as
+// the release skill and promotion sign a real one (docs/releasing.md#the-signed-list). The app takes it through `YOURTERMS_UPDATE_STAND_IN`
 // (src/main/update-stand-in.ts), whose package is a shell script that the stand-in for the built-in
 // updater runs once the app has quit; it writes the new version where the app reads it at its next
 // start, or fails.
@@ -29,11 +30,23 @@ export async function startReleases(root: string, { installs = true } = {}) {
   const key = join(folder, "key");
   execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", key]);
 
-  /** A release of `version`: its package and list, its signed list and its notes, by file name. */
+  /**
+   * A release of `version`: the package, with Squirrel.Windows' list of it on Windows and Linux or
+   * as the Mac's zip on a Mac, its signed list and its notes, by file name.
+   */
   function release(version: string) {
-    const name = `YourTerms-${version}-full.nupkg`;
-    const list = `YourTerms-${version}-x64-RELEASES`;
-    const listed = `0000000000000000000000000000000000000000 ${name} 1\n`;
+    const mac = process.platform === "darwin";
+    const name = mac
+      ? `YourTerms-${version}-mac-arm64.zip`
+      : `YourTerms-${version}-full.nupkg`;
+    const lists: [string, string][] = mac
+      ? []
+      : [
+          [
+            `YourTerms-${version}-x64-RELEASES`,
+            `0000000000000000000000000000000000000000 ${name} 1\n`,
+          ],
+        ];
     // Large enough that a few chunks fill the ring step by step; padded with comments the shell
     // skips.
     const pkg = [
@@ -47,7 +60,9 @@ export async function startReleases(root: string, { installs = true } = {}) {
     ].join("\n");
     const sha256 = (text: string) =>
       createHash("sha256").update(text).digest("hex");
-    const sums = `${sha256(pkg)}  ${name}\n${sha256(listed)}  ${list}\n`;
+    const sums = [[name, pkg] as [string, string], ...lists]
+      .map(([file, text]) => `${sha256(text)}  ${file}\n`)
+      .join("");
     const signed = join(folder, `SHA256SUMS-${version}`);
     writeFileSync(signed, sums);
     execFileSync("ssh-keygen", [
@@ -64,11 +79,7 @@ export async function startReleases(root: string, { installs = true } = {}) {
     return {
       version,
       pkg,
-      files: new Map([
-        [name, pkg],
-        [list, listed],
-        ["SHA256SUMS", sums],
-      ]),
+      files: new Map([[name, pkg], ...lists, ["SHA256SUMS", sums]]),
       notes: `What's new.\n\n### Stable signature\n\n\`\`\`\n${signature}\`\`\`\n`,
     };
   }

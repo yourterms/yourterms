@@ -1,11 +1,17 @@
 // A stand-in for GitHub's releases and for Electron's built-in updater, so the end-to-end flows can
 // run the app's own update on Linux, where no release updates itself (apps/desktop/README.md#tests).
 // A build that is not packaged, started with YOURTERMS_UPDATE_STAND_IN naming a folder, updates
-// itself as an installed release does on Windows, with the version, release list and release keys
-// that folder gives. A packaged app ignores it (main.ts), so an installed app only ever takes
+// itself as an installed release does, from the feed its platform makes, with the version,
+// release list and release keys that folder gives. A packaged app ignores it (main.ts), so an installed app only ever takes
 // GitHub's releases, signed with release-key.json's keys.
 import { spawn } from "node:child_process";
-import { copyFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import type { Channel } from "@yourterms/protocol/release";
 import type { BuiltIn } from "./updates.ts";
@@ -45,16 +51,24 @@ export function updateStandIn(
     releases,
     keys,
     builtIn: {
-      // The feed is a folder holding the checked update, a shell script here, as on Windows; the
-      // stand-in takes its package, as Squirrel does, before the feed goes. While the stand-in's
-      // folder holds `hold`, it is not ready yet, as a built-in updater slow to unpack, so a flow
-      // can act meanwhile.
+      // The feed offers the checked update, a shell script here: on Windows and Linux a folder
+      // holding it, on a Mac a JSON entry naming its address (mac-update.ts). The stand-in takes
+      // it, as Squirrel does, before the feed goes. While the stand-in's folder holds `hold`, it
+      // is not ready yet, as a built-in updater slow to unpack, so a flow can act meanwhile.
       prepare: async (url) => {
         while (existsSync(path.join(folder, "hold")))
           await new Promise((resolve) => setTimeout(resolve, 100));
-        const update = readdirSync(url).find((name) => name.endsWith(".nupkg"));
-        if (!update) throw new Error("the feed holds no package");
-        copyFileSync(path.join(url, update), taken);
+        if (url.startsWith("http:")) {
+          const entry = (await (await fetch(url)).json()) as { url: string };
+          const zip = await fetch(entry.url);
+          writeFileSync(taken, Buffer.from(await zip.arrayBuffer()));
+        } else {
+          const update = readdirSync(url).find((name) =>
+            name.endsWith(".nupkg"),
+          );
+          if (!update) throw new Error("the feed holds no package");
+          copyFileSync(path.join(url, update), taken);
+        }
         ready = true;
       },
       // As the built-in updater's restart: a detached shell waits for this process to end, runs

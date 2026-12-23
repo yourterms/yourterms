@@ -196,36 +196,37 @@ test.each([
   ).toThrow(/SHA256SUMS:/);
 });
 
-// The release gate (scripts/release.py) writes the list the keys sign; what it writes, the
-// updaters must read, so the two agree on the format.
-test("reads the list the release gate collects", () => {
-  const root = join(dir, "checkout");
-  const built = {
-    "YourTerms-2027.1.3-arm64.dmg": "apps/desktop/out",
-    "YourTerms-2027.1.3-full.nupkg":
-      "apps/desktop/out/make/squirrel.windows/x64",
-    "YourTerms-2027.1.3-mac-arm64.zip": "apps/desktop/out",
-    "YourTerms-2027.1.3-x64-RELEASES":
-      "apps/desktop/out/make/squirrel.windows/x64",
-    "YourTerms-Setup-2027.1.3-x64.exe":
-      "apps/desktop/out/make/squirrel.windows/x64",
-    "yourterms-host-2027.1.3-linux-x64.tar.gz": "apps/runner/out",
-  };
-  for (const [name, folder] of Object.entries(built)) {
-    mkdirSync(join(root, folder), { recursive: true });
-    writeFileSync(join(root, folder, name), `${name} as built`);
-  }
-  const gate = join(
+// The release gate (scripts/release.py) writes the list the keys sign, over the files as they are
+// published; what it writes, the updaters must read, so the two agree on the format.
+test("reads the list the release gate writes", () => {
+  const folder = join(dir, "release");
+  const names = [
+    "YourTerms-2027.1.3-arm64.dmg",
+    "YourTerms-2027.1.3-full.nupkg",
+    "YourTerms-2027.1.3-mac-arm64.zip",
+    "YourTerms-2027.1.3-x64-RELEASES",
+    "YourTerms-Setup-2027.1.3-x64.exe",
+    "yourterms-host-2027.1.3-linux-x64.tar.gz",
+  ];
+  mkdirSync(folder, { recursive: true });
+  for (const name of names)
+    writeFileSync(join(folder, name), `${name} as built`);
+  const scripts = join(
     dirname(fileURLToPath(import.meta.url)),
-    "../../../scripts/release.py",
+    "../../../scripts",
   );
   const python = process.platform === "win32" ? "python" : "python3";
-  execFileSync(python, [gate, "collect", "v2027.1.3"], { cwd: root });
-  const list = readFileSync(join(root, "release", "SHA256SUMS"));
+  execFileSync(python, [
+    "-c",
+    "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import release; release.write_sums(Path(sys.argv[2]), list(release.release_files('2027.1.3')))",
+    scripts,
+    folder,
+  ]);
+  const list = readFileSync(join(folder, "SHA256SUMS"));
   const signature = sign("latest", list.toString(), "yourterms-latest");
   expect(
     [...readSignedSums("latest", list, { notes: "", signature })].map(
       ([name]) => name,
     ),
-  ).toEqual(Object.keys(built));
+  ).toEqual(names);
 });

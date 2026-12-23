@@ -46,6 +46,8 @@ FILES = {
     "YourTerms-2027.1.3-mac-arm64.zip": "apps/desktop/out",
     "yourterms-host-2027.1.3-linux-x64.tar.gz": "apps/runner/out",
 }
+# Those publish.yml signs on main rather than the tag's build making them.
+MAC_FILES = ["YourTerms-2027.1.3-arm64.dmg", "YourTerms-2027.1.3-mac-arm64.zip"]
 OBJECT = "1" * 40
 MOVED = "2" * 40  # the object of the same tag made again
 LAST = "3" * 40  # the last release's tag object
@@ -77,7 +79,7 @@ class GitHub:
                 if fault.get("call") in (None, fault["seen"] - 1):
                     return fault.get("code", 0), fault.get("out", "")
         if args[:2] == ["run", "download"]:
-            source = self.state["artifacts"].get(args[2])
+            source = self.state["artifacts"].get(f"{args[2]} {args[args.index('--name') + 1]}")
             if source is None:
                 return 1, "no such artifact"
             shutil.copytree(source, args[args.index("--dir") + 1], dirs_exist_ok=True)
@@ -226,21 +228,29 @@ class Gate(unittest.TestCase):
         git(repo, *identity, "commit", "-q", "--allow-empty", "-m", "not on main", env=at())
         cls.side = git(repo, "rev-parse", "HEAD")
         git(repo, "checkout", "-q", "main")
-        # The build: the files where the build writes them, collected into release/.
-        build = cls.dir / "build"
+        # The tag's build: the files where it writes them, collected into release/; and the Mac's,
+        # signed on main, with their list.
+        build, cls.mac = cls.dir / "build", cls.dir / "macos"
+        cls.mac.mkdir()
         for name, folder in FILES.items():
             (build / folder).mkdir(parents=True, exist_ok=True)
             (build / folder / name).write_bytes(f"{name} as built".encode())
+        for name in MAC_FILES:
+            shutil.move(build / FILES[name] / name, cls.mac / name)
+        release.write_sums(cls.mac, MAC_FILES)
         with contextlib.chdir(build), contextlib.redirect_stdout(io.StringIO()):
             release.collect(TAG)
         cls.built = build / "release"
+        # The list publish makes of all of them, as published.
+        cls.sums = "".join(f"{hashlib.sha256(f'{name} as built'.encode()).hexdigest()}  {name}\n" for name in sorted(FILES))
 
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.artifact = self.home / "artifact"
+        self.artifact, self.mac_artifact = self.home / "artifact", self.home / "macos"
         shutil.copytree(self.built, self.artifact)
+        shutil.copytree(self.mac, self.mac_artifact)
         self.enterContext(contextlib.chdir(self.checkout))
-        self.enterContext(mock.patch.dict(os.environ, {"GH_REPO": REPO, "HOME": str(self.home), "LATEST_KEY": (self.dir / "latest").read_text()}))
+        self.enterContext(mock.patch.dict(os.environ, {"GH_REPO": REPO, "HOME": str(self.home), "LATEST_KEY": (self.dir / "latest").read_text(), "GITHUB_RUN_ID": "90"}))
 
         def run(id, path, event, branch, sha, conclusion):
             # Created, then last updated as it finished, the day before the release is published.
@@ -277,7 +287,7 @@ class Gate(unittest.TestCase):
             ],
             "contents": {f"{self.commit}:packages/protocol/src/release-key.json": json.dumps({"latest": [self.keys["latest"]], "stable": [self.keys["stable"]]})},
             "releases": {"5": {"id": 5, "tag_name": "v2027.1.2", "draft": False, "prerelease": False, "latest": True, "immutable": True, "assets": [], "body": "### New\n"}},
-            "artifacts": {"42": str(self.artifact)},
+            "artifacts": {"42 release": str(self.artifact), "90 macos": str(self.mac_artifact)},
             "environments": {"stable": {"name": "stable", "protection_rules": [{"type": "wait_timer", "wait_timer": 0}, {"type": "required_reviewers", "prevent_self_review": False, "reviewers": [{"type": "User", "reviewer": {"login": "founder"}}]}]}},
             "immutable": True,
         }
@@ -419,6 +429,7 @@ class Publish(Gate):
         self.assertEqual([published["draft"], published["prerelease"], published["body"]], [False, True, NOTES])
         assets = {asset["name"]: asset["data"].encode("latin1") for asset in published["assets"]}
         self.assertEqual(sorted(assets), sorted([*FILES, "SHA256SUMS", "SHA256SUMS.sig"]))
+        self.assertEqual(assets["SHA256SUMS"].decode(), self.sums)
         for name in ["SHA256SUMS", "SHA256SUMS.sig"]:
             (self.home / name).write_bytes(assets[name])
         (self.home / "signers").write_text(f"yourterms-latest {self.keys['latest']}\n")
@@ -474,6 +485,27 @@ class Publish(Gate):
                 change()
                 self.assert_refused(self.publish(), reason)
                 self.assertNotIn("7", self.state["releases"])
+
+    def test_refuses_mac_files_other_than_those_signed_on_main(self):
+        image = self.mac_artifact / "YourTerms-2027.1.3-arm64.dmg"
+        cases = [
+            ("an extra file", lambda: (self.mac_artifact / "YourTerms.app.zip").write_text("x"), "the signing on main gave"),
+            ("a file changed after its list", lambda: image.write_bytes(b"changed"), "does not match its sum"),
+            ("a file missing", lambda: image.unlink(), "the signing on main gave"),
+            ("a list of other files", lambda: (self.mac_artifact / "SHA256SUMS").write_text(f"{'a' * 64}  YourTerms-2027.1.3-arm64.dmg\n"), "not exactly"),
+        ]
+        for name, change, reason in cases:
+            with self.subTest(name):
+                shutil.rmtree(self.mac_artifact)
+                shutil.copytree(self.mac, self.mac_artifact)
+                change()
+                self.assert_refused(self.publish(), reason)
+                self.assertNotIn("7", self.state["releases"])
+        with self.subTest("outside a workflow run"):
+            shutil.rmtree(self.mac_artifact)
+            shutil.copytree(self.mac, self.mac_artifact)
+            self.assert_refused(self.publish(env={"GITHUB_RUN_ID": ""}), "is not a run ID")
+            self.assertNotIn("7", self.state["releases"])
 
     def test_refuses_a_list_the_updaters_reader_would_refuse_or_for_other_files(self):
         lines = (self.built / "SHA256SUMS").read_bytes()
@@ -585,6 +617,34 @@ class Publish(Gate):
                 self.assert_refused(self.publish(github), "release 7 may be published")
 
 
+class Check(Gate):
+    """publish.yml's first job, before the Developer ID certificate signs anything."""
+
+    def test_passes_a_release_the_rules_allow_and_gives_its_build_run(self):
+        output = self.home / "output"
+        self.assertEqual(self.gate("check", TAG, env={"GITHUB_OUTPUT": str(output)}), (0, ""))
+        self.assertEqual(output.read_text(), "run=42\n")
+        self.assertIn("from build run 42", self.stdout.getvalue())
+
+    def test_refuses_to_pass_without_a_place_to_give_the_build_run(self):
+        for name, env in [("unset", {}), ("empty", {"GITHUB_OUTPUT": ""})]:
+            with self.subTest(name), mock.patch.dict(os.environ):
+                os.environ.pop("GITHUB_OUTPUT", None)
+                self.assert_refused(self.gate("check", TAG, env=env), "GITHUB_OUTPUT is not set")
+
+    def test_refuses_before_anything_is_signed(self):
+        off_main = copy.deepcopy(self.github)
+        off_main["tags"][OBJECT]["object"]["sha"] = self.side
+        off_main["runs"] = [{**run, "head_sha": self.side} for run in self.github["runs"]]
+        none = self.changed(runs=[r for r in self.github["runs"] if r["id"] != 42])
+        for name, github, reason in [("a commit not on main", off_main, "is not on main"), ("no passed build", none, "found 0")]:
+            with self.subTest(name):
+                output = self.home / "output"
+                output.unlink(missing_ok=True)
+                self.assert_refused(self.gate("check", TAG, github=github, env={"GITHUB_OUTPUT": str(output)}), reason)
+                self.assertFalse(output.exists())
+
+
 class Promote(Gate):
     """Both ways to Stable: the maintainer's command with his stable key in an SSH agent, and
     promote.yml's jobs, before and after his approval, with the stable key as STABLE_KEY."""
@@ -668,7 +728,7 @@ class Promote(Gate):
         github = self.proposed("Ran on the host.\n```\n<img src=x> **Approve**\x1b[2J\n::warning::Build required a retry")
         self.assertEqual(self.gate("check-promotion", TAG, github=github), (0, ""))
         shown = self.stdout.getvalue()
-        sums = (self.built / "SHA256SUMS").read_text()
+        sums = self.sums
         for line in [f"Promote {TAG} to Stable: commit {self.commit}, after v2027.1.2", "days (a proposal needs 3)", sums, "Ran on the host.\n```\n<img src=x> **Approve**[2J\n::warning::Build"]:
             self.assertIn(line, html.unescape(shown))
         self.assertTrue(shown.startswith("<pre>\n") and shown.endswith("\n</pre>\n"), shown)
