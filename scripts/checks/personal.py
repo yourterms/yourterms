@@ -10,7 +10,10 @@ or the line itself, because an agent may copy check output into a file it writes
 
 Scans every tracked and untracked, non-ignored file except saved web pages in a study's
 `sources/` folder, in a folder scripts/boundary.txt marks `studies`: they are other people's text,
-where a common first name or word would match without anything personal in it.
+where a common first name or word would match without anything personal in it. Also skips the
+folders the repository lists in `scripts/published.txt` (one folder per line, ending in `/`, with
+`#` comments), which hold what the maintainer publishes on purpose, as the safety rule
+"Nothing secret or personal in git" in the root `AGENTS.md` allows.
 """
 
 import importlib.util
@@ -29,6 +32,11 @@ sync = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sync)
 ROOT = sync.ROOT
 SAVED = sync.saved_pages(ROOT)
+PUBLISHED_LIST = ROOT / "scripts/published.txt"
+PUBLISHED = tuple(
+    line.strip() for line in (PUBLISHED_LIST.read_text(encoding="utf-8").splitlines() if PUBLISHED_LIST.is_file() else [])
+    if line.strip() and not line.strip().startswith("#")
+)
 
 terms = []
 for index, raw in enumerate(TERMS.read_text(encoding="utf-8-sig").splitlines(), 1):
@@ -38,7 +46,7 @@ for index, raw in enumerate(TERMS.read_text(encoding="utf-8-sig").splitlines(), 
 
 problems = []
 for path in sync.repo_files(ROOT):
-    if SAVED.match(path):
+    if SAVED.match(path) or path.startswith(PUBLISHED):
         continue
     text = (ROOT / path).read_bytes().decode("utf-8", errors="replace").casefold()
     found = [(index, term) for index, term in terms if term in text]
