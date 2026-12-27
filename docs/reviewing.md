@@ -19,7 +19,7 @@ For each item the review records pass, a finding, or why it does not apply.
 - **Tests:** changed behaviour has the tests, and only the tests, that [testing.md](testing.md) asks for.
 - **Prompt changes** (the kinds [prompting.md](prompting.md) lists) were reviewed by `prompt-reviewer`, and the pull request conversation has its verdict line (see [Running a review](#running-a-review)).
 - **Safety rules** in the root `AGENTS.md`, nested `AGENTS.md` files and the `## Limits` sections of agent definitions are unchanged, unless the founder decided the change.
-- **Nothing secret or personal:** no credentials, tokens, keys or real customer data, and nothing that identifies a developer or their machine, in tracked files, commit messages or the pull request text. `just check` catches a developer's own identifiers only on a machine that has their personal-terms list, so CI does not.
+- **Nothing secret or personal:** no credentials, tokens, keys or real customer data, and nothing that identifies a developer or their machine, in tracked files, commit messages or the pull request text, beyond what the safety rule "Nothing secret or personal in git" in the root `AGENTS.md` lets a repository publish. `just check` catches a developer's own identifiers only on a machine that has their personal-terms list, so CI does not.
 - **No AI attribution** in the pull request's title, body or commit messages: no AI `Co-authored-by:` trailer and no "Generated with" line. The `commit-msg` hook strips them from most commits, but it never sees pull request text.
 
 ## Do not report

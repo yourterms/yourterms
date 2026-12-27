@@ -221,7 +221,10 @@ class ChecksTest(unittest.TestCase):
             ("minutes/board/sources/plan.md", f"{TERM}\n", 1, "minutes/board/sources/plan.md:1: "),
             ("apps/runner/sources/config.ts", f"{TERM}\n", 1, "apps/runner/sources/config.ts:1: "),
             ("docs/a.md", "Clean\n", 0, ""),
+            ("site/about.md", f"{TERM}\n", 0, ""),
+            ("site-old/about.md", f"{TERM}\n", 1, "site-old/about.md:1: "),
         ]
+        self.write("scripts/published.txt", "# The company website shows its founder.\nsite/\n")
         for path, text, code, fragment in cases:
             with self.subTest(path=path):
                 self.write(path, text)
