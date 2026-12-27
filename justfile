@@ -67,6 +67,11 @@ test:
     pnpm run test
     {{ python }} scripts/rust.py test
 
+# Replay local evidence or run one approved model case (apps/runner/prompts/README.md).
+[positional-arguments]
+eval *args:
+    node apps/runner/scripts/eval.ts "$@"
+
 # Run the container tests on real agent computers under gVisor, on a stack of their own (Linux with Docker and gVisor, docs/testing.md).
 test-containers:
     #!/usr/bin/env bash

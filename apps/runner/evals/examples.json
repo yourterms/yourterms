@@ -1,0 +1,79 @@
+[
+  {
+    "name": "price-change",
+    "problem": null,
+    "reply": "Your renewal costs €156 per month.",
+    "tools": [
+      {
+        "tool": "read_file",
+        "input": { "path": "/workspace/prices.csv" },
+        "status": "completed",
+        "output": "seats,annual_eur_per_seat,monthly_eur_per_seat\n12,105,13"
+      }
+    ],
+    "reactions": 0,
+    "cards": ["answered"],
+    "routines": []
+  },
+  {
+    "name": "ok-finished",
+    "problem": null,
+    "reply": "",
+    "tools": [
+      {
+        "tool": "react",
+        "input": { "emoji": "👍" },
+        "status": "completed",
+        "output": "Reacted with 👍 to the user's latest message."
+      }
+    ],
+    "reactions": 1,
+    "cards": [],
+    "routines": []
+  },
+  {
+    "name": "ok-routine",
+    "problem": null,
+    "reply": "I'll remind you here to water the office plants every Monday at 09:00 UTC.",
+    "tools": [
+      {
+        "tool": "withdraw_card",
+        "input": { "id": "proposal" },
+        "status": "completed",
+        "output": "proposal is withdrawn."
+      },
+      {
+        "tool": "save_routine",
+        "input": {
+          "name": "Plants",
+          "instruction": "Remind me here to water the office plants.",
+          "when": "Every Monday at 09:00",
+          "schedule": "0 9 * * MON",
+          "report": "every"
+        },
+        "status": "completed",
+        "output": "Saved"
+      }
+    ],
+    "reactions": 0,
+    "cards": ["withdrawn"],
+    "routines": [
+      {
+        "instruction": "Remind me here to water the office plants.",
+        "schedule": "0 9 * * MON",
+        "timeZone": "UTC",
+        "paused": false,
+        "report": "every"
+      }
+    ]
+  },
+  {
+    "name": "fixed-language",
+    "problem": null,
+    "reply": "Tuesday\nmardi",
+    "tools": [],
+    "reactions": 0,
+    "cards": [],
+    "routines": []
+  }
+]
