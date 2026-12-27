@@ -116,7 +116,7 @@ Install the desktop portal once per machine (`sudo apt install -y xdg-desktop-po
 
 ### Windows
 
-Run `just` in Git Bash, which Git for Windows installs, never in PowerShell or the Command Prompt: the recipes are bash, and Windows looks for a program in `System32` before `PATH`, where WSL puts its own `bash.exe`. The `justfile` therefore runs its one-line recipes in Git's `sh` (`windows-shell`), calls Python as `python` (`python3` on Windows can be the Microsoft Store's stand-in), and sets `PYTHONUTF8=1` so the scripts read files as UTF-8. Install Node.js and pnpm so that `node` and `pnpm` are on Git Bash's `PATH`. The laptop recipes (`setup`, `desktop`, `desktop-debug`, `check`, `test`) are built to run there; the git hooks call `python3` and do nothing where it is missing, and the end-to-end flows have run on Linux only so far.
+Run `just` in Git Bash, which Git for Windows installs, never in PowerShell or the Command Prompt: the recipes are bash, and Windows looks for a program in `System32` before `PATH`, where WSL puts its own `bash.exe`. The `justfile` therefore runs its one-line recipes in Git's `sh` (`windows-shell`), calls Python as `python` (`python3` on Windows can be the Microsoft Store's stand-in), and sets `PYTHONUTF8=1` so the scripts read files as UTF-8. Install Node.js and pnpm so that `node` and `pnpm` are on Git Bash's `PATH`. The laptop recipes (`setup`, `desktop`, `desktop-debug`, `check`, `test`) are built to run there; the pre-push check uses `python` on Windows. The other hooks call `python3` and do nothing where it is missing. The end-to-end flows have run on Linux only so far.
 
 ### Installing on Windows
 

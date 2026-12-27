@@ -34,3 +34,8 @@ Thumbs.db
 
 # Review verdicts and other local scratch (docs/reviewing.md)
 /.local/
+
+# Design experiments and generated image variants
+proto/
+prototypes/
+.generated-images/

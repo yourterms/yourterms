@@ -1,0 +1,11 @@
+#!/bin/sh
+# Only a measured overage stops the push. A broken or missing checker must not.
+python=python3
+case "$(uname -s)" in MINGW*|MSYS*) python=python ;; esac
+"$python" "$(dirname "$0")/../scripts/push-binaries.py" "$1" 2>/dev/null
+case $? in
+  0) ;;
+  3) exit 1 ;;
+  *) echo "pre-push: could not check binary size" >&2 ;;
+esac
+exit 0
