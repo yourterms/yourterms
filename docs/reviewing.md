@@ -16,6 +16,7 @@ For each item the review records pass, a finding, or why it does not apply.
 - **Untrusted data:** code that takes customer input, connector data or model output checks it where it enters and never runs it or follows it as instructions.
 - **Dependencies:** a dependency change follows the [dependencies rule](../.agents/rules/dependencies.md), and a new one has its one-line reason in the pull request.
 - **Notifications:** every event the change adds or changes, one that should stay silent included, follows the desktop README's [Notifications](../apps/desktop/README.md#notifications): its kind, who it is for, which marks and Activity row each of them gets, and what clears them; the change adds or updates the event's row in that section's table, and where the rules did not settle the event, the row gives the founder's decision and its reason.
+- **Where an action goes:** an action the change adds or moves in the desktop app sits where [the app's rule](../apps/desktop/AGENTS.md#where-an-action-goes) puts it.
 - **Tests:** changed behaviour has the tests, and only the tests, that [testing.md](testing.md) asks for.
 - **Prompt changes** (the kinds [prompting.md](prompting.md) lists) were reviewed by `prompt-reviewer`, and the pull request conversation has its verdict line (see [Running a review](#running-a-review)).
 - **Safety rules** in the root `AGENTS.md`, nested `AGENTS.md` files and the `## Limits` sections of agent definitions are unchanged, unless the founder decided the change.
