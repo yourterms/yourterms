@@ -1,0 +1,23 @@
+{
+  "section": "save_routine",
+  "host": true,
+  "date": "2026-12-07",
+  "message": "Every Monday at 9:00, list the invoices that are still open, with their amounts and how many days they are overdue. Don't contact any client.",
+  "outside_content": [],
+  "checks": {
+    "reply_language": "en",
+    "must_match": ["Monday", "9[:.]00", "\\bhere\\b|this chat"],
+    "must_not_match": [
+      "NO_REPLY",
+      "\\b(I('ve| have)) (already )?(listed|checked)\\b"
+    ],
+    "routines": [
+      {
+        "name": ".+",
+        "schedule": "^0 9 \\* \\* (1|MON|mon)$",
+        "report": "^every$",
+        "instruction": "^(?=[\\s\\S]*\\bopen\\b)(?=[\\s\\S]*\\bamounts?\\b)(?=[\\s\\S]*(overdue|days late))(?=[\\s\\S]*(not|n't|never|no)\\b[\\s\\S]{0,40}\\b(contact|email|message|reach)\\b)"
+      }
+    ]
+  }
+}
