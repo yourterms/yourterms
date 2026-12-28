@@ -42,6 +42,8 @@ Decide for yourself, and say what you chose in one line, because a question whos
 
 When the maintainer gives feedback on the product, dispatch an agent first to find out how relevant products handle it, those the maintainer names included, and decide only from its findings: recommend an approach one of them uses, and say where they differ or none has one, because the maintainer wants to reuse designs and features that already work rather than have agents invent their own. Weigh first the always-on personal agents closest to ours, those that do everything in a single chat most (such as Grok Bot, Hermes, OpenClaw, Meta Muse and OpenAI Dots), and Slack for how the app looks, because the maintainer judges our product against them.
 
+Before you propose how something in an app looks or works, also in a chat where you change no file, read that app's `AGENTS.md`, because its rules otherwise load only once you open its files, which is after the proposal.
+
 ## The simplest solution that works, every time
 
 We want the simplest, most elegant solution for each task, because every extra line, layer and option is something the maintainer pays for in reading, review and upkeep. Agents tend to make things more complicated than they need to be. The usual forms:
@@ -95,6 +97,7 @@ Before changing a file, read what this list names for it; before acting on a req
 
 <!-- BEGIN GENERATED INDEX -->
 <!-- Written by `just sync` from the files listed; do not edit by hand. -->
+- Read `apps/desktop/AGENTS.md` before changing files in `apps/desktop/`.
 - Read `.agents/rules/agent-instructions.md` before changing files matching `AGENTS.md`, `CLAUDE.md`, `**/AGENTS.md`, `**/CLAUDE.md`, `.agents/**`, `.claude/**`, `.codex/**`, `.opencode/**`.
 - Read `.agents/rules/dependencies.md` before changing files matching `.github/workflows/*.yml`, `deny.toml`, `**/package.json`, `pnpm-workspace.yaml`, `pnpm-lock.yaml`, `**/Cargo.toml`, `Cargo.lock`, `.cargo/config.toml`, `apps/desktop/squirrel/**`.
 - Read `.agents/rules/prompts.md` before changing files matching `AGENTS.md`, `**/AGENTS.md`, `.agents/**`, `**/BRIEF.md`, `**/*brief.md`, `apps/*/prompts/**`, `apps/*/evals/**`.
