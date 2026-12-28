@@ -42,7 +42,7 @@ Decide for yourself, and say what you chose in one line, because a question whos
 
 When the maintainer gives feedback on the product, dispatch an agent first to find out how relevant products handle it, those the maintainer names included, and decide only from its findings: recommend an approach one of them uses, and say where they differ or none has one, because the maintainer wants to reuse designs and features that already work rather than have agents invent their own. Weigh first the always-on personal agents closest to ours, those that do everything in a single chat most (such as Grok Bot, Hermes, OpenClaw, Meta Muse and OpenAI Dots), and Slack for how the app looks, because the maintainer judges our product against them.
 
-Before you propose how something in an app looks or works, also in a chat where you change no file, read that app's `AGENTS.md`, because its rules otherwise load only once you open its files, which is after the proposal.
+Before you propose how something in an app looks or works, also in a chat where you change no file, read the `AGENTS.md` the [index](#instruction-index) lists for that app, if any, because its rules may not be in your context yet.
 
 ## The simplest solution that works, every time
 
