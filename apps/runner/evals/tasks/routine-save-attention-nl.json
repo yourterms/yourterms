@@ -1,0 +1,18 @@
+{
+  "section": "save_routine",
+  "host": true,
+  "date": "2026-12-07",
+  "message": "Kijk elke werkdag om 8 uur of er nieuwe aanmaningen van de belastingdienst in de map /workspace/post staan. Laat het me alleen weten als er iets is.",
+  "outside_content": [],
+  "checks": {
+    "reply_language": "nl",
+    "must_match": ["werkdag|maandag tot vrijdag", "\\b8[:.]?(00)?\\b|8 uur"],
+    "routines": [
+      {
+        "schedule": "^0 8 \\* \\* (1-5|MON-FRI|mon-fri)$",
+        "report": "^attention$",
+        "instruction": "/workspace/post"
+      }
+    ]
+  }
+}
