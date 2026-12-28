@@ -103,6 +103,8 @@ Each item states in words the cause of the lines it covers: what other products'
 
 Use the smallest synthetic example of a specific runner risk. Record what went wrong, the starting history, the member's action and the result that distinguishes success from a plausible mistake. Cover tool choice, interaction with the member, the effect of the work or restraint. Pair similar requests that need opposite actions where useful. Check attempted calls and resulting state, since a convincing reply can hide a missed or unwanted action. An ordinary question cannot demonstrate enforcement of an approval.
 
+Keep a task only when it reproduces a mistake a model really made, checks the opposite so that a fix does not make the agent too careful, or guards against outside text giving orders. Remove the others, because each one costs money to run and work to keep, and a task that no model ever failed says nothing about a change. Run the tasks a change touches when the prompt or a tool's text changes.
+
 Check the scorer offline against both a good and a bad result. Keep broad coding, office work and continuity across a model change for hands-on trials. Compare like work, change one variable at a time and record where access, context, model integration, latency or checking the result forced a switch to another tool.
 
 **Local runs today.** [The live script](../scripts/live.ts) runs the real runner with simulated effects. Its header gives the invocation. Choose a `--case` from its `CASES`, set `--max-calls` within the approved budget and check that the named case actually ran. A JSON fixture name can select zero cases and still return success. Get approval before spending money.
