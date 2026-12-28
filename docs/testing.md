@@ -17,7 +17,7 @@ The rules follow Khorikov's four pillars of a good test (*Unit Testing: Principl
 
 Prefer the strongest boundary that is still fast and deterministic. One test owns each contract; do not repeat the same regression at every layer it crosses.
 
-The tests make no network calls, the container and machine tests aside (the Windows update test's job fetches its two old releases in a step of its own, before the test, which never starts them, as they would ask GitHub for releases), and `just e2e` only once the machine has Electron's release, which the first build fetches ([install](install.md#desktop-app)). What depends on a real model is no test but an eval, below.
+The tests make no network calls, the container and machine tests aside (the Windows update test's job fetches its two old releases in a step of its own, before the test, which never starts them, as they would ask GitHub for releases), and `just e2e` only once the machine has Electron's release, which the first build fetches ([install](install.md#desktop-app)). A check that calls a real model is therefore no test; what it is instead is below.
 
 ## Test, eval or benchmark
 
@@ -25,13 +25,13 @@ What an agent does comes from our code, from what we give the model and from the
 
 | We would change | It is | What to do |
 |---|---|---|
-| Our code | A test | Follow the rest of this page. When the app can enforce something, build it in code and test it, because a model can always slip: a payment without approval is blocked by the app, not only advised against in a prompt. |
+| Our code | A test | Follow the rest of this page. When the app can enforce something, build it in code and test it, because a model can always slip. If payments may only go out with approval, a block in the app is a control, and a line in a prompt is not. |
 | Our instructions, our tools or what the app shows the model | An eval | Keep it when it meets the rules below. |
 | Only which model we use | A benchmark | Do not keep it here. Adding up numbers or writing good Dutch is the model maker's work, which others already measure. |
 
 An eval belongs here when all of these hold:
 
-1. **It checks our part, not the model's skill.** For a tax rate it checks that the agent says the rate is unverified, as our prompt asks, not that the rate is right. When in doubt, run it with and without our instruction. No difference means that the instruction does nothing, so both can go.
+1. **It checks our part, not the model's skill.** When the agent has no source for a tax rate, it checks that the reply does not present the rate as settled, as our prompt asks, not that the model knows the rate. When in doubt, run it with and without our instruction. If that makes no difference, look again at what the eval measures. Whether the instruction can go too is for [Check the reason before cutting a rule](prompting.md#product-prompts), because a protection stays until the app enforces it, however well a model does without it.
 2. **It has a reason.** A model really made the mistake, or it is the opposite case, which keeps a fix from making the agent too careful or too eager. Without a recorded mistake, only when one miss would harm the member: money, private data, an action without approval or an alert that never comes.
 3. **No other eval covers it,** and no code makes the mistake impossible. Once the app enforces a behaviour, its eval goes and a test takes over.
 
