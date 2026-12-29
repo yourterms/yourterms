@@ -13,5 +13,3 @@ If the harness, model or effort is missing, ambiguous or unavailable, or a reque
 Pass the model and effort explicitly for both named and one-off agents. Otherwise a child can inherit the parent’s settings. Built-in helpers keep their harness defaults.
 
 Use a native subagent when it supports the chosen settings. Check that a model alias resolves to the requested model and that any inherited account settings match. For another harness, follow the [command examples](harness-compatibility.md#running-an-agent-on-another-harness).
-
-A reviewer reports the route used with the verdict. Distinguish the settings requested from those the harness confirmed.

@@ -84,7 +84,7 @@ When you notice something outside your task, note it in your summary and carry o
 
 ## Dispatching agents
 
-- Dispatch each agent on its route from [docs/models.md](docs/models.md), stating model and effort every time, because a harness given none silently reuses the parent's.
+- Use the [route the developer chose](docs/models.md) for each agent. Pass model and effort explicitly because a child can silently inherit the parent’s settings.
 - Write the task prompt to the [dispatch-prompt standard](docs/prompting.md#by-kind-of-prompt): this dispatch's values and the paths of maps, not a list of docs to read first.
 - Every dispatched agent's reply ends with one line after whatever its definition asks for: `friction:` followed by what in its instructions or setup slowed it down, or `none`. The dispatching session triages each line: fix the cause, note it in its summary, or drop it. A fix carries one lesson line in its commit message, because that line is the record a later change cites.
 - Filter a reviewer's findings before they go back to the maker, as [docs/reviewing.md](docs/reviewing.md#after-the-review) says.
