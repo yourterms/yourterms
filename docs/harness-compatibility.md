@@ -163,7 +163,10 @@ codex exec <flags> -c "developer_instructions=$i" -C <repo> --skip-git-repo-chec
 - `< /dev/null` closes Codex's input, because `codex exec` also reads stdin and, started in the background with input left open, waits forever at "Reading additional input from stdin...".
 - `-o <file>` writes the agent's final message, its return line, to `<file>`, overwriting it; give a path the agent does not write itself.
 
-For `<flags>`, pass `-m <model> -c model_reasoning_effort=<effort>` and any access settings the developer specified. Use `-s workspace-write` for `prompt-reviewer` so it can write its verdict. For `pr-reviewer`, use the developer’s approved execution settings for network access and a temporary worktree outside the checkout. If none are available, ask the developer before running it.
+For `<flags>`, pass `-m <model> -c model_reasoning_effort=<effort>` and any access settings the developer specified.
+
+- `prompt-reviewer` can write its verdict with `-s workspace-write`.
+- `pr-reviewer` needs network access and permission to write both a temporary worktree outside the checkout and the shared Git directory (`git rev-parse --git-common-dir`). The latter is read-only under `workspace-write` by default. Git writes there when it fetches refs and registers a worktree. Use the developer’s approved settings for that access or ask if none are available.
 
 **opencode** runs `.opencode/agents/<name>.md` only through its task tool, and the agent takes the parent's model; `opencode run --agent <name>` falls back to its `build` agent without the definition.
 
