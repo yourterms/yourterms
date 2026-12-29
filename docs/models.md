@@ -1,37 +1,17 @@
 # Model routes
 
-Which harness, model and effort each kind of work runs on. Agent definitions carry no model fields, so whoever dispatches an agent states the model and effort every time: a harness given none silently reuses the parent's, which hides which model did the work. Changing a route is one edit here. This page covers agents in `.agents/agents/` and one-off agents; a harness's built-in helpers keep their defaults.
+A route is the harness, model and effort a developer chooses for a task. It can also specify account settings such as an access program. These choices depend on the developer’s access and budget, so keep them in [personal notes](harness-compatibility.md#personal-notes) outside the checkout.
 
-## Routes
+## Choosing a route
 
-| Work | Harness | Model | Effort | Codex access program |
-| --- | --- | --- | --- | --- |
-| Building, research, docs | Claude Code | `claude-opus-5-6` | `high` | none |
-| Reviews, such as `pr-reviewer` and `prompt-reviewer` | Codex | `gpt-6.3-astra` | `xhigh` | `standard` |
-| Reviews of work made on a `gpt-6.3-astra` route | Claude Code | `claude-fable-5-2` | `xhigh` | none |
-| Long unattended work with a checkable end, such as making flaky tests pass, when the founder asks for it | Codex | `gpt-6.3-astra` | `persistent` | `standard` |
+Use the developer’s choice for this task, then fill in any missing settings from the matching entry in `config/AGENTS.local.md`. A developer can specify different routes for implementation and review, or choose a reviewer based on which model did the work.
 
-`persistent` is not a level above `xhigh` but a mode: the model keeps working on one task for hours, sometimes past a day, testing its changes and trying other routes without waiting for another prompt, and its effort stays fixed meanwhile ([OpenAI's guide](https://learn.chatgpt.com/docs/long-running-work)). It uses substantially more tokens, so it runs only when the founder asks for it, on a task whose prompt states when it is done (an outcome, its constraints and a check that proves it). On the command line it is `-c model_reasoning_effort=persistent`; in an interactive session, `/persistent` or `/goal`.
+If the harness, model or effort is missing, ambiguous or unavailable, or a requested account setting cannot be used, ask the developer before dispatching. Silently switching models can send code to a provider the developer did not choose.
 
-Reviews run on another model family than the work they judge, because a reviewer from another family is less likely to share the maker's blind spots. Work that Astra made is reviewed by Claude Fable, the strongest Claude model, because it is the likeliest to catch what Astra missed; it costs more than Opus, so it reviews only that work. opencode has no building route yet; the founder chooses a model when it is used.
+## Dispatching
 
-## Applying them
+Pass the model and effort explicitly for both named and one-off agents. Otherwise a child can inherit the parent’s settings. Built-in helpers keep their harness defaults.
 
-Use your own harness's subagent tools whenever they can run the route, because native agents are more reliable and easier to work with:
+Use a native subagent when it supports the chosen settings. Check that a model alias resolves to the requested model and that any inherited account settings match. For another harness, follow the [command examples](harness-compatibility.md#running-an-agent-on-another-harness).
 
-- **From Claude Code,** a building or research agent, and a review on the Claude route, is a native subagent. Its call takes a model alias such as `opus` or `fable`, not a full model ID, so use the alias only while it resolves to the route's model.
-- **From Codex,** a review on the Codex route is a native child with the route's model and effort. A child inherits its parent's access program, so this holds only when the parent runs on `standard`.
-- **A review the table gives to Codex, from a Claude Code or opencode session,** goes through Codex's command line, with the [Codex command](harness-compatibility.md#running-an-agent-on-another-harness) run from the repository root and these `<flags>`:
-
-```sh
---cyber-access-program standard <sandbox> -m gpt-6.3-astra -c model_reasoning_effort=xhigh
-```
-
-- `--cyber-access-program standard` is passed every time, because without it Codex uses the account's default program, which may not be `standard`, and the run then fails or runs where the founder did not choose.
-- `<sandbox>` depends on the reviewer. `pr-reviewer` gets `--dangerously-bypass-approvals-and-sandbox`, because it needs the network for `git fetch`, `gh` and installing locked dependencies, which the sandbox blocks. `prompt-reviewer` only reads the checkout and writes its verdict, so it gets `-s workspace-write`.
-
-A review states its route with its verdict line. A session cannot always see its own runtime settings, so say which values were requested and which were confirmed.
-
-## Stop and ask
-
-If the work fits no row, or its route cannot be applied (model unavailable, rejected or out of quota, or the access program refused), ask the founder and wait rather than substitute another model, effort or program, because a substitute makes results incomparable and may send code where the founder did not approve it.
+A reviewer reports the route used with the verdict. Distinguish the settings requested from those the harness confirmed.
